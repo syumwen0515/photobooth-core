@@ -198,7 +198,6 @@
         .btn-danger:hover { border-color: rgba(248, 113, 113, 0.55); color: rgba(220, 60, 60, 0.85); }
         .btn-danger:active { transform: scale(0.97); }
 
-        .cam-preview { width: 100%; max-width: 640px; background: #1c1c1c; border-radius: 4px; display: block; }
         #printArea { display: none; }
         #printArea img { max-width: 100%; max-height: 100vh; display: block; margin: 0 auto; }
         @media print {
@@ -806,38 +805,6 @@
             </div>
         </div>
 
-        <!-- ▸ 相機拍照 -->
-        <div class="wa-card">
-            <button class="acc-trigger w-full flex items-center justify-between px-5 py-4 transition-colors"
-                    data-acc="camera">
-                <div class="flex items-center gap-3">
-                    <span class="text-base font-light text-wa-gray" data-i18n="cam.title">相機拍照</span>
-                    <span class="text-xs text-wa-blue font-light" data-i18n="cam.desc">USB 網路攝影機模式</span>
-                </div>
-                <svg class="acc-arrow w-4 h-4 text-wa-blue" data-acc="camera"
-                     fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/>
-                </svg>
-            </button>
-            <div class="acc-body" id="acc-camera">
-                <div class="px-5 pb-5 space-y-4 border-t border-wa-light">
-                    <span class="block text-xs text-wa-blue font-light pt-4" data-i18n="cam.hint">Sony A7C / A7 IV 請在相機開啟 USB 串流（USB Streaming）或安裝 Imaging Edge Webcam；Canon 請安裝 EOS Webcam Utility。連線後可在下方選擇該鏡頭拍照（需 localhost 或 HTTPS）。</span>
-                    <div class="flex items-center gap-3 flex-wrap">
-                        <select id="cameraSelect" class="wa-input"></select>
-                        <button id="cameraStartBtn" class="btn-primary" data-i18n="cam.start">開啟相機</button>
-                        <button id="cameraStopBtn" class="btn-danger hidden" data-i18n="cam.stop">關閉相機</button>
-                    </div>
-                    <div id="cameraStage" class="hidden space-y-3">
-                        <video id="cameraVideo" class="cam-preview" playsinline autoplay muted></video>
-                        <div class="flex items-center gap-3">
-                            <button id="cameraShootBtn" class="btn-primary" data-i18n="cam.shoot">拍攝</button>
-                            <span id="cameraMsg" class="text-xs text-wa-blue font-light"></span>
-                        </div>
-                    </div>
-                </div>
-            </div>
-        </div>
-
         <!-- ▸ 照片列表 -->
         <div class="wa-card">
             <div class="flex items-center justify-between px-5 py-4 border-b border-wa-light">
@@ -1089,15 +1056,6 @@
             'tpl.deleteConfirm':   '確定刪除此模板？',
             'tpl.slotCount':       '個槽位',
             'tpl.uploadFail':      '模板上傳失敗：',
-            'cam.title':           '相機拍照',
-            'cam.desc':            'USB 網路攝影機模式',
-            'cam.hint':            'Sony A7C / A7 IV 請在相機開啟 USB 串流（USB Streaming）或安裝 Imaging Edge Webcam；Canon 請安裝 EOS Webcam Utility。連線後可在下方選擇該鏡頭拍照（需 localhost 或 HTTPS）。',
-            'cam.start':           '開啟相機',
-            'cam.stop':            '關閉相機',
-            'cam.shoot':           '拍攝',
-            'cam.denied':          '無法開啟相機，請確認權限、連線與 USB 串流設定',
-            'cam.insecure':        '瀏覽器需要 localhost 或 HTTPS 才能使用相機',
-            'cam.captured':        '✓ 已拍攝並加入上傳',
             'print.btn':           '列印',
                         'print.fail':          '無法載入照片以列印',
             'photos.title':        '照片',
@@ -1254,15 +1212,6 @@
             'tpl.deleteConfirm':   'Delete this template?',
             'tpl.slotCount':       'slot(s)',
             'tpl.uploadFail':      'Template upload failed: ',
-            'cam.title':           'Camera',
-            'cam.desc':            'USB webcam mode',
-            'cam.hint':            'Sony A7C / A7 IV: enable USB Streaming or install Imaging Edge Webcam. Canon: install EOS Webcam Utility. Then pick the camera below (requires localhost or HTTPS).',
-            'cam.start':           'Start camera',
-            'cam.stop':            'Stop camera',
-            'cam.shoot':           'Shoot',
-            'cam.denied':          'Cannot open the camera. Check permission, connection and USB streaming',
-            'cam.insecure':        'The browser requires localhost or HTTPS to use the camera',
-            'cam.captured':        '✓ Captured and queued for upload',
             'print.btn':           'Print',
                         'print.fail':          'Cannot load the photo to print',
             'photos.title':        'Photos',
@@ -1589,78 +1538,6 @@
         } catch (err) {
             alert(t('err.saveFail') + (err.response?.data?.detail || ''));
         }
-    }
-
-    // ═══════════════════════════════════════════════
-    // 相機拍照（USB 網路攝影機模式，沿用既有上傳佇列）
-    // ═══════════════════════════════════════════════
-    const CAM_MAX_SIDE = 4096;
-    let _camStream = null;
-
-    async function refreshCameraList() {
-        const sel = document.getElementById('cameraSelect');
-        const devices = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
-        const current = _camStream?.getVideoTracks()[0]?.getSettings().deviceId
-            || localStorage.getItem('pb-camera') || '';
-        sel.textContent = '';
-        devices.forEach((d, i) => {
-            const opt = document.createElement('option');
-            opt.value = d.deviceId;
-            opt.textContent = d.label || `Camera ${i + 1}`;
-            sel.appendChild(opt);
-        });
-        if (current) sel.value = current;
-    }
-
-    async function startAdminCamera() {
-        stopAdminCamera();
-        if (!navigator.mediaDevices?.getUserMedia) {
-            alert(t('cam.insecure'));
-            return;
-        }
-        const deviceId = document.getElementById('cameraSelect').value;
-        const video = { width: { ideal: 3840 }, height: { ideal: 2160 } };
-        if (deviceId) video.deviceId = { exact: deviceId };
-        try {
-            _camStream = await navigator.mediaDevices.getUserMedia({ video, audio: false });
-        } catch (_) {
-            alert(t('cam.denied'));
-            return;
-        }
-        const el = document.getElementById('cameraVideo');
-        el.srcObject = _camStream;
-        el.play().catch(() => {});
-        await refreshCameraList();
-        localStorage.setItem('pb-camera', document.getElementById('cameraSelect').value);
-        document.getElementById('cameraStage').classList.remove('hidden');
-        document.getElementById('cameraStopBtn').classList.remove('hidden');
-    }
-
-    function stopAdminCamera() {
-        if (_camStream) {
-            _camStream.getTracks().forEach(tr => tr.stop());
-            _camStream = null;
-        }
-        document.getElementById('cameraVideo').srcObject = null;
-        document.getElementById('cameraStage').classList.add('hidden');
-        document.getElementById('cameraStopBtn').classList.add('hidden');
-    }
-
-    function shootAdminCamera() {
-        const el = document.getElementById('cameraVideo');
-        if (!_camStream || !el.videoWidth) return;
-        const scale = Math.min(1, CAM_MAX_SIDE / Math.max(el.videoWidth, el.videoHeight));
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.round(el.videoWidth * scale);
-        canvas.height = Math.round(el.videoHeight * scale);
-        canvas.getContext('2d').drawImage(el, 0, 0, canvas.width, canvas.height);
-        canvas.toBlob(blob => {
-            if (!blob) return;
-            enqueueUploads([new File([blob], `camera_${Date.now()}.jpg`, { type: 'image/jpeg' })]);
-            const msg = document.getElementById('cameraMsg');
-            msg.textContent = t('cam.captured');
-            setTimeout(() => { msg.textContent = ''; }, 2000);
-        }, 'image/jpeg', 0.92);
     }
 
     // ═══════════════════════════════════════════════
@@ -2769,11 +2646,6 @@
         document.getElementById('copyNgrokUrlBtn').addEventListener('click', copyNgrokUrl);
         document.getElementById('saveGalleryBtn').addEventListener('click', saveGallerySettings);
         document.getElementById('saveSelfieBtn').addEventListener('click', saveSelfieSettings);
-        document.getElementById('cameraStartBtn').addEventListener('click', startAdminCamera);
-        document.getElementById('cameraStopBtn').addEventListener('click', stopAdminCamera);
-        document.getElementById('cameraShootBtn').addEventListener('click', shootAdminCamera);
-        document.getElementById('cameraSelect').addEventListener('change', () => { if (_camStream) startAdminCamera(); });
-        window.addEventListener('pagehide', stopAdminCamera);
         document.getElementById('templateUploadFile').addEventListener('change', e => uploadTemplate(e.target));
         document.getElementById('openFolderBtn').addEventListener('click', openIncomingFolder);
         document.getElementById('incomingUploadFile').addEventListener('change', e => uploadIncomingPhotos(e.target));

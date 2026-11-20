@@ -163,6 +163,11 @@ class SelfieFlowTests(unittest.TestCase):
         self.assertEqual(submit(6).status_code, 400)
         self.assertEqual(submit(3).status_code, 200)
 
-    def test_admin_page_allows_camera(self):
+    def test_admin_page_does_not_allow_camera(self):
         res = self.client.get("/admin")
-        self.assertIn("camera=(self)", res.headers["Permissions-Policy"])
+        self.assertIn("camera=()", res.headers["Permissions-Policy"])
+        self.assertNotIn('id="cameraStartBtn"', res.text)
+
+    def test_index_selfie_button_links_to_app(self):
+        res = self.client.get("/")
+        self.assertIn('href="/app" class="btn-ghost" data-i18n="idx.selfie"', res.text)

@@ -624,8 +624,8 @@ async def add_security_headers(request: Request, call_next):
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
-    # 僅自拍頁與（需登入的）後台需要相機權限；其餘路徑維持全面禁用
-    camera_policy = "camera=(self)" if request.url.path in (SELFIE_PAGE_ROUTE, "/admin") else "camera=()"
+    # 只有客戶自拍頁需要相機權限；其餘路徑維持全面禁用
+    camera_policy = "camera=(self)" if request.url.path == SELFIE_PAGE_ROUTE else "camera=()"
     response.headers["Permissions-Policy"] = f"{camera_policy}, microphone=(), geolocation=()"
     # admin.html uses Tailwind Play CDN which injects <style> at runtime without nonces;
     # restrict unsafe-inline to the authenticated /admin path only.
