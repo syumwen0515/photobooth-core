@@ -79,7 +79,7 @@ python -m pip install -r backend/requirements.txt
 
 # 開發模式（Linux / macOS）
 cd backend
-ENABLE_API_DOCS=true python -m uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+ENABLE_API_DOCS=true python -m uvicorn app.main:app --no-proxy-headers --reload --host 0.0.0.0 --port 8000
 
 # 生產模式可改為不帶 --reload
 ```
@@ -99,6 +99,22 @@ ngrok 隧道會自動使用伺服器實際監聽的 port，無須手動填寫。
 - **管理後台**: http://localhost:8000/admin（帳號 `admin`；初始密碼會輸出於首次啟動日誌，或由 `PB_INITIAL_ADMIN_PASSWORD` 指定）
 - **健康檢查**: http://localhost:8000/api
 - **API 文件**: 預設關閉，需設定 `ENABLE_API_DOCS=true` 後訪問 `/api/docs`
+
+### 掃描探測限制
+
+同一來源在滑動視窗內探測敏感路徑或請求未匹配路由並收到 404，達到門檻後會暫時封鎖所有 HTTP 請求並回傳 429 和 `Retry-After`。敏感路徑在封鎖前回傳 404；有效路由本身回傳的 404、已掛載靜態目錄及 `/.well-known` 不計入一般 404 探測。巢狀敏感比對預設只針對路徑結尾 `/.env`、`/.git/config`、`/.git/head`，並排除已匹配路由、已掛載靜態目錄與 `/.well-known`；不會偵測所有巢狀變體。WebSocket 連線不受此 HTTP middleware 影響。封鎖依 IP 計算，共用 IP 的使用者可能一併受影響；狀態僅保留於單一程序記憶體，重啟後清除，多 worker 不共用。
+
+| 環境變數 | 預設 | 說明 |
+|---|---:|---|
+| `SCAN_DETECT_WINDOW_SECONDS` | `60` | 滑動視窗秒數，必須大於 0 |
+| `SCAN_BLOCK_THRESHOLD` | `5` | 視窗內達此次數即封鎖，必須大於 0 |
+| `SCAN_BLOCK_DURATION_SECONDS` | `300` | 封鎖秒數，必須大於 0 |
+| `SCAN_SENSITIVE_PATHS` | 見 `backend/app/config.py` | 逗號分隔的敏感路徑；一般項目同時比對自身與子路徑，結尾 `*` 則比對字首。設定為空只停用直接清單比對，不影響巢狀後綴或未匹配路由的 404 計數 |
+| `SCAN_NESTED_SENSITIVE_SUFFIXES` | `/.env,/.git/config,/.git/head` | 巢狀敏感路徑結尾，逗號分隔；設定為空可停用此比對，不影響其他偵測 |
+
+來源 IP 採用既有 `TRUSTED_PROXY_IPS` 規則：只有直接連線來自可信代理時才讀取 `X-Forwarded-For` 的第一個值。啟動腳本及手動 Uvicorn 命令使用 `--no-proxy-headers`，避免 Uvicorn 先改寫 `request.client`；其他部署方式也必須停用上游對 ASGI client 的改寫，並只將確定可信的直接代理 IP 加入 `TRUSTED_PROXY_IPS`。代理必須以已驗證的真實客戶端 IP **覆寫**來自客戶端的 `X-Forwarded-For`，不可只附加至不可信的既有值；多層代理需確保整條鏈的來源可信。否則會產生 IP 偽造或所有客戶共用代理 IP 的風險。
+
+`--no-proxy-headers` 也會停用 Uvicorn 對 `X-Forwarded-Proto` 的處理：TLS 由代理終止時，應確認代理正確處理應用程式的絕對 URL／轉址（例如必要時改寫 `Location`），並設定 `SECURE_COOKIES=true`。觸發封鎖時僅記錄一次來源識別碼、路徑和封鎖時間；到期狀態由定期清理任務移除。
 
 ## 核心功能
 

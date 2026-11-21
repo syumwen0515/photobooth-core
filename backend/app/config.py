@@ -159,6 +159,38 @@ ENABLE_API_DOCS: bool = os.getenv("ENABLE_API_DOCS", "false").lower() == "true"
 LOGIN_RATE_LIMIT: int = int(os.getenv("LOGIN_RATE_LIMIT", "10"))   # 每個 IP 每分鐘最多 N 次
 LOGIN_RATE_WINDOW: int = 60  # 秒
 
+# 敏感路徑及未匹配路由的掃描偵測；路徑以逗號分隔，結尾 * 表示字首。
+SCAN_DETECT_WINDOW_SECONDS = int(os.getenv("SCAN_DETECT_WINDOW_SECONDS", "60"))
+SCAN_BLOCK_THRESHOLD = int(os.getenv("SCAN_BLOCK_THRESHOLD", "5"))
+SCAN_BLOCK_DURATION_SECONDS = int(os.getenv("SCAN_BLOCK_DURATION_SECONDS", "300"))
+SCAN_SENSITIVE_PATHS = tuple(
+    path.strip().lower().rstrip("/") for path in os.getenv(
+        "SCAN_SENSITIVE_PATHS",
+        "/.env,/.env.*,/.git,/wp-login.php,/wp-config.php,/actuator,"
+        "/configprops,/manage/env,/debug,/api/debug,/_debug,/__debug__,"
+        "/phpinfo.php,/php_info.php,/info.php,/test.php,/pi.php,/i.php,"
+        "/server-status,/server-info,/graphql",
+    ).split(",") if path.strip()
+)
+SCAN_NESTED_SENSITIVE_SUFFIXES = tuple(
+    path.strip().lower().rstrip("/") for path in os.getenv(
+        "SCAN_NESTED_SENSITIVE_SUFFIXES", "/.env,/.git/config,/.git/head"
+    ).split(",") if path.strip()
+)
+SCAN_LOG_PATH_MAX_LENGTH = 160
+SCAN_LOG_KEY_BYTES = 16
+SCAN_LOG_DIGEST_BYTES = 8
+SCAN_IGNORED_404_PREFIXES = ("/.well-known",)
+if min(SCAN_DETECT_WINDOW_SECONDS, SCAN_BLOCK_THRESHOLD, SCAN_BLOCK_DURATION_SECONDS) <= 0:
+    raise ValueError("SCAN_DETECT_WINDOW_SECONDS, SCAN_BLOCK_THRESHOLD and SCAN_BLOCK_DURATION_SECONDS must be positive")
+if any(not path.startswith("/") or path == "/" or "*" in path[:-1] or path == "/*"
+       for path in SCAN_SENSITIVE_PATHS):
+    raise ValueError("SCAN_SENSITIVE_PATHS entries must be absolute paths with an optional trailing *")
+if any(not path.startswith("/") or not path or "*" in path or "//" in path
+       or any(part in (".", "..") for part in path.split("/"))
+       for path in SCAN_NESTED_SENSITIVE_SUFFIXES):
+    raise ValueError("SCAN_NESTED_SENSITIVE_SUFFIXES entries must be normalized absolute paths")
+
 # 可信任的反向代理 IP（逗號分隔；設定後才信任 X-Forwarded-For；空白＝不信任任何代理）
 # 範例：TRUSTED_PROXY_IPS=127.0.0.1,::1
 _trusted_proxy_env = os.getenv("TRUSTED_PROXY_IPS", "")

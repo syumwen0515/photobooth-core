@@ -29,27 +29,29 @@ cd /path/to/photobooth-core
 # Linux 開發模式（自動重載 + 開放 API 文件）
 source .venv/bin/activate
 cd backend
-ENABLE_API_DOCS=true RELOAD_ADMIN_HTML=true python -m uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+ENABLE_API_DOCS=true RELOAD_ADMIN_HTML=true python -m uvicorn app.main:app --no-proxy-headers --reload --host 0.0.0.0 --port 8000
 ```
 
 ```powershell
 # Windows — 使用內嵌 Python
 cd backend
-..\python\python.exe -m uvicorn app.main:app --host 0.0.0.0 --port 8000
+..\python\python.exe -m uvicorn app.main:app --no-proxy-headers --host 0.0.0.0 --port 8000
 
 # 開發模式（自動重載 + 開放 API 文件）
 $env:ENABLE_API_DOCS="true"; $env:RELOAD_ADMIN_HTML="true"
-..\python\python.exe -m uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+..\python\python.exe -m uvicorn app.main:app --no-proxy-headers --reload --host 0.0.0.0 --port 8000
 
 # 生產部署（敏感 Token 透過環境變數注入，不落盤）
 $env:SECURE_COOKIES="true"
 $env:NGROK_AUTHTOKEN="your_ngrok_token"
 $env:LINE_CHANNEL_SECRET="your_line_secret"
 $env:LINE_CHANNEL_ACCESS_TOKEN="your_line_token"
-..\python\python.exe -m uvicorn app.main:app --host 0.0.0.0 --port 8000
+..\python\python.exe -m uvicorn app.main:app --no-proxy-headers --host 0.0.0.0 --port 8000
 ```
 
 `start.sh` / `start.bat` 以 `PORT` 環境變數指定監聽埠（預設 8000）。回歸測試位於 `backend/tests/`，於 `backend/` 下執行 `python -m pytest -q tests`。
+
+啟動必須停用 Uvicorn 代理標頭處理（`--no-proxy-headers`），以保留原始連線來源供 `_get_client_ip()` 判斷；其他部署框架亦不得先改寫 ASGI client。`TRUSTED_PROXY_IPS` 只列明確可信的直接反向代理 IP，代理必須覆寫用戶提供的 `X-Forwarded-For`，使第一個值為已驗證的真實來源；多層代理必須確認整條鏈的可信性。此選項亦停用 `X-Forwarded-Proto`：TLS 終止於代理時應確認絕對 URL／轉址（必要時由代理改寫 `Location`），並啟用 `SECURE_COOKIES`。
 
 語法檢查（不執行應用，只做靜態分析）：
 ```bash
@@ -130,6 +132,7 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 
 | 日期 | 決策 | 原因 |
 |------|------|------|
+| 2026-11-21 | 敏感路徑與異常 404 以 HTTP middleware 按來源 IP 計數，達門檻暫時回傳 429 | 來源僅透過 `_get_client_ip`；Uvicorn 停用代理標頭處理；直接比對敏感清單，巢狀比對僅限設定的精確結尾（預設 `/.env`、`/.git/config`、`/.git/head`），排除已匹配路由、已掛載靜態目錄及 `/.well-known`；一般 404 僅計入未匹配路由。記錄和封鎖為單程序記憶體狀態，隨每小時清理任務移除過期項，重啟清空、多 worker 不共用；共用 IP 可能誤封，WebSocket 不受 HTTP middleware 限制；已在處理中的請求不保證中止 |
 | 2026-06-02 | 移除 compositor.py / printer.py / borders/ | 不需要合成 / 列印功能，直接使用 incoming 原圖 |
 | 2026-06-02 | 移除 2×3/2×4 版型功能 | 簡化流程，不需多版型選片 |
 | 2026-06-02 | PIL 圖片處理改用 run_in_executor | PIL 是 CPU 密集操作，直接在 async 函數呼叫會阻塞整個事件迴圈 |
@@ -226,6 +229,8 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 - **不得**在 `_load_gallery_config()` 移除快取機制 — 此函數是公開 `/api/gallery` 熱點路徑，快取消除了每次請求的磁碟 I/O；修改 gallery 設定時必須透過 `_save_gallery_config()` 寫入以同步更新快取，不可繞過直接寫檔
 - **不得**移除 `protect_static_incoming` middleware — 此 middleware 是防止「/api/gallery 枚舉檔名 → /static/incoming/ 直接下載全解析度照片」攻擊鏈的關鍵；移除後攻擊者不需任何取件碼即可取得所有照片原檔
 - **不得**在 `_get_client_ip()` 恢復無條件信任 `X-Forwarded-For` 的寫法 — 此 header 可被任何用戶端偽造；必須透過 `TRUSTED_PROXY_IPS` 環境變數明確設定可信代理後才信任；否則攻擊者可輪換假 IP 規避所有速率限制
+- **不得**啟用 Uvicorn 代理標頭處理或允許其他上游任意改寫 ASGI client 後再依 `_get_client_ip()` 判斷來源 — 啟動使用 `--no-proxy-headers`；可信代理必須覆寫不可信的 `X-Forwarded-For` 並正確設定 `TRUSTED_PROXY_IPS`
+- **不得**讓掃描偵測繞過既有來源 IP 白名單、CSP、`protect_static_incoming`、WebSocket 認證或既有速率限制；新增巢狀判定須維持精確後綴與已匹配路由、靜態掛載及 `/.well-known` 的例外，並保持過期紀錄與封鎖的背景清理
 - **不得**在 `login()` 端點移除 `_check_login_rate_limit(client_ip)` 呼叫 — 帳號維度的鎖定（`is_account_locked`）無法防止帳號噴灑攻擊（攻擊者輪流嘗試大量帳號各試 4 次，永遠不觸發鎖定）；IP 維度速率限制是必要的補充防線
 - **不得**恢復 `admin/admin` 預設密碼 — 新安裝必須使用 `PB_INITIAL_ADMIN_PASSWORD`（至少 12 字元）或由 `secrets.token_urlsafe()` 產生一次性密碼；舊的 `admin/admin` 帳號在啟動時必須輪替
 - **不得**在 `open_incoming_folder()` 恢復使用 `Host` header 做本機檢查 — `Host` header 是用戶端可控制的 HTTP 標頭；透過 ngrok 的請求可偽造 `Host: localhost` 通過檢查；必須改用 `request.client.host`（TCP 連線來源 IP）

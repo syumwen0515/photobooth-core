@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 import os
+import posixpath
 import re
 import subprocess
 import sys
@@ -20,9 +21,10 @@ from typing import Optional, Dict, Any, List
 
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, WebSocket, WebSocketDisconnect, Cookie, Request
 from websockets.exceptions import ConnectionClosedError
-from fastapi.responses import HTMLResponse, FileResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, FileResponse, RedirectResponse, Response, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.routing import Match, Mount
 from PIL import Image, ImageOps, ImageDraw, ImageFont
 from pydantic import BaseModel
 from datetime import datetime
@@ -51,6 +53,9 @@ from app.config import (
     SECURE_COOKIES, ENABLE_API_DOCS,
     GALLERY_CONFIG_FILE, GALLERY_CONFIG_DEFAULTS, WM_FONT_CANDIDATES, WM_FONT_MARKER_NAME,
     LOGIN_RATE_LIMIT, LOGIN_RATE_WINDOW, TRUSTED_PROXY_IPS,
+    SCAN_DETECT_WINDOW_SECONDS, SCAN_BLOCK_THRESHOLD, SCAN_BLOCK_DURATION_SECONDS,
+    SCAN_SENSITIVE_PATHS, SCAN_LOG_PATH_MAX_LENGTH, SCAN_LOG_KEY_BYTES,
+    SCAN_LOG_DIGEST_BYTES, SCAN_IGNORED_404_PREFIXES, SCAN_NESTED_SENSITIVE_SUFFIXES,
     THUMB_MAX_CONCURRENCY, THUMB_SIZE, WS_SEND_TIMEOUT, GALLERY_LIST_TTL, STATIC_CACHE_CONTROL,
     PERF_SAMPLE_INTERVAL, PERF_HISTORY_SIZE,
     TEMPLATES_DIR, TEMPLATES_META_FILE, SELFIE_CONFIG_FILE, SELFIE_CONFIG_DEFAULTS,
@@ -78,6 +83,11 @@ _login_request_log: Dict[str, List[float]] = defaultdict(list)
 _selfie_request_log: Dict[str, List[float]] = defaultdict(list)
 _composite_semaphore = asyncio.Semaphore(COMPOSITE_MAX_CONCURRENCY)
 
+# ── 敏感路徑與異常 404 探測 ──────────────────────────────────
+_scan_request_log: Dict[str, List[float]] = {}
+_scan_blocked_until: Dict[str, float] = {}
+_scan_log_key = secrets.token_bytes(SCAN_LOG_KEY_BYTES)
+
 
 def _get_client_ip(request: Request) -> str:
     # 只有當 TCP 連線來自已設定的可信代理 IP 時，才信任 X-Forwarded-For
@@ -88,6 +98,86 @@ def _get_client_ip(request: Request) -> str:
         if forwarded:
             return forwarded.split(",")[0].strip()
     return client_host or "unknown"
+
+
+def _normalize_scan_path(path: str) -> str:
+    return posixpath.normpath(re.sub(r"/+", "/", path)).lower()
+
+
+def _is_sensitive_scan_path(path: str) -> bool:
+    for pattern in SCAN_SENSITIVE_PATHS:
+        if pattern.endswith("*"):
+            if path.startswith(pattern[:-1]):
+                return True
+        elif path == pattern or path.startswith(pattern + "/"):
+            return True
+    return False
+
+
+def _is_nested_sensitive_scan_path(path: str, request: Request) -> bool:
+    if not any(path.endswith(suffix) for suffix in SCAN_NESTED_SENSITIVE_SUFFIXES):
+        return False
+    if any(path == prefix or path.startswith(prefix + "/") for prefix in SCAN_IGNORED_404_PREFIXES):
+        return False
+    for route in request.app.router.routes:
+        if isinstance(route, Mount) and isinstance(route.app, StaticFiles):
+            prefix = _normalize_scan_path(route.path)
+            if path == prefix or path.startswith(prefix + "/"):
+                return False
+        if route.matches(request.scope)[0] != Match.NONE:
+            return False
+    return True
+
+
+def _scan_is_blocked(ip: str, now: float) -> bool:
+    blocked_until = _scan_blocked_until.get(ip)
+    if blocked_until is None:
+        return False
+    if blocked_until > now:
+        return True
+    del _scan_blocked_until[ip]
+    return False
+
+
+def _record_scan_probe(ip: str, path: str, now: float) -> bool:
+    if _scan_is_blocked(ip, now):
+        return True
+    cutoff = now - SCAN_DETECT_WINDOW_SECONDS
+    timestamps = [timestamp for timestamp in _scan_request_log.get(ip, []) if timestamp > cutoff]
+    timestamps.append(now)
+    if len(timestamps) >= SCAN_BLOCK_THRESHOLD:
+        _scan_request_log.pop(ip, None)
+        _scan_blocked_until[ip] = now + SCAN_BLOCK_DURATION_SECONDS
+        ip_id = hashlib.blake2s(ip.encode("utf-8"), key=_scan_log_key, digest_size=SCAN_LOG_DIGEST_BYTES).hexdigest()
+        logger.warning(
+            "掃描偵測：來源=%s 路徑=%r 封鎖=%s 秒",
+            ip_id, path[:SCAN_LOG_PATH_MAX_LENGTH], SCAN_BLOCK_DURATION_SECONDS,
+        )
+        return True
+    _scan_request_log[ip] = timestamps
+    return False
+
+
+def _cleanup_scan_records(now: float) -> None:
+    cutoff = now - SCAN_DETECT_WINDOW_SECONDS
+    for ip, timestamps in list(_scan_request_log.items()):
+        fresh = [timestamp for timestamp in timestamps if timestamp > cutoff]
+        if fresh:
+            _scan_request_log[ip] = fresh
+        else:
+            del _scan_request_log[ip]
+    for ip, blocked_until in list(_scan_blocked_until.items()):
+        if blocked_until <= now:
+            del _scan_blocked_until[ip]
+
+
+def _scan_block_response(ip: str, now: float) -> JSONResponse:
+    remaining = max(1, math.ceil(_scan_blocked_until[ip] - now))
+    return JSONResponse(
+        status_code=429,
+        content={"detail": "請求過於頻繁，請稍後再試"},
+        headers={"Retry-After": str(remaining)},
+    )
 
 
 def _check_login_rate_limit(ip: str) -> bool:
@@ -515,6 +605,7 @@ async def _session_cleanup_task() -> None:
         stale_selfie_ips = [ip for ip, log in _selfie_request_log.items() if not any(t > selfie_cutoff for t in log)]
         for ip in stale_selfie_ips:
             del _selfie_request_log[ip]
+        _cleanup_scan_records(now)
 
 
 _perf_history: "deque[Dict[str, Any]]" = deque(maxlen=PERF_HISTORY_SIZE)
@@ -614,6 +705,31 @@ async def protect_static_incoming(request: Request, call_next):
                 headers={"X-Content-Type-Options": "nosniff"},
             )
     return await call_next(request)
+
+
+@app.middleware("http")
+async def detect_scan_probes(request: Request, call_next):
+    ip = _get_client_ip(request)
+    now = time.monotonic()
+    if _scan_is_blocked(ip, now):
+        return _scan_block_response(ip, now)
+
+    path = _normalize_scan_path(request.url.path)
+    if _is_sensitive_scan_path(path) or _is_nested_sensitive_scan_path(path, request):
+        if _record_scan_probe(ip, path, now):
+            return _scan_block_response(ip, now)
+        return JSONResponse(status_code=404, content={"detail": "Not Found"})
+
+    # Mounted applications may update root_path in the shared scope.
+    original_scope = request.scope.copy()
+    response = await call_next(request)
+    ignored = any(path == prefix or path.startswith(prefix + "/") for prefix in SCAN_IGNORED_404_PREFIXES)
+    if response.status_code == 404 and not ignored:
+        if all(route.matches(original_scope)[0] == Match.NONE for route in request.app.router.routes):
+            now = time.monotonic()
+            if _record_scan_probe(ip, path, now):
+                return _scan_block_response(ip, now)
+    return response
 
 
 @app.middleware("http")
