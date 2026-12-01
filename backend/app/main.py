@@ -11,8 +11,10 @@ import sys
 import secrets
 import logging
 import math
+import shutil
 import threading
 import time
+import tempfile
 from collections import defaultdict, deque
 from urllib.parse import quote
 from contextlib import asynccontextmanager
@@ -33,17 +35,24 @@ from app.watcher import start_watcher
 from app.ngrok_manager import start_tunnel, stop_tunnel, normalize_domain, get_tunnel_url, is_active as ngrok_is_active
 from app import auth, line_bot
 from app.services import composite_service, template_service
+from app.persistence import atomic_write_json
+from app.request_limits import RequestBodyLimitMiddleware
 from app.config import (
     NGROK_DEFAULT_PORT,
     APP_TITLE, APP_VERSION, APP_DESCRIPTION,
-    TEMPLATE_DIR, INCOMING_DIR,
+    TEMPLATE_DIR, INCOMING_DIR, STORAGE_DIR,
     BG_DIR, ACCOUNTS_FILE,
     CORS_ORIGINS, CORS_ALLOW_CREDENTIALS, CORS_ALLOW_METHODS, CORS_ALLOW_HEADERS,
     MAX_FILE_SIZE_BYTES, SUPPORTED_IMAGE_FORMATS,
+    DEFAULT_REQUEST_BODY_LIMIT_BYTES, MAX_STANDARD_UPLOAD_REQUEST_BYTES,
+    MAX_FONT_BATCH_REQUEST_BYTES, MAX_FONT_UPLOAD_FILES, MAX_TEMPLATE_REQUEST_BYTES,
+    MAX_COMPOSITE_REQUEST_BYTES, MIN_FREE_STORAGE_BYTES,
+    ACCOUNT_PASSWORD_MIN_LENGTH,
     STATIC_INCOMING_ROUTE, STATIC_BG_ROUTE, STATIC_FONTS_ROUTE,
     API_ADMIN_PREFIX, SUPER_ADMIN_USERNAME, WS_PHOTO_ROUTE, WS_MESSAGE_TYPE_NEW_INCOMING,
     LOG_LEVEL, LOG_FORMAT,
     SESSION_COOKIE_NAME,
+    SESSION_COOKIE_MAX_AGE_SECONDS,
     LINE_CONFIG_FILE, PHOTO_CODES_FILE, PUBLIC_BASE_URL,
     NGROK_CONFIG_FILE,
     THUMB_DIR,
@@ -229,36 +238,41 @@ def _load_photo_codes() -> None:
     global _photo_codes, _code_to_file
     if PHOTO_CODES_FILE.exists():
         try:
-            _photo_codes = json.loads(PHOTO_CODES_FILE.read_text(encoding="utf-8"))
-            _code_to_file = {v: k for k, v in _photo_codes.items()}
-        except Exception as e:
-            logger.warning(f"⚠️ 取件碼檔案讀取失敗: {e}")
+            photo_codes = json.loads(PHOTO_CODES_FILE.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            logger.error("取件碼資料無法讀取，拒絕重新指派: %s", exc)
+            raise RuntimeError("取件碼資料無法讀取，請先從備份復原") from exc
+        if (
+            not isinstance(photo_codes, dict)
+            or any(not isinstance(name, str) or not isinstance(code, str) for name, code in photo_codes.items())
+            or len(set(photo_codes.values())) != len(photo_codes)
+        ):
+            logger.error("取件碼資料格式無效，拒絕重新指派")
+            raise RuntimeError("取件碼資料格式無效，請先從備份復原")
+        _photo_codes = photo_codes
+        _code_to_file = {code: name for name, code in _photo_codes.items()}
 
 
 def _save_photo_codes() -> None:
-    try:
-        tmp = PHOTO_CODES_FILE.with_suffix(".tmp")
-        tmp.write_text(json.dumps(_photo_codes, ensure_ascii=False), encoding="utf-8")
-        os.replace(tmp, PHOTO_CODES_FILE)
-    except Exception as e:
-        logger.error(f"❌ 取件碼儲存失敗: {e}")
+    atomic_write_json(PHOTO_CODES_FILE, _photo_codes, indent=None)
 
 
 def _assign_code(filename: str) -> str:
     if filename in _photo_codes:
         return _photo_codes[filename]
-    for _ in range(20):
-        code = _generate_code()
+    for length in (6,) * 20 + (8,) * 20:
+        code = _generate_code(length)
         if code not in _code_to_file:
             _photo_codes[filename] = code
             _code_to_file[code] = filename
-            _save_photo_codes()
+            try:
+                _save_photo_codes()
+            except Exception:
+                _photo_codes.pop(filename, None)
+                _code_to_file.pop(code, None)
+                raise
             return code
-    code = _generate_code(8)
-    _photo_codes[filename] = code
-    _code_to_file[code] = filename
-    _save_photo_codes()
-    return code
+    raise RuntimeError("無法產生唯一取件碼")
 
 
 def _lookup_code(code: str) -> Optional[str]:
@@ -276,7 +290,8 @@ def _assign_codes_for_existing_incoming() -> None:
         if assigned:
             logger.info(f"✓ 已為 {assigned} 張現有照片補發取件碼")
     except Exception as e:
-        logger.warning(f"⚠️ 補發取件碼失敗: {e}")
+        logger.error("補發取件碼失敗，停止啟動以避免取件碼遺失: %s", e)
+        raise RuntimeError("無法為現有照片安全補發取件碼") from e
 
 
 # ── ngrok Token 儲存（優先序低於環境變數 NGROK_AUTHTOKEN）────
@@ -305,7 +320,7 @@ def _read_ngrok_config() -> Dict[str, Any]:
 
 
 def _write_ngrok_config(cfg: Dict[str, Any]) -> None:
-    NGROK_CONFIG_FILE.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+    atomic_write_json(NGROK_CONFIG_FILE, cfg, indent=None)
 
 
 def _save_ngrok_token(auth_token: str) -> None:
@@ -355,10 +370,10 @@ def _load_line_config() -> Optional[Dict[str, str]]:
 
 
 def _save_line_config(channel_secret: str, channel_access_token: str) -> None:
-    LINE_CONFIG_FILE.write_text(
-        json.dumps({"channel_secret": channel_secret, "channel_access_token": channel_access_token},
-                   ensure_ascii=False),
-        encoding="utf-8",
+    atomic_write_json(
+        LINE_CONFIG_FILE,
+        {"channel_secret": channel_secret, "channel_access_token": channel_access_token},
+        indent=None,
     )
 
 
@@ -372,7 +387,7 @@ def _load_fonts_meta() -> List[Dict]:
 
 
 def _save_fonts_meta(fonts: List[Dict]) -> None:
-    FONTS_META_FILE.write_text(json.dumps(fonts, ensure_ascii=False, indent=2), encoding="utf-8")
+    atomic_write_json(FONTS_META_FILE, fonts)
 
 
 _gallery_config_cache: Optional[Dict[str, Any]] = None
@@ -395,7 +410,7 @@ def _load_gallery_config() -> Dict[str, Any]:
 
 def _save_gallery_config(data: Dict[str, Any]) -> None:
     global _gallery_config_cache
-    GALLERY_CONFIG_FILE.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    atomic_write_json(GALLERY_CONFIG_FILE, data)
     _gallery_config_cache = dict(data)
 
 
@@ -421,7 +436,7 @@ def _load_selfie_config() -> Dict[str, Any]:
 
 def _save_selfie_config(data: Dict[str, Any]) -> None:
     global _selfie_config_cache
-    SELFIE_CONFIG_FILE.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    atomic_write_json(SELFIE_CONFIG_FILE, data)
     _selfie_config_cache = dict(data)
 
 
@@ -440,7 +455,7 @@ def _load_templates() -> Dict[str, Dict[str, Any]]:
 
 def _save_templates(data: Dict[str, Dict[str, Any]]) -> None:
     global _templates_cache
-    TEMPLATES_META_FILE.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    atomic_write_json(TEMPLATES_META_FILE, data)
     _templates_cache = data
 
 
@@ -520,7 +535,7 @@ def _load_index_text() -> Dict[str, Any]:
 
 
 def _save_index_text(data: Dict[str, str]) -> None:
-    INDEX_TEXT_FILE.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    atomic_write_json(INDEX_TEXT_FILE, data)
 
 
 def _get_public_base_url() -> str:
@@ -551,15 +566,41 @@ def _init_line_bot(cfg: Dict[str, str]) -> None:
 class ConnectionManager:
     def __init__(self):
         self.active_connections: set[WebSocket] = set()
+        self._connection_users: Dict[WebSocket, str] = {}
+        self._connection_sessions: Dict[WebSocket, str] = {}
 
-    async def connect(self, websocket: WebSocket) -> None:
+    async def connect(self, websocket: WebSocket, username: str, session_token: str) -> None:
         await websocket.accept()
         self.active_connections.add(websocket)
+        self._connection_users[websocket] = username
+        self._connection_sessions[websocket] = session_token
         logger.info(f"🔗 新 WebSocket 連接 (總連接數: {len(self.active_connections)})")
 
     def disconnect(self, websocket: WebSocket) -> None:
         self.active_connections.discard(websocket)
+        self._connection_users.pop(websocket, None)
+        self._connection_sessions.pop(websocket, None)
         logger.info(f"🔌 WebSocket 斷線 (剩餘: {len(self.active_connections)})")
+
+    async def disconnect_user(self, username: str) -> None:
+        await self._close_connections([
+            connection for connection, connected_user in self._connection_users.items()
+            if connected_user == username
+        ])
+
+    async def disconnect_session(self, session_token: str) -> None:
+        await self._close_connections([
+            connection for connection, token in self._connection_sessions.items()
+            if token == session_token
+        ])
+
+    async def _close_connections(self, connections: List[WebSocket]) -> None:
+        for connection in connections:
+            self.disconnect(connection)
+            try:
+                await connection.close(code=1008)
+            except Exception as exc:
+                logger.debug("WebSocket close failed during session revocation: %s", exc)
 
     async def broadcast(self, message: Dict[str, Any]) -> None:
         connections = list(self.active_connections)
@@ -573,7 +614,9 @@ class ConnectionManager:
                 return conn
 
         results = await asyncio.gather(*(_send(c) for c in connections))
-        self.active_connections.difference_update(c for c in results if c is not None)
+        for connection in results:
+            if connection is not None:
+                self.disconnect(connection)
 
 
 manager = ConnectionManager()
@@ -606,6 +649,9 @@ async def _session_cleanup_task() -> None:
         for ip in stale_selfie_ips:
             del _selfie_request_log[ip]
         _cleanup_scan_records(now)
+        for token in set(manager._connection_sessions.values()):
+            if not auth.validate_session(token):
+                await manager.disconnect_session(token)
 
 
 _perf_history: "deque[Dict[str, Any]]" = deque(maxlen=PERF_HISTORY_SIZE)
@@ -678,6 +724,18 @@ app = FastAPI(
     redoc_url="/api/redoc" if ENABLE_API_DOCS else None,
     openapi_url="/api/openapi.json" if ENABLE_API_DOCS else None,
     lifespan=lifespan,
+)
+
+app.add_middleware(
+    RequestBodyLimitMiddleware,
+    default_limit=DEFAULT_REQUEST_BODY_LIMIT_BYTES,
+    route_limits={
+        ("POST", f"{API_ADMIN_PREFIX}/upload-bg"): MAX_STANDARD_UPLOAD_REQUEST_BYTES,
+        ("POST", f"{API_ADMIN_PREFIX}/upload-incoming"): MAX_STANDARD_UPLOAD_REQUEST_BYTES,
+        ("POST", f"{API_ADMIN_PREFIX}/fonts"): MAX_FONT_BATCH_REQUEST_BYTES,
+        ("POST", f"{API_ADMIN_PREFIX}/templates"): MAX_TEMPLATE_REQUEST_BYTES,
+        ("POST", f"{API_CUSTOMER_PREFIX}/composite"): MAX_COMPOSITE_REQUEST_BYTES,
+    },
 )
 
 app.add_middleware(
@@ -835,6 +893,13 @@ def validate_filename_safety(filename: str) -> bool:
     return not any(p in filename for p in ('/', '\\', '..', '~', '\x00'))
 
 
+async def _read_upload_limited(file: UploadFile, max_bytes: int, detail: str) -> bytes:
+    content = await file.read(max_bytes + 1)
+    if len(content) > max_bytes:
+        raise HTTPException(status_code=413, detail=detail)
+    return content
+
+
 def _require_auth(pb_session: Optional[str]) -> str:
     username = auth.validate_session(pb_session)
     if not username:
@@ -904,10 +969,11 @@ async def get_admin_page(request: Request, pb_session: Optional[str] = Cookie(de
 @app.websocket(WS_PHOTO_ROUTE)
 async def websocket_endpoint(websocket: WebSocket) -> None:
     pb_session = websocket.cookies.get(SESSION_COOKIE_NAME)
-    if not auth.validate_session(pb_session):
+    username = auth.validate_session(pb_session)
+    if not username:
         await websocket.close(code=1008)  # Policy Violation
         return
-    await manager.connect(websocket)
+    await manager.connect(websocket, username, pb_session)
     try:
         while True:
             await websocket.receive_text()
@@ -928,6 +994,48 @@ async def read_root() -> Dict[str, Any]:
         "version": APP_VERSION,
         "timestamp": datetime.now().isoformat(),
     }
+
+
+@app.get("/health/live", tags=["System"], include_in_schema=False)
+async def health_live() -> Dict[str, str]:
+    return {"status": "live"}
+
+
+@app.get("/health/ready", tags=["System"], include_in_schema=False)
+async def health_ready() -> JSONResponse:
+    storage_writable = False
+    storage_free_bytes = 0
+    try:
+        usage = shutil.disk_usage(STORAGE_DIR)
+        storage_free_bytes = usage.free
+        with tempfile.NamedTemporaryFile(dir=STORAGE_DIR, prefix=".ready-", delete=True):
+            pass
+        storage_writable = True
+    except OSError:
+        logger.exception("Readiness check could not access application storage")
+
+    observer = getattr(app.state, "observer", None)
+    watcher_running = bool(observer and observer.is_alive())
+    cleanup_task = getattr(app.state, "cleanup_task", None)
+    perf_task = getattr(app.state, "perf_task", None)
+    background_tasks_running = bool(
+        cleanup_task and perf_task and not cleanup_task.done() and not perf_task.done()
+    )
+    checks = {
+        "storage_writable": storage_writable,
+        "storage_space": storage_free_bytes >= MIN_FREE_STORAGE_BYTES,
+        "watcher_running": watcher_running,
+        "background_tasks_running": background_tasks_running,
+    }
+    is_ready = all(checks.values())
+    return JSONResponse(
+        {
+            "status": "ready" if is_ready else "not_ready",
+            "checks": checks,
+            "storage_free_bytes": storage_free_bytes,
+        },
+        status_code=200 if is_ready else 503,
+    )
 
 
 # ==================== 公開 API ====================
@@ -958,7 +1066,7 @@ async def login(body: LoginRequest, http_request: Request, response: Response) -
         httponly=True,
         secure=SECURE_COOKIES,
         samesite="lax",
-        max_age=7 * 24 * 3600,
+        max_age=SESSION_COOKIE_MAX_AGE_SECONDS,
     )
     return {"message": "登入成功", "username": body.username}
 
@@ -967,6 +1075,7 @@ async def login(body: LoginRequest, http_request: Request, response: Response) -
 async def logout(response: Response, pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, str]:
     if pb_session:
         auth.destroy_session(pb_session)
+        await manager.disconnect_session(pb_session)
     response.delete_cookie(key=SESSION_COOKIE_NAME)
     return {"message": "已登出"}
 
@@ -1008,6 +1117,7 @@ async def change_password(username: str, request: ChangePasswordRequest, pb_sess
     ok, msg = auth.change_password(username, request.new_password)
     if not ok:
         raise HTTPException(status_code=400, detail=msg)
+    await manager.disconnect_user(username)
     return {"message": msg}
 
 
@@ -1021,6 +1131,7 @@ async def delete_account(username: str, pb_session: Optional[str] = Cookie(defau
     ok, msg = auth.delete_account(username)
     if not ok:
         raise HTTPException(status_code=400, detail=msg)
+    await manager.disconnect_user(username)
     return {"message": msg}
 
 
@@ -1044,9 +1155,7 @@ async def upload_bg(file: UploadFile = File(...), pb_session: Optional[str] = Co
     ext = Path(file.filename).suffix.lower()
     if ext not in ('.jpg', '.jpeg', '.png', '.webp'):
         raise HTTPException(status_code=400, detail="僅支援 JPG / PNG / WebP 格式")
-    content = await file.read()
-    if len(content) > MAX_FILE_SIZE_BYTES:
-        raise HTTPException(status_code=413, detail="檔案超過 50MB 限制")
+    content = await _read_upload_limited(file, MAX_FILE_SIZE_BYTES, "檔案超過 50MB 限制")
     try:
         loop = asyncio.get_running_loop()
         w, h = await loop.run_in_executor(None, _process_bg_image, content)
@@ -1121,6 +1230,9 @@ async def get_diagnostics(pb_session: Optional[str] = Cookie(default=None)) -> D
         "sample_interval": PERF_SAMPLE_INTERVAL,
         "history": list(_perf_history),
     })
+    usage = await asyncio.get_running_loop().run_in_executor(None, shutil.disk_usage, STORAGE_DIR)
+    info["storage_total_bytes"] = usage.total
+    info["storage_free_bytes"] = usage.free
     return info
 
 
@@ -1159,7 +1271,8 @@ async def get_gallery_list() -> Dict[str, Any]:
             _gallery_list_cache[:] = [now, names]
         return {"enabled": True, "photos": list(names), "count": len(names), "wm_version": wm_version}
     except Exception:
-        return {"enabled": True, "photos": [], "count": 0, "wm_version": wm_version}
+        logger.exception("公開 Gallery 列表讀取失敗")
+        raise HTTPException(status_code=503, detail="目前無法取得照片列表")
 
 
 @app.get("/api/gallery/thumb/{filename}", tags=["Public"], summary="公開照片縮圖（含浮水印）")
@@ -1232,6 +1345,11 @@ async def upload_font(files: List[UploadFile] = File(...), pb_session: Optional[
     _require_auth(pb_session)
     if not files:
         raise HTTPException(status_code=400, detail="請選擇字型檔案")
+    if len(files) > MAX_FONT_UPLOAD_FILES:
+        raise HTTPException(
+            status_code=413,
+            detail=f"單次最多上傳 {MAX_FONT_UPLOAD_FILES} 個字型檔案",
+        )
 
     uploaded: List[Dict[str, str]] = []
     errors: List[Dict[str, str]] = []
@@ -1245,9 +1363,10 @@ async def upload_font(files: List[UploadFile] = File(...), pb_session: Optional[
         if ext not in SUPPORTED_FONT_EXTS:
             errors.append({"filename": file.filename, "error": "僅支援 TTF / OTF / WOFF / WOFF2 格式"})
             continue
-        content = await file.read()
-        if len(content) > MAX_FONT_SIZE_BYTES:
-            errors.append({"filename": file.filename, "error": "字型檔案超過 20MB 限制"})
+        try:
+            content = await _read_upload_limited(file, MAX_FONT_SIZE_BYTES, "字型檔案超過 20MB 限制")
+        except HTTPException as exc:
+            errors.append({"filename": file.filename, "error": str(exc.detail)})
             continue
         raw_stem = Path(file.filename).stem
         safe_family = re.sub(r"[^\w\s\-]", "", raw_stem).strip() or "CustomFont"
@@ -1557,9 +1676,7 @@ async def upload_incoming(
     ext = Path(file.filename).suffix.lower()
     if ext not in SUPPORTED_IMAGE_FORMATS:
         raise HTTPException(status_code=400, detail=f"不支援的格式（{ext}）")
-    content = await file.read()
-    if len(content) > MAX_FILE_SIZE_BYTES:
-        raise HTTPException(status_code=413, detail="檔案超過 50MB 限制")
+    content = await _read_upload_limited(file, MAX_FILE_SIZE_BYTES, "檔案超過 50MB 限制")
     raw_stem = re.sub(r'[^\w\-]', '', Path(file.filename).stem)[:32] or 'photo'
     ts = int(time.time() * 1000)
     safe_name = f"{ts}_{raw_stem}{ext}"
@@ -1957,15 +2074,13 @@ async def customer_composite(
     groups = template_service.photo_groups(tpl)
     if len(files) != len(groups):
         raise HTTPException(status_code=400, detail=f"此模板需要 {len(groups)} 張照片")
-    raw_photos: List[bytes] = []
-    for f in files:
-        data = await f.read(COMPOSITE_MAX_UPLOAD_BYTES + 1)
-        if len(data) > COMPOSITE_MAX_UPLOAD_BYTES:
-            raise HTTPException(status_code=413, detail="照片檔案過大")
-        raw_photos.append(data)
     loop = asyncio.get_running_loop()
     try:
         async with _composite_semaphore:
+            raw_photos = [
+                await _read_upload_limited(f, COMPOSITE_MAX_UPLOAD_BYTES, "照片檔案過大")
+                for f in files
+            ]
             filename = await loop.run_in_executor(None, _composite_job, template_id, groups, raw_photos)
     except ValueError:
         raise HTTPException(status_code=400, detail="照片格式不支援或尺寸過大")
@@ -1983,7 +2098,8 @@ async def customer_composite(
 
 @app.post(f"{API_ADMIN_PREFIX}/reset", tags=["System"])
 async def reset_system(pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, Any]:
-    _require_auth(pb_session)
+    if _require_auth(pb_session) != SUPER_ADMIN_USERNAME:
+        raise HTTPException(status_code=403, detail="僅 admin 可重置系統")
     global _photo_codes, _code_to_file
 
     results = {}
@@ -2014,9 +2130,9 @@ async def reset_system(pb_session: Optional[str] = Cookie(default=None)) -> Dict
 
     # 清除取件碼
     try:
+        atomic_write_json(PHOTO_CODES_FILE, {}, indent=None)
         _photo_codes.clear()
         _code_to_file.clear()
-        PHOTO_CODES_FILE.write_text("{}", encoding="utf-8")
         results["photo_codes"] = "已清除"
     except Exception as e:
         results["photo_codes"] = f"失敗: {e}"

@@ -39,7 +39,7 @@ del get-pip.py
 echo   Done.
 
 echo [3/4] Installing dependencies...
-python\python.exe -m pip install -r backend\requirements.txt --no-warn-script-location
+python\python.exe -m pip install --require-hashes -r backend\requirements.lock.txt --no-warn-script-location
 if %errorlevel% neq 0 (
     echo [ERROR] Dependency installation failed. See above for details.
     pause
@@ -59,7 +59,7 @@ echo     - Background image and homepage text settings
 echo     - Gallery config (enable/watermark)
 echo     - Custom uploaded fonts
 echo     - ngrok Auth Token
-echo     - Admin accounts (reset to admin/admin)
+echo     - Admin accounts (a one-time password is generated on first launch)
 echo.
 echo   Select N to keep existing data.
 echo ============================================
@@ -85,7 +85,7 @@ del /f /q "backend\storage\incoming\*.png"     2>nul
 del /f /q "backend\storage\thumbs\*"           2>nul
 del /f /q "backend\storage\fonts\*"            2>nul
 powershell -NoProfile -Command "[IO.File]::WriteAllText([IO.Path]::GetFullPath('backend\storage\photo_codes.json'), '{}')"
-echo   Done. Admin account will be reset to admin / admin on first launch.
+echo   Done. Set PB_INITIAL_ADMIN_PASSWORD before first launch, or save the one-time password from the server log.
 
 :setup_done
 echo.

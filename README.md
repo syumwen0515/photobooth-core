@@ -13,6 +13,9 @@ photobooth-core/
 │   │   ├── watcher.py             # incoming/ 資料夾監聽 → WebSocket 廣播
 │   │   ├── auth.py                # Session 管理、PBKDF2 密碼雜湊
 │   │   ├── ngrok_manager.py       # pyngrok 隧道控制
+│   │   ├── backup.py              # storage 備份 / 驗證 / 還原 CLI
+│   │   ├── persistence.py         # JSON 原子寫入
+│   │   ├── request_limits.py      # HTTP body 大小限制
 │   │   ├── line_bot.py            # LINE Webhook 處理
 │   │   ├── services/
 │   │   │   ├── template_service.py   # 模板透明槽位自動偵測（Pillow + numpy）
@@ -23,7 +26,10 @@ photobooth-core/
 │   │       ├── login.html
 │   │       ├── index.html
 │   │       └── download.html      # 照片取件頁面
-│   ├── requirements.txt
+│   ├── requirements.txt           # 直接依賴範圍
+│   ├── requirements.lock.txt      # 生產依賴鎖版
+│   └── requirements-dev.lock.txt  # 測試 / CI 依賴鎖版
+├── .github/workflows/tests.yml
 │   └── storage/
 │       ├── incoming/              # 相機照片輸入資料夾
 │       ├── bg/                    # 首頁底圖（bg.jpg + bg.webp）
@@ -75,7 +81,7 @@ first_run_setup.bat
 ```bash
 python3 -m venv .venv
 . .venv/bin/activate
-python -m pip install -r backend/requirements.txt
+python -m pip install -r backend/requirements.lock.txt
 
 # 開發模式（Linux / macOS）
 cd backend
@@ -97,8 +103,41 @@ ngrok 隧道會自動使用伺服器實際監聽的 port，無須手動填寫。
 ### 訪問應用
 - **公開首頁**: http://localhost:8000
 - **管理後台**: http://localhost:8000/admin（帳號 `admin`；初始密碼會輸出於首次啟動日誌，或由 `PB_INITIAL_ADMIN_PASSWORD` 指定）
-- **健康檢查**: http://localhost:8000/api
+- **存活檢查**: http://localhost:8000/health/live
+- **就緒檢查**: http://localhost:8000/health/ready（storage、磁碟空間、Watchdog 與背景工作皆正常才回 200）
 - **API 文件**: 預設關閉，需設定 `ENABLE_API_DOCS=true` 後訪問 `/api/docs`
+
+### 正式部署檢查
+- 對外服務必須使用 HTTPS，並設定 `SECURE_COOKIES=true`；不可在明文 HTTP 上登入管理後台。
+- 若經反向代理，依下方來源 IP 說明設定 `TRUSTED_PROXY_IPS`；代理須覆寫用戶端提供的 `X-Forwarded-For`，並停用 Uvicorn proxy headers。
+- 啟動程式使用 `backend/requirements.lock.txt` 鎖定的套件。升級依賴時先更新鎖檔並通過 CI，再部署同一組鎖定版本。
+- 將服務交由 OS service manager / process supervisor 常駐並自動重啟；將 stdout/stderr 收集至受控、有輪替與容量限制的日誌系統。部署監控應輪詢 `/health/live` 和 `/health/ready`，並對非 200 與磁碟空間告警。
+- 定期備份整個 `backend/storage/`，並在正式使用前演練還原；備份含帳號雜湊、LINE/ngrok 憑證及照片，應儲存在 repository 外的受限或加密位置。
+- 目前不會自動清除照片；上線前應制定保留期限與人工清理流程，並監控 `storage/` 所在磁碟空間。
+- 在使用客戶自拍或公開 Gallery 前，營運方應提供拍攝目的、公開範圍、保存期限、刪除方式及聯絡窗口的清楚告知；不要假設瀏覽器端防另存能阻止用戶保存已收到的影像。
+- 正式部署前執行回歸測試：`cd backend && ../.venv/bin/python -m pytest -q tests`（開發環境依賴見 `backend/requirements-dev.lock.txt`）。
+
+### 備份與還原
+
+請先停止服務，於 repository 根目錄執行；備份路徑必須在 `backend/storage/` 以外，且應放在受限或加密磁碟：
+
+```bash
+cd backend
+python -m app.backup create /secure/backups/photobooth-2026-12-01.zip
+```
+
+還原前同樣先停止服務。還原會先完整驗證檔案清單與 SHA-256，拒絕不安全路徑，並將目前 storage 保留為 `backend/.storage-pre-restore-*` 以供回復：
+
+```bash
+cd backend
+python -m app.backup restore /secure/backups/photobooth-2026-12-01.zip
+```
+
+確認服務與資料正常後，再依組織的備份政策安全清理舊 storage。備份不包含可重建的縮圖快取。
+
+### 上傳請求限制
+
+HTTP request body 預設上限為 1 MiB；照片/底圖為單檔 50 MiB、模板 20 MiB、字型每檔 20 MiB 且每批最多 5 個，客戶合成單張自拍 12 MiB、每個模板最多 12 張。多檔端點另受整體 request body 上限約束；若部署在反向代理後，代理也應設定相同或更小的 request body 限制。磁碟空間低於 `MIN_FREE_STORAGE_BYTES`（預設 100 MiB）時 `/health/ready` 回 503；可依設備容量調整。
 
 ### 掃描探測限制
 
@@ -120,7 +159,7 @@ ngrok 隧道會自動使用伺服器實際監聽的 port，無須手動填寫。
 
 ### 已完成
 - [x] 管理員登入 / 登出 / Session 管理（5 次失敗鎖定 10 分鐘）
-- [x] 帳號管理（新增 / 刪除 / 改密碼，密碼最短 8 字元；改密碼使用頁內 Modal + 密碼遮罩 + 確認欄位，不使用明碼 `prompt()`）
+- [x] 帳號管理（新增 / 刪除 / 改密碼，密碼最短 12 字元；改密碼使用頁內 Modal + 密碼遮罩 + 確認欄位，不使用明碼 `prompt()`）
 - [x] 首頁底圖上傳 / 刪除（自動輸出 JPEG + WebP 雙格式）
 - [x] 首頁文字客製化（主標題 / 副標題 / 中段文字 / 字體）
 - [x] 自訂字型上傳（TTF / OTF / WOFF / WOFF2，最大 20 MB，**支援多選批次上傳**，可在字體選單選用）

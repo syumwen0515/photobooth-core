@@ -15,10 +15,10 @@ if [[ ! -x "$VENV_DIR/bin/python" ]]; then
     "$PYTHON_BIN" -m venv "$VENV_DIR"
 fi
 
-REQUIREMENTS_FILE="$PROJECT_DIR/backend/requirements.txt"
+REQUIREMENTS_FILE="$PROJECT_DIR/backend/requirements.lock.txt"
 INSTALL_MARKER="$VENV_DIR/.requirements-installed"
 if [[ ! -f "$INSTALL_MARKER" || "$REQUIREMENTS_FILE" -nt "$INSTALL_MARKER" ]]; then
-    "$VENV_DIR/bin/python" -m pip install -r "$REQUIREMENTS_FILE"
+    "$VENV_DIR/bin/python" -m pip install --require-hashes -r "$REQUIREMENTS_FILE"
     touch "$INSTALL_MARKER"
 fi
 

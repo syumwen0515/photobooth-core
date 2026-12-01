@@ -48,6 +48,14 @@ class InitialAdminPasswordTests(unittest.TestCase):
         self.assertFalse(auth.verify_credentials("admin", "admin"))
         self.assertTrue(auth.verify_credentials("admin", replacement))
 
+    def test_corrupt_account_file_fails_closed(self):
+        self.accounts_file.write_text("{invalid", encoding="utf-8")
+
+        with self.assertRaisesRegex(RuntimeError, "帳號資料無法讀取"):
+            auth.init(self.accounts_file)
+
+        self.assertEqual(self.accounts_file.read_text(encoding="utf-8"), "{invalid")
+
     def test_password_change_revokes_all_user_sessions(self):
         with patch.object(auth, "INITIAL_ADMIN_PASSWORD", "test-initial-admin-password"):
             auth.init(self.accounts_file)

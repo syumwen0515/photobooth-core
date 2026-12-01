@@ -42,6 +42,14 @@ class GalleryVisibilityTests(unittest.TestCase):
 
         self.assertEqual(response.path, str(self.thumb_dir / "cached.webp"))
 
+    def test_gallery_failure_is_not_returned_as_an_empty_success(self):
+        main._gallery_list_cache.clear()
+        with patch.object(main, "_scan_incoming_names", side_effect=OSError("disk unavailable")):
+            with self.assertRaises(HTTPException) as raised:
+                asyncio.run(main.get_gallery_list())
+
+        self.assertEqual(raised.exception.status_code, 503)
+
 
 if __name__ == "__main__":
     unittest.main()

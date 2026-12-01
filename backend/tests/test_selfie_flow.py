@@ -99,6 +99,34 @@ class SelfieFlowTests(unittest.TestCase):
         res = self.client.get(f"{main.API_ADMIN_PREFIX}/templates/..%2F..%2Fetc/image")
         self.assertEqual(res.status_code, 404)
 
+    def test_admin_photo_upload_rejects_file_over_limit(self):
+        with patch.object(main, "MAX_FILE_SIZE_BYTES", 3):
+            res = self.client.post(
+                f"{main.API_ADMIN_PREFIX}/upload-incoming",
+                files={"file": ("photo.jpg", b"four", "image/jpeg")},
+            )
+
+        self.assertEqual(res.status_code, 413)
+
+    def test_corrupt_pickup_code_file_fails_closed(self):
+        codes_path = main.PHOTO_CODES_FILE
+        codes_path.write_text("{invalid", encoding="utf-8")
+
+        with self.assertRaisesRegex(RuntimeError, "取件碼資料無法讀取"):
+            main._load_photo_codes()
+
+        self.assertEqual(codes_path.read_text(encoding="utf-8"), "{invalid")
+
+    def test_code_assignment_rolls_back_when_persistence_fails(self):
+        with patch.dict(main._photo_codes, {}, clear=True), patch.dict(
+            main._code_to_file, {}, clear=True
+        ), patch.object(main, "_save_photo_codes", side_effect=OSError("disk full")):
+            with self.assertRaisesRegex(OSError, "disk full"):
+                main._assign_code("photo.jpg")
+
+            self.assertNotIn("photo.jpg", main._photo_codes)
+            self.assertFalse(main._code_to_file)
+
     def test_customer_composite_requires_enabled_switch(self):
         tpl = self._upload_template()
         res = self.client.post(

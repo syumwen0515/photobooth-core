@@ -898,7 +898,7 @@
         </div>
 
         <!-- ▸ 系統重置 -->
-        <div class="mt-6 reset-card">
+        <div id="resetCard" class="mt-6 reset-card hidden">
             <button class="acc-trigger w-full flex items-center justify-between px-5 py-4 transition-colors"
                     data-acc="reset">
                 <div class="flex items-center gap-3">
@@ -1100,7 +1100,7 @@
             'reset.btn':           '執行重置',
             'pw.title':            '變更密碼',
             'pw.new':              '新密碼',
-            'pw.newPlaceholder':   '至少 8 個字元',
+            'pw.newPlaceholder':   '至少 12 個字元',
             'pw.confirm':          '確認新密碼',
             'pw.confirmPlaceholder': '再次輸入新密碼',
             'pw.submit':           '確認變更',
@@ -1128,7 +1128,7 @@
             'err.fillFields':      '請填寫帳號與密碼',
             'err.fillLine':        '請填寫 Channel Secret 與 Access Token',
             'err.pwEmpty':         '請輸入新密碼',
-            'err.pwShort':         '密碼至少需要 8 個字元',
+            'err.pwShort':         '密碼至少需要 12 個字元',
             'err.pwMismatch':      '兩次輸入的密碼不一致',
             'err.delFail':         '刪除失敗: ',
             'err.clearFail':       '清除失敗: ',
@@ -1256,7 +1256,7 @@
             'reset.btn':           'Execute Reset',
             'pw.title':            'Change Password',
             'pw.new':              'New Password',
-            'pw.newPlaceholder':   'At least 8 characters',
+            'pw.newPlaceholder':   'At least 12 characters',
             'pw.confirm':          'Confirm Password',
             'pw.confirmPlaceholder': 'Re-enter new password',
             'pw.submit':           'Confirm',
@@ -1284,7 +1284,7 @@
             'err.fillFields':      'Please enter username and password',
             'err.fillLine':        'Please enter Channel Secret and Access Token',
             'err.pwEmpty':         'Please enter a new password',
-            'err.pwShort':         'Password must be at least 8 characters',
+            'err.pwShort':         'Password must be at least 12 characters',
             'err.pwMismatch':      'Passwords do not match',
             'err.delFail':         'Delete failed: ',
             'err.clearFail':       'Clear failed: ',
@@ -2328,7 +2328,9 @@
         try {
             const res = await axios.get(`${API_URL}/api/admin/accounts`);
             _currentUser = res.data.current;
-            document.getElementById('perfCard').classList.toggle('hidden', res.data.current !== res.data.super_admin);
+            const isSuperAdmin = res.data.current === res.data.super_admin;
+            document.getElementById('perfCard').classList.toggle('hidden', !isSuperAdmin);
+            document.getElementById('resetCard').classList.toggle('hidden', !isSuperAdmin);
             renderAccounts(res.data.accounts, res.data.current, res.data.super_admin);
         } catch (_) {}
     }
@@ -2423,7 +2425,7 @@
         errEl.classList.add('hidden');
 
         if (!pw) { errEl.textContent = t('err.pwEmpty'); errEl.classList.remove('hidden'); return; }
-        if (pw.length < 8) { errEl.textContent = t('err.pwShort'); errEl.classList.remove('hidden'); return; }
+        if (pw.length < 12) { errEl.textContent = t('err.pwShort'); errEl.classList.remove('hidden'); return; }
         if (pw !== confirm) { errEl.textContent = t('err.pwMismatch'); errEl.classList.remove('hidden'); return; }
 
         try {

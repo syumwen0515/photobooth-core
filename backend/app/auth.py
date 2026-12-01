@@ -8,12 +8,19 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional
 
-from app.config import INITIAL_ADMIN_PASSWORD, INITIAL_ADMIN_PASSWORD_MIN_LENGTH, SUPER_ADMIN_USERNAME
+from app.config import (
+    ACCOUNT_PASSWORD_MIN_LENGTH,
+    INITIAL_ADMIN_PASSWORD,
+    INITIAL_ADMIN_PASSWORD_MIN_LENGTH,
+    SESSION_IDLE_TTL_HOURS,
+    SESSION_MAX_TTL_HOURS,
+    SUPER_ADMIN_USERNAME,
+)
+from app.persistence import atomic_write_json
 
 logger = logging.getLogger(__name__)
 
 _ACCOUNTS_FILE: Optional[Path] = None
-_SESSION_TTL_HOURS = 24 * 7  # 7 天
 _sessions: dict = {}
 
 _LOGIN_MAX_ATTEMPTS = 5
@@ -74,15 +81,22 @@ def _load_accounts() -> list:
     if not _ACCOUNTS_FILE or not _ACCOUNTS_FILE.exists():
         return []
     try:
-        return json.loads(_ACCOUNTS_FILE.read_text(encoding="utf-8"))
-    except Exception:
-        return []
+        accounts = json.loads(_ACCOUNTS_FILE.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        logger.error("無法讀取帳號資料，拒絕初始化新帳號: %s", exc)
+        raise RuntimeError("帳號資料無法讀取，請先從備份復原") from exc
+    if not isinstance(accounts, list) or any(
+        not isinstance(account, dict)
+        or any(not isinstance(account.get(field), str) for field in ("username", "password_hash", "salt"))
+        for account in accounts
+    ):
+        logger.error("帳號資料格式無效，拒絕初始化新帳號")
+        raise RuntimeError("帳號資料格式無效，請先從備份復原")
+    return accounts
 
 
 def _save_accounts(accounts: list) -> None:
-    _ACCOUNTS_FILE.write_text(
-        json.dumps(accounts, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
+    atomic_write_json(_ACCOUNTS_FILE, accounts)
 
 
 def _ensure_default_account() -> None:
@@ -166,7 +180,8 @@ def is_account_locked(username: str) -> bool:
 
 def create_session(username: str) -> str:
     token = secrets.token_urlsafe(32)
-    _sessions[token] = {"username": username, "created_at": datetime.now()}
+    now = datetime.now()
+    _sessions[token] = {"username": username, "created_at": now, "last_seen_at": now}
     return token
 
 
@@ -174,9 +189,15 @@ def validate_session(token: Optional[str]) -> Optional[str]:
     if not token or token not in _sessions:
         return None
     sess = _sessions[token]
-    if datetime.now() - sess["created_at"] > timedelta(hours=_SESSION_TTL_HOURS):
+    now = datetime.now()
+    last_seen_at = sess.get("last_seen_at", sess["created_at"])
+    if (
+        now - sess["created_at"] > timedelta(hours=SESSION_MAX_TTL_HOURS)
+        or now - last_seen_at > timedelta(hours=SESSION_IDLE_TTL_HOURS)
+    ):
         del _sessions[token]
         return None
+    sess["last_seen_at"] = now
     return sess["username"]
 
 
@@ -190,13 +211,24 @@ def destroy_user_sessions(username: str) -> None:
             del _sessions[token]
 
 
-def cleanup_expired_sessions() -> int:
-    """清理過期 session，回傳清除數量。"""
-    cutoff = datetime.now() - timedelta(hours=_SESSION_TTL_HOURS)
-    expired = [t for t, s in _sessions.items() if s["created_at"] < cutoff]
+def expire_sessions() -> list[str]:
+    """移除閒置或超過最長壽命的 Session，並回傳已移除的 token。"""
+    now = datetime.now()
+    idle_cutoff = now - timedelta(hours=SESSION_IDLE_TTL_HOURS)
+    max_cutoff = now - timedelta(hours=SESSION_MAX_TTL_HOURS)
+    expired = [
+        token for token, session in _sessions.items()
+        if session["created_at"] < max_cutoff
+        or session.get("last_seen_at", session["created_at"]) < idle_cutoff
+    ]
     for t in expired:
         del _sessions[t]
-    return len(expired)
+    return expired
+
+
+def cleanup_expired_sessions() -> int:
+    """清理過期 session，回傳清除數量。"""
+    return len(expire_sessions())
 
 
 # ── 帳號 CRUD ────────────────────────────────────────────────
@@ -208,8 +240,8 @@ def get_accounts() -> list[str]:
 def add_account(username: str, password: str) -> tuple[bool, str]:
     if len(username) < 2:
         return False, "帳號至少需要 2 個字元"
-    if len(password) < 8:
-        return False, "密碼至少需要 8 個字元"
+    if len(password) < ACCOUNT_PASSWORD_MIN_LENGTH:
+        return False, f"密碼至少需要 {ACCOUNT_PASSWORD_MIN_LENGTH} 個字元"
     accounts = _load_accounts()
     if any(a["username"] == username for a in accounts):
         return False, "帳號已存在"
@@ -239,8 +271,8 @@ def delete_account(username: str) -> tuple[bool, str]:
 
 
 def change_password(username: str, new_password: str) -> tuple[bool, str]:
-    if len(new_password) < 8:
-        return False, "密碼至少需要 8 個字元"
+    if len(new_password) < ACCOUNT_PASSWORD_MIN_LENGTH:
+        return False, f"密碼至少需要 {ACCOUNT_PASSWORD_MIN_LENGTH} 個字元"
     accounts = _load_accounts()
     for acc in accounts:
         if acc["username"] == username:

@@ -9,6 +9,8 @@ __pycache__/
 
 # 使用者資料與執行期設定（不進版控）
 backend/storage/
+backend/.storage-pre-restore-*/
+*.photobooth-backup.zip
 
 # 環境變數設定檔
 .env

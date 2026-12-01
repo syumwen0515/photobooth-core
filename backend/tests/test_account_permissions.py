@@ -14,7 +14,7 @@ class AccountPermissionTests(unittest.IsolatedAsyncioTestCase):
         auth.init(Path(self.temp_dir.name) / "accounts.json")
         auth._save_accounts([])
         for name in ("admin", "alice", "bob"):
-            auth.add_account(name, "password123")
+            auth.add_account(name, "password1234")
         self.tokens = {n: auth.create_session(n) for n in ("admin", "alice")}
 
     def tearDown(self):
@@ -54,6 +54,11 @@ class AccountPermissionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_admin_can_delete_others(self):
         await main.delete_account("bob", self.tokens["admin"])
+
+    async def test_non_admin_cannot_reset_system(self):
+        with self.assertRaises(HTTPException) as ctx:
+            await main.reset_system(pb_session=self.tokens["alice"])
+        self.assertEqual(ctx.exception.status_code, 403)
 
 
 if __name__ == "__main__":
