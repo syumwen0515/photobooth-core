@@ -877,9 +877,14 @@ async def get_selfie_page(request: Request) -> str:
 
 
 @app.get("/login", response_class=HTMLResponse, tags=["Pages"])
-async def get_login_page(request: Request) -> str:
+async def get_login_page(
+    request: Request,
+    pb_session: Optional[str] = Cookie(default=None),
+) -> Response:
+    if auth.validate_session(pb_session):
+        return RedirectResponse(url="/admin", status_code=302)
     try:
-        return _apply_nonce(_get_html("login.html"), request.state.csp_nonce)
+        return HTMLResponse(_apply_nonce(_get_html("login.html"), request.state.csp_nonce))
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail="頁面不存在")
 

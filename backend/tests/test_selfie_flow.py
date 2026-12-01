@@ -65,6 +65,27 @@ class SelfieFlowTests(unittest.TestCase):
         self.assertEqual(res.status_code, 200, res.text)
         return res.json()
 
+    def test_login_page_redirects_only_for_valid_session(self):
+        with patch.object(
+            main.auth,
+            "validate_session",
+            side_effect=lambda token: "admin" if token == "valid-session" else None,
+        ):
+            anonymous = self.client.get("/login")
+            invalid = self.client.get("/login", cookies={main.SESSION_COOKIE_NAME: "expired-session"})
+            authenticated = self.client.get(
+                "/login",
+                cookies={main.SESSION_COOKIE_NAME: "valid-session"},
+                follow_redirects=False,
+            )
+
+        self.assertEqual(anonymous.status_code, 200)
+        self.assertIn('id="loginForm"', anonymous.text)
+        self.assertEqual(invalid.status_code, 200)
+        self.assertIn('id="loginForm"', invalid.text)
+        self.assertEqual(authenticated.status_code, 302)
+        self.assertEqual(authenticated.headers["location"], "/admin")
+
     def test_upload_detects_slot_and_rejects_bad_slot_update(self):
         tpl = self._upload_template()
         self.assertEqual(tpl["slots"], [{"slot_id": 1, "x": 20, "y": 30, "width": 200, "height": 200}])
