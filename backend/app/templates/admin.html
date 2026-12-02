@@ -975,6 +975,15 @@
 
 <script nonce="__CSP_NONCE__">
     const API_URL = '';
+    axios.interceptors.request.use(async config => {
+        const method = (config.method || 'get').toLowerCase();
+        const url = new URL(config.url, window.location.href);
+        if (url.origin === window.location.origin && ['post', 'put', 'patch', 'delete'].includes(method)) {
+            const response = await axios.get('/api/auth/csrf');
+            config.headers['X-CSRF-Token'] = response.data.token;
+        }
+        return config;
+    });
     const WEBP_SUPPORTED = (() => {
         const canvas = document.createElement('canvas');
         return canvas.toDataURL('image/webp').startsWith('data:image/webp');
@@ -1131,6 +1140,7 @@
             'err.pwShort':         '密碼至少需要 12 個字元',
             'err.pwMismatch':      '兩次輸入的密碼不一致',
             'err.delFail':         '刪除失敗: ',
+            'err.logoutFail':      '登出失敗，請重試: ',
             'err.clearFail':       '清除失敗: ',
             'err.openFolderFail':  '無法開啟資料夾: ',
             'err.saveFail':        '儲存失敗: ',
@@ -1287,6 +1297,7 @@
             'err.pwShort':         'Password must be at least 12 characters',
             'err.pwMismatch':      'Passwords do not match',
             'err.delFail':         'Delete failed: ',
+            'err.logoutFail':      'Logout failed, please retry: ',
             'err.clearFail':       'Clear failed: ',
             'err.openFolderFail':  'Cannot open folder: ',
             'err.saveFail':        'Save failed: ',
@@ -1510,8 +1521,12 @@
     // Auth / Logout
     // ═══════════════════════════════════════════════
     async function logout() {
-        await axios.post('/api/auth/logout').catch(() => {});
-        window.location.href = '/login';
+        try {
+            await axios.post('/api/auth/logout');
+            window.location.href = '/login';
+        } catch (err) {
+            alert(t('err.logoutFail') + (err.response?.data?.detail || ''));
+        }
     }
 
     // ═══════════════════════════════════════════════
@@ -2602,7 +2617,10 @@
             }
         };
         ws.onerror = () => ws.close();
-        ws.onclose = () => setTimeout(connectWebSocket, 3000);
+        ws.onclose = (event) => {
+            if (event.code === 1008) window.location.href = '/login';
+            else setTimeout(connectWebSocket, 3000);
+        };
     }
 
     // ── Modal keyboard / backdrop ──────────────────────────

@@ -47,6 +47,41 @@ class HealthTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 503)
 
+    def test_readiness_returns_service_unavailable_when_disk_is_low(self):
+        with (
+            patch.object(main, "MIN_FREE_STORAGE_BYTES", 10**30),
+            patch.object(main.app.state, "observer", _Observer(True), create=True),
+            patch.object(main.app.state, "cleanup_task", _RunningTask(), create=True),
+            patch.object(main.app.state, "perf_task", _RunningTask(), create=True),
+        ):
+            response = asyncio.run(main.health_ready())
+        self.assertEqual(response.status_code, 503)
+        self.assertFalse(json.loads(response.body)["checks"]["storage_space"])
+
+    def test_production_requires_secure_cookie_https_and_single_worker(self):
+        with (
+            patch.object(main, "PRODUCTION_MODE", True),
+            patch.object(main, "PUBLIC_BASE_URL", "https://photo.example"),
+            patch.object(main, "SECURE_COOKIES", False),
+        ):
+            with self.assertRaises(RuntimeError):
+                main._validate_production_config()
+        with (
+            patch.object(main, "PRODUCTION_MODE", True),
+            patch.object(main, "PUBLIC_BASE_URL", "https://photo.example"),
+            patch.object(main, "SECURE_COOKIES", True),
+            patch.dict("os.environ", {"WEB_CONCURRENCY": "2"}),
+        ):
+            with self.assertRaises(RuntimeError):
+                main._validate_production_config()
+        with (
+            patch.object(main, "PRODUCTION_MODE", True),
+            patch.object(main, "PUBLIC_BASE_URL", "https://photo.example"),
+            patch.object(main, "SECURE_COOKIES", True),
+            patch.dict("os.environ", {"WEB_CONCURRENCY": "1"}),
+        ):
+            main._validate_production_config()
+
 
 if __name__ == "__main__":
     unittest.main()

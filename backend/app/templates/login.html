@@ -261,7 +261,10 @@
         errMsg.style.display = 'none';
 
         try {
-            await axios.post('/api/auth/login', { username, password });
+            const csrf = await axios.get('/api/auth/csrf');
+            await axios.post('/api/auth/login', { username, password }, {
+                headers: { 'X-CSRF-Token': csrf.data.token }
+            });
             window.location.href = '/admin';
         } catch (err) {
             errMsg.textContent   = err.response?.data?.detail || t('login.error');

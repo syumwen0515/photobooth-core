@@ -185,20 +185,32 @@ def create_session(username: str) -> str:
     return token
 
 
-def validate_session(token: Optional[str]) -> Optional[str]:
+def validate_session(token: Optional[str], *, touch: bool = True) -> Optional[str]:
     if not token or token not in _sessions:
         return None
     sess = _sessions[token]
     now = datetime.now()
     last_seen_at = sess.get("last_seen_at", sess["created_at"])
     if (
-        now - sess["created_at"] > timedelta(hours=SESSION_MAX_TTL_HOURS)
-        or now - last_seen_at > timedelta(hours=SESSION_IDLE_TTL_HOURS)
+        now - sess["created_at"] >= timedelta(hours=SESSION_MAX_TTL_HOURS)
+        or now - last_seen_at >= timedelta(hours=SESSION_IDLE_TTL_HOURS)
     ):
         del _sessions[token]
         return None
-    sess["last_seen_at"] = now
+    if touch:
+        sess["last_seen_at"] = now
     return sess["username"]
+
+
+def session_remaining_seconds(token: Optional[str]) -> float:
+    if not validate_session(token, touch=False):
+        return 0.0
+    sess = _sessions[token]
+    deadline = min(
+        sess["created_at"] + timedelta(hours=SESSION_MAX_TTL_HOURS),
+        sess.get("last_seen_at", sess["created_at"]) + timedelta(hours=SESSION_IDLE_TTL_HOURS),
+    )
+    return max(0.0, (deadline - datetime.now()).total_seconds())
 
 
 def destroy_session(token: str) -> None:
@@ -218,8 +230,8 @@ def expire_sessions() -> list[str]:
     max_cutoff = now - timedelta(hours=SESSION_MAX_TTL_HOURS)
     expired = [
         token for token, session in _sessions.items()
-        if session["created_at"] < max_cutoff
-        or session.get("last_seen_at", session["created_at"]) < idle_cutoff
+        if session["created_at"] <= max_cutoff
+        or session.get("last_seen_at", session["created_at"]) <= idle_cutoff
     ]
     for t in expired:
         del _sessions[t]

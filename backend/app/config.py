@@ -4,7 +4,9 @@
 """
 
 import os
+import ipaddress
 from pathlib import Path
+from urllib.parse import urlsplit
 
 # 應用程式設定
 APP_TITLE = "智能拍貼機邊緣端系統"
@@ -50,7 +52,7 @@ _cors_env = os.getenv("CORS_ORIGINS", "")
 CORS_ORIGINS = [o.strip() for o in _cors_env.split(",") if o.strip()]
 CORS_ALLOW_CREDENTIALS = True
 CORS_ALLOW_METHODS = ["GET", "POST", "PUT", "DELETE", "OPTIONS"]
-CORS_ALLOW_HEADERS = ["Content-Type", "Cookie", "X-Requested-With"]
+CORS_ALLOW_HEADERS = ["Content-Type", "Cookie", "X-Requested-With", "X-CSRF-Token"]
 
 # 日誌設定
 LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO")
@@ -58,6 +60,8 @@ LOG_FORMAT = "[%(asctime)s] %(levelname)s: %(message)s"
 
 # API 設定
 API_ADMIN_PREFIX = "/api/admin"
+API_AUTH_PREFIX = "/api/auth"
+ADMIN_PAGE_ROUTES = ("/admin", "/login")
 
 # 最高管理者帳號：可改任何人密碼，且不可被刪除
 SUPER_ADMIN_USERNAME = "admin"
@@ -161,7 +165,36 @@ MIN_FREE_STORAGE_BYTES = int(os.getenv("MIN_FREE_STORAGE_BYTES", str(100 * 1024 
 
 # 安全設定
 # 設 SECURE_COOKIES=true 可在 HTTPS 環境（如 ngrok）下強制 secure cookie
-SECURE_COOKIES: bool = os.getenv("SECURE_COOKIES", "false").lower() == "true"
+def _environment_flag(name: str) -> bool:
+    value = os.getenv(name, "false").strip().lower()
+    if value not in ("true", "false", "1", "0"):
+        raise ValueError(f"{name} must be true or false")
+    return value in ("true", "1")
+
+
+SECURE_COOKIES = _environment_flag("SECURE_COOKIES")
+PRODUCTION_MODE = _environment_flag("PRODUCTION_MODE")
+ADMIN_ALLOWED_NETWORKS = tuple(
+    ipaddress.ip_network(value.strip(), strict=False)
+    for value in os.getenv("ADMIN_ALLOWED_NETWORKS", "").split(",")
+    if value.strip()
+)
+CSRF_COOKIE_NAME = "pb_csrf"
+CSRF_HEADER_NAME = "X-CSRF-Token"
+CSRF_TOKEN_BYTES = 32
+CSRF_TRUSTED_ORIGINS = tuple(
+    value.strip().rstrip("/")
+    for value in os.getenv("CSRF_TRUSTED_ORIGINS", "").split(",")
+    if value.strip()
+)
+for origin in CSRF_TRUSTED_ORIGINS:
+    parsed = urlsplit(origin)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.path or parsed.query or parsed.fragment or parsed.username or parsed.password:
+        raise ValueError("CSRF_TRUSTED_ORIGINS must contain exact HTTP(S) origins")
+    try:
+        parsed.port
+    except ValueError as exc:
+        raise ValueError("CSRF_TRUSTED_ORIGINS contains an invalid port") from exc
 # 設 ENABLE_API_DOCS=true 才開放 /api/docs、/api/openapi.json（預設關閉）
 ENABLE_API_DOCS: bool = os.getenv("ENABLE_API_DOCS", "false").lower() == "true"
 

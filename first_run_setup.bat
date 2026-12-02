@@ -45,6 +45,7 @@ if %errorlevel% neq 0 (
     pause
     exit /b 1
 )
+echo installed>python\.requirements-installed
 echo   Done.
 
 echo.

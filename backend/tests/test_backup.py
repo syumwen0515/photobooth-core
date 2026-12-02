@@ -3,6 +3,7 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest.mock import patch
 
 from app.backup import _MANIFEST_PATH, create_backup, restore_backup
 
@@ -54,6 +55,26 @@ class BackupTests(unittest.TestCase):
     def test_backup_must_be_outside_storage(self):
         with self.assertRaisesRegex(ValueError, "storage 目錄之外"):
             create_backup(self.storage / "nested.zip", self.storage)
+
+    def test_restore_rejects_tampered_content_and_preserves_storage(self):
+        archive_path = self.root / "tampered.zip"
+        manifest = {
+            "format_version": 1,
+            "files": {"incoming/photo.jpg": {"size": 4, "sha256": "0" * 64}},
+        }
+        with zipfile.ZipFile(archive_path, "w") as archive:
+            archive.writestr("incoming/photo.jpg", b"evil")
+            archive.writestr(_MANIFEST_PATH, json.dumps(manifest))
+        with self.assertRaisesRegex(ValueError, "驗證失敗"):
+            restore_backup(archive_path, self.storage)
+        self.assertEqual((self.storage / "incoming" / "photo.jpg").read_bytes(), b"photo-data")
+
+    def test_backup_rejects_manifest_that_restore_cannot_read(self):
+        destination = self.root / "backup.zip"
+        with patch("app.backup._MAX_MANIFEST_BYTES", 1):
+            with self.assertRaisesRegex(ValueError, "驗證清單過大"):
+                create_backup(destination, self.storage)
+        self.assertFalse(destination.exists())
 
 
 if __name__ == "__main__":

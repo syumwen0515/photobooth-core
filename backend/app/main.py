@@ -1,7 +1,9 @@
 import asyncio
 import functools
 import hashlib
+import hmac
 import io
+import ipaddress
 import json
 import os
 import posixpath
@@ -16,7 +18,7 @@ import threading
 import time
 import tempfile
 from collections import defaultdict, deque
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional, Dict, Any, List
@@ -49,7 +51,8 @@ from app.config import (
     MAX_COMPOSITE_REQUEST_BYTES, MIN_FREE_STORAGE_BYTES,
     ACCOUNT_PASSWORD_MIN_LENGTH,
     STATIC_INCOMING_ROUTE, STATIC_BG_ROUTE, STATIC_FONTS_ROUTE,
-    API_ADMIN_PREFIX, SUPER_ADMIN_USERNAME, WS_PHOTO_ROUTE, WS_MESSAGE_TYPE_NEW_INCOMING,
+    API_ADMIN_PREFIX, API_AUTH_PREFIX, ADMIN_PAGE_ROUTES,
+    SUPER_ADMIN_USERNAME, WS_PHOTO_ROUTE, WS_MESSAGE_TYPE_NEW_INCOMING,
     LOG_LEVEL, LOG_FORMAT,
     SESSION_COOKIE_NAME,
     SESSION_COOKIE_MAX_AGE_SECONDS,
@@ -60,6 +63,8 @@ from app.config import (
     FONTS_DIR, FONTS_META_FILE,
     GOOGLE_FONTS, SUPPORTED_FONT_EXTS, MAX_FONT_SIZE_BYTES,
     SECURE_COOKIES, ENABLE_API_DOCS,
+    PRODUCTION_MODE, ADMIN_ALLOWED_NETWORKS, CSRF_COOKIE_NAME,
+    CSRF_HEADER_NAME, CSRF_TOKEN_BYTES, CSRF_TRUSTED_ORIGINS,
     GALLERY_CONFIG_FILE, GALLERY_CONFIG_DEFAULTS, WM_FONT_CANDIDATES, WM_FONT_MARKER_NAME,
     LOGIN_RATE_LIMIT, LOGIN_RATE_WINDOW, TRUSTED_PROXY_IPS,
     SCAN_DETECT_WINDOW_SECONDS, SCAN_BLOCK_THRESHOLD, SCAN_BLOCK_DURATION_SECONDS,
@@ -96,9 +101,10 @@ _composite_semaphore = asyncio.Semaphore(COMPOSITE_MAX_CONCURRENCY)
 _scan_request_log: Dict[str, List[float]] = {}
 _scan_blocked_until: Dict[str, float] = {}
 _scan_log_key = secrets.token_bytes(SCAN_LOG_KEY_BYTES)
+_csrf_key = secrets.token_bytes(CSRF_TOKEN_BYTES)
 
 
-def _get_client_ip(request: Request) -> str:
+def _get_client_ip(request: Request | WebSocket) -> str:
     # 只有當 TCP 連線來自已設定的可信代理 IP 時，才信任 X-Forwarded-For
     # 未設定 TRUSTED_PROXY_IPS 時（預設），直接使用 TCP 遠端位址，防止 header 偽造
     client_host = request.client.host if request.client else ""
@@ -107,6 +113,55 @@ def _get_client_ip(request: Request) -> str:
         if forwarded:
             return forwarded.split(",")[0].strip()
     return client_host or "unknown"
+
+
+def _admin_ip_allowed(request: Request | WebSocket) -> bool:
+    if not ADMIN_ALLOWED_NETWORKS:
+        return True
+    try:
+        address = ipaddress.ip_address(_get_client_ip(request))
+    except ValueError:
+        return False
+    return any(address in network for network in ADMIN_ALLOWED_NETWORKS)
+
+
+def _origin_allowed(request: Request | WebSocket) -> bool:
+    origin = request.headers.get("origin")
+    if origin is None:
+        return True
+    allowed = set(CSRF_TRUSTED_ORIGINS)
+    for base_url in (PUBLIC_BASE_URL, get_tunnel_url()):
+        parsed = urlsplit(base_url or "")
+        if parsed.scheme in ("http", "https") and parsed.netloc:
+            allowed.add(f"{parsed.scheme}://{parsed.netloc}")
+    if not PRODUCTION_MODE:
+        scheme = "https" if request.url.scheme in ("https", "wss") else "http"
+        allowed.add(f"{scheme}://{request.url.netloc}")
+    return origin in allowed
+
+
+def _csrf_token(request: Request) -> Optional[str]:
+    session = request.cookies.get(SESSION_COOKIE_NAME)
+    if session and auth.validate_session(session, touch=False):
+        credential = f"session:{session}"
+    else:
+        cookie = request.cookies.get(CSRF_COOKIE_NAME)
+        if not cookie:
+            return None
+        credential = f"anonymous:{cookie}"
+    return hmac.new(_csrf_key, credential.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def _is_admin_path(path: str) -> bool:
+    return (
+        path in ADMIN_PAGE_ROUTES
+        or path == API_AUTH_PREFIX
+        or path.startswith(API_AUTH_PREFIX + "/")
+        or path == API_ADMIN_PREFIX
+        or path.startswith(API_ADMIN_PREFIX + "/")
+        or path == STATIC_INCOMING_ROUTE
+        or path.startswith(STATIC_INCOMING_ROUTE + "/")
+    )
 
 
 def _normalize_scan_path(path: str) -> str:
@@ -606,6 +661,9 @@ class ConnectionManager:
         connections = list(self.active_connections)
 
         async def _send(conn: WebSocket) -> Optional[WebSocket]:
+            if not auth.validate_session(self._connection_sessions.get(conn), touch=False):
+                await self._close_connections([conn])
+                return None
             try:
                 await asyncio.wait_for(conn.send_json(message), timeout=WS_SEND_TIMEOUT)
                 return None
@@ -649,9 +707,6 @@ async def _session_cleanup_task() -> None:
         for ip in stale_selfie_ips:
             del _selfie_request_log[ip]
         _cleanup_scan_records(now)
-        for token in set(manager._connection_sessions.values()):
-            if not auth.validate_session(token):
-                await manager.disconnect_session(token)
 
 
 _perf_history: "deque[Dict[str, Any]]" = deque(maxlen=PERF_HISTORY_SIZE)
@@ -689,8 +744,34 @@ async def _perf_sampler_task() -> None:
         last_cpu, last_wall = now_cpu, now_wall
 
 
+def _validate_production_config() -> None:
+    if not PRODUCTION_MODE:
+        return
+    parsed = urlsplit(PUBLIC_BASE_URL)
+    if (
+        not SECURE_COOKIES
+        or parsed.scheme != "https"
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or any(character.isspace() for character in parsed.netloc)
+        or parsed.path not in ("", "/")
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise RuntimeError("正式環境需要 SECURE_COOKIES=true 與有效的 HTTPS PUBLIC_BASE_URL")
+    try:
+        parsed.port
+        workers = int(os.getenv("WEB_CONCURRENCY", "1"))
+    except ValueError as exc:
+        raise RuntimeError("正式環境 URL 的埠號或 WEB_CONCURRENCY 無效") from exc
+    if workers != 1:
+        raise RuntimeError("正式環境只支援單一 worker")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    _validate_production_config()
     auth.init(ACCOUNTS_FILE)
     _sync_wm_font_cache()
     _load_photo_codes()
@@ -745,6 +826,22 @@ app.add_middleware(
     allow_methods=CORS_ALLOW_METHODS,
     allow_headers=CORS_ALLOW_HEADERS,
 )
+
+
+@app.middleware("http")
+async def protect_admin_requests(request: Request, call_next):
+    path = request.url.path
+    if _is_admin_path(path):
+        if not _admin_ip_allowed(request):
+            return JSONResponse({"detail": "管理端來源不允許"}, status_code=403)
+        if not _origin_allowed(request):
+            return JSONResponse({"detail": "不允許的來源"}, status_code=403)
+        if request.method not in ("GET", "HEAD", "OPTIONS"):
+            expected = _csrf_token(request)
+            supplied = request.headers.get(CSRF_HEADER_NAME, "")
+            if not expected or not hmac.compare_digest(expected.encode(), supplied.encode()):
+                return JSONResponse({"detail": "CSRF 驗證失敗"}, status_code=403)
+    return await call_next(request)
 
 
 @app.middleware("http")
@@ -968,19 +1065,30 @@ async def get_admin_page(request: Request, pb_session: Optional[str] = Cookie(de
 
 @app.websocket(WS_PHOTO_ROUTE)
 async def websocket_endpoint(websocket: WebSocket) -> None:
+    if not _admin_ip_allowed(websocket) or not _origin_allowed(websocket):
+        await websocket.close(code=1008)
+        return
     pb_session = websocket.cookies.get(SESSION_COOKIE_NAME)
-    username = auth.validate_session(pb_session)
+    username = auth.validate_session(pb_session, touch=False)
     if not username:
         await websocket.close(code=1008)  # Policy Violation
         return
     await manager.connect(websocket, username, pb_session)
     try:
         while True:
-            await websocket.receive_text()
+            remaining = auth.session_remaining_seconds(pb_session)
+            if remaining <= 0:
+                await manager.disconnect_session(pb_session)
+                break
+            try:
+                await asyncio.wait_for(websocket.receive_text(), timeout=remaining)
+            except asyncio.TimeoutError:
+                continue
     except (WebSocketDisconnect, ConnectionClosedError):
-        manager.disconnect(websocket)
+        pass
     except Exception as e:
         logger.error(f"❌ WebSocket 處理失敗: {e}")
+    finally:
         manager.disconnect(websocket)
 
 
@@ -1047,6 +1155,20 @@ async def get_ngrok_url_public() -> Dict[str, Any]:
 
 
 # ==================== Auth API ====================
+
+@app.get("/api/auth/csrf", tags=["Auth"], include_in_schema=False)
+async def csrf_token(request: Request, response: Response) -> Dict[str, str]:
+    token = _csrf_token(request)
+    if token is None:
+        cookie = secrets.token_urlsafe(CSRF_TOKEN_BYTES)
+        response.set_cookie(
+            CSRF_COOKIE_NAME, cookie, httponly=True, secure=SECURE_COOKIES,
+            samesite="strict", max_age=SESSION_COOKIE_MAX_AGE_SECONDS,
+        )
+        token = hmac.new(_csrf_key, f"anonymous:{cookie}".encode(), hashlib.sha256).hexdigest()
+    response.headers["Cache-Control"] = "no-store"
+    return {"token": token}
+
 
 @app.post("/api/auth/login", tags=["Auth"], summary="管理員登入")
 async def login(body: LoginRequest, http_request: Request, response: Response) -> Dict[str, str]:

@@ -28,8 +28,7 @@ photobooth-core/
 │   │       └── download.html      # 照片取件頁面
 │   ├── requirements.txt           # 直接依賴範圍
 │   ├── requirements.lock.txt      # 生產依賴鎖版
-│   └── requirements-dev.lock.txt  # 測試 / CI 依賴鎖版
-├── .github/workflows/tests.yml
+│   ├── requirements-dev.lock.txt  # 測試 / CI 依賴鎖版
 │   └── storage/
 │       ├── incoming/              # 相機照片輸入資料夾
 │       ├── bg/                    # 首頁底圖（bg.jpg + bg.webp）
@@ -45,6 +44,8 @@ photobooth-core/
 │       ├── ngrok_config.json
 │       ├── photo_codes.json
 │       └── index_text.json        # 首頁文字設定（按需生成）
+├── .github/workflows/tests.yml
+├── deploy/                        # Linux / Windows 部署與營運範本
 ├── python/                        # Windows 內嵌 Python（不進版控）
 ├── start.sh                       # Linux 啟動（首次執行會建立 venv 並安裝依賴）
 ├── first_run_setup.bat            # Windows 首次安裝
@@ -75,13 +76,14 @@ chmod +x start.sh
 ```bat
 first_run_setup.bat
 ```
+生產與開發 lock 已加入跨平台標記；部署前仍須在目標 Windows 環境驗證安裝與服務。
 首次啟動會產生隨機管理員密碼並輸出於伺服器日誌；也可在啟動前設定至少 12 字元的 `PB_INITIAL_ADMIN_PASSWORD`。完成後執行 `start.bat` 啟動伺服器。
 
 ### 手動安裝 / 開發模式
 ```bash
 python3 -m venv .venv
 . .venv/bin/activate
-python -m pip install -r backend/requirements.lock.txt
+python -m pip install --require-hashes -r backend/requirements.lock.txt
 
 # 開發模式（Linux / macOS）
 cd backend
@@ -108,7 +110,7 @@ ngrok 隧道會自動使用伺服器實際監聽的 port，無須手動填寫。
 - **API 文件**: 預設關閉，需設定 `ENABLE_API_DOCS=true` 後訪問 `/api/docs`
 
 ### 正式部署檢查
-- 對外服務必須使用 HTTPS，並設定 `SECURE_COOKIES=true`；不可在明文 HTTP 上登入管理後台。
+- 對外服務必須使用 HTTPS；設定 `PRODUCTION_MODE=true`、`SECURE_COOKIES=true` 和實際的 HTTPS `PUBLIC_BASE_URL`。啟動檢查不能取代外部 TLS／連通性驗證；不可在明文 HTTP 上登入管理後台。
 - 若經反向代理，依下方來源 IP 說明設定 `TRUSTED_PROXY_IPS`；代理須覆寫用戶端提供的 `X-Forwarded-For`，並停用 Uvicorn proxy headers。
 - 啟動程式使用 `backend/requirements.lock.txt` 鎖定的套件。升級依賴時先更新鎖檔並通過 CI，再部署同一組鎖定版本。
 - 將服務交由 OS service manager / process supervisor 常駐並自動重啟；將 stdout/stderr 收集至受控、有輪替與容量限制的日誌系統。部署監控應輪詢 `/health/live` 和 `/health/ready`，並對非 200 與磁碟空間告警。
@@ -116,6 +118,7 @@ ngrok 隧道會自動使用伺服器實際監聽的 port，無須手動填寫。
 - 目前不會自動清除照片；上線前應制定保留期限與人工清理流程，並監控 `storage/` 所在磁碟空間。
 - 在使用客戶自拍或公開 Gallery 前，營運方應提供拍攝目的、公開範圍、保存期限、刪除方式及聯絡窗口的清楚告知；不要假設瀏覽器端防另存能阻止用戶保存已收到的影像。
 - 正式部署前執行回歸測試：`cd backend && ../.venv/bin/python -m pytest -q tests`（開發環境依賴見 `backend/requirements-dev.lock.txt`）。
+- 單程序部署、服務常駐、備份、告警、容量測試及照片政策見 [`deploy/README.md`](deploy/README.md)。不可使用多個 Uvicorn worker；狀態不會跨程序共享。
 
 ### 備份與還原
 
@@ -134,6 +137,10 @@ python -m app.backup restore /secure/backups/photobooth-2026-12-01.zip
 ```
 
 確認服務與資料正常後，再依組織的備份政策安全清理舊 storage。備份不包含可重建的縮圖快取。
+
+### 管理 API 的 CSRF 防護
+
+瀏覽器已自動取得 token。其他 API 客戶端須維持 Cookie，先 `GET /api/auth/csrf`，以回傳的 `token` 作為 `X-CSRF-Token` 發送登入 `POST /api/auth/login`；登入後再取得一次 token，後續管理端 POST／PUT／PATCH／DELETE 和登出皆須攜帶。沒有 Origin 的非瀏覽器客戶端同樣需要 token；有 Origin 時也必須符合允許來源。請勿在 URL 或日誌記錄 token。
 
 ### 上傳請求限制
 
@@ -229,6 +236,7 @@ HTTP request body 預設上限為 1 MiB；照片/底圖為單檔 50 MiB、模板
 ### 身份驗證
 | 方法 | 端點 | 說明 |
 |------|------|------|
+| GET | `/api/auth/csrf` | 取得綁定目前 Cookie 的 CSRF token，登入前及登入後需各取一次 |
 | POST | `/api/auth/login` | 登入 |
 | POST | `/api/auth/logout` | 登出 |
 | GET | `/api/auth/me` | 取得目前登入帳號 |
@@ -339,11 +347,14 @@ LINE 交付沿用現有流程：客戶在 LINE 輸入取件碼取得 `/download/
 | 變數 | 預設值 | 說明 |
 |------|--------|------|
 | `SECURE_COOKIES` | `false` | 設為 `true` 時 Session Cookie 加上 `Secure` flag，透過 ngrok HTTPS 部署時必須啟用 |
+| `PRODUCTION_MODE` | `false` | 啟用時要求 Secure cookie、HTTPS 公開網址及 `WEB_CONCURRENCY=1`；不驗證實際 TLS 配置或 CLI 指定的 worker 數量 |
+| `ADMIN_ALLOWED_NETWORKS` | 空（停用） | 逗號分隔 IPv4／IPv6 位址或 CIDR；限制登入、管理 API／頁面、原圖及管理 WebSocket，來源依可信代理規則解析 |
+| `CSRF_TRUSTED_ORIGINS` | 空 | 額外允許的精確 HTTP(S) Origin，逗號分隔、不含路徑；公開網址與正在使用的 ngrok 網址亦受信任 |
 | `ENABLE_API_DOCS` | `false` | 設為 `true` 開放 `/api/docs`、`/api/redoc`、`/api/openapi.json` |
 | `PORT` | `8000` | 伺服器監聽埠；`start.sh` / `start.bat` 與 ngrok 預設埠共用 |
 | `PB_INITIAL_ADMIN_PASSWORD` | 空（隨機產生） | 首次建立 `admin` 帳號的初始密碼，至少 12 字元；未設定時產生隨機密碼並輸出於日誌 |
 | `CORS_ORIGINS` | 空（不允許跨來源） | 逗號分隔的允許來源，例如 `https://example.ngrok.io` |
-| `PUBLIC_BASE_URL` | 空 | 未使用 ngrok 時的固定公開網址 |
+| `PUBLIC_BASE_URL` | 空 | 固定公開網址；正式模式必須設定 HTTPS 網址 |
 | `NGROK_AUTHTOKEN` | — | ngrok Auth Token（優先序高於後台儲存的 Token）|
 | `NGROK_DOMAIN` | — | ngrok 自訂網域（需付費方案；優先序高於後台儲存的網域，留空則使用免費網域）|
 | `LINE_CHANNEL_SECRET` | — | LINE Channel Secret（**優先序高於後台儲存的設定**，建議生產部署使用）|
@@ -361,14 +372,15 @@ LINE 交付沿用現有流程：客戶在 LINE 輸入取件碼取得 `/download/
 | 機制 | 說明 |
 |------|------|
 | 密碼雜湊 | **PBKDF2-HMAC-SHA256**（260,000 rounds + 隨機 salt）；舊 SHA-256 帳號於下次登入時自動靜默升級；雜湊比較使用 `hmac.compare_digest()`（恆定時間，消除 timing side channel）|
-| Session Cookie | `pb_session`（HttpOnly、SameSite=Lax、7 天 TTL；`SECURE_COOKIES=true` 時加上 Secure flag）|
+| Session Cookie | `pb_session`（HttpOnly、SameSite=Lax，閒置 8 小時或最長 24 小時失效；`SECURE_COOKIES=true` 時加上 Secure flag）；只有認證 HTTP 操作更新閒置時間 |
 | Session 清理 | 服務啟動後每小時自動清理過期 session 與速率限制記錄，防止記憶體無限成長 |
+| 管理端 CSRF | 狀態變更及登入需要 session／登入前 Cookie 綁定的 `X-CSRF-Token`；有 Origin 時一併驗證 |
 | 帳號鎖定 | 同一帳號 10 分鐘內失敗 5 次 → 鎖定 10 分鐘（防止單一帳號枚舉）|
 | 登入 IP 速率限制 | 每個 IP 每分鐘最多 10 次登入嘗試（`LOGIN_RATE_LIMIT`，可透過環境變數調整）；阻擋分散式帳號噴灑攻擊 |
 | 取件碼速率限制 | 取件碼端點（`/download/{code}`、`/api/photo/{code}`）每個 IP 每分鐘最多 30 次，超過回傳 429 |
 | 原始照片存取保護 | `/static/incoming/` 目錄受 middleware 保護，需有效管理員 session 才能存取原始高解析度照片；公開訪客只能透過 `/api/photo/{code}`（需取件碼）或 `/api/gallery/thumb/{filename}`（含浮水印縮圖）存取 |
 | X-Forwarded-For 防偽 | 僅在連線來源 IP 屬於 `TRUSTED_PROXY_IPS`（環境變數）時才信任 `X-Forwarded-For` 標頭；預設不信任，防止攻擊者偽造 IP 規避速率限制 |
-| WebSocket 認證 | `/ws/photos` 連線時驗證 Session Cookie，未登入者返回 1008 Policy Violation |
+| WebSocket 認證 | `/ws/photos` 連線及廣播前驗證 Session；到期、登出或撤銷時關閉，不因連線延長閒置期限 |
 | API 文件 | 預設關閉；需明確設定 `ENABLE_API_DOCS=true` 才開放 |
 | 路徑驗證 | 所有檔案操作透過 `validate_filename_safety` + `Path.resolve().relative_to()` 雙重防護 |
 | XSS 防護 | 前端照片卡片 filename 以 HTML escape + `data-*` 屬性 + 事件委派處理；**全頁面所有事件綁定改用 `addEventListener`（已移除所有 `onclick=`、`onchange=` 等 attribute 形式 inline handler）**；CSP Level 3 `script-src 'nonce-*'` 封鎖所有 attribute handler，動態生成元素改用 `data-uid` + delegation |
@@ -424,4 +436,4 @@ LINE 交付沿用現有流程：客戶在 LINE 輸入取件碼取得 `/download/
 - **相機**：後台「相機拍照」使用瀏覽器 `getUserMedia`，將相機當 USB 網路攝影機。Sony A7C / A7 IV 請開啟 USB 串流或安裝 Imaging Edge Webcam；Canon 請安裝 EOS Webcam Utility。需在 localhost 或 HTTPS 開啟後台；拍攝結果加入既有上傳流程。
 - **列印**：照片卡片的「列印」按鈕會在管理員自己的瀏覽器開啟系統列印視窗（經 ngrok 遠端也可使用），由該裝置選擇印表機。
 - **模板偵測**：與影像邊緣相連的透明區在存在內部透明區時會被忽略（視為外圍留白）。
-- `start.bat` 啟動前會檢查 numpy，缺少時自動安裝 `backend\requirements.txt`。
+- `start.bat` 依 lock 檔與安裝 marker 決定是否以 `--require-hashes` 安裝相依套件。

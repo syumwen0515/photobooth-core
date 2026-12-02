@@ -42,7 +42,9 @@ $env:ENABLE_API_DOCS="true"; $env:RELOAD_ADMIN_HTML="true"
 ..\python\python.exe -m uvicorn app.main:app --no-proxy-headers --reload --host 0.0.0.0 --port 8000
 
 # 生產部署（敏感 Token 透過環境變數注入，不落盤）
+$env:PRODUCTION_MODE="true"
 $env:SECURE_COOKIES="true"
+$env:PUBLIC_BASE_URL="https://photo.example.com"
 $env:NGROK_AUTHTOKEN="your_ngrok_token"
 $env:LINE_CHANNEL_SECRET="your_line_secret"
 $env:LINE_CHANNEL_ACCESS_TOKEN="your_line_token"
@@ -50,6 +52,8 @@ $env:LINE_CHANNEL_ACCESS_TOKEN="your_line_token"
 ```
 
 `start.sh` / `start.bat` 以 `PORT` 環境變數指定監聽埠（預設 8000）。回歸測試位於 `backend/tests/`，於 `backend/` 下執行 `python -m pytest -q tests`。
+
+`PRODUCTION_MODE=true` 時啟動必須設定 `SECURE_COOKIES=true`、HTTPS `PUBLIC_BASE_URL` 和單一 worker；此檢查不驗證代理 TLS、公開網路或 CLI 指定的 worker 數量。`deploy/` 是 Linux／Windows 服務與營運範本，實際監控、告警、加密備份及定期還原演練須由營運方設定。備份與還原前須停止服務與照片寫入；不自動刪照。
 
 啟動必須停用 Uvicorn 代理標頭處理（`--no-proxy-headers`），以保留原始連線來源供 `_get_client_ip()` 判斷；其他部署框架亦不得先改寫 ASGI client。`TRUSTED_PROXY_IPS` 只列明確可信的直接反向代理 IP，代理必須覆寫用戶提供的 `X-Forwarded-For`，使第一個值為已驗證的真實來源；多層代理必須確認整條鏈的可信性。此選項亦停用 `X-Forwarded-Proto`：TLS 終止於代理時應確認絕對 URL／轉址（必要時由代理改寫 `Location`），並啟用 `SECURE_COOKIES`。
 
@@ -67,6 +71,9 @@ backend/app/
 ├── config.py        ← 所有常數與環境變數的唯一來源
 ├── main.py          ← FastAPI app、所有路由、middleware、lifespan
 ├── auth.py          ← 密碼雜湊（PBKDF2）、Session、帳號 CRUD
+├── backup.py        ← 停機備份／驗證／還原 CLI
+├── persistence.py   ← JSON 原子寫入
+├── request_limits.py ← HTTP request body 限制
 ├── line_bot.py      ← LINE Webhook handler（stateless，透過 init() 注入依賴）
 ├── watcher.py       ← Watchdog 監聽 incoming/，廣播 WebSocket 事件
 ├── services/        ← 同步 CPU 工作（由路由以 run_in_executor 呼叫）
@@ -123,8 +130,11 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 
 ### Session / Cookie
 - Session 存在記憶體 dict `_sessions`，服務重啟後失效（設計如此）
+- 閒置 8 小時或最長 24 小時失效；只有經認證 HTTP 操作刷新閒置時間，WebSocket 和背景檢查不得刷新
+- 登出、改密碼、刪帳號或 Session 到期須終止相關 WebSocket；廣播前也需檢查 Session
 - Cookie 名稱從 config 的 `SESSION_COOKIE_NAME` 取得
 - `SECURE_COOKIES` 環境變數控制 Secure flag（ngrok HTTPS 環境需設 `true`）
+- 管理端可設定 `ADMIN_ALLOWED_NETWORKS`；狀態變更及登入須具備 Cookie 綁定的 CSRF token，若提供 Origin 亦須檢查。非瀏覽器客戶端先呼叫 `/api/auth/csrf`
 
 ---
 
@@ -132,6 +142,7 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 
 | 日期 | 決策 | 原因 |
 |------|------|------|
+| 2026-12-01 | 管理端新增選用 IP/CIDR 白名單、CSRF token 與 Origin 驗證；Session 只由認證 HTTP 操作刷新 | 保護管理介面、避免 WebSocket 背景活動延長閒置期限；公開取件、自拍與 LINE webhook 不套管理端檢查 |
 | 2026-11-21 | 敏感路徑與異常 404 以 HTTP middleware 按來源 IP 計數，達門檻暫時回傳 429 | 來源僅透過 `_get_client_ip`；Uvicorn 停用代理標頭處理；直接比對敏感清單，巢狀比對僅限設定的精確結尾（預設 `/.env`、`/.git/config`、`/.git/head`），排除已匹配路由、已掛載靜態目錄及 `/.well-known`；一般 404 僅計入未匹配路由。記錄和封鎖為單程序記憶體狀態，隨每小時清理任務移除過期項，重啟清空、多 worker 不共用；共用 IP 可能誤封，WebSocket 不受 HTTP middleware 限制；已在處理中的請求不保證中止 |
 | 2026-06-02 | 移除 compositor.py / printer.py / borders/ | 不需要合成 / 列印功能，直接使用 incoming 原圖 |
 | 2026-06-02 | 移除 2×3/2×4 版型功能 | 簡化流程，不需多版型選片 |
@@ -198,7 +209,7 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 | 2026-06-04 | CSP `unsafe-inline` 移除：採用 Nonce 方案 | 備選方案「抽出 .js/.css 靜態檔」須新增 mount 且 JS 與 HTML 緊密耦合，維護負擔大；「靜態 CSP Hash」每次改 inline 內容都要重算 hash，與直接編輯 HTML 的開發流程衝突；Nonce 方案：`add_security_headers` middleware 在 `call_next` 之前生成 `secrets.token_urlsafe(16)` 存入 `request.state.csp_nonce`，路由層呼叫 `_apply_nonce(html, nonce)` 替換 `__CSP_NONCE__` 佔位符；4 個 HTML 模板的 `<script>`（無 src）與 `<style>` 標籤均已加 `nonce="__CSP_NONCE__"`；HTML cache 仍有效（快取含佔位符的模板，替換在記憶體進行，開銷遠小於磁碟 I/O） |
 | 2026-06-04 | `style-src` 無法移除 `unsafe-inline`（Tailwind Play CDN 根本限制） | Tailwind Play CDN（`cdn.tailwindcss.com`）以 JavaScript 動態插入 `<style>` 元素，無法預先帶 nonce；CSP Level 2 規定：當 `style-src` 含 `nonce-*` 時 `unsafe-inline` 自動被忽略，因此 `style-src 'nonce-{nonce}' 'unsafe-inline'` 也不可行；`<meta property="csp-nonce">` 機制亦測試確認無效；唯一有效方案是 `style-src 'unsafe-inline'`（不含 nonce），Tailwind 動態 style 才能通過；CSS injection 危害遠低於 script injection，為可接受的設計決策 |
 | 2026-06-04 | HTML 模板全面移除 inline event handler（attribute 形式），改用 `addEventListener` | inline event handler（`onclick="…"`、`onchange="…"` 等 attribute 形式）屬於「inline script」；在 `script-src` 含有 `nonce-*` 但不含 `unsafe-inline` 的 CSP Level 3 環境下，瀏覽器對這類 attribute event handler **一律封鎖**，且無法為其附加 nonce（nonce 只對 `<script>` 元素本體有效）；0.4.9 nonce 化完成後，所有頁面的互動按鈕功能全部靜默失效（無 console error，僅 handler 不執行）；修正方式：admin.html 22 個 handler 全部移至 `DOMContentLoaded` 的 `addEventListener` 呼叫，動態生成的重試按鈕改用 `data-uid` + 事件委派；index.html 1 個；login.html 的 hover 效果改為 CSS `:hover`；download.html 無 script，無需修改 |
-| 2026-06-06 | Login form 移除 `method="post" action="/api/auth/login"`（ZAP Anti-CSRF — 撤銷 2026-06-03 決策）| ZAP 將此 form 標記為「缺少 Anti-CSRF Token」；登入動作從未依賴 HTML native submit — JS 以 `e.preventDefault()` 攔截，改用 `axios.post` 送出 `Content-Type: application/json`（非 simple request，瀏覽器自動做 CORS preflight），天然抵抗 CSRF；保留 `method/action` 屬性徒增表單端點暗示；移除後 ZAP Anti-CSRF finding 消失，且無需新增 server-side CSRF token |
+| 2026-06-06 | Login form 移除 `method="post" action="/api/auth/login"`（撤銷 2026-06-03 決策）| 登入由 JS 攔截並以 JSON POST 提交；2026-12-01 起另外要求 CSRF token 和 Origin 驗證，不依賴 CORS 作為唯一防線 |
 | 2026-06-06 | `index.html` 移除 Tailwind Play CDN；公開頁面 `style-src` 改用 `nonce-{nonce}`；`/admin` 路徑保留 `'unsafe-inline'`（ZAP SRI / 跨域 JS / style-src unsafe-inline 警告）| `cdn.tailwindcss.com` 是 JIT 動態 CDN，每次回應內容不固定，SRI hash 無法計算（ZAP SRI finding）；同時被 ZAP 標記為跨域 JS 來源（cross-domain JS finding）；解法：從 `index.html` 完全移除 Tailwind CDN，所有 utility class 改寫為具名 CSS class 置入 `<style nonce>` 區塊；`admin.html` 保留 Tailwind CDN（後台頁，已驗證身分，遷移成本高）；**Tailwind Play CDN 執行時動態注入無 nonce 的 `<style>` 元素，CSP `style-src nonce` 會封鎖這些注入，導致所有 utility class 失效、layout 崩潰**；解法：`add_security_headers` middleware 根據 `request.url.path` 切換：`/admin` 路徑用 `'unsafe-inline'`（允許 Tailwind CDN 注入），其餘路徑用 `'nonce-{nonce}'`；4 個模板共 111 個 inline `style=""` attribute 全部轉換為具名 CSS class |
 | 2026-06-06 | 動態 `@font-face` 注入改用預埋 `<style nonce>` + CSSOM 修改（`style-src nonce` 修補的必要手段）| `applyFont()` 原本以 `document.createElement('style')` 動態插入 `@font-face`；移除 `style-src 'unsafe-inline'` 後，動態建立的 `<style>` 元素無 nonce，被 CSP 封鎖；解法：HTML 預埋 `<style id="custom-font-style" nonce="__CSP_NONCE__">` 空元素，JS 改為 `document.getElementById('custom-font-style').textContent = "@font-face{...}"`（CSSOM `.textContent` 操作已通過 nonce 審核的元素，不觸發 CSP 重新驗證）；`element.style.property = value`（CSSOM API）亦不受 CSP style-src 管控，可安全使用 |
 
@@ -217,7 +228,8 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 - **不得**直接傳 `Path` 物件給 `Image.open()` — 必須改用 `io.BytesIO(path.read_bytes())`
 - **不得**縮減 `add_security_headers` 中的 CSP 指令 — 若需新增外部資源來源（CDN、字型服務），應將其加入對應指令白名單，而非移除限制
 - **不得**移除 `axios@1.16.1` script tag 的 `integrity` 屬性，或將 CDN URL 改回無版本形式（`npm/axios/dist/axios.min.js`）；升級 axios 版本時必須同步更新 URL 和 hash
-- **不得**在 login form 加回 `method="post"` 或 `action="..."` 屬性 — 登入以 `application/json` axios POST 提交，天然抵抗 CSRF；method/action 屬性增加攻擊面暗示（已於 2026-06-06 ZAP 修補中移除）
+- **不得**在 login form 加回 `method="post"` 或 `action="..."` 屬性 — 登入由 axios JSON POST 提交，並以 CSRF token 和 Origin 驗證保護。
+- **不得**在管理端狀態變更、登入或 WebSocket 移除 CSRF／Origin／IP 白名單或 Session 檢查；新的管理路由應納入既有管理端保護範圍。
 - **不得**在 `update_gallery_settings` 移除 `_invalidate_public_thumbs()` 呼叫 — 浮水印已 bake 進縮圖，不清快取舊浮水印永不消失
 - **不得**在 `loadPhotoToCanvas` 移除 `?v={wm_version}` query — 這是唯一能繞過瀏覽器 24 小時快取使浮水印變更即時生效的機制
 - **不得**在 `_verify_password()` 將 `hmac.compare_digest()` 改回 `==` 字串比較 — `==` 有 short-circuit timing side channel（CWE-697），`hmac.compare_digest` 是正確的恆定時間比較方式

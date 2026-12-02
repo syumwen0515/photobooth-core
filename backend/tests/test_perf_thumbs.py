@@ -49,7 +49,10 @@ def test_broadcast_drops_stalled_connection():
             mgr = main.ConnectionManager()
             slow, ok = Slow(), Ok()
             mgr.active_connections = {slow, ok}
+            token = main.auth.create_session("test")
+            mgr._connection_sessions = {slow: token, ok: token}
             await mgr.broadcast({"a": 1})
+            main.auth.destroy_session(token)
             return mgr, ok
         finally:
             main.WS_SEND_TIMEOUT = old

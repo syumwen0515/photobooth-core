@@ -50,6 +50,8 @@ class SelfieFlowTests(unittest.TestCase):
         main._selfie_request_log.clear()
         main._code_request_log.clear()
         self.client = TestClient(main.app)
+        csrf = self.client.get("/api/auth/csrf").json()["token"]
+        self.client.headers["X-CSRF-Token"] = csrf
 
     def tearDown(self):
         for p in self.patches:

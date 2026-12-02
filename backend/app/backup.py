@@ -65,6 +65,11 @@ def create_backup(destination: Path, storage_dir: Path = STORAGE_DIR) -> Path:
             for path in files
         },
     }
+    manifest_bytes = json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8")
+    if len(manifest_bytes) > _MAX_MANIFEST_BYTES:
+        raise ValueError("備份驗證清單過大")
+    for path in files:
+        _validate_member(zipfile.ZipInfo(path.relative_to(storage_dir).as_posix()))
 
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary_path = None
@@ -81,7 +86,7 @@ def create_backup(destination: Path, storage_dir: Path = STORAGE_DIR) -> Path:
                 archive.write(path, path.relative_to(storage_dir).as_posix())
             archive.writestr(
                 _MANIFEST_PATH,
-                json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8"),
+                manifest_bytes,
             )
         os.replace(temporary_path, destination)
     finally:
