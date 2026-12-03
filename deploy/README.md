@@ -2,6 +2,15 @@
 
 這些範本不會安裝服務、建立排程、加密備份或設定告警；應在測試環境調整與驗證後，由營運方部署。固定使用單個 Uvicorn worker；Session、速率限制及 WebSocket 為程序內狀態，重啟會失效，不能使用多 worker 或多副本。
 
+## 目錄
+
+- [共通設定](#共通設定)
+- [Linux](#linux)
+- [Windows](#windows)
+- [監控與演練](#監控與演練)
+
+安裝與使用說明見[主 README](../README.md)；程式開發慣例見 [`AGENTS.md`](../AGENTS.md)。
+
 ## 共通設定
 
 以受限制的服務帳號執行，僅允許該帳號讀寫 `backend/storage/`。預先安裝鎖定依賴及 CJK 浮水印字型，使用可信 TLS 代理或 ngrok 提供 HTTPS：

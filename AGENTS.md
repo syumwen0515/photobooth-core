@@ -2,6 +2,26 @@
 
 本文件供 AI 代理（Claude Code 等）在此專案工作時參考。說明如何執行專案、程式碼慣例、架構決策，以及禁止事項。
 
+一般安裝、功能與 API 請先看 [`README.md`](README.md)；正式服務部署範本見 [`deploy/README.md`](deploy/README.md)。
+
+## 目錄
+
+- [技術棧](#技術棧)
+- [執行專案與驗證](#執行專案)
+- [目錄結構與關鍵檔案](#目錄結構與關鍵檔案)
+- [程式碼慣例](#程式碼慣例)
+- [安全性規則](#安全性規則)
+- [常見工作模式](#常見工作模式)
+- [前端修改](#前端修改)
+  - [Axios CDN SRI](#axios-cdn-sri)
+  - [CSP 外部資源白名單](#csp-外部資源白名單)
+  - [CSP Nonce](#csp-nonce)
+  - [深色與淺色模式](#深色與淺色模式)
+  - [多語系](#多語系-i18n)
+  - [視覺語言](#前端視覺語言)
+- [架構決策歷史](#架構決策歷史)
+- [不需要做的事](#不需要做的事)
+
 ---
 
 ## 技術棧
@@ -138,12 +158,12 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 
 ---
 
-## 架構決策記錄
+## 架構決策歷史
 
 | 日期 | 決策 | 原因 |
 |------|------|------|
 | 2026-12-01 | 管理端新增選用 IP/CIDR 白名單、CSRF token 與 Origin 驗證；Session 只由認證 HTTP 操作刷新 | 保護管理介面、避免 WebSocket 背景活動延長閒置期限；公開取件、自拍與 LINE webhook 不套管理端檢查 |
-| 2026-11-21 | 敏感路徑與異常 404 以 HTTP middleware 按來源 IP 計數，達門檻暫時回傳 429 | 來源僅透過 `_get_client_ip`；Uvicorn 停用代理標頭處理；直接比對敏感清單，巢狀比對僅限設定的精確結尾（預設 `/.env`、`/.git/config`、`/.git/head`），排除已匹配路由、已掛載靜態目錄及 `/.well-known`；一般 404 僅計入未匹配路由。記錄和封鎖為單程序記憶體狀態，隨每小時清理任務移除過期項，重啟清空、多 worker 不共用；共用 IP 可能誤封，WebSocket 不受 HTTP middleware 限制；已在處理中的請求不保證中止 |
+| 2026-11-21 | 敏感路徑與異常 404 以 HTTP middleware 按來源 IP 計數，達門檻暫時回傳 429 | 此 middleware 套用於所有 HTTP 路徑（頁面、API、靜態資源）；達門檻後同一來源的所有 HTTP 請求均會暫時回傳 429。來源僅透過 `_get_client_ip`；Uvicorn 停用代理標頭處理；直接比對敏感清單，巢狀比對僅限設定的精確結尾（預設 `/.env`、`/.git/config`、`/.git/head`），排除已匹配路由、已掛載靜態目錄及 `/.well-known`；一般 404 僅計入未匹配路由。自訂敏感清單不得列入有效路由。記錄和封鎖為單程序記憶體狀態，隨每小時清理任務移除過期項，重啟清空、多 worker 不共用；共用 IP 可能誤封，WebSocket 不受 HTTP middleware 限制；已在處理中的請求不保證中止 |
 | 2026-06-02 | 移除 compositor.py / printer.py / borders/ | 不需要合成 / 列印功能，直接使用 incoming 原圖 |
 | 2026-06-02 | 移除 2×3/2×4 版型功能 | 簡化流程，不需多版型選片 |
 | 2026-06-02 | PIL 圖片處理改用 run_in_executor | PIL 是 CPU 密集操作，直接在 async 函數呼叫會阻塞整個事件迴圈 |
@@ -160,7 +180,7 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 | 2026-11-13 | 模板支援左右對稱 `mirror_rows`：同一列（垂直重疊超過一半）的槽位共用一張照片；上傳時若每列恰好 2 槽位則自動啟用，後台可勾選/取消 | 客戶版型為左右對稱（4 列 × 2 = 8 槽放 4 張）；`template_service.photo_groups()` 是「需要幾張照片」的唯一依據，`/api/v1/customer/templates` 只回傳每組的代表槽位，`customer_composite` 驗證照片數須等於組數；舊模板無此欄位視為 false，行為不變 |
 | 2026-11-13 | 後台可刪除誤判槽位（確認後立即儲存，至少保留 1 個）；`/app` 新增「從相簿選取照片」（可多選，依序補滿槽位）；相機被拒絕時仍可用相簿 | 偵測可能誤判；使用者不一定能用相機；HTTPS 檢查失敗（非安全環境）時仍整頁顯示提示，不提供相簿上傳 |
 | 2026-11-14 | 後台「列印」改為管理員瀏覽器端列印（部分推翻 2026-06-02 移除 printer）：照片卡片的列印按鈕將圖片載入隱藏 `#printArea`，以 `@media print` 僅顯示該圖並呼叫 `window.print()` | 原設計由伺服器直接列印且僅限本機，經 ngrok 的管理員無法使用；使用者決定直接開啟該管理員自己系統的列印視窗；因此移除 `print_service.py`、`print_config.json` 與相關 API，無新增伺服器端點或常數；圖片經已受保護的 `/static/incoming/` 載入，需管理員登入 |
-| 2026-11-14 | 後台「相機拍照」採 USB 網路攝影機模式（Sony USB Streaming / Imaging Edge Webcam、Canon EOS Webcam Utility），以瀏覽器 `getUserMedia` 擷取並推入既有上傳佇列；`/admin` 的 `Permissions-Policy` 同為 `camera=(self)` | digiCamControl 對 Sony 僅支援舊 Wi-Fi API；不引入相機 SDK、後端零新依賴；解析度受 UVC 限制；需 localhost 或 HTTPS；`/admin` 需登入，故放寬僅限已驗證頁面 |
+| 2026-11-14 | 後台「相機拍照」採 USB 網路攝影機模式（Sony USB Streaming / Imaging Edge Webcam、Canon EOS Webcam Utility），以瀏覽器 `getUserMedia` 擷取並推入既有上傳佇列 | digiCamControl 對 Sony 僅支援舊 Wi-Fi API；不引入相機 SDK、後端零新依賴；解析度受 UVC 限制；需 localhost 或 HTTPS。**現行程式狀態：** `Permissions-Policy` 僅 `/app` 設為 `camera=(self)`，`/admin` 目前為 `camera=()`；此列原先記載的 `/admin` 放寬已不符合目前實作 |
 | 2026-11-14 | 槽位偵測過濾邊緣透明區 | 模板外圍透明留白會被誤判為槽位；若透明區碰到影像邊緣且存在內部透明區則捨棄，全部皆碰邊（滿版槽位）則保留；取捨：混合版型中刻意貼邊的槽位會被丟棄，需調整模板 |
 | 2026-11-13 | `/app` 路徑的 `Permissions-Policy` 為 `camera=(self)`，其餘路徑維持 `camera=()` | `getUserMedia` 需要相機權限，原全站 `camera=()` 會直接封鎖；僅對 `SELFIE_PAGE_ROUTE` 放寬到同源，其餘頁面不變；CSP 未改動（`/app` 與其他公開頁一樣 `style-src` nonce-only） |
 | 2026-06-03 | 深/淺色模式用 CSS variables + `data-theme` | 無建置工具環境下最輕量；不依賴 Tailwind dark class purge；全域狀態一個 attribute 搞定 |
@@ -215,7 +235,7 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 
 ---
 
-## 安全性規則（禁止違反）
+## 安全性規則
 
 - **不得**使用 SHA-256 / MD5 / SHA-1 做密碼雜湊；必須用 `_hash_password_pbkdf2()`
 - **不得**在取件碼或照片端點跳過速率限制（`_check_code_rate_limit`）
@@ -264,7 +284,7 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 - **不得**讓客戶端傳入 LINE userId 觸發 push — 任何人可填他人 ID 濫用 bot；LINE 交付維持「客戶輸入取件碼」流程
 - **不得**繞過 `template_service.photo_groups()` 自行以槽位數計算所需照片數 — 左右對稱模板（`mirror_rows`）的照片數是「列數」而非槽位數；前後端與 `customer_composite` 必須一致
 - **不得**在 `/app` 相簿上傳於瀏覽器端依槽位比例裁切 — 裁切（`ImageOps.fit`）只在 `composite_service.compose` 進行
-- **不得**將 `Permissions-Policy: camera=(self)` 擴展到 `/app`、`/admin` 以外的路徑
+- **不得**將 `Permissions-Policy: camera=(self)` 擴展到 `/app` 以外的路徑；目前 middleware 只對 `/app` 放行同源相機，其餘路徑（包括 `/admin`）為 `camera=()`
 - **不得**把列印改回由伺服器直接驅動印表機（子程序 / `os.startfile`）— 目前列印為管理員瀏覽器端 `window.print()`，經 ngrok 遠端也能用，且無伺服器端攻擊面；列印圖片僅透過受 `protect_static_incoming` 保護的 `/static/incoming/` 載入
 - **不得**在模板槽位偵測移除邊緣透明區過濾（與影像邊緣相連、且存在內部透明區時捨棄），否則模板外圍透明區會被誤判為槽位
 - **不得**在 HTML 模板中使用 `style=""` inline attribute — `style-src 'nonce-*'` 封鎖所有 `style=""` HTML attribute；所有樣式必須以具名 CSS class 形式置入 `<style nonce="__CSP_NONCE__">` 區塊；CSSOM API（`element.style.property = value`）不受此限，可安全使用
@@ -340,7 +360,7 @@ curl -s https://cdn.jsdelivr.net/npm/axios@X.Y.Z/dist/axios.min.js | \
 
 ---
 
-## CSP Nonce — `script-src` 移除 `unsafe-inline`；`style-src` 按路徑分流（✅ 完成）
+### CSP Nonce
 
 **目標**：移除 `script-src 'unsafe-inline'`（XSS）；在不破壞 admin.html Tailwind CDN 的前提下，盡量限縮 `style-src 'unsafe-inline'` 的範圍。  
 **方案**：script-src 全路徑 nonce；style-src 按 `request.url.path` 分流：
@@ -354,9 +374,9 @@ curl -s https://cdn.jsdelivr.net/npm/axios@X.Y.Z/dist/axios.min.js | \
 
 > **script-src `unsafe-inline` 移除**（0.4.9）：per-request nonce（`secrets.token_urlsafe(16)`）存入 `request.state.csp_nonce`，路由層呼叫 `_apply_nonce(html, nonce)` 替換 `__CSP_NONCE__` 佔位符，所有無 src 的 `<script>` 標籤加 nonce 屬性，attribute event handler 全數移除改用 `addEventListener`。
 >
-> **style-src 公開路徑 nonce 化**（0.5.x ZAP 修補）：`index.html` 移除 Tailwind Play CDN，所有 4 個模板的 111 個 `style=""` inline attribute 轉換為具名 CSS class 置入 `<style nonce>` 區塊；動態 `@font-face` 注入改用預埋空 `<style id="custom-font-style" nonce>` + CSSOM `.textContent`；middleware 對非 `/admin` 路徑改用 `'nonce-{nonce}'`。
+> **style-src 公開路徑 nonce 化**（0.5.x ZAP 修補）：`index.html` 移除 Tailwind Play CDN；原始 4 個模板的 111 個 `style=""` inline attribute 轉換為具名 CSS class 置入 `<style nonce>` 區塊。後續新增的 `app.html` 也使用 per-request nonce，且不含 `style=""` attribute；目前共有 5 個頁面模板（`index.html`、`app.html`、`admin.html`、`login.html`、`download.html`）。動態 `@font-face` 注入改用預埋空 `<style id="custom-font-style" nonce>` + CSSOM `.textContent`；middleware 對非 `/admin` 路徑（含 `/app`）改用 `'nonce-{nonce}'`。
 
-### Phase 1：後端 Nonce 基礎設施（`main.py`）
+#### Phase 1：後端 Nonce 基礎設施（`main.py`）
 
 在 `add_security_headers` middleware 中，於 `call_next` **之前**生成 nonce 並存入 `request.state`：
 
@@ -417,7 +437,9 @@ html = _apply_nonce(_get_html("download.html"), request.state.csp_nonce).replace
 
 > **注意**：`_html_cache` 快取的是含 `__CSP_NONCE__` 佔位符的模板字串，每次請求的字串替換開銷遠小於磁碟 I/O，快取機制不受影響。
 
-### Phase 2：HTML 模板標記（4 個 template 檔案）
+#### Phase 2：HTML 模板標記（目前 5 個頁面模板）
+
+頁面模板為 `index.html`、`app.html`、`admin.html`、`login.html`、`download.html`。`/app` 是公開頁面，適用非 `/admin` 路徑的 `style-src 'nonce-{nonce}'`；相機權限僅由 `Permissions-Policy` 對 `/app` 放行。
 
 所有**無 `src` 屬性**的 `<script>` 加上 `nonce="__CSP_NONCE__"`（受 script-src nonce 強制驗證）；  
 `<style>` 標籤同樣加上 `nonce="__CSP_NONCE__"`（受 style-src nonce 強制驗證）；  
@@ -445,14 +467,14 @@ html = _apply_nonce(_get_html("download.html"), request.state.csp_nonce).replace
 <script src="https://cdn.tailwindcss.com"></script>
 ```
 
-### 驗收標準
+#### 驗收標準
 
 - 瀏覽器 Console 無任何 CSP 違規訊息（`Content Security Policy` 開頭的錯誤）
 - 所有頁面功能正常：admin 4-tab、上傳、Gallery、WebSocket 推播
 - `curl -I http://localhost:8000/` 的 `Content-Security-Policy` 響應標頭：`script-src` **不含** `unsafe-inline`；`style-src` **含** `nonce-*`，**不含** `unsafe-inline`
 - `curl -I http://localhost:8000/admin` 的 `Content-Security-Policy` 響應標頭：`script-src` **不含** `unsafe-inline`；`style-src` **含** `unsafe-inline`（/admin 路徑 Tailwind CDN 允許）
 
-### 不應採用的替代方案
+#### 不應採用的替代方案
 
 | 方案 | 捨棄原因 |
 |------|---------|
@@ -463,36 +485,36 @@ html = _apply_nonce(_get_html("download.html"), request.state.csp_nonce).replace
 
 ---
 
-## 深/淺色模式
+### 深色與淺色模式
 
 **admin.html：已完整實作** | login.html / download.html / index.html：尚未擴展
 
-### 設計決策
+#### 設計決策
 - CSS 自訂屬性（variables）方案：在 `:root` 定義 `--wa-cream`、`--wa-gray`、`--wa-light`、`--bg-card`、`--bg-input`、`--border`、`--text-main`、`--shadow-sm` 等 token；深色模式套用 `[data-theme="dark"]` selector 覆寫
 - 偏好以 `localStorage.getItem('pb-theme')` 持久化（`"light"` / `"dark"`，預設 `"light"`）
 - `html` 元素加 `data-theme="light"` 初始屬性；JS 啟動時讀 localStorage 覆寫
 
-### 規則
+#### 規則
 - 切換按鈕（`.btn-icon`）放在 admin header 右上角，登出按鈕左側
 - 不引入額外函式庫；`document.documentElement.setAttribute('data-theme', theme)` 套用
 - Tailwind CDN 版本設定 `darkMode: 'class'`，但實際顏色全部走 CSS variables，Tailwind 只負責 layout utilities
 
-### 擴展到其他頁面
+#### 擴展到其他頁面
 複製 `:root` / `[data-theme="dark"]` token block 與 `toggleTheme()` 函數到目標頁面即可。login / download 目前無需 dark mode。
 
 ---
 
-## 多語系 i18n
+### 多語系 i18n
 
 **全頁面已完整實作**（admin / login / index / download）
 
-### 設計決策
+#### 設計決策
 - 純 JS 方案：在 HTML `<script>` 中定義 `const TRANSLATIONS = { 'zh-TW': {...}, 'en': {...} }`
 - 以 `data-i18n="key"` 屬性標記需翻譯的靜態元素；`t(key)` 函數取值，`applyLang(lang)` 統一刷新
 - 支援語言：**正體中文（zh-TW）** 和 **英文（en）**
 - 語言切換按鈕（`.btn-icon`）僅在 **admin.html** header 右上角，供管理員手動切換
 
-#### 語言偵測優先序（login / index / download）
+##### 語言偵測優先序（login / index / download）
 ```
 localStorage('pb-lang')          ← 有值（管理員在 admin 切換過）則直接使用
          ↓ 否則
@@ -500,7 +522,7 @@ navigator.language               ← zh 開頭 → 'zh-TW'；其餘 → 'en'
 ```
 偵測結果會寫回 `localStorage`，之後該裝置的所有頁面保持一致語系。
 
-### 規則
+#### 規則
 - 翻譯物件在各 HTML 的 `<script>` 區塊，不用外部 JSON 或 i18n 函式庫
 - 動態產生的 DOM（renderIncomingCard、renderAccounts 等）需在產生時呼叫 `t(key)` 取當前語系字串
 - `config.py` 不需改動（後端 message 字串語言由前端決定是否顯示）
@@ -510,7 +532,7 @@ navigator.language               ← zh 開頭 → 'zh-TW'；其餘 → 'en'
 
 ---
 
-## 前端視覺語言（共用設計元素）
+### 前端視覺語言
 
 以下元件在 admin / login / download 頁面保持一致，新增頁面或修改前端時應遵循：
 

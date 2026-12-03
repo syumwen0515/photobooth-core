@@ -2,6 +2,27 @@
 
 智能展場級拍貼系統 — 支援 WebSocket 即時預覽、取件碼系統、LINE BOT 整合。
 
+## 目錄
+
+- [專案結構](#專案結構)
+- [快速開始](#快速開始)
+- [部署與維運](#部署與維運)
+  - [正式部署檢查](#正式部署檢查)
+  - [備份與還原](#備份與還原)
+  - [管理 API 的 CSRF 防護](#管理-api-的-csrf-防護)
+  - [上傳請求限制](#上傳請求限制)
+  - [掃描探測限制](#掃描探測限制)
+- [核心功能](#核心功能)
+- [工作流程](#工作流程)
+- [API 端點](#api-端點)
+- [環境變數](#環境變數)
+- [安全性設計](#安全性設計)
+- [故障排除](#故障排除)
+- [開發狀態與規劃](#開發狀態與規劃)
+- [選用相機與列印](#選用相機與列印)
+
+開發慣例與 AI 代理指引見 [`AGENTS.md`](AGENTS.md)；Linux／Windows 服務部署範本見 [`deploy/README.md`](deploy/README.md)。
+
 ## 專案結構
 
 ```
@@ -109,6 +130,8 @@ ngrok 隧道會自動使用伺服器實際監聽的 port，無須手動填寫。
 - **就緒檢查**: http://localhost:8000/health/ready（storage、磁碟空間、Watchdog 與背景工作皆正常才回 200）
 - **API 文件**: 預設關閉，需設定 `ENABLE_API_DOCS=true` 後訪問 `/api/docs`
 
+## 部署與維運
+
 ### 正式部署檢查
 - 對外服務必須使用 HTTPS；設定 `PRODUCTION_MODE=true`、`SECURE_COOKIES=true` 和實際的 HTTPS `PUBLIC_BASE_URL`。啟動檢查不能取代外部 TLS／連通性驗證；不可在明文 HTTP 上登入管理後台。
 - 若經反向代理，依下方來源 IP 說明設定 `TRUSTED_PROXY_IPS`；代理須覆寫用戶端提供的 `X-Forwarded-For`，並停用 Uvicorn proxy headers。
@@ -149,6 +172,8 @@ HTTP request body 預設上限為 1 MiB；照片/底圖為單檔 50 MiB、模板
 ### 掃描探測限制
 
 同一來源在滑動視窗內探測敏感路徑或請求未匹配路由並收到 404，達到門檻後會暫時封鎖所有 HTTP 請求並回傳 429 和 `Retry-After`。敏感路徑在封鎖前回傳 404；有效路由本身回傳的 404、已掛載靜態目錄及 `/.well-known` 不計入一般 404 探測。巢狀敏感比對預設只針對路徑結尾 `/.env`、`/.git/config`、`/.git/head`，並排除已匹配路由、已掛載靜態目錄與 `/.well-known`；不會偵測所有巢狀變體。WebSocket 連線不受此 HTTP middleware 影響。封鎖依 IP 計算，共用 IP 的使用者可能一併受影響；狀態僅保留於單一程序記憶體，重啟後清除，多 worker 不共用。
+
+此 middleware 套用於所有 HTTP 請求，不只 API：包括首頁、`/app`、`/login`、`/admin`、`/download/{code}`、API 與靜態檔案。來源 IP 達封鎖門檻後，其後所有 HTTP 請求（即使是有效頁面或 API）都會收到 429；這是掃描探測的暫時封鎖，不取代各路由本身的登入、取件碼、CSRF 或速率限制。它不處理 WebSocket，WebSocket 仍由獨立的來源、Origin 與 Session 檢查保護。自訂 `SCAN_SENSITIVE_PATHS` 時避免將有效路由列入，因直接命中敏感清單會在路由處理前回傳 404。
 
 | 環境變數 | 預設 | 說明 |
 |---|---:|---|
@@ -207,7 +232,7 @@ HTTP request body 預設上限為 1 MiB；照片/底圖為單檔 50 MiB、模板
 - [x] `delete_bg` / `delete_font` 消除 TOCTOU 競態（先 exists() 再 unlink() 改為直接 unlink() + 捕捉 FileNotFoundError，CWE-367）
 - [x] LINE API 呼叫設定 10 秒 timeout（防止 LINE 服務無回應時 worker 永久掛起）
 - [x] **ZAP 弱點掃描全面修補**（ZAP by Checkmarx，2026-06-04 掃描結果）
-  - **CSP `style-src 'unsafe-inline'` 最小化**（Medium/High）：`index.html` 移除 Tailwind Play CDN；4 個模板 111 個 `style=""` inline attribute 全部改為具名 CSS class + `<style nonce>` 區塊；middleware 對公開路徑（`/`、`/login`、`/download/`）改為 `style-src 'nonce-{nonce}'`；`/admin` 路徑保留 `'unsafe-inline'`（Tailwind Play CDN 動態注入 `<style>` 的必要條件，且 admin 為已驗證路徑）
+  - **CSP `style-src 'unsafe-inline'` 最小化**（Medium/High）：這是 2026-06-04 原始掃描的修補記錄，當時涵蓋 4 個模板與 111 個 `style=""` inline attribute；`index.html` 移除 Tailwind Play CDN，公開頁面改用 nonce。後續新增的 `/app` 也使用公開頁面的 nonce CSP（且僅該路徑允許同源相機）；目前共有 5 個 HTML 頁面模板。`/admin` 路徑保留 `'unsafe-inline'`（Tailwind Play CDN 動態注入 `<style>` 的必要條件，頁面仍要求管理員 Session）
   - **SRI 缺失修補**（Medium/High）：Tailwind Play CDN 為動態 JIT CDN，回應內容不固定無法計算 SRI hash；從 `index.html` 移除解決根本問題
   - **CSRF 防護**：登入及管理端狀態變更須提供與 Cookie 綁定的 CSRF token；有 Origin 時也會驗證。login form 由 axios 提交，不使用原生 `method`／`action`
   - **跨域 JS 來源消除**（Low/Medium）：`index.html` 移除 Tailwind CDN 後，公開頁面不再載入外部 JS（admin.html 保留 Tailwind CDN，後台頁已驗證身分）
@@ -385,8 +410,10 @@ LINE 交付沿用現有流程：客戶在 LINE 輸入取件碼取得 `/download/
 | 路徑驗證 | 所有檔案操作透過 `validate_filename_safety` + `Path.resolve().relative_to()` 雙重防護 |
 | XSS 防護 | 前端照片卡片 filename 以 HTML escape + `data-*` 屬性 + 事件委派處理；**全頁面所有事件綁定改用 `addEventListener`（已移除所有 `onclick=`、`onchange=` 等 attribute 形式 inline handler）**；CSP Level 3 `script-src 'nonce-*'` 封鎖所有 attribute handler，動態生成元素改用 `data-uid` + delegation |
 | 密碼輸入遮罩 | 改密碼透過頁內 Modal（`type="password"` 欄位）完成，不使用原生 `prompt()`（明碼顯示）|
-| 安全標頭 | `X-Content-Type-Options`、`X-Frame-Options: DENY`、`Referrer-Policy`、`Permissions-Policy`；HTTPS 環境下另加 `Strict-Transport-Security` |
-| Content-Security-Policy | `default-src 'self'`；`script-src` 使用 per-request nonce（`secrets.token_urlsafe(16)`）+ jsdelivr / tailwind CDN 白名單，**無 `unsafe-inline`**（XSS script injection 完全封鎖）；HTML 模板所有 attribute event handler 已移除並改用 `addEventListener`（CSP Level 3 的 nonce 不覆蓋 attribute handler，移除才能讓按鈕在嚴格 CSP 下正常運作）；`style-src` 按路徑分流：**公開路徑（`/`、`/login`、`/download/`）使用 per-request nonce，無 `unsafe-inline`**（CSS injection 封鎖）；`/admin` 路徑保留 `'unsafe-inline'`（Tailwind Play CDN 動態注入 `<style>` 的必要條件，admin 為已驗證路徑）；`font-src` 白名單 fonts.gstatic.com；`img-src` 允許 `data:` / `blob:`；`connect-src 'self'`；`form-action 'self'`；`frame-ancestors 'none'`；`object-src 'none'`；`base-uri 'self'` |
+| 安全標頭 | `X-Content-Type-Options`、`X-Frame-Options: DENY`、`Referrer-Policy`、`Permissions-Policy`（僅 `/app` 設 `camera=(self)`，其他路徑為 `camera=()`）；HTTPS 環境下另加 `Strict-Transport-Security` |
+| Content-Security-Policy | `default-src 'self'`；`script-src` 使用 per-request nonce（`secrets.token_urlsafe(16)`）+ jsdelivr / tailwind CDN 白名單，無 `unsafe-inline`；HTML 模板所有 attribute event handler 已移除並改用 `addEventListener`；`style-src` 按路徑分流：**公開路徑（`/`、`/app`、`/login`、`/download/`）使用 per-request nonce，無 `unsafe-inline`**；`/admin` 路徑保留 `'unsafe-inline'`（Tailwind Play CDN 動態注入 `<style>` 的必要條件，管理頁本身要求 Session）；`font-src` 白名單 fonts.gstatic.com；`img-src` 允許 `data:` / `blob:`；`connect-src 'self'`；`form-action 'self'`；`frame-ancestors 'none'`；`object-src 'none'`；`base-uri 'self'` |
+| HTTP 掃描探測限制 | 所有 HTTP 路徑（含一般網頁）共用來源 IP 探測記錄；達門檻後暫時封鎖該來源的所有 HTTP 請求。有效路由錯誤、靜態掛載與 `/.well-known` 不計入一般未匹配 404 探測；WebSocket 不在此 middleware 範圍內，另由 WebSocket 認證與來源檢查保護 |
+| 客戶自拍 API | `/api/v1/customer/*` 為免登入的客戶流程；自拍合成仍檢查活動開關、IP 速率限制、request body 限制、單張 12 MiB／50M 像素上限及最多 2 個並行合成工作 |
 | Subresource Integrity | `login.html` / `admin.html` 的 Axios CDN 標籤加上 `integrity="sha384-..."` + 版本固定為 `axios@1.16.1`，瀏覽器驗證 hash 失敗時拒絕執行，防止 CDN 供應鏈攻擊 |
 | 本機限定功能 | `open-incoming-folder` 端點驗證 TCP 連線來源 IP（非 `Host` header，防止 ngrok 環境下的 Host 偽造），非 localhost 回傳 403 |
 | LINE Webhook | 驗證 `X-Line-Signature`（HMAC-SHA256）|
@@ -415,7 +442,7 @@ LINE 交付沿用現有流程：客戶在 LINE 輸入取件碼取得 `/download/
 
 **版本**: 0.6.0 | **更新**: 2026-11-13（模板透明槽位偵測、客戶自拍合成 `/app`、左右對稱版型、後台誤判槽位刪除；前次：2026-11-11 帳號權限：admin 為最高管理者、改密碼僅限本人、改自己密碼後自動跳轉登入、後台 401 自動導向登入；前次：Linux 繁中浮水印字型；前次：Linux 啟動、初始化管理員密碼、Gallery 停用端點封鎖、帳號 session 撤銷與回歸測試）| **狀態**: 上線前驗證中
 
-## 開發中 / 規劃中功能
+## 開發狀態與規劃
 
 | 功能 | 頁面 | 狀態 | 說明 |
 |------|------|------|------|
@@ -427,11 +454,11 @@ LINE 交付沿用現有流程：客戶在 LINE 輸入取件碼取得 `/download/
 | 模板自動偵測 + 客戶自拍合成 | admin.html / app.html | ✅ 完成 | 後台上傳含透明區域的 PNG 自動偵測槽位（可微調）；`/app` 自拍頁依槽位順序拍攝後合成，結果進入取件碼流程；相機控制與列印尚未實作 |
 | 管理員網頁上傳照片 | admin.html | ✅ 完成 | 照片 tab 新增「上傳照片」按鈕；多選 JPG / PNG；自動安全命名 + 取件碼；即時插卡並廣播 WebSocket |
 | 全域佇列上傳 + 懸浮進度視窗 | admin.html | ✅ 完成 | 2 線程並發全域佇列；第二次點擊繼續排隊不另開 pool；右下角懸浮面板逐檔顯示進度條；完成綠勾 / 失敗紅叉；3 秒自動收起 |
-| CSP `script-src unsafe-inline` 移除；`style-src` 公開路徑 nonce 化 | 全頁面 | ✅ 完成 | Nonce 方案：middleware 生成 per-request nonce，`_apply_nonce()` 注入 4 個 HTML 模板；`script-src` 全路徑移除 `unsafe-inline`；`style-src` 按路徑分流（公開路徑 nonce，`/admin` 保留 `unsafe-inline` 供 Tailwind CDN）；`index.html` 移除 Tailwind Play CDN；4 個模板 111 個 `style=""` inline attribute 全數轉為具名 CSS class；**所有 attribute event handler 已移除，改用 `addEventListener`** |
+| CSP `script-src unsafe-inline` 移除；`style-src` 公開路徑 nonce 化 | 全頁面 | ✅ 完成 | Nonce 方案：middleware 生成 per-request nonce，`_apply_nonce()` 注入目前 5 個 HTML 頁面模板；`script-src` 全路徑移除 `unsafe-inline`；`style-src` 按路徑分流（公開路徑含 `/app` 使用 nonce，`/admin` 保留 `unsafe-inline` 供 Tailwind CDN）；原 4 個模板的 111 個 `style=""` inline attribute 全數轉為具名 CSS class；新增的 `app.html` 也使用 nonce 且無 inline style attribute；**所有 attribute event handler 已移除，改用 `addEventListener`** |
 | ZAP 弱點掃描修補 | 全頁面 | ✅ 完成 | style-src unsafe-inline 最小化（公開路徑 nonce-only）、SRI 問題（Tailwind CDN 移除）、管理端 CSRF token 與 Origin 驗證、跨域 JS 來源消除（index.html 無外部 JS） |
 
 
-## 相機拍照與列印（選用）
+## 選用相機與列印
 
 - **相機**：後台「相機拍照」使用瀏覽器 `getUserMedia`，將相機當 USB 網路攝影機。Sony A7C / A7 IV 請開啟 USB 串流或安裝 Imaging Edge Webcam；Canon 請安裝 EOS Webcam Utility。需在 localhost 或 HTTPS 開啟後台；拍攝結果加入既有上傳流程。
 - **列印**：照片卡片的「列印」按鈕會在管理員自己的瀏覽器開啟系統列印視窗（經 ngrok 遠端也可使用），由該裝置選擇印表機。
