@@ -538,7 +538,8 @@ login / download 保留原有和風視覺；admin 採更精簡、重可讀性的
 | `.frame-corner` / `.vert-label` | login / download 使用四角框線與直排裝飾文字；admin 不使用這些裝飾，也沒有固定底部標籤 |
 | 字型 | login / download 使用 Noto Sans JP；admin 使用 Noto Sans TC，內文至少 14px / 400，標題字重至少 300 |
 | `fadeUp` animation | login / download 延續既有淡入效果；admin 可用 `.anim .d1`–`.d5`，但裝飾不可犧牲可讀性 |
-| 色調 | login / download 延續既有和風色調；admin 淺色主題以 `#4f6585` 作文字與主按鈕色，`#b8c5d6` 僅用於邊框或裝飾，主文字 `#2b2b2b`、背景 `#f5f5f0`；深色主題一般文字對比至少 4.5:1 |
+| 色調 | login / download 延續既有和風色調；admin 淺色主題主文字 `#2b2b2b`、背景 `#f5f5f0`、說明文字用 `--text-muted`、強調色 `#4f6585`、邊框用淡色 `--border` / `--border-control`；一般文字對比至少 4.5:1 |
+| admin 按鈕層級 | 每個分頁盡量只有一顆實心主按鈕；儲存鈕用 `.save-btn`，有未儲存變更時才變主色；次要動作用 `.btn-quiet` 無框樣式 |
 
 ---
 
