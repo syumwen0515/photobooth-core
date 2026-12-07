@@ -8,7 +8,7 @@
             integrity="sha384-LEhCeSYMzzIZgXNDqOnt039uBFADh2Yf9gaWTpae2Da9UHXEkW6C95emO9aEKIlp"
             crossorigin="anonymous"></script>
     <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@100;200;300;400&display=swap">
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@300;400;500;600&display=swap">
     <script src="https://cdn.tailwindcss.com"></script>
     <script nonce="__CSP_NONCE__">
         tailwind.config = {
@@ -19,7 +19,7 @@
                         'wa-cream': 'var(--wa-cream)',
                         'wa-gray':  'var(--wa-gray)',
                         'wa-light': 'var(--wa-light)',
-                        'wa-blue':  '#b8c5d6',
+                        'wa-blue':  'var(--accent)',
                     }
                 }
             }
@@ -33,8 +33,15 @@
             --wa-light:  #e8e8e3;
             --bg-card:   #ffffff;
             --bg-input:  #ffffff;
-            --border:    #e8e8e3;
-            --text-muted: rgba(184, 197, 214, 0.7);
+            --border:    #b8c5d6;
+            --accent:    #4f6585;
+            --primary-bg: #4f6585;
+            --primary-text: #ffffff;
+            --danger-text: #8f2929;
+            --danger-bg: #fae9e9;
+            --danger-border: #dfb7b7;
+            --success-text: #1c6b3b;
+            --text-muted: var(--accent);
             --text-main: #2b2b2b;
             --shadow-sm: 0 1px 3px rgba(0,0,0,0.06);
         }
@@ -45,44 +52,25 @@
             --bg-card:   #1a1a26;
             --bg-input:  #14141e;
             --border:    #2a2a36;
-            --text-muted: rgba(184, 197, 214, 0.45);
+            --accent:    #d2dae6;
+            --primary-bg: #4f6585;
+            --primary-text: #ffffff;
+            --danger-text: #ffb4b4;
+            --danger-bg: #382127;
+            --danger-border: #70434d;
+            --success-text: #86c89a;
+            --text-muted: var(--accent);
             --text-main: #e8e8e3;
             --shadow-sm: 0 1px 3px rgba(0,0,0,0.3);
         }
 
         body {
-            font-family: 'Noto Sans JP', sans-serif;
+            font-family: 'Noto Sans TC', sans-serif;
+            font-size: 14px;
+            font-weight: 400;
             background: var(--wa-cream);
             color: var(--wa-gray);
             transition: background 0.3s, color 0.3s;
-        }
-
-        /* Corner bracket decoration */
-        .frame-corner {
-            position: absolute;
-            width: 22px;
-            height: 22px;
-        }
-        .frame-corner::before,
-        .frame-corner::after {
-            content: '';
-            position: absolute;
-            background: rgba(184, 197, 214, 0.45);
-        }
-        .frame-corner::before { width: 100%; height: 1px; top: 0; left: 0; }
-        .frame-corner::after  { width: 1px; height: 100%; top: 0; left: 0; }
-        .frame-corner.tr { transform: rotate(90deg);  top: 0; right: 0; }
-        .frame-corner.bl { transform: rotate(270deg); bottom: 0; left: 0; }
-        .frame-corner.br { transform: rotate(180deg); bottom: 0; right: 0; }
-
-        /* Vertical writing decoration */
-        .vert-label {
-            writing-mode: vertical-rl;
-            text-orientation: mixed;
-            font-size: 0.58rem;
-            font-weight: 300;
-            letter-spacing: 0.3em;
-            color: rgba(184, 197, 214, 0.55);
         }
 
         /* Tab nav */
@@ -91,11 +79,10 @@
             text-align: center;
             border-bottom: 2px solid transparent;
             margin-bottom: -1px;
-            padding: 0.5rem 1.25rem;
-            font-size: 0.8rem;
-            font-weight: 300;
-            letter-spacing: 0.08em;
-            color: #b8c5d6;
+            padding: 0.65rem 1.1rem;
+            font-size: 0.875rem;
+            font-weight: 400;
+            color: var(--accent);
             transition: color 0.2s, border-color 0.2s;
             white-space: nowrap;
         }
@@ -114,8 +101,6 @@
         .acc-arrow { transition: transform 0.25s ease; flex-shrink: 0; }
         .acc-arrow.open { transform: rotate(180deg); }
 
-        .acc-trigger:hover { background: rgba(184, 197, 214, 0.06); }
-
         /* Card */
         .wa-card {
             background: var(--bg-card);
@@ -132,71 +117,39 @@
             background: var(--bg-input);
             border: 1px solid var(--border);
             border-radius: 3px;
-            padding: 0.375rem 0.625rem;
-            font-size: 0.75rem;
-            font-weight: 300;
-            font-family: 'Noto Sans JP', sans-serif;
+            padding: 0.55rem 0.7rem;
+            font-size: 0.875rem;
+            font-weight: 400;
+            font-family: 'Noto Sans TC', sans-serif;
             color: var(--text-main);
             transition: border-color 0.2s, background 0.3s, color 0.3s;
             outline: none;
         }
-        .wa-input:focus, .wa-select:focus { border-color: #b8c5d6; }
-        .wa-input::placeholder { color: rgba(184, 197, 214, 0.45); }
+        .wa-input:focus, .wa-select:focus { border-color: var(--accent); }
+        .wa-input::placeholder { color: var(--accent); }
         .wa-select option { background: var(--bg-input); color: var(--text-main); }
 
-        /* Primary button */
-        .btn-primary {
-            display: inline-block;
-            padding: 6px 18px;
-            font-size: 0.72rem;
-            font-weight: 300;
-            letter-spacing: 0.1em;
-            background: #b8c5d6;
-            color: #fff;
-            border: 1px solid #b8c5d6;
-            border-radius: 2px;
-            transition: all 0.22s ease;
+        .btn-primary, .btn-secondary, .btn-danger {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            min-height: 40px;
+            padding: 0.5rem 1rem;
+            border: 1px solid transparent;
+            border-radius: 4px;
+            font: 400 0.875rem/1.2 'Noto Sans TC', sans-serif;
             cursor: pointer;
-            font-family: 'Noto Sans JP', sans-serif;
+            transition: background-color 0.18s, border-color 0.18s, color 0.18s;
         }
-        .btn-primary:hover { background: #a3b3c6; border-color: #a3b3c6; }
-        .btn-primary:active { transform: scale(0.97); }
-
-        /* Ghost / outline button */
-        .btn-outline {
-            display: inline-block;
-            padding: 6px 18px;
-            font-size: 0.72rem;
-            font-weight: 300;
-            letter-spacing: 0.08em;
-            background: transparent;
-            color: var(--text-main);
-            border: 1px solid var(--border);
-            border-radius: 2px;
-            transition: all 0.22s ease;
-            cursor: pointer;
-            font-family: 'Noto Sans JP', sans-serif;
-        }
-        .btn-outline:hover { border-color: #b8c5d6; color: var(--text-main); }
-        .btn-outline:active { transform: scale(0.97); }
-
-        /* Danger button */
-        .btn-danger {
-            display: inline-block;
-            padding: 6px 18px;
-            font-size: 0.72rem;
-            font-weight: 300;
-            letter-spacing: 0.08em;
-            background: transparent;
-            color: var(--text-main);
-            border: 1px solid var(--border);
-            border-radius: 2px;
-            transition: all 0.22s ease;
-            cursor: pointer;
-            font-family: 'Noto Sans JP', sans-serif;
-        }
-        .btn-danger:hover { border-color: rgba(248, 113, 113, 0.55); color: rgba(220, 60, 60, 0.85); }
-        .btn-danger:active { transform: scale(0.97); }
+        .btn-primary { background: var(--primary-bg); color: var(--primary-text); }
+        .btn-primary:hover { filter: brightness(0.94); }
+        .btn-secondary { background: var(--bg-card); color: var(--text-main); border-color: var(--border); }
+        .btn-secondary:hover { border-color: var(--accent); color: var(--accent); }
+        .btn-danger { background: var(--danger-bg); color: var(--danger-text); border-color: var(--danger-border); }
+        .btn-danger:hover { filter: brightness(0.96); }
+        .btn-primary:active, .btn-secondary:active, .btn-danger:active { transform: translateY(1px); }
+        .btn-primary:disabled, .btn-secondary:disabled, .btn-danger:disabled { opacity: 0.65; cursor: wait; }
+        .photo-action { width: 100%; min-height: 44px; }
 
         #printArea { display: none; }
         #printArea img { max-width: 100%; max-height: 100vh; display: block; margin: 0 auto; }
@@ -204,48 +157,12 @@
             body > *:not(#printArea) { display: none !important; }
             #printArea { display: block; }
         }
-        .print-btn {
-            width: 100%; padding: 4px 0; font-size: 0.75rem; font-weight: 300; border-radius: 3px;
-            background: transparent; color: var(--text-main); border: none; cursor: pointer;
-            transition: color 0.2s, background 0.2s; font-family: 'Noto Sans JP', sans-serif;
-        }
-        .print-btn:hover { background: rgba(184, 197, 214, 0.18); }
-        /* Photo card delete button */
-        .del-btn {
-            width: 100%;
-            padding: 4px 0;
-            font-size: 0.75rem;
-            font-weight: 300;
-            border-radius: 3px;
-            background: transparent;
-            color: var(--text-main);
-            border: none;
-            cursor: pointer;
-            transition: color 0.2s, background 0.2s;
-            font-family: 'Noto Sans JP', sans-serif;
-        }
-        .del-btn:hover { color: rgba(220, 60, 60, 0.85); background: rgba(248, 113, 113, 0.08); }
-
         /* Icon button (theme / lang toggles) */
         .btn-icon {
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            padding: 4px 10px;
-            font-size: 0.68rem;
-            font-weight: 300;
-            letter-spacing: 0.06em;
-            background: transparent;
-            color: #b8c5d6;
-            border: 1px solid var(--border);
-            border-radius: 2px;
-            transition: all 0.22s ease;
-            cursor: pointer;
-            font-family: 'Noto Sans JP', sans-serif;
+            padding: 0.45rem 0.7rem;
+            font-size: 0.75rem;
             gap: 4px;
         }
-        .btn-icon:hover { border-color: #b8c5d6; color: var(--text-main); }
-        .btn-icon:active { transform: scale(0.97); }
 
         /* Entrance animation */
         @keyframes fadeUp {
@@ -261,7 +178,7 @@
 
         /* Inline text colors using CSS vars */
         .text-wa-gray  { color: var(--wa-gray); }
-        .text-wa-blue  { color: #b8c5d6; }
+        .text-wa-blue  { color: var(--accent); }
         .border-wa-light { border-color: var(--border); }
         .bg-white      { background: var(--bg-card); }
         .bg-wa-cream   { background: var(--wa-cream); }
@@ -285,16 +202,16 @@
             border-radius: 50%;
             transition: transform 0.25s ease;
         }
-        .toggle-switch input:checked + .toggle-slider { background: #b8c5d6; }
+        .toggle-switch input:checked + .toggle-slider { background: var(--accent); }
         .toggle-switch input:checked + .toggle-slider::before { transform: translateX(18px); }
 
-        /* Upload float panel */
         #uploadFloatPanel {
             position: fixed;
             bottom: 1.5rem;
             right: 1.5rem;
             z-index: 9999;
             width: 300px;
+            display: none;
         }
         @keyframes slideUpIn {
             from { opacity: 0; transform: translateY(10px); }
@@ -302,71 +219,46 @@
         }
         .upload-panel-enter { animation: slideUpIn 0.2s ease; }
         .upload-float-item-err {
-            font-size: 0.68rem;
-            font-weight: 300;
-            color: rgba(220, 60, 60, 0.75);
+            font-size: 0.75rem;
+            font-weight: 400;
+            color: var(--danger-text);
             margin-top: 2px;
         }
         .upload-retry-btn {
             flex-shrink: 0;
-            background: none;
-            border: none;
             cursor: pointer;
-            padding: 2px;
-            color: rgba(248, 113, 113, 0.72);
+            color: var(--danger-text);
             display: none;
             align-items: center;
             justify-content: center;
             transition: color 0.15s, transform 0.45s ease;
             line-height: 0;
+            min-width: 40px;
+            min-height: 40px;
         }
-        .upload-retry-btn:hover {
-            color: rgba(220, 60, 60, 0.9);
-            transform: rotate(-180deg);
-        }
+        .upload-retry-btn:hover { transform: rotate(-180deg); }
 
-        #uploadPanelCloseBtn:hover { opacity: 1 !important; }
-
-        /* ── ZAP fix: extracted from inline style="" attrs ── */
-        .frame-corner.tl { top: 0; left: 0; }
-        .z-5 { z-index: 5; }
-        .z-10-label { z-index: 10; }
-
-        /* Brand / header decorations */
-        .admin-brand-h1  { font-size: clamp(1.6rem,4vw,2.4rem); font-weight: 100; letter-spacing: 0.4em; text-indent: 0.4em; color: var(--wa-gray); line-height: 1; }
-        .admin-brand-sub { font-size: 0.58rem; letter-spacing: 0.42em; text-indent: 0.42em; color: rgba(184,197,214,0.7); font-weight: 300; margin: 7px 0; }
-        .admin-divider   { height: 1px; background: linear-gradient(to right, transparent, #b8c5d6, transparent); opacity: 0.4; }
-        .deco-line-32    { width: 32px; height: 1px; background: rgba(184,197,214,0.45); }
-        .deco-diamond-4  { width: 4px; height: 4px; border: 1px solid rgba(184,197,214,0.6); transform: rotate(45deg); }
-        .deco-v-top-18   { width: 1px; height: 18px; background: linear-gradient(to bottom, rgba(184,197,214,0.45), rgba(184,197,214,0.1)); }
-        .deco-v-bot-18   { width: 1px; height: 18px; background: linear-gradient(to bottom, rgba(184,197,214,0.1), transparent); }
-        .nav-home-ls     { letter-spacing: 0.08em; }
+        .admin-brand-h1  { font-size: 1.5rem; font-weight: 500; color: var(--text-main); line-height: 1.2; }
+        .admin-shell     { padding: 2rem 1.75rem; }
+        .admin-header    { margin-bottom: 1.5rem; }
+        .admin-toolbar   { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+        .admin-tools     { display: flex; align-items: center; gap: 0.5rem; }
+        .section-heading { min-height: 60px; }
+        .section-heading > div { flex-wrap: wrap; }
+        .section-heading > div > span + span { color: var(--accent) !important; }
         .modal-title-ls  { letter-spacing: 0.08em; }
-        .deco-flex-line  { flex: 1; height: 1px; background: rgba(184,197,214,0.4); }
 
-        /* Button size overrides */
-        #logoutBtn        { padding: 4px 14px; font-size: 0.7rem; }
-        #saveGalleryBtn   { font-size: 0.75rem; padding: 6px 16px; }
-        #saveAnnouncementBtn { font-size: 0.75rem; padding: 6px 16px; }
         #announcementContent { min-height: 150px; resize: vertical; white-space: pre-wrap; }
-        #openFolderBtn,
-        #incomingUploadLabel,
-        #clearIncomingBtn { font-size: 0.7rem; padding: 5px 12px; }
-        #pwCancelBtn,
-        #pwSubmitBtn      { padding: 5px 14px; }
 
         /* Misc elements */
         #bgImg              { max-height: 160px; object-fit: cover; }
         #lineDot, #ngrokDot { background: var(--wa-light); }
-        #gallerySettingsMsg, #selfieSettingsMsg { display: none; }
-        #saveSelfieBtn    { font-size: 0.75rem; padding: 6px 16px; }
-        #templateUploadLabel { font-size: 0.7rem; padding: 5px 12px; }
         #templateList { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
         #templateList > .col-span-full { grid-column: 1 / -1; }
         .tpl-card { display: flex; gap: 12px; align-items: flex-start; flex-wrap: wrap; }
         .tpl-info { flex: 1 1 140px; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
         .tpl-actions { display: flex; gap: 6px; flex-wrap: wrap; }
-        .tpl-actions button { font-size: 0.7rem; padding: 4px 10px; }
+        .tpl-actions button { padding: 0.45rem 0.7rem; }
         .tpl-slots { display: none; flex: 1 0 100%; max-height: 200px; overflow-y: auto; }
         .tpl-slots.open { display: block; }
         .tpl-preview { position: relative; width: 96px; flex: none; background-color: #e8e8e8;
@@ -374,14 +266,20 @@
                               linear-gradient(45deg, #d0d0d0 25%, transparent 25%, transparent 75%, #d0d0d0 75%);
             background-size: 16px 16px; background-position: 0 0, 8px 8px; }
         .tpl-preview img { display: block; width: 100%; position: relative; }
-        .tpl-slot-box { position: absolute; border: 2px solid #e04f5f; background: rgba(224,79,95,0.18);
-            color: #e04f5f; font-size: 0.7rem; pointer-events: none; z-index: 2; }
+        .tpl-slot-box { position: absolute; border: 2px solid #8f2929; background: rgba(224,79,95,0.18);
+            color: #8f2929; font-size: 0.75rem; pointer-events: none; z-index: 2; }
         .tpl-slot-input { width: 56px; padding: 1px 4px; }
-        .bottom-text-admin  { font-size: 0.52rem; letter-spacing: 0.28em; color: rgba(184,197,214,0.45); font-weight: 300; }
 
         /* Modal */
         #pwModal       { background: rgba(0,0,0,0.25); backdrop-filter: blur(4px); }
         .modal-panel   { background: var(--bg-card); border-color: var(--border) !important; }
+        .confirm-overlay { position: fixed; inset: 0; z-index: 10000; display: flex; align-items: center; justify-content: center; padding: 1rem; background: rgba(0,0,0,0.42); }
+        .confirm-dialog { width: min(100%, 28rem); padding: 1.5rem; border: 1px solid var(--border); border-radius: 0.75rem; background: var(--bg-card); color: var(--text-main); box-shadow: var(--shadow-sm); }
+        .toast { position: fixed; right: 1rem; bottom: 1rem; z-index: 11000; max-width: min(30rem, calc(100vw - 2rem)); padding: 0.8rem 1rem; border: 1px solid var(--border); border-radius: 0.5rem; background: var(--bg-card); color: var(--text-main); box-shadow: 0 8px 28px rgba(0,0,0,0.16); white-space: pre-line; }
+        .toast.toast-error { border-color: var(--danger-border); color: var(--danger-text); }
+        .text-wa-blue, [class*="text-wa-blue/"] { color: var(--accent) !important; }
+        .tab-btn:focus-visible, button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+        .section-heading > div > span:first-child { font-weight: 500; }
 
         /* System reset card */
         .reset-card    { background: var(--bg-card); border: 1px solid rgba(248,113,113,0.2); border-radius: 0.75rem; overflow: hidden; box-shadow: var(--shadow-sm); }
@@ -400,56 +298,50 @@
         .upload-item-row  { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
         .upload-item-name { color: var(--text-main); flex: 1; min-width: 0; }
         .progress-track   { height: 2px; background: var(--wa-light); border-radius: 9999px; overflow: hidden; }
-        .progress-fill    { width: 0%; height: 100%; background: #b8c5d6; border-radius: 9999px; transition: width 0.1s ease; }
+        .progress-fill    { width: 0%; height: 100%; background: var(--accent); border-radius: 9999px; transition: width 0.1s ease; }
 
         /* Font list (JS-rendered) */
         .font-name { color: var(--text-main); }
+        .account-action { min-height: 40px; padding: 0.4rem 0.7rem; }
+        .font-delete-btn { min-height: 40px; padding: 0.4rem 0.7rem; }
 
-        /* Upload float panel */
-        #uploadFloatPanel   { display: none; }
         .upload-panel-inner { border-radius: 0.6rem; box-shadow: 0 8px 30px rgba(0,0,0,0.15); overflow: visible; }
         .upload-panel-hdr   { border-bottom: 1px solid var(--border); }
-        #uploadPanelCloseBtn {
-            font-size: 0.8rem; color: #b8c5d6; background: none; border: none;
-            cursor: pointer; opacity: 0.5; padding: 0 2px; transition: opacity 0.15s;
-        }
+        .text-red-300, .text-red-400, .text-red-500 { color: var(--danger-text) !important; }
+        #uploadPanelCloseBtn { min-width: 40px; }
         #uploadFloatList    { padding: 0.75rem 1rem; max-height: 220px; overflow-y: auto; }
+        .photo-actions { display: grid; gap: 0.5rem; }
+        @media (max-width: 600px) {
+            .admin-shell { padding: 1.25rem 0.75rem; }
+            .admin-toolbar { align-items: flex-start; }
+            .admin-tools { flex-wrap: wrap; justify-content: flex-end; }
+            .tab-navigation { overflow-x: auto; scrollbar-width: thin; }
+            .tab-btn { flex: 0 0 auto; min-width: 4.5rem; padding: 0.65rem 0.8rem; }
+            #templateList { grid-template-columns: minmax(0, 1fr); }
+            #uploadFloatPanel { right: 0.75rem; bottom: 0.75rem; width: min(300px, calc(100vw - 1.5rem)); }
+            #incomingCard > div:first-child { align-items: flex-start; flex-direction: column; }
+            #incomingCard > div:first-child > div { flex-wrap: wrap; }
+        }
     </style>
 </head>
-<body class="min-h-screen relative">
+<body class="min-h-screen">
     <div id="printArea"></div>
 
-<!-- Frame corner decorations -->
-<div class="fixed inset-5 pointer-events-none z-5">
-    <div class="frame-corner tl"></div>
-    <div class="frame-corner tr"></div>
-    <div class="frame-corner bl"></div>
-    <div class="frame-corner br"></div>
-</div>
-
-<!-- Vertical side labels -->
-<div class="fixed left-5 top-1/2 -translate-y-1/2 pointer-events-none z-5">
-    <span class="vert-label" data-i18n="vert.admin">管理後台 · ADMIN</span>
-</div>
-<div class="fixed right-5 top-1/2 -translate-y-1/2 pointer-events-none z-5">
-    <span class="vert-label">風嶺 · CCIT</span>
-</div>
-
-<div class="max-w-4xl mx-auto px-8 py-12">
+<div class="max-w-4xl mx-auto admin-shell">
 
     <!-- Header -->
-    <header class="mb-10">
-        <div class="anim d1 flex items-center justify-between mb-8 flex-wrap gap-3">
-            <a href="/" class="text-xs text-wa-blue font-light hover:underline underline-offset-2 nav-home-ls"
-               data-i18n="nav.home">← 首頁</a>
-            <div class="flex items-center gap-2">
+    <header class="admin-header">
+        <div class="admin-toolbar">
+            <h1 class="admin-brand-h1" data-i18n="brand.title">拍貼機</h1>
+            <div class="admin-tools">
+                <a href="/" class="btn-secondary btn-icon" data-i18n="nav.home">← 首頁</a>
                 <!-- Theme toggle -->
-                <button id="themeToggle" class="btn-icon" title="切換主題">
+                <button id="themeToggle" class="btn-secondary btn-icon" title="切換主題">
                     <span id="themeIcon">☀</span>
                     <span id="themeLabel">淺色</span>
                 </button>
                 <!-- Language toggle -->
-                <button id="langToggle" class="btn-icon" title="Toggle language">
+                <button id="langToggle" class="btn-secondary btn-icon" title="Toggle language">
                     <span id="langLabel">EN</span>
                 </button>
                 <!-- Logout -->
@@ -458,27 +350,10 @@
                 </button>
             </div>
         </div>
-
-        <!-- Brand -->
-        <div class="anim d2 flex flex-col items-center text-center mb-8">
-            <div class="flex items-center gap-3 mb-5">
-                <div class="deco-line-32"></div>
-                <div class="deco-diamond-4"></div>
-                <div class="deco-line-32"></div>
-            </div>
-            <h1 class="admin-brand-h1" data-i18n="brand.title">拍貼機</h1>
-            <div class="flex flex-col items-center mt-3">
-                <div class="deco-v-top-18"></div>
-                <p class="admin-brand-sub" data-i18n="brand.sub">ADMIN · MANAGEMENT</p>
-                <div class="deco-v-bot-18"></div>
-            </div>
-        </div>
-
-        <div class="anim d3 admin-divider"></div>
     </header>
 
     <!-- Tab Navigation -->
-    <nav class="anim d3 flex border-b border-wa-light mb-10">
+    <nav class="tab-navigation flex border-b border-wa-light mb-6" aria-label="Admin sections">
         <button class="tab-btn active" data-tab="photos" data-i18n="tab.photos">照片</button>
         <button class="tab-btn" data-tab="activities" data-i18n="tab.activities">活動</button>
         <button class="tab-btn" data-tab="home" data-i18n="tab.home">首頁</button>
@@ -587,7 +462,6 @@
                                 上傳字型
                                 <input type="file" id="fontFile" accept=".ttf,.otf,.woff,.woff2" multiple class="hidden">
                             </label>
-                            <span id="fontUploadMsg" class="text-xs font-light text-wa-blue hidden"></span>
                         </div>
                         <p class="text-xs text-wa-blue/60 font-light" data-i18n="fonts.hint">支援 TTF / OTF / WOFF / WOFF2，可一次選取多個檔案；上傳後可在「首頁文字」字體選單中選用。</p>
                     </div>
@@ -638,7 +512,6 @@
                         </div>
                         <div class="flex items-center gap-2">
                             <button id="saveIndexTextBtn" class="btn-primary" data-i18n="btn.saveApply">儲存並套用</button>
-                            <span id="idxTextMsg" class="text-xs font-light text-wa-blue hidden"></span>
                         </div>
                     </div>
                 </div>
@@ -669,7 +542,6 @@
             </div>
             <div class="flex items-center gap-3">
                 <button id="saveAnnouncementBtn" class="btn-primary" data-i18n="btn.saveApply">儲存並套用</button>
-                <span id="announcementSettingsMsg" class="text-xs text-wa-blue font-light hidden"></span>
             </div>
         </div>
 
@@ -704,7 +576,7 @@
                             <p class="text-xs text-wa-blue font-light mb-1" data-i18n="line.webhookLabel">Webhook URL（貼入 LINE Developers Console）</p>
                             <div class="flex items-center gap-2">
                                 <input id="lineWebhookUrl" readonly class="wa-input flex-1">
-                                <button id="copyWebhookBtn" class="btn-outline whitespace-nowrap" data-i18n="btn.copy">複製</button>
+                                <button id="copyWebhookBtn" class="btn-secondary whitespace-nowrap" data-i18n="btn.copy">複製</button>
                             </div>
                         </div>
                         <div>
@@ -717,7 +589,6 @@
                         </div>
                         <div class="flex items-center gap-2">
                             <button id="saveLineConfigBtn" class="btn-primary" data-i18n="btn.saveApply">儲存並套用</button>
-                            <span id="lineConfigMsg" class="text-xs font-light text-wa-blue hidden"></span>
                         </div>
                         <p class="text-xs text-wa-blue/70 font-light" data-i18n="line.hint">
                             訪客傳送 6 碼取件碼給 LINE BOT，即可收到照片。<br>
@@ -759,7 +630,7 @@
                             <input id="ngrokTokenInput" type="password" class="wa-input flex-1" data-i18n-placeholder="ngrok.tokenPlaceholder">
                             <span id="ngrokTokenSaved" class="text-xs text-wa-blue/70 font-light hidden" data-i18n="ngrok.tokenSaved">✓ 已儲存</span>
                             <button id="ngrokTokenToggle"
-                                    class="btn-outline whitespace-nowrap">顯示</button>
+                                    class="btn-secondary whitespace-nowrap">顯示</button>
                         </div>
                         <div id="ngrokDomainRow" class="flex items-center gap-2">
                             <span class="text-xs text-wa-blue font-light whitespace-nowrap" data-i18n="ngrok.domain">自訂網域</span>
@@ -769,7 +640,7 @@
                             <span class="text-xs text-wa-blue font-light whitespace-nowrap" data-i18n="ngrok.publicUrl">公開網址</span>
                             <a id="ngrokUrlLink" href="#" target="_blank"
                                class="text-xs font-light text-wa-gray underline underline-offset-2 truncate max-w-xs"></a>
-                            <button id="copyNgrokUrlBtn" class="ml-1 btn-outline" data-i18n="btn.copy">複製</button>
+                            <button id="copyNgrokUrlBtn" class="ml-1 btn-secondary" data-i18n="btn.copy">複製</button>
                         </div>
                         <p class="text-xs text-wa-blue/70 font-light" data-i18n="ngrok.hint">
                             啟動後 LINE BOT Webhook URL 將自動改用 ngrok 公開網址。
@@ -821,7 +692,6 @@
                     </div>
                     <div class="flex items-center gap-3">
                         <button id="saveGalleryBtn" class="btn-primary" data-i18n="btn.saveApply">儲存並套用</button>
-                        <span id="gallerySettingsMsg" class="text-xs text-wa-blue font-light"></span>
                     </div>
                 </div>
             </div>
@@ -854,7 +724,6 @@
                     </div>
                     <div class="flex items-center gap-3">
                         <button id="saveSelfieBtn" class="btn-primary" data-i18n="btn.saveApply">儲存並套用</button>
-                        <span id="selfieSettingsMsg" class="text-xs text-wa-blue font-light"></span>
                     </div>
                     <div class="flex items-center justify-between border-t border-wa-light pt-4">
                         <div>
@@ -880,7 +749,7 @@
                     <span id="incomingCount" class="text-xs text-wa-blue font-light"></span>
                 </div>
                 <div class="flex items-center gap-2">
-                    <button id="openFolderBtn" class="btn-outline" data-i18n="photos.openFolder">
+                    <button id="openFolderBtn" class="btn-secondary" data-i18n="photos.openFolder">
                         開啟資料夾
                     </button>
                     <label id="incomingUploadLabel" class="cursor-pointer btn-primary" data-i18n="photos.upload">
@@ -966,7 +835,7 @@
 
         <!-- ▸ 系統重置 -->
         <div id="resetCard" class="mt-6 reset-card hidden">
-            <button class="acc-trigger w-full flex items-center justify-between px-5 py-4 transition-colors"
+            <button class="acc-trigger btn-secondary w-full flex items-center justify-between px-5 py-4 transition-colors"
                     data-acc="reset">
                 <div class="flex items-center gap-3">
                     <span class="text-base font-light text-red-400" data-i18n="reset.title">系統重置</span>
@@ -998,7 +867,7 @@
                         </div>
                         <div id="resetResult" class="hidden rounded-lg px-4 py-3 text-xs font-light space-y-1"></div>
                         <button id="resetBtn"
-                                class="px-4 py-1.5 bg-red-400 text-white text-xs font-light rounded hover:bg-red-500 transition-all active:scale-95"
+                                class="btn-danger"
                                 data-i18n="reset.btn">
                             執行重置
                         </button>
@@ -1012,20 +881,9 @@
 </div><!-- /max-w-4xl -->
 
 <!-- Bottom label -->
-<div class="fixed bottom-5 left-0 right-0 text-center pointer-events-none z-10">
-    <span class="bottom-text-admin">
-        風嶺拍貼機 · PHOTOBOOTH SYSTEM
-    </span>
-</div>
-
 <!-- ── 改密碼 Modal ────────────────────────── -->
 <div id="pwModal" class="fixed inset-0 z-50 hidden items-center justify-center">
     <form id="pwForm" class="rounded-2xl border shadow-lg w-80 mx-4 p-6 space-y-4 modal-panel">
-        <div class="flex items-center gap-3 mb-1">
-            <div class="deco-flex-line"></div>
-            <div class="deco-diamond-4"></div>
-            <div class="deco-flex-line"></div>
-        </div>
         <h3 class="text-base font-light text-wa-gray modal-title-ls" data-i18n="pw.title">變更密碼</h3>
         <p id="pwModalUser" class="text-xs text-wa-blue font-light"></p>
         <div class="space-y-3">
@@ -1040,7 +898,7 @@
             <p id="pwModalErr" class="hidden text-xs text-red-400 font-light"></p>
         </div>
         <div class="flex justify-end gap-2 pt-1">
-            <button id="pwCancelBtn" type="button" class="btn-outline" data-i18n="btn.cancel">取消</button>
+            <button id="pwCancelBtn" type="button" class="btn-secondary" data-i18n="btn.cancel">取消</button>
             <button id="pwSubmitBtn" type="submit" class="btn-primary" data-i18n="pw.submit">確認變更</button>
         </div>
     </form>
@@ -1149,7 +1007,7 @@
             'tpl.hideSlots':       '收合槽位',
             'tpl.mirrorRows':      '左右對稱：同一列的槽位使用同一張照片',
             'tpl.deleteSlot':      '刪除此槽位',
-            'tpl.confirmDeleteSlot': '確定刪除此槽位？刪除後會立即儲存。',
+            'tpl.confirmDeleteSlot': '刪除後請儲存槽位變更。',
             'tpl.lastSlot':        '至少需保留一個槽位',
             'tpl.delete':          '刪除',
             'tpl.deleteConfirm':   '確定刪除此模板？',
@@ -1216,6 +1074,9 @@
             'btn.show':            '顯示',
             'btn.hide':            '隱藏',
             'btn.cancel':          '取消',
+            'btn.continue':        '繼續',
+            'confirm.title':       '請確認',
+            'unsaved.confirm':     '目前有尚未儲存的變更。放棄變更並切換分頁？',
             'status.notset':       '未設定',
             'status.configured':   '已設定',
             'status.enabled':      '已啟用',
@@ -1333,7 +1194,7 @@
             'tpl.hideSlots':       'Hide slots',
             'tpl.mirrorRows':      'Mirrored layout: slots in the same row share one photo',
             'tpl.deleteSlot':      'Delete slot',
-            'tpl.confirmDeleteSlot': 'Delete this slot? Changes are saved immediately.',
+            'tpl.confirmDeleteSlot': 'Save the slot changes after deleting.',
             'tpl.lastSlot':        'At least one slot must remain',
             'tpl.delete':          'Delete',
             'tpl.deleteConfirm':   'Delete this template?',
@@ -1400,6 +1261,9 @@
             'btn.show':            'Show',
             'btn.hide':            'Hide',
             'btn.cancel':          'Cancel',
+            'btn.continue':        'Continue',
+            'confirm.title':       'Please confirm',
+            'unsaved.confirm':     'You have unsaved changes. Discard them and switch sections?',
             'status.notset':       'Not configured',
             'status.configured':   'Configured',
             'status.enabled':      'Enabled',
@@ -1445,6 +1309,133 @@
         return s;
     }
 
+    let _toastTimer = null;
+    function showToast(message, type = 'success') {
+        const toast = document.getElementById('toast');
+        toast.textContent = message;
+        toast.classList.toggle('toast-error', type === 'error');
+        toast.setAttribute('role', type === 'error' ? 'alert' : 'status');
+        toast.setAttribute('aria-live', type === 'error' ? 'assertive' : 'polite');
+        toast.classList.remove('hidden');
+        clearTimeout(_toastTimer);
+        _toastTimer = setTimeout(() => toast.classList.add('hidden'), 4200);
+    }
+
+    let _confirmResolver = null;
+    let _confirmReturnFocus = null;
+    function confirmAction(message) {
+        if (_confirmResolver) return Promise.resolve(false);
+        return new Promise(resolve => {
+            const modal = document.getElementById('confirmModal');
+            _confirmReturnFocus = document.activeElement;
+            _confirmResolver = resolve;
+            document.getElementById('confirmMessage').textContent = message;
+            modal.classList.remove('hidden');
+            document.getElementById('confirmAcceptBtn').focus();
+        });
+    }
+
+    function settleConfirmation(accepted) {
+        if (!_confirmResolver) return;
+        const resolve = _confirmResolver;
+        _confirmResolver = null;
+        document.getElementById('confirmModal').classList.add('hidden');
+        resolve(accepted);
+        if (_confirmReturnFocus?.isConnected) _confirmReturnFocus.focus();
+        _confirmReturnFocus = null;
+    }
+
+    function handleConfirmationKeydown(event) {
+        if (!_confirmResolver) return;
+        if (event.key === 'Escape') {
+            event.preventDefault();
+            settleConfirmation(false);
+            return;
+        }
+        if (event.key !== 'Tab') return;
+        const buttons = [
+            document.getElementById('confirmCancelBtn'),
+            document.getElementById('confirmAcceptBtn'),
+        ];
+        const first = buttons[0];
+        const last = buttons[buttons.length - 1];
+        if (event.shiftKey && document.activeElement === first) {
+            event.preventDefault();
+            last.focus();
+        } else if (!event.shiftKey && document.activeElement === last) {
+            event.preventDefault();
+            first.focus();
+        }
+    }
+
+    const _formGroups = new Map();
+    function trackFormGroup(key, controlIds) {
+        const controls = controlIds.map(id => document.getElementById(id));
+        const group = { controls };
+        _formGroups.set(key, group);
+        controls.forEach(control => {
+            const updateDirtyState = () => {
+                control.dataset.dirty = String(controlValue(control) !== control.dataset.savedValue);
+            };
+            control.addEventListener('input', updateDirtyState);
+            control.addEventListener('change', updateDirtyState);
+        });
+        saveFormSnapshot(key);
+    }
+
+    function controlValue(control) {
+        return control.type === 'checkbox' ? String(control.checked) : control.value;
+    }
+
+    function saveFormSnapshot(key) {
+        const group = _formGroups.get(key);
+        if (!group) return;
+        group.controls.forEach(control => {
+            control.dataset.savedValue = controlValue(control);
+            delete control.dataset.dirty;
+        });
+    }
+
+    function hasUnsavedChanges() {
+        return document.querySelector('.tpl-card[data-dirty="true"]') !== null
+            || Array.from(_formGroups.values()).some(group =>
+            group.controls.some(control => control.dataset.dirty === 'true')
+        );
+    }
+
+    async function discardUnsavedChanges() {
+        _formGroups.forEach(group => group.controls.forEach(control => {
+            if (control.type === 'checkbox') control.checked = control.dataset.savedValue === 'true';
+            else control.value = control.dataset.savedValue || '';
+            delete control.dataset.dirty;
+        }));
+        await loadTemplates();
+    }
+
+    async function confirmSectionChange() {
+        if (!hasUnsavedChanges()) return true;
+        const discard = await confirmAction(t('unsaved.confirm'));
+        if (discard) await discardUnsavedChanges();
+        return discard;
+    }
+
+    async function withButtonLoading(button, labelKey, action) {
+        if (button.disabled) return;
+        button.disabled = true;
+        button.textContent = t('loading');
+        try {
+            await action();
+        } finally {
+            button.disabled = false;
+            button.textContent = t(labelKey);
+        }
+    }
+
+    function bindLoadingAction(id, labelKey, action) {
+        const button = document.getElementById(id);
+        button.addEventListener('click', () => withButtonLoading(button, labelKey, action));
+    }
+
     function applyLang(lang) {
         _lang = lang;
         localStorage.setItem('pb-lang', lang);
@@ -1461,8 +1452,11 @@
                     if (n.nodeType === 3 && n.textContent.trim()) n.textContent = val;
                 });
             } else if (val.includes('\n')) {
-                // Preserve line breaks (e.g. multi-line hint text)
-                el.innerHTML = val.replace(/\n/g, '<br>');
+                el.replaceChildren();
+                val.split('\n').forEach((line, index) => {
+                    if (index) el.appendChild(document.createElement('br'));
+                    el.appendChild(document.createTextNode(line));
+                });
             } else {
                 el.textContent = val;
             }
@@ -1470,6 +1464,11 @@
 
         document.querySelectorAll('[data-i18n-placeholder]').forEach(el => {
             el.placeholder = t(el.dataset.i18nPlaceholder);
+        });
+
+        document.querySelectorAll('[data-i18n-title]').forEach(el => {
+            el.title = t(el.dataset.i18nTitle);
+            el.setAttribute('aria-label', el.title);
         });
 
         document.querySelectorAll('[data-i18n-optgroup]').forEach(el => {
@@ -1480,6 +1479,7 @@
         // Re-sync theme label text with current language
         document.getElementById('themeLabel').textContent = _theme === 'dark' ? t('toolbar.dark') : t('toolbar.light');
         renderServiceStates();
+        translateTemplateCards();
     }
 
     function toggleLang() {
@@ -1487,7 +1487,6 @@
         loadIncoming();
         loadAccounts();
         loadCustomFonts();
-        loadTemplates();
         renderPerf();
     }
 
@@ -1559,7 +1558,9 @@
         });
     }
 
-    function switchTab(tabId) {
+    async function switchTab(tabId) {
+        if (document.getElementById(`tab-${tabId}`).classList.contains('active')) return;
+        if (hasUnsavedChanges() && !(await confirmSectionChange())) return;
         tabBtns.forEach(b => b.classList.toggle('active', b.dataset.tab === tabId));
         tabPanels.forEach(p => p.classList.toggle('active', p.id === `tab-${tabId}`));
         history.replaceState(null, '', `#${tabId}`);
@@ -1594,7 +1595,7 @@
     let _perfTimer = null;
     let _perfData = null;
     const PERF_CHARTS = [
-        { key: 'cpu',         label: 'perf.cpu', color: '#b8c5d6' },
+        { key: 'cpu',         label: 'perf.cpu', color: 'var(--accent)' },
         { key: 'rss_mb',      label: 'perf.mem', color: '#8fb8a0' },
         { key: 'loop_lag_ms', label: 'perf.lag', color: '#e0a77a' },
     ];
@@ -1693,7 +1694,7 @@
             await axios.post('/api/auth/logout');
             window.location.href = '/login';
         } catch (err) {
-            alert(t('err.logoutFail') + (err.response?.data?.detail || ''));
+            showToast(t('err.logoutFail') + (err.response?.data?.detail || ''), 'error');
         }
     }
 
@@ -1705,21 +1706,20 @@
             const res = await axios.get(`${API_URL}/api/admin/gallery-settings`);
             document.getElementById('galleryEnabled').checked = res.data.enabled !== false;
             document.getElementById('galleryWatermark').value = res.data.watermark_text || '';
+            saveFormSnapshot('gallery');
         } catch (_) {}
     }
 
     async function saveGallerySettings() {
-        const msg = document.getElementById('gallerySettingsMsg');
         try {
             await axios.post(`${API_URL}/api/admin/gallery-settings`, {
                 enabled: document.getElementById('galleryEnabled').checked,
                 watermark_text: document.getElementById('galleryWatermark').value.trim(),
             });
-            msg.textContent = t('msg.saved');
-            msg.style.display = 'inline';
-            setTimeout(() => { msg.style.display = 'none'; }, 2500);
+            saveFormSnapshot('gallery');
+            showToast(t('msg.saved'));
         } catch (err) {
-            alert(t('err.saveFail') + (err.response?.data?.detail || ''));
+            showToast(t('err.saveFail') + (err.response?.data?.detail || ''), 'error');
         }
     }
 
@@ -1730,20 +1730,19 @@
         try {
             const res = await axios.get(`${API_URL}/api/admin/selfie-settings`);
             document.getElementById('selfieEnabled').checked = res.data.enabled === true;
+            saveFormSnapshot('selfie');
         } catch (_) {}
     }
 
     async function saveSelfieSettings() {
-        const msg = document.getElementById('selfieSettingsMsg');
         try {
             await axios.post(`${API_URL}/api/admin/selfie-settings`, {
                 enabled: document.getElementById('selfieEnabled').checked,
             });
-            msg.textContent = t('msg.saved');
-            msg.style.display = 'inline';
-            setTimeout(() => { msg.style.display = 'none'; }, 2500);
+            saveFormSnapshot('selfie');
+            showToast(t('msg.saved'));
         } catch (err) {
-            alert(t('err.saveFail') + (err.response?.data?.detail || ''));
+            showToast(t('err.saveFail') + (err.response?.data?.detail || ''), 'error');
         }
     }
 
@@ -1762,6 +1761,7 @@
             if (!res.data.templates.length) {
                 const empty = document.createElement('div');
                 empty.className = 'col-span-full text-center py-6 text-wa-blue font-light text-sm';
+                empty.dataset.i18n = 'tpl.empty';
                 empty.textContent = t('tpl.empty');
                 list.appendChild(empty);
                 return;
@@ -1775,18 +1775,23 @@
         card.className = 'border border-wa-light p-3 tpl-card';
 
         const title = document.createElement('span');
-        title.className = 'text-xs font-light text-wa-gray break-words';
-        title.textContent = `${tpl.name}（${tpl.width}×${tpl.height}，${tpl.slots.length} ${t('tpl.slotCount')}）`;
+        title.className = 'tpl-title text-xs font-light text-wa-gray break-words';
+        title.dataset.name = tpl.name;
+        title.dataset.width = tpl.width;
+        title.dataset.height = tpl.height;
+        title.dataset.count = tpl.slots.length;
+        title.textContent = templateTitle(title);
         const delBtn = document.createElement('button');
         delBtn.className = 'btn-danger';
+        delBtn.dataset.i18n = 'tpl.delete';
         delBtn.textContent = t('tpl.delete');
         delBtn.addEventListener('click', async () => {
-            if (!confirm(t('tpl.deleteConfirm'))) return;
+            if (!await confirmAction(t('tpl.deleteConfirm'))) return;
             try {
                 await axios.delete(`${API_URL}/api/admin/templates/${tpl.id}`);
                 loadTemplates();
             } catch (err) {
-                alert(err.response?.data?.detail || '');
+                showToast(err.response?.data?.detail || '', 'error');
             }
         });
 
@@ -1856,6 +1861,7 @@
                     const vals = {};
                     fields.forEach(k => { vals[k] = Number(rowInputs[k].value) || 0; });
                     syncBox(box, vals);
+                    card.dataset.dirty = 'true';
                 });
                 rowInputs[f] = inp;
                 lab.appendChild(inp);
@@ -1866,22 +1872,17 @@
             const delBtn = document.createElement('button');
             delBtn.type = 'button';
             delBtn.className = 'btn-danger';
+            delBtn.dataset.i18n = 'tpl.deleteSlot';
             delBtn.textContent = t('tpl.deleteSlot');
             delBtn.addEventListener('click', async () => {
-                if (inputs.length <= 1) { alert(t('tpl.lastSlot')); return; }
-                if (!confirm(t('tpl.confirmDeleteSlot'))) return;
+                if (inputs.length <= 1) { showToast(t('tpl.lastSlot'), 'error'); return; }
                 const idx = inputs.indexOf(entry);
-                const remaining = inputs.filter(i => i !== entry).map(collectSlot);
-                try {
-                    await axios.post(`${API_URL}/api/admin/templates/${tpl.id}/slots`, { slots: remaining, mirror_rows: mirrorBox.checked });
-                    inputs.splice(idx, 1);
-                    box.remove();
-                    row.remove();
-                    tpl.slots = tpl.slots.filter(s => s.slot_id !== entry.slot_id);
-                    title.textContent = `${tpl.name}（${tpl.width}×${tpl.height}，${tpl.slots.length} ${t('tpl.slotCount')}）`;
-                } catch (err) {
-                    alert(t('err.saveFail') + (err.response?.data?.detail || ''));
-                }
+                inputs.splice(idx, 1);
+                box.remove();
+                row.remove();
+                title.dataset.count = inputs.length;
+                title.textContent = templateTitle(title);
+                card.dataset.dirty = 'true';
             });
             row.appendChild(delBtn);
             rows.appendChild(row);
@@ -1889,32 +1890,39 @@
 
         const mirrorLabel = document.createElement('label');
         mirrorLabel.className = 'flex items-center gap-2 text-xs text-wa-blue font-light';
+        mirrorLabel.dataset.i18n = 'tpl.mirrorRows';
         const mirrorBox = document.createElement('input');
         mirrorBox.type = 'checkbox';
         mirrorBox.checked = !!tpl.mirror_rows;
+        mirrorBox.addEventListener('change', () => { card.dataset.dirty = 'true'; });
         mirrorLabel.append(mirrorBox, t('tpl.mirrorRows'));
 
         const saveBtn = document.createElement('button');
+        saveBtn.type = 'button';
         saveBtn.className = 'btn-primary';
+        saveBtn.dataset.i18n = 'tpl.saveSlots';
         saveBtn.textContent = t('tpl.saveSlots');
-        saveBtn.addEventListener('click', async () => {
+        saveBtn.addEventListener('click', () => withButtonLoading(saveBtn, 'tpl.saveSlots', async () => {
             const slots = inputs.map(collectSlot);
             try {
                 await axios.post(`${API_URL}/api/admin/templates/${tpl.id}/slots`, { slots, mirror_rows: mirrorBox.checked });
                 tpl.mirror_rows = mirrorBox.checked;
-                saveBtn.textContent = t('msg.saved');
-                setTimeout(() => { saveBtn.textContent = t('tpl.saveSlots'); }, 2000);
+                tpl.slots = slots;
+                delete card.dataset.dirty;
+                showToast(t('msg.saved'));
             } catch (err) {
-                alert(t('err.saveFail') + (err.response?.data?.detail || ''));
+                showToast(t('err.saveFail') + (err.response?.data?.detail || ''), 'error');
             }
-        });
+        }));
 
         const toggleBtn = document.createElement('button');
         toggleBtn.type = 'button';
-        toggleBtn.className = 'btn-primary';
+        toggleBtn.className = 'btn-secondary';
+        toggleBtn.dataset.templateToggle = 'true';
         toggleBtn.textContent = t('tpl.editSlots');
         toggleBtn.addEventListener('click', () => {
             const open = rows.classList.toggle('open');
+            toggleBtn.dataset.templateOpen = String(open);
             toggleBtn.textContent = t(open ? 'tpl.hideSlots' : 'tpl.editSlots');
         });
 
@@ -1929,6 +1937,19 @@
         return card;
     }
 
+    function templateTitle(title) {
+        return `${title.dataset.name}（${title.dataset.width}×${title.dataset.height}，${title.dataset.count} ${t('tpl.slotCount')}）`;
+    }
+
+    function translateTemplateCards() {
+        document.querySelectorAll('.tpl-title').forEach(title => {
+            title.textContent = templateTitle(title);
+        });
+        document.querySelectorAll('[data-template-toggle]').forEach(button => {
+            button.textContent = t(button.dataset.templateOpen === 'true' ? 'tpl.hideSlots' : 'tpl.editSlots');
+        });
+    }
+
     async function uploadTemplate(input) {
         const file = input.files[0];
         if (!file) return;
@@ -1938,7 +1959,7 @@
             await axios.post(`${API_URL}/api/admin/templates`, form);
             loadTemplates();
         } catch (err) {
-            alert(t('tpl.uploadFail') + (err.response?.data?.detail || ''));
+            showToast(t('tpl.uploadFail') + (err.response?.data?.detail || ''), 'error');
         } finally {
             input.value = '';
         }
@@ -2002,11 +2023,13 @@
 
         const printBtn = document.createElement('button');
         printBtn.dataset.filename = filename;
-        printBtn.className = 'print-btn';
+        printBtn.className = 'btn-secondary photo-action';
+        printBtn.dataset.action = 'print';
         printBtn.textContent = t('print.btn');
         const deleteBtn = document.createElement('button');
         deleteBtn.dataset.filename = filename;
-        deleteBtn.className = 'del-btn';
+        deleteBtn.className = 'btn-danger photo-action';
+        deleteBtn.dataset.action = 'delete';
         deleteBtn.textContent = t('photos.delete');
         body.append(codeWrap, printBtn, deleteBtn);
         card.append(thumbWrap, body);
@@ -2014,9 +2037,9 @@
     }
 
     document.getElementById('incomingGrid').addEventListener('click', (e) => {
-        const btn = e.target.closest('.del-btn');
+        const btn = e.target.closest('[data-action="delete"]');
         if (btn) deleteIncomingPhoto(btn.dataset.filename);
-        const printBtn = e.target.closest('.print-btn');
+        const printBtn = e.target.closest('[data-action="print"]');
         if (printBtn) printIncomingPhoto(printBtn);
     });
 
@@ -2029,7 +2052,7 @@
         };
         img.onerror = () => {
             area.textContent = '';
-            alert(t('print.fail'));
+            showToast(t('print.fail'), 'error');
         };
         area.textContent = '';
         area.appendChild(img);
@@ -2053,7 +2076,7 @@
     }
 
     async function deleteIncomingPhoto(filename) {
-        if (!confirm(t('confirm.deletePhoto'))) return;
+        if (!await confirmAction(t('confirm.deletePhoto'))) return;
         try {
             await axios.delete(`${API_URL}/api/admin/incoming/${encodeURIComponent(filename)}`);
             findIncomingCard(filename)?.remove();
@@ -2064,17 +2087,18 @@
                 grid.replaceChildren(createIncomingMessage('photos.empty'));
             }
         } catch (err) {
-            alert(t('err.delFail') + (err.response?.data?.detail || ''));
+            showToast(t('err.delFail') + (err.response?.data?.detail || ''), 'error');
         }
     }
 
     async function clearIncoming() {
-        if (!confirm(t('confirm.clearAll'))) return;
+        if (!await confirmAction(t('confirm.clearAll'))) return;
         try {
             await axios.delete(`${API_URL}/api/admin/incoming`);
             loadIncoming();
+            showToast(t('msg.saved'));
         } catch (err) {
-            alert(t('err.clearFail') + (err.response?.data?.detail || ''));
+            showToast(t('err.clearFail') + (err.response?.data?.detail || ''), 'error');
         }
     }
 
@@ -2090,7 +2114,7 @@
         try {
             await axios.post(`${API_URL}/api/admin/open-incoming-folder`);
         } catch (err) {
-            alert(t('err.openFolderFail') + (err.response?.data?.detail || ''));
+            showToast(t('err.openFolderFail') + (err.response?.data?.detail || ''), 'error');
         }
     }
 
@@ -2124,10 +2148,10 @@
     }
 
     // X 按鈕進入點：有進行中的上傳才詢問確認，否則直接關閉
-    function _onUploadPanelClose() {
+    async function _onUploadPanelClose() {
         const active = document.querySelectorAll('.upload-bar-active').length;
         if (active > 0) {
-            if (!confirm(t('confirm.cancelUpload'))) return;
+            if (!await confirmAction(t('confirm.cancelUpload'))) return;
             _cancelAllUploads();
         }
         closeUploadPanel();
@@ -2169,7 +2193,7 @@
             <div class="upload-item-row">
                 <span class="text-xs font-light truncate upload-item-name">${safe}</span>
                 <span id="upload-pct-${uid}" class="text-xs font-light flex-shrink-0 text-wa-blue">0%</span>
-                <button id="upload-retry-${uid}" class="upload-retry-btn" data-uid="${uid}" title="${t('upload.retry')}">
+                <button id="upload-retry-${uid}" class="btn-secondary btn-icon upload-retry-btn" data-uid="${uid}" data-i18n-title="upload.retry" aria-label="${t('upload.retry')}" title="${t('upload.retry')}">
                     <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
                         <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>
                         <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>
@@ -2193,14 +2217,14 @@
         const bar   = document.getElementById(`upload-bar-${uid}`);
         const pctEl = document.getElementById(`upload-pct-${uid}`);
         if (bar)   { bar.style.width = '100%'; bar.style.background = '#86c89a'; bar.classList.remove('upload-bar-active'); }
-        if (pctEl) { pctEl.textContent = '✓'; pctEl.style.color = '#86c89a'; }
+        if (pctEl) { pctEl.textContent = '✓'; pctEl.style.color = 'var(--success-text)'; }
     }
 
     function _setUploadCancelled(uid) {
         const bar   = document.getElementById(`upload-bar-${uid}`);
         const pctEl = document.getElementById(`upload-pct-${uid}`);
         if (bar)   { bar.style.background = 'var(--wa-light)'; bar.classList.remove('upload-bar-active'); }
-        if (pctEl) { pctEl.textContent = '—'; pctEl.style.color = '#b8c5d6'; }
+        if (pctEl) { pctEl.textContent = '—'; pctEl.style.color = 'var(--accent)'; }
     }
 
     function _setUploadError(uid, errMsg) {
@@ -2234,8 +2258,8 @@
         if (item) delete item.dataset.uploadFailed;
 
         // 重置進度條
-        if (bar) { bar.style.width = '0%'; bar.style.background = '#b8c5d6'; bar.classList.add('upload-bar-active'); }
-        if (pctEl) { pctEl.textContent = '0%'; pctEl.style.color = '#b8c5d6'; }
+        if (bar) { bar.style.width = '0%'; bar.style.background = 'var(--accent)'; bar.classList.add('upload-bar-active'); }
+        if (pctEl) { pctEl.textContent = '0%'; pctEl.style.color = 'var(--accent)'; }
         if (retry) retry.style.display = 'none';
 
         // 確保不在取消名單中
@@ -2369,6 +2393,7 @@
             if (!res.data.active && document.activeElement !== domainInput) {
                 domainInput.value = res.data.domain || '';
             }
+            saveFormSnapshot('ngrok');
         } catch (_) {}
     }
 
@@ -2385,7 +2410,7 @@
         const btn   = document.getElementById('ngrokStartBtn');
         const token = document.getElementById('ngrokTokenInput').value.trim();
         btn.disabled    = true;
-        btn.textContent = '…';
+        btn.textContent = t('loading');
         try {
             if (token) {
                 await axios.post(`${API_URL}/api/admin/ngrok/token`, { auth_token: token });
@@ -2395,9 +2420,10 @@
             });
             const res = await axios.post(`${API_URL}/api/admin/ngrok/start`, {});
             applyNgrokUI(res.data.active, res.data.public_url);
+            saveFormSnapshot('ngrok');
             loadLineConfig();
         } catch (err) {
-            alert(t('err.ngrokStartFail') + (err.response?.data?.detail || ''));
+            showToast(t('err.ngrokStartFail') + (err.response?.data?.detail || ''), 'error');
         } finally {
             btn.disabled    = false;
             btn.textContent = t('ngrok.start');
@@ -2407,14 +2433,16 @@
     async function stopNgrok() {
         const btn = document.getElementById('ngrokStopBtn');
         btn.disabled = true;
+        btn.textContent = t('loading');
         try {
             await axios.post(`${API_URL}/api/admin/ngrok/stop`);
             applyNgrokUI(false, null);
             loadLineConfig();
         } catch (err) {
-            alert(t('err.ngrokStopFail') + (err.response?.data?.detail || ''));
+            showToast(t('err.ngrokStopFail') + (err.response?.data?.detail || ''), 'error');
         } finally {
             btn.disabled = false;
+            btn.textContent = t('ngrok.stop');
         }
     }
 
@@ -2437,6 +2465,7 @@
         try {
             const res = await axios.get(`${API_URL}/api/admin/line/config`);
             applyLineUI(res.data.configured, res.data.webhook_url);
+            saveFormSnapshot('line');
         } catch (_) {}
     }
 
@@ -2463,19 +2492,17 @@
     async function saveLineConfig() {
         const secret = document.getElementById('lineChannelSecret').value.trim();
         const token  = document.getElementById('lineAccessToken').value.trim();
-        const msg    = document.getElementById('lineConfigMsg');
-        if (!secret || !token) { alert(t('err.fillLine')); return; }
+        if (!secret || !token) { showToast(t('err.fillLine'), 'error'); return; }
         try {
             await axios.post(`${API_URL}/api/admin/line/config`, {
                 channel_secret: secret,
                 channel_access_token: token,
             });
-            msg.textContent = t('msg.saved');
-            msg.classList.remove('hidden');
-            setTimeout(() => msg.classList.add('hidden'), 3000);
+            saveFormSnapshot('line');
+            showToast(t('msg.saved'));
             loadLineConfig();
         } catch (err) {
-            alert(t('err.saveFail') + (err.response?.data?.detail || ''));
+            showToast(t('err.saveFail') + (err.response?.data?.detail || ''), 'error');
         }
     }
 
@@ -2524,19 +2551,19 @@
             });
             applyFaviconUI(true);
         } catch (err) {
-            alert(t('err.uploadFail') + (err.response?.data?.detail || ''));
+            showToast(t('err.uploadFail') + (err.response?.data?.detail || ''), 'error');
         } finally {
             input.value = '';
         }
     }
 
     async function deleteFavicon() {
-        if (!confirm(t('confirm.deleteFavicon'))) return;
+        if (!await confirmAction(t('confirm.deleteFavicon'))) return;
         try {
             await axios.delete(`${API_URL}/api/admin/favicon`);
             applyFaviconUI(false);
         } catch (err) {
-            alert(t('err.faviconDeleteFail') + (err.response?.data?.detail || ''));
+            showToast(t('err.faviconDeleteFail') + (err.response?.data?.detail || ''), 'error');
         }
     }
 
@@ -2579,19 +2606,19 @@
             });
             applyBgUI(true, res.data.url);
         } catch (err) {
-            alert(t('err.uploadFail') + (err.response?.data?.detail || ''));
+            showToast(t('err.uploadFail') + (err.response?.data?.detail || ''), 'error');
         } finally {
             input.value = '';
         }
     }
 
     async function deleteBg() {
-        if (!confirm(t('confirm.deleteBg'))) return;
+        if (!await confirmAction(t('confirm.deleteBg'))) return;
         try {
             await axios.delete(`${API_URL}/api/admin/bg`);
             applyBgUI(false, null);
         } catch (err) {
-            alert(t('err.bgDeleteFail') + (err.response?.data?.detail || ''));
+            showToast(t('err.bgDeleteFail') + (err.response?.data?.detail || ''), 'error');
         }
     }
 
@@ -2637,14 +2664,14 @@
             btnGroup.className = 'flex items-center gap-2';
 
             const pwBtn = document.createElement('button');
-            pwBtn.className = 'btn-outline';
-            pwBtn.style.cssText = 'padding:4px 12px; font-size:0.68rem;';
+            pwBtn.className = 'btn-secondary';
+            pwBtn.classList.add('account-action');
             pwBtn.textContent = t('accounts.changepw');
             pwBtn.addEventListener('click', () => changePassword(u));
 
             const delBtn = document.createElement('button');
             delBtn.className = 'btn-danger';
-            delBtn.style.cssText = 'padding:4px 12px; font-size:0.68rem;';
+            delBtn.classList.add('account-action');
             delBtn.textContent = t('accounts.delete');
             delBtn.addEventListener('click', () => deleteAccount(u));
 
@@ -2659,24 +2686,24 @@
     async function addAccount() {
         const username = document.getElementById('newUsername').value.trim();
         const password = document.getElementById('newPassword').value;
-        if (!username || !password) { alert(t('err.fillFields')); return; }
+        if (!username || !password) { showToast(t('err.fillFields'), 'error'); return; }
         try {
             await axios.post(`${API_URL}/api/admin/accounts`, { username, password });
             document.getElementById('newUsername').value = '';
             document.getElementById('newPassword').value = '';
             loadAccounts();
         } catch (err) {
-            alert(t('err.saveFail') + (err.response?.data?.detail || ''));
+            showToast(t('err.saveFail') + (err.response?.data?.detail || ''), 'error');
         }
     }
 
     async function deleteAccount(username) {
-        if (!confirm(t('confirm.deleteAccount', username))) return;
+        if (!await confirmAction(t('confirm.deleteAccount', username))) return;
         try {
             await axios.delete(`${API_URL}/api/admin/accounts/${encodeURIComponent(username)}`);
             loadAccounts();
         } catch (err) {
-            alert(t('err.delFail') + (err.response?.data?.detail || ''));
+            showToast(t('err.delFail') + (err.response?.data?.detail || ''), 'error');
         }
     }
 
@@ -2759,7 +2786,7 @@
                     info.append(family, extension);
                     const btn = document.createElement('button');
                     btn.className = 'btn-danger';
-                    btn.style.cssText = 'padding:3px 10px; font-size:0.65rem;';
+                    btn.classList.add('font-delete-btn');
                     btn.textContent = t('accounts.delete');
                     btn.addEventListener('click', () => deleteCustomFont(f.filename, f.family));
                     row.appendChild(info);
@@ -2776,7 +2803,6 @@
         const files = Array.from(input.files);
         if (!files.length) return;
         const label  = document.getElementById('fontUploadLabel');
-        const msg    = document.getElementById('fontUploadMsg');
         const formData = new FormData();
         files.forEach(f => formData.append('files', f));
         label.style.pointerEvents = 'none';
@@ -2788,17 +2814,14 @@
             await loadCustomFonts();
             const n = res.data.uploaded?.length ?? 0;
             const isEn = (localStorage.getItem('pb-lang') || 'zh-TW') === 'en';
-            msg.textContent = isEn
-                ? `✓ ${n} font${n !== 1 ? 's' : ''} uploaded`
-                : `✓ 已上傳 ${n} 個字型`;
-            msg.classList.remove('hidden');
-            setTimeout(() => msg.classList.add('hidden'), 3000);
             if (res.data.errors?.length) {
                 const errList = res.data.errors.map(e => `${e.filename}: ${e.error}`).join('\n');
-                alert((isEn ? 'Some fonts failed:\n' : '部分字型上傳失敗：\n') + errList);
+                showToast((isEn ? 'Some fonts failed:\n' : '部分字型上傳失敗：\n') + errList, 'error');
+            } else {
+                showToast(isEn ? `✓ ${n} font${n !== 1 ? 's' : ''} uploaded` : `✓ 已上傳 ${n} 個字型`);
             }
         } catch (err) {
-            alert(t('err.uploadFail') + (err.response?.data?.detail || ''));
+            showToast(t('err.uploadFail') + (err.response?.data?.detail || ''), 'error');
         } finally {
             label.style.pointerEvents = '';
             label.style.opacity = '';
@@ -2807,12 +2830,12 @@
     }
 
     async function deleteCustomFont(filename, family) {
-        if (!confirm(t('confirm.deleteFont', family))) return;
+        if (!await confirmAction(t('confirm.deleteFont', family))) return;
         try {
             await axios.delete(`${API_URL}/api/admin/fonts/${encodeURIComponent(filename)}`);
             await loadCustomFonts();
         } catch (err) {
-            alert(t('err.delFail') + (err.response?.data?.detail || ''));
+            showToast(t('err.delFail') + (err.response?.data?.detail || ''), 'error');
         }
     }
 
@@ -2826,11 +2849,11 @@
             document.getElementById('idxSubtitle').value   = res.data.subtitle    || '';
             document.getElementById('idxMiddleText').value = res.data.middle_text || '';
             document.getElementById('idxFont').value       = res.data.font        || 'Noto Sans JP';
+            saveFormSnapshot('homeText');
         } catch (_) {}
     }
 
     async function saveIndexText() {
-        const msg = document.getElementById('idxTextMsg');
         try {
             await axios.post(`${API_URL}/api/admin/index-text`, {
                 main_title:  document.getElementById('idxMainTitle').value.trim(),
@@ -2838,11 +2861,10 @@
                 middle_text: document.getElementById('idxMiddleText').value.trim(),
                 font:        document.getElementById('idxFont').value,
             });
-            msg.textContent = t('msg.saved');
-            msg.classList.remove('hidden');
-            setTimeout(() => msg.classList.add('hidden'), 3000);
+            saveFormSnapshot('homeText');
+            showToast(t('msg.saved'));
         } catch (err) {
-            alert(t('err.saveFail') + (err.response?.data?.detail || ''));
+            showToast(t('err.saveFail') + (err.response?.data?.detail || ''), 'error');
         }
     }
 
@@ -2861,15 +2883,16 @@
             document.getElementById('announcementEnabled').checked = res.data.enabled === true;
             document.getElementById('announcementContent').value = res.data.content || '';
             updateAnnouncementCharCount();
+            saveFormSnapshot('announcement');
         } catch (err) {
-            alert(t('announcement.loadFail') + (err.response?.data?.detail || ''));
+            showToast(t('announcement.loadFail') + (err.response?.data?.detail || ''), 'error');
         }
     }
 
     async function saveAnnouncementSettings() {
         const content = document.getElementById('announcementContent').value;
         if (Array.from(content).length > 800) {
-            alert(t('announcement.tooLong'));
+            showToast(t('announcement.tooLong'), 'error');
             return;
         }
         try {
@@ -2877,12 +2900,10 @@
                 enabled: document.getElementById('announcementEnabled').checked,
                 content,
             });
-            const msg = document.getElementById('announcementSettingsMsg');
-            msg.textContent = t('msg.saved');
-            msg.classList.remove('hidden');
-            setTimeout(() => msg.classList.add('hidden'), 3000);
+            saveFormSnapshot('announcement');
+            showToast(t('msg.saved'));
         } catch (err) {
-            alert(t('err.saveFail') + (err.response?.data?.detail || ''));
+            showToast(t('err.saveFail') + (err.response?.data?.detail || ''), 'error');
         }
     }
 
@@ -2890,11 +2911,11 @@
     // System Reset
     // ═══════════════════════════════════════════════
     async function resetSystem() {
-        if (!confirm(t('confirm.reset'))) return;
+        if (!await confirmAction(t('confirm.reset'))) return;
         const btn = document.getElementById('resetBtn');
         const resultEl = document.getElementById('resetResult');
         btn.disabled = true;
-        btn.textContent = '…';
+        btn.textContent = t('loading');
         try {
             const res = await axios.post(`${API_URL}/api/admin/reset`);
             const details = res.data.details;
@@ -2907,6 +2928,7 @@
                 return row;
             }));
             resultEl.classList.remove('hidden');
+            showToast(t('msg.saved'));
             loadIncoming();
             loadGallerySettings();
             loadSelfieSettings();
@@ -2919,7 +2941,7 @@
             loadIndexText();
             loadAnnouncementSettings();
         } catch (err) {
-            alert(t('err.resetFail') + (err.response?.data?.detail || ''));
+            showToast(t('err.resetFail') + (err.response?.data?.detail || ''), 'error');
         } finally {
             btn.disabled = false;
             btn.textContent = t('reset.btn');
@@ -2963,6 +2985,12 @@
     // ═══════════════════════════════════════════════
     window.addEventListener('DOMContentLoaded', async () => {
         organizeDashboard();
+        trackFormGroup('gallery', ['galleryEnabled', 'galleryWatermark']);
+        trackFormGroup('selfie', ['selfieEnabled']);
+        trackFormGroup('ngrok', ['ngrokTokenInput', 'ngrokDomainInput']);
+        trackFormGroup('line', ['lineChannelSecret', 'lineAccessToken']);
+        trackFormGroup('homeText', ['idxMainTitle', 'idxSubtitle', 'idxMiddleText', 'idxFont']);
+        trackFormGroup('announcement', ['announcementEnabled', 'announcementContent']);
         applyTheme(_theme);
         applyLang(_lang);
         restoreTabFromHash();
@@ -2988,24 +3016,36 @@
         document.getElementById('faviconFile').addEventListener('change', e => uploadFavicon(e.target));
         document.getElementById('deleteFaviconBtn').addEventListener('click', deleteFavicon);
         document.getElementById('fontFile').addEventListener('change', e => uploadFont(e.target));
-        document.getElementById('saveIndexTextBtn').addEventListener('click', saveIndexText);
+        bindLoadingAction('saveIndexTextBtn', 'btn.saveApply', saveIndexText);
         document.getElementById('announcementContent').addEventListener('input', updateAnnouncementCharCount);
         document.getElementById('copyWebhookBtn').addEventListener('click', copyWebhookUrl);
-        document.getElementById('saveLineConfigBtn').addEventListener('click', saveLineConfig);
+        bindLoadingAction('saveLineConfigBtn', 'btn.saveApply', saveLineConfig);
         document.getElementById('ngrokStartBtn').addEventListener('click', startNgrok);
         document.getElementById('ngrokStopBtn').addEventListener('click', stopNgrok);
         document.getElementById('ngrokTokenToggle').addEventListener('click', toggleTokenVisibility);
         document.getElementById('copyNgrokUrlBtn').addEventListener('click', copyNgrokUrl);
-        document.getElementById('saveGalleryBtn').addEventListener('click', saveGallerySettings);
-        document.getElementById('saveAnnouncementBtn').addEventListener('click', saveAnnouncementSettings);
-        document.getElementById('saveSelfieBtn').addEventListener('click', saveSelfieSettings);
+        bindLoadingAction('saveGalleryBtn', 'btn.saveApply', saveGallerySettings);
+        bindLoadingAction('saveAnnouncementBtn', 'btn.saveApply', saveAnnouncementSettings);
+        bindLoadingAction('saveSelfieBtn', 'btn.saveApply', saveSelfieSettings);
         document.getElementById('templateUploadFile').addEventListener('change', e => uploadTemplate(e.target));
         document.getElementById('openFolderBtn').addEventListener('click', openIncomingFolder);
         document.getElementById('incomingUploadFile').addEventListener('change', e => uploadIncomingPhotos(e.target));
         document.getElementById('clearIncomingBtn').addEventListener('click', clearIncoming);
-        document.getElementById('addAccountBtn').addEventListener('click', addAccount);
+        bindLoadingAction('addAccountBtn', 'accounts.add', addAccount);
         document.getElementById('resetBtn').addEventListener('click', resetSystem);
         document.getElementById('pwCancelBtn').addEventListener('click', closePwModal);
+        document.getElementById('confirmAcceptBtn').addEventListener('click', () => settleConfirmation(true));
+        document.getElementById('confirmCancelBtn').addEventListener('click', () => settleConfirmation(false));
+        document.getElementById('confirmModal').addEventListener('click', e => {
+            if (e.target === e.currentTarget) settleConfirmation(false);
+        });
+        document.addEventListener('keydown', handleConfirmationKeydown);
+        window.addEventListener('beforeunload', e => {
+            if (hasUnsavedChanges()) {
+                e.preventDefault();
+                e.returnValue = '';
+            }
+        });
         document.getElementById('uploadPanelCloseBtn').addEventListener('click', _onUploadPanelClose);
         document.getElementById('uploadFloatList').addEventListener('click', e => {
             const btn = e.target.closest('.upload-retry-btn');
@@ -3014,12 +3054,24 @@
     });
 </script>
 
+<div id="confirmModal" class="confirm-overlay hidden" role="presentation">
+    <div class="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="confirmTitle" aria-describedby="confirmMessage" tabindex="-1">
+        <h2 id="confirmTitle" class="text-base font-medium text-wa-gray mb-3" data-i18n="confirm.title">請確認</h2>
+        <p id="confirmMessage" class="text-sm text-wa-gray mb-5"></p>
+        <div class="flex justify-end gap-2">
+            <button id="confirmCancelBtn" type="button" class="btn-secondary" data-i18n="btn.cancel">取消</button>
+            <button id="confirmAcceptBtn" type="button" class="btn-primary" data-i18n="btn.continue">繼續</button>
+        </div>
+    </div>
+</div>
+<div id="toast" class="toast hidden" role="status" aria-live="polite" aria-atomic="true"></div>
+
 <!-- ── 上傳進度懸浮視窗 ──────────────────────── -->
 <div id="uploadFloatPanel">
     <div class="wa-card upload-panel-inner">
         <div class="flex items-center justify-between px-4 py-2.5 upload-panel-hdr">
             <span class="text-xs font-light text-wa-blue" data-i18n="photos.uploadPanel">上傳進度</span>
-            <button id="uploadPanelCloseBtn">✕</button>
+            <button id="uploadPanelCloseBtn" class="btn-secondary btn-icon" type="button">✕</button>
         </div>
         <div id="uploadFloatList" class="space-y-2.5"></div>
     </div>

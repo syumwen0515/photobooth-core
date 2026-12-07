@@ -544,15 +544,14 @@ navigator.language               ← zh 開頭 → 'zh-TW'；其餘 → 'en'
 
 ### 前端視覺語言
 
-以下元件在 admin / login / download 頁面保持一致，新增頁面或修改前端時應遵循：
+login / download 保留原有和風視覺；admin 採更精簡、重可讀性的獨立樣式。修改前端時依目標頁面遵循：
 
 | 元件 | 說明 |
 |------|------|
-| `.frame-corner` | 四個角的裝飾線框；`position: absolute`，用 `::before` / `::after` 繪製 L 型 |
-| `.vert-label` | 垂直排列的裝飾文字；`writing-mode: vertical-rl`，字重 300，低對比 |
-| Noto Sans JP | 字重引入 100 / 200 / 300 / 400；標題用 100，一般文字用 300 |
-| `fadeUp` animation | `.anim .d1`–`.d5` 依序延遲淡入；admin 各區塊使用 |
-| 色調 | `#b8c5d6`（wa-blue）為主強調色；主文字 `#2b2b2b`；背景 `#f5f5f0` |
+| `.frame-corner` / `.vert-label` | login / download 使用四角框線與直排裝飾文字；admin 不使用這些裝飾，也沒有固定底部標籤 |
+| 字型 | login / download 使用 Noto Sans JP；admin 使用 Noto Sans TC，內文至少 14px / 400，標題字重至少 300 |
+| `fadeUp` animation | login / download 延續既有淡入效果；admin 可用 `.anim .d1`–`.d5`，但裝飾不可犧牲可讀性 |
+| 色調 | login / download 延續既有和風色調；admin 淺色主題以 `#4f6585` 作文字與主按鈕色，`#b8c5d6` 僅用於邊框或裝飾，主文字 `#2b2b2b`、背景 `#f5f5f0`；深色主題一般文字對比至少 4.5:1 |
 
 ---
 
