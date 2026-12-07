@@ -170,7 +170,7 @@
         .mobile-hint {
             font-size: 0.55rem;
             letter-spacing: 0.12em;
-            color: rgba(184, 197, 214, 0.7);
+            color: #7d8aa0;
             text-align: center;
             line-height: 1.7;
             display: none;
@@ -202,12 +202,15 @@
         .deco-diamond { width: 5px; height: 5px; border: 1px solid rgba(184,197,214,0.6); transform: rotate(45deg); }
         .dl-actions   { display: flex; flex-direction: column; gap: 12px; }
         .code-row     { display: flex; align-items: center; justify-content: center; gap: 10px; }
-        .code-label   { font-size: 0.6rem; letter-spacing: 0.2em; color: rgba(184,197,214,0.65); font-weight: 300; }
+        .code-label   { font-size: 0.6rem; letter-spacing: 0.2em; color: #7d8aa0; font-weight: 300; }
         .code-value   { font-family: monospace; font-size: 1.1rem; font-weight: 400; letter-spacing: 0.25em; color: rgba(43,43,43,0.75); user-select: all; }
 
         /* ── Footer ── */
         .bottom-label { position: fixed; bottom: 20px; left: 0; right: 0; text-align: center; pointer-events: none; z-index: 10; }
         .bottom-text  { font-size: 0.52rem; letter-spacing: 0.28em; color: rgba(184,197,214,0.5); font-weight: 300; }
+
+        .dl-error { display: none; font-size: 0.7rem; letter-spacing: 0.12em; color: #b45454; text-align: center; font-weight: 300; }
+        @media (max-width: 480px) { .side-left, .side-right { display: none; } }
     </style>
 </head>
 <body>
@@ -262,6 +265,7 @@
             </div>
             <span id="dl-progress-text" class="dl-progress-text"></span>
         </div>
+        <p id="dl-error" class="dl-error" role="alert" data-i18n="dl.failed">下載失敗，請再試一次</p>
         <p class="mobile-hint" id="mobile-hint" data-i18n="dl.mobileHint">下載後請至「檔案」App 長按照片，選擇「加入照片圖庫」</p>
     </div>
 
@@ -284,6 +288,7 @@
             'dl.btn':        '下載照片',
             'dl.mobileHint': '下載後請至「檔案」App 長按照片，選擇「加入照片圖庫」',
             'dl.loadError':  '照片載入失敗，請重新整理',
+            'dl.failed':     '下載失敗，請再試一次',
         },
         'en': {
             'dl.vertLabel':  'Photo Pickup · PHOTO PICKUP',
@@ -292,6 +297,7 @@
             'dl.btn':        'Download Photo',
             'dl.mobileHint': 'After downloading, long-press the photo in your Files app and choose "Save to Photos".',
             'dl.loadError':  'Failed to load photo, please refresh',
+            'dl.failed':     'Download failed, please try again',
         }
     };
     const _browserLang = (navigator.language || '').toLowerCase().startsWith('zh') ? 'zh-TW' : 'en';
@@ -412,6 +418,7 @@
             }, delay);
         }
 
+        document.getElementById('dl-error').style.display = 'none';
         btn.disabled = true;
         btn.textContent = '...';
         fill.classList.remove('indeterminate');
@@ -463,6 +470,7 @@
 
         } catch (err) {
             wrap.style.display = 'none';
+            document.getElementById('dl-error').style.display = 'block';
         } finally {
             btn.textContent = orig;
             btn.disabled = false;

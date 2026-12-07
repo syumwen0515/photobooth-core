@@ -8,7 +8,7 @@
             integrity="sha384-LEhCeSYMzzIZgXNDqOnt039uBFADh2Yf9gaWTpae2Da9UHXEkW6C95emO9aEKIlp"
             crossorigin="anonymous"></script>
     <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@300;400;500;600&display=swap">
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@100;200;300;400&display=swap">
     <style nonce="__CSP_NONCE__">
         /* Local base reset replaces Tailwind preflight. */
         *, ::before, ::after { box-sizing: border-box; border-width: 0; border-style: solid; border-color: #e5e7eb; }
@@ -136,12 +136,10 @@
         .pt-2 { padding-top: 0.5rem; }
         .pt-4 { padding-top: 1rem; }
         .pb-5 { padding-bottom: 1.25rem; }
-        .text-red-300, .text-red-400, .text-red-500 { color: var(--danger-text) !important; }
+        .text-red-300 { color: #fca5a5; }
+        .text-red-400 { color: #f87171; }
+        .text-red-500 { color: #ef4444; }
         .text-wa-gray { color: var(--wa-gray); }
-        .text-wa-blue, [class~="text-wa-blue/50"], [class~="text-wa-blue/60"], [class~="text-wa-blue/70"] { color: var(--text-muted); }
-        .border-wa-light { border-color: var(--border); }
-        .bg-white { background: var(--bg-card); }
-        .bg-wa-cream { background: var(--wa-cream); }
         @media (min-width: 640px) {
             .sm\:grid-cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
             .sm\:grid-cols-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
@@ -150,6 +148,8 @@
             .lg\:grid-cols-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
         }
 
+        :root { --accent: #b8c5d6; --success-text: #5a9a72; }
+
         /* ── Theme tokens ───────────────────────────── */
         :root {
             --wa-cream:  #f5f5f0;
@@ -157,17 +157,8 @@
             --wa-light:  #e8e8e3;
             --bg-card:   #ffffff;
             --bg-input:  #ffffff;
-            --border:    #e3e5e4;
-            --border-control: #d3d8de;
-            --switch-off: #b8c5d6;
-            --accent:    #4f6585;
-            --primary-bg: #4f6585;
-            --primary-text: #ffffff;
-            --danger-text: #8f2929;
-            --danger-bg: #fae9e9;
-            --danger-border: #dfb7b7;
-            --success-text: #1c6b3b;
-            --text-muted: #5f6b7e;
+            --border:    #e8e8e3;
+            --text-muted: rgba(184, 197, 214, 0.7);
             --text-main: #2b2b2b;
             --shadow-sm: 0 1px 3px rgba(0,0,0,0.06);
         }
@@ -178,40 +169,57 @@
             --bg-card:   #1a1a26;
             --bg-input:  #14141e;
             --border:    #2a2a36;
-            --border-control: #3a3a4a;
-            --switch-off: #4a4a5c;
-            --accent:    #d2dae6;
-            --primary-bg: #4f6585;
-            --primary-text: #ffffff;
-            --danger-text: #ffb4b4;
-            --danger-bg: #382127;
-            --danger-border: #70434d;
-            --success-text: #86c89a;
-            --text-muted: #a4a9b8;
+            --text-muted: rgba(184, 197, 214, 0.45);
             --text-main: #e8e8e3;
             --shadow-sm: 0 1px 3px rgba(0,0,0,0.3);
         }
 
         body {
-            font-family: 'Noto Sans TC', sans-serif;
-            font-size: 14px;
-            font-weight: 400;
+            font-family: 'Noto Sans JP', sans-serif;
             background: var(--wa-cream);
             color: var(--wa-gray);
             transition: background 0.3s, color 0.3s;
+        }
+
+        /* Corner bracket decoration */
+        .frame-corner {
+            position: absolute;
+            width: 22px;
+            height: 22px;
+        }
+        .frame-corner::before,
+        .frame-corner::after {
+            content: '';
+            position: absolute;
+            background: rgba(184, 197, 214, 0.45);
+        }
+        .frame-corner::before { width: 100%; height: 1px; top: 0; left: 0; }
+        .frame-corner::after  { width: 1px; height: 100%; top: 0; left: 0; }
+        .frame-corner.tr { transform: rotate(90deg);  top: 0; right: 0; }
+        .frame-corner.bl { transform: rotate(270deg); bottom: 0; left: 0; }
+        .frame-corner.br { transform: rotate(180deg); bottom: 0; right: 0; }
+
+        /* Vertical writing decoration */
+        .vert-label {
+            writing-mode: vertical-rl;
+            text-orientation: mixed;
+            font-size: 0.58rem;
+            font-weight: 300;
+            letter-spacing: 0.3em;
+            color: rgba(184, 197, 214, 0.55);
         }
 
         /* Tab nav */
         .tab-btn {
             flex: 1 1 0;
             text-align: center;
-            border-bottom: 1px solid transparent;
+            border-bottom: 2px solid transparent;
             margin-bottom: -1px;
-            padding: 0.65rem 1.1rem;
-            font-size: 0.875rem;
-            font-weight: 400;
-            letter-spacing: 0.15em;
-            color: var(--text-muted);
+            padding: 0.5rem 1.25rem;
+            font-size: 0.8rem;
+            font-weight: 300;
+            letter-spacing: 0.08em;
+            color: #b8c5d6;
             transition: color 0.2s, border-color 0.2s;
             white-space: nowrap;
         }
@@ -230,12 +238,15 @@
         .acc-arrow { transition: transform 0.25s ease; flex-shrink: 0; }
         .acc-arrow.open { transform: rotate(180deg); }
 
+        .acc-trigger:hover { background: rgba(184, 197, 214, 0.06); }
+
         /* Card */
         .wa-card {
             background: var(--bg-card);
             border: 1px solid var(--border);
-            border-radius: 4px;
+            border-radius: 0.75rem;
             overflow: hidden;
+            box-shadow: var(--shadow-sm);
             transition: background 0.3s, border-color 0.3s;
         }
 
@@ -243,47 +254,73 @@
         .wa-input, .wa-select {
             width: 100%;
             background: var(--bg-input);
-            border: 1px solid var(--border-control);
-            border-radius: 2px;
-            padding: 0.55rem 0.7rem;
-            font-size: 0.875rem;
-            font-weight: 400;
-            font-family: 'Noto Sans TC', sans-serif;
+            border: 1px solid var(--border);
+            border-radius: 3px;
+            padding: 0.375rem 0.625rem;
+            font-size: 0.75rem;
+            font-weight: 300;
+            font-family: 'Noto Sans JP', sans-serif;
             color: var(--text-main);
             transition: border-color 0.2s, background 0.3s, color 0.3s;
             outline: none;
         }
-        .wa-input:focus, .wa-select:focus { border-color: var(--accent); }
-        .wa-input::placeholder { color: var(--text-muted); opacity: 0.65; }
+        .wa-input:focus, .wa-select:focus { border-color: #b8c5d6; }
+        .wa-input::placeholder { color: rgba(184, 197, 214, 0.45); }
         .wa-select option { background: var(--bg-input); color: var(--text-main); }
 
-        .btn-primary, .btn-secondary, .btn-danger {
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            min-height: 40px;
-            padding: 0.5rem 1rem;
-            border: 1px solid transparent;
+        /* Primary button */
+        .btn-primary {
+            display: inline-block;
+            padding: 6px 18px;
+            font-size: 0.72rem;
+            font-weight: 300;
+            letter-spacing: 0.1em;
+            background: #b8c5d6;
+            color: #fff;
+            border: 1px solid #b8c5d6;
             border-radius: 2px;
-            letter-spacing: 0.08em;
-            font: 400 0.875rem/1.2 'Noto Sans TC', sans-serif;
+            transition: all 0.22s ease;
             cursor: pointer;
-            transition: background-color 0.18s, border-color 0.18s, color 0.18s;
+            font-family: 'Noto Sans JP', sans-serif;
         }
-        .btn-primary { background: var(--primary-bg); color: var(--primary-text); }
-        .btn-primary:hover { filter: brightness(0.94); }
-        .btn-secondary { background: var(--bg-card); color: var(--text-main); border-color: var(--border-control); }
-        .btn-secondary:hover { border-color: var(--accent); color: var(--accent); }
-        .btn-danger { background: var(--danger-bg); color: var(--danger-text); border-color: var(--danger-border); }
-        .btn-danger:hover { filter: brightness(0.96); }
-        .btn-primary:active, .btn-secondary:active, .btn-danger:active { transform: translateY(1px); }
-        .btn-primary:disabled, .btn-secondary:disabled, .btn-danger:disabled { opacity: 0.65; cursor: wait; }
-        .photo-action { width: 100%; min-height: 44px; padding-left: 0; padding-right: 0; white-space: nowrap; letter-spacing: 0; }
-        /* 無框按鈕：頁首工具與照片卡片等次要動作 */
-        .btn-secondary.btn-quiet, .btn-danger.btn-quiet { background: transparent; border-color: transparent; }
-        .btn-secondary.btn-quiet:hover { color: var(--wa-gray); background: var(--wa-cream); }
-        .btn-danger.btn-quiet:hover { background: var(--danger-bg); }
-        .btn-secondary.btn-tool { color: var(--text-muted); }
+        .btn-primary:hover { background: #a3b3c6; border-color: #a3b3c6; }
+        .btn-primary:active { transform: scale(0.97); }
+
+        /* Ghost / outline button */
+        .btn-outline {
+            display: inline-block;
+            padding: 6px 18px;
+            font-size: 0.72rem;
+            font-weight: 300;
+            letter-spacing: 0.08em;
+            background: transparent;
+            color: var(--text-main);
+            border: 1px solid var(--border);
+            border-radius: 2px;
+            transition: all 0.22s ease;
+            cursor: pointer;
+            font-family: 'Noto Sans JP', sans-serif;
+        }
+        .btn-outline:hover { border-color: #b8c5d6; color: var(--text-main); }
+        .btn-outline:active { transform: scale(0.97); }
+
+        /* Danger button */
+        .btn-danger {
+            display: inline-block;
+            padding: 6px 18px;
+            font-size: 0.72rem;
+            font-weight: 300;
+            letter-spacing: 0.08em;
+            background: transparent;
+            color: var(--text-main);
+            border: 1px solid var(--border);
+            border-radius: 2px;
+            transition: all 0.22s ease;
+            cursor: pointer;
+            font-family: 'Noto Sans JP', sans-serif;
+        }
+        .btn-danger:hover { border-color: rgba(248, 113, 113, 0.55); color: rgba(220, 60, 60, 0.85); }
+        .btn-danger:active { transform: scale(0.97); }
 
         #printArea { display: none; }
         #printArea img { max-width: 100%; max-height: 100vh; display: block; margin: 0 auto; }
@@ -291,12 +328,48 @@
             body > *:not(#printArea) { display: none !important; }
             #printArea { display: block; }
         }
+        .print-btn {
+            width: 100%; padding: 4px 0; font-size: 0.75rem; font-weight: 300; border-radius: 3px;
+            background: transparent; color: var(--text-main); border: none; cursor: pointer;
+            transition: color 0.2s, background 0.2s; font-family: 'Noto Sans JP', sans-serif;
+        }
+        .print-btn:hover { background: rgba(184, 197, 214, 0.18); }
+        /* Photo card delete button */
+        .del-btn {
+            width: 100%;
+            padding: 4px 0;
+            font-size: 0.75rem;
+            font-weight: 300;
+            border-radius: 3px;
+            background: transparent;
+            color: var(--text-main);
+            border: none;
+            cursor: pointer;
+            transition: color 0.2s, background 0.2s;
+            font-family: 'Noto Sans JP', sans-serif;
+        }
+        .del-btn:hover { color: rgba(220, 60, 60, 0.85); background: rgba(248, 113, 113, 0.08); }
+
         /* Icon button (theme / lang toggles) */
         .btn-icon {
-            padding: 0.45rem 0.7rem;
-            font-size: 0.75rem;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            padding: 4px 10px;
+            font-size: 0.68rem;
+            font-weight: 300;
+            letter-spacing: 0.06em;
+            background: transparent;
+            color: #b8c5d6;
+            border: 1px solid var(--border);
+            border-radius: 2px;
+            transition: all 0.22s ease;
+            cursor: pointer;
+            font-family: 'Noto Sans JP', sans-serif;
             gap: 4px;
         }
+        .btn-icon:hover { border-color: #b8c5d6; color: var(--text-main); }
+        .btn-icon:active { transform: scale(0.97); }
 
         /* Entrance animation */
         @keyframes fadeUp {
@@ -310,12 +383,19 @@
         .d4 { animation-delay: 0.42s; }
         .d5 { animation-delay: 0.54s; }
 
+        /* Inline text colors using CSS vars */
+        .text-wa-gray  { color: var(--wa-gray); }
+        .text-wa-blue  { color: #b8c5d6; }
+        .border-wa-light { border-color: var(--border); }
+        .bg-white      { background: var(--bg-card); }
+        .bg-wa-cream   { background: var(--wa-cream); }
+
         /* Toggle switch */
         .toggle-switch { position: relative; display: inline-block; width: 40px; height: 22px; flex-shrink: 0; }
         .toggle-switch input { opacity: 0; width: 0; height: 0; }
         .toggle-slider {
             position: absolute; inset: 0;
-            background: var(--switch-off);
+            background: var(--border);
             border-radius: 22px;
             cursor: pointer;
             transition: background 0.25s ease;
@@ -329,16 +409,16 @@
             border-radius: 50%;
             transition: transform 0.25s ease;
         }
-        .toggle-switch input:checked + .toggle-slider { background: var(--accent); }
+        .toggle-switch input:checked + .toggle-slider { background: #b8c5d6; }
         .toggle-switch input:checked + .toggle-slider::before { transform: translateX(18px); }
 
+        /* Upload float panel */
         #uploadFloatPanel {
             position: fixed;
             bottom: 1.5rem;
             right: 1.5rem;
             z-index: 9999;
             width: 300px;
-            display: none;
         }
         @keyframes slideUpIn {
             from { opacity: 0; transform: translateY(10px); }
@@ -346,46 +426,71 @@
         }
         .upload-panel-enter { animation: slideUpIn 0.2s ease; }
         .upload-float-item-err {
-            font-size: 0.75rem;
-            font-weight: 400;
-            color: var(--danger-text);
+            font-size: 0.68rem;
+            font-weight: 300;
+            color: rgba(220, 60, 60, 0.75);
             margin-top: 2px;
         }
         .upload-retry-btn {
             flex-shrink: 0;
+            background: none;
+            border: none;
             cursor: pointer;
-            color: var(--danger-text);
+            padding: 2px;
+            color: rgba(248, 113, 113, 0.72);
             display: none;
             align-items: center;
             justify-content: center;
             transition: color 0.15s, transform 0.45s ease;
             line-height: 0;
-            min-width: 40px;
-            min-height: 40px;
         }
-        .upload-retry-btn:hover { transform: rotate(-180deg); }
+        .upload-retry-btn:hover {
+            color: rgba(220, 60, 60, 0.9);
+            transform: rotate(-180deg);
+        }
 
-        .admin-brand-h1  { font-size: 1.6rem; font-weight: 300; letter-spacing: 0.35em; color: var(--text-main); line-height: 1.2; }
-        .admin-shell     { padding: 2rem 1.75rem; }
-        .admin-header    { margin-bottom: 1.5rem; }
-        .admin-toolbar   { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
-        .admin-tools     { display: flex; align-items: center; gap: 0.5rem; }
-        .section-heading { min-height: 60px; }
-        .section-heading > div { flex-wrap: wrap; }
-        .section-heading > div > span + span { color: var(--text-muted); }
+        #uploadPanelCloseBtn:hover { opacity: 1 !important; }
+
+        /* ── ZAP fix: extracted from inline style="" attrs ── */
+        .frame-corner.tl { top: 0; left: 0; }
+        .z-5 { z-index: 5; }
+        .z-10-label { z-index: 10; }
+
+        /* Brand / header decorations */
+        .admin-brand-h1  { font-size: clamp(1.6rem,4vw,2.4rem); font-weight: 100; letter-spacing: 0.4em; text-indent: 0.4em; color: var(--wa-gray); line-height: 1; }
+        .admin-brand-sub { font-size: 0.58rem; letter-spacing: 0.42em; text-indent: 0.42em; color: rgba(184,197,214,0.7); font-weight: 300; margin: 7px 0; }
+        .admin-divider   { height: 1px; background: linear-gradient(to right, transparent, #b8c5d6, transparent); opacity: 0.4; }
+        .deco-line-32    { width: 32px; height: 1px; background: rgba(184,197,214,0.45); }
+        .deco-diamond-4  { width: 4px; height: 4px; border: 1px solid rgba(184,197,214,0.6); transform: rotate(45deg); }
+        .deco-v-top-18   { width: 1px; height: 18px; background: linear-gradient(to bottom, rgba(184,197,214,0.45), rgba(184,197,214,0.1)); }
+        .deco-v-bot-18   { width: 1px; height: 18px; background: linear-gradient(to bottom, rgba(184,197,214,0.1), transparent); }
+        .nav-home-ls     { letter-spacing: 0.08em; }
         .modal-title-ls  { letter-spacing: 0.08em; }
+        .deco-flex-line  { flex: 1; height: 1px; background: rgba(184,197,214,0.4); }
 
+        /* Button size overrides */
+        #logoutBtn        { padding: 4px 14px; font-size: 0.7rem; }
+        #saveGalleryBtn   { font-size: 0.75rem; padding: 6px 16px; }
+        #saveAnnouncementBtn { font-size: 0.75rem; padding: 6px 16px; }
         #announcementContent { min-height: 150px; resize: vertical; white-space: pre-wrap; }
+        #openFolderBtn,
+        #incomingUploadLabel,
+        #clearIncomingBtn { font-size: 0.7rem; padding: 5px 12px; }
+        #pwCancelBtn,
+        #pwSubmitBtn      { padding: 5px 14px; }
 
         /* Misc elements */
         #bgImg              { max-height: 160px; object-fit: cover; }
         #lineDot, #ngrokDot { background: var(--wa-light); }
+        #gallerySettingsMsg, #selfieSettingsMsg { display: none; }
+        #saveSelfieBtn    { font-size: 0.75rem; padding: 6px 16px; }
+        #templateUploadLabel { font-size: 0.7rem; padding: 5px 12px; }
         #templateList { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
         #templateList > .col-span-full { grid-column: 1 / -1; }
         .tpl-card { display: flex; gap: 12px; align-items: flex-start; flex-wrap: wrap; }
         .tpl-info { flex: 1 1 140px; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
         .tpl-actions { display: flex; gap: 6px; flex-wrap: wrap; }
-        .tpl-actions button { padding: 0.45rem 0.7rem; }
+        .tpl-actions button { font-size: 0.7rem; padding: 4px 10px; }
         .tpl-slots { display: none; flex: 1 0 100%; max-height: 200px; overflow-y: auto; }
         .tpl-slots.open { display: block; }
         .tpl-preview { position: relative; width: 96px; flex: none; background-color: #e8e8e8;
@@ -393,26 +498,20 @@
                               linear-gradient(45deg, #d0d0d0 25%, transparent 25%, transparent 75%, #d0d0d0 75%);
             background-size: 16px 16px; background-position: 0 0, 8px 8px; }
         .tpl-preview img { display: block; width: 100%; position: relative; }
-        .tpl-slot-box { position: absolute; border: 2px solid #8f2929; background: rgba(224,79,95,0.18);
-            color: #8f2929; font-size: 0.75rem; pointer-events: none; z-index: 2; }
+        .tpl-slot-box { position: absolute; border: 2px solid #e04f5f; background: rgba(224,79,95,0.18);
+            color: #e04f5f; font-size: 0.7rem; pointer-events: none; z-index: 2; }
         .tpl-slot-input { width: 56px; padding: 1px 4px; }
+        .bottom-text-admin  { font-size: 0.52rem; letter-spacing: 0.28em; color: rgba(184,197,214,0.45); font-weight: 300; }
 
         /* Modal */
         #pwModal       { background: rgba(0,0,0,0.25); backdrop-filter: blur(4px); }
         .modal-panel   { background: var(--bg-card); border-color: var(--border) !important; }
-        .confirm-overlay { position: fixed; inset: 0; z-index: 10000; display: flex; align-items: center; justify-content: center; padding: 1rem; background: rgba(0,0,0,0.42); }
-        .confirm-dialog { width: min(100%, 28rem); padding: 1.5rem; border: 1px solid var(--border); border-radius: 0.75rem; background: var(--bg-card); color: var(--text-main); box-shadow: var(--shadow-sm); }
-        .toast { position: fixed; right: 1rem; bottom: 1rem; z-index: 11000; max-width: min(30rem, calc(100vw - 2rem)); padding: 0.8rem 1rem; border: 1px solid var(--border); border-radius: 0.5rem; background: var(--bg-card); color: var(--text-main); box-shadow: 0 8px 28px rgba(0,0,0,0.16); white-space: pre-line; }
-        .toast.toast-error { border-color: var(--danger-border); color: var(--danger-text); }
-        .tab-btn:focus-visible, button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-        .section-heading > div > span:first-child, .wa-card .text-base.text-wa-gray[data-i18n$=".title"] { font-weight: 400; letter-spacing: 0.08em; }
 
         /* System reset card */
-        .reset-card    { background: var(--bg-card); border: 1px solid rgba(248,113,113,0.2); border-radius: 4px; overflow: hidden; }
+        .reset-card    { background: var(--bg-card); border: 1px solid rgba(248,113,113,0.2); border-radius: 0.75rem; overflow: hidden; box-shadow: var(--shadow-sm); }
         .reset-acc-body-border { border-top: 1px solid rgba(248,113,113,0.15); }
         .reset-warning-box     { background: rgba(248,113,113,0.06); border: 1px solid rgba(248,113,113,0.15); }
         #resetResult           { background: var(--wa-cream); border: 1px solid var(--border); color: var(--text-main); }
-        #perfStats { grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); }
         .perf-stat { border: 1px solid var(--border); padding: 0.5rem 0.75rem; }
         .acc-trigger[data-acc="reset"]:hover { background: rgba(248,113,113,0.04); }
 
@@ -420,72 +519,139 @@
         .inc-card-bg    { background: var(--bg-card); border-color: var(--border) !important; }
         .inc-thumb-bg   { background: var(--wa-light); }
         .inc-code-bg    { background: var(--wa-cream); }
-        .wa-card:has(:is(input, select, textarea)[data-dirty="true"]) .save-btn:not(.tpl-card .save-btn),
-        .tpl-card[data-dirty="true"] .save-btn { background: var(--primary-bg); color: var(--primary-text); border-color: transparent; }
 
         /* Upload progress items (JS-rendered) */
         .upload-item-row  { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
         .upload-item-name { color: var(--text-main); flex: 1; min-width: 0; }
         .progress-track   { height: 2px; background: var(--wa-light); border-radius: 9999px; overflow: hidden; }
-        .progress-fill    { width: 0%; height: 100%; background: var(--accent); border-radius: 9999px; transition: width 0.1s ease; }
+        .progress-fill    { width: 0%; height: 100%; background: #b8c5d6; border-radius: 9999px; transition: width 0.1s ease; }
 
         /* Font list (JS-rendered) */
         .font-name { color: var(--text-main); }
-        .account-action { min-height: 40px; padding: 0.4rem 0.7rem; }
-        .font-delete-btn { min-height: 40px; padding: 0.4rem 0.7rem; }
 
+        /* Upload float panel */
+        #uploadFloatPanel   { display: none; }
         .upload-panel-inner { border-radius: 0.6rem; box-shadow: 0 8px 30px rgba(0,0,0,0.15); overflow: visible; }
         .upload-panel-hdr   { border-bottom: 1px solid var(--border); }
-        #uploadPanelCloseBtn { min-width: 40px; }
+        #uploadPanelCloseBtn {
+            font-size: 0.8rem; color: #b8c5d6; background: none; border: none;
+            cursor: pointer; opacity: 0.5; padding: 0 2px; transition: opacity 0.15s;
+        }
         #uploadFloatList    { padding: 0.75rem 1rem; max-height: 220px; overflow-y: auto; }
-        .photo-actions { display: grid; grid-template-columns: 1fr 1fr; }
+
+        /* ── 新版版面與元件（沿用原版視覺） ── */
+        .btn-secondary {
+            display: inline-block; padding: 6px 18px; font: 300 0.72rem/1.5 'Noto Sans JP', sans-serif;
+            letter-spacing: 0.08em; background: transparent; color: var(--text-main);
+            border: 1px solid var(--border); border-radius: 2px; transition: all 0.22s ease; cursor: pointer;
+        }
+        .btn-secondary:hover { border-color: #b8c5d6; }
+        .btn-primary:disabled, .btn-secondary:disabled, .btn-danger:disabled { opacity: 0.55; cursor: wait; }
+        .btn-secondary.btn-icon { display: inline-flex; padding: 4px 10px; font-size: 0.68rem; color: #b8c5d6; }
+        .btn-secondary.btn-icon:hover { color: var(--text-main); }
+        .photo-actions { display: grid; gap: 2px; }
+        .photo-actions .photo-action { width: 100%; min-height: 32px; padding: 4px 0; border: none; font-size: 0.75rem; }
+        .photo-actions .btn-secondary:hover { background: rgba(184, 197, 214, 0.18); }
+        .photo-actions .btn-danger:hover { background: rgba(248, 113, 113, 0.08); }
+        .section-heading { min-height: 56px; }
+        .section-heading > div { flex-wrap: wrap; }
+        .frame-wrapper { position: fixed; inset: 20px; pointer-events: none; z-index: 5; }
+        .side-left, .side-right { position: fixed; top: 50%; transform: translateY(-50%); pointer-events: none; z-index: 5; }
+        .side-left { left: 20px; }
+        .side-right { right: 20px; }
+        .bottom-label { text-align: center; padding: 0 1rem 1.25rem; }
+        .admin-shell { padding: 3rem 2rem; }
+        .admin-header { margin-bottom: 2.5rem; }
+        .admin-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 0.75rem; margin-bottom: 2rem; }
+        .admin-tools { display: flex; align-items: center; gap: 0.5rem; }
+        .admin-brand { display: flex; flex-direction: column; align-items: center; text-align: center; margin-bottom: 2rem; }
+        .brand-deco-row { display: flex; align-items: center; gap: 0.75rem; margin-bottom: 1.25rem; }
+        .brand-deco-col { display: flex; flex-direction: column; align-items: center; margin-top: 0.75rem; }
+        .nav-home { font-size: 0.75rem; font-weight: 300; color: #b8c5d6; }
+        .nav-home:hover { text-decoration: underline; text-underline-offset: 2px; }
+        .confirm-overlay { position: fixed; inset: 0; z-index: 10000; display: flex; align-items: center; justify-content: center; padding: 1rem; background: rgba(0,0,0,0.25); backdrop-filter: blur(4px); }
+        .confirm-dialog { width: min(100%, 24rem); padding: 1.5rem; border: 1px solid var(--border); border-radius: 0.75rem; background: var(--bg-card); color: var(--text-main); box-shadow: var(--shadow-sm); font-size: 0.8rem; font-weight: 300; }
+        .toast { position: fixed; right: 1rem; bottom: 1rem; z-index: 11000; max-width: min(30rem, calc(100vw - 2rem)); padding: 0.7rem 1rem; border: 1px solid var(--border); border-radius: 3px; background: var(--bg-card); color: var(--text-main); box-shadow: 0 8px 30px rgba(0,0,0,0.15); font-size: 0.75rem; font-weight: 300; white-space: pre-line; }
+        .toast.toast-error { border-color: rgba(248,113,113,0.5); color: rgba(220,60,60,0.9); }
+        button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible { outline: 2px solid #b8c5d6; outline-offset: 2px; }
+        #perfStats { grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); }
+        .account-action, .font-delete-btn { padding: 4px 12px; }
+        #saveIndexTextBtn, #saveLineConfigBtn { font-size: 0.75rem; }
+        .upload-retry-btn.btn-secondary { display: none; border: none; padding: 2px; color: rgba(248,113,113,0.72); }
+        #uploadPanelCloseBtn.btn-secondary { border: none; padding: 0 4px; }
+        @media (max-width: 900px) {
+            .side-left, .side-right, .frame-wrapper { display: none; }
+        }
         @media (max-width: 600px) {
-            .admin-shell { padding: 1.25rem 0.75rem; }
-            .admin-toolbar { align-items: center; gap: 0.5rem; }
-            .admin-tools { flex-wrap: nowrap; justify-content: flex-end; gap: 0.25rem; }
-            .admin-brand-h1 { font-size: 1.1rem; letter-spacing: 0.08em; white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-            .admin-tools { gap: 0; }
-            .admin-tools .btn-tool { letter-spacing: 0; padding-left: 0.4rem; padding-right: 0.4rem; }
-            .btn-icon { padding: 0.4rem 0.5rem; }
-            #themeLabel { display: none; }
-            #logoutBtn { padding: 0.45rem 0.65rem; }
+            .admin-shell { padding: 1.5rem 0.75rem; }
             .tab-navigation { overflow-x: auto; scrollbar-width: thin; }
-            .tab-btn { flex: 0 0 auto; min-width: 4.5rem; padding: 0.65rem 0.8rem; }
+            .tab-btn { flex: 1 0 auto; padding: 0.65rem 0.8rem; }
+            .photo-actions .photo-action { min-height: 44px; }
             #templateList { grid-template-columns: minmax(0, 1fr); }
             #uploadFloatPanel { right: 0.75rem; bottom: 0.75rem; width: min(300px, calc(100vw - 1.5rem)); }
-            #incomingCard > div:first-child { align-items: flex-start; flex-direction: column; }
+            #incomingCard > div:first-child { align-items: flex-start; flex-direction: column; gap: 0.75rem; }
             #incomingCard > div:first-child > div { flex-wrap: wrap; }
-            #incomingCard > div:first-child > div:last-child { width: 100%; }
-            #clearIncomingBtn { margin-left: auto; padding-left: 0.5rem; padding-right: 0.5rem; }
         }
     </style>
 </head>
 <body class="min-h-screen">
     <div id="printArea"></div>
 
+<!-- Frame corner decorations -->
+<div class="frame-wrapper">
+    <div class="frame-corner tl"></div>
+    <div class="frame-corner tr"></div>
+    <div class="frame-corner bl"></div>
+    <div class="frame-corner br"></div>
+</div>
+
+<!-- Vertical side labels -->
+<div class="side-left">
+    <span class="vert-label" data-i18n="vert.admin">管理後台 · ADMIN</span>
+</div>
+<div class="side-right">
+    <span class="vert-label">風嶺 · CCIT</span>
+</div>
+
 <div class="max-w-4xl mx-auto admin-shell">
 
     <!-- Header -->
     <header class="admin-header">
-        <div class="admin-toolbar">
-            <h1 class="admin-brand-h1" data-i18n="brand.title">拍貼機</h1>
+        <div class="anim d1 admin-toolbar">
+            <a href="/" class="nav-home nav-home-ls" data-i18n="nav.home">← 首頁</a>
             <div class="admin-tools">
-                <a href="/" class="btn-secondary btn-quiet btn-tool btn-icon" data-i18n="nav.home">← 首頁</a>
                 <!-- Theme toggle -->
-                <button id="themeToggle" class="btn-secondary btn-quiet btn-tool btn-icon" title="切換主題">
+                <button id="themeToggle" class="btn-icon" title="切換主題">
                     <span id="themeIcon">☀</span>
                     <span id="themeLabel">淺色</span>
                 </button>
                 <!-- Language toggle -->
-                <button id="langToggle" class="btn-secondary btn-quiet btn-tool btn-icon" title="Toggle language">
+                <button id="langToggle" class="btn-icon" title="Toggle language">
                     <span id="langLabel">EN</span>
                 </button>
                 <!-- Logout -->
-                <button id="logoutBtn" class="btn-secondary btn-quiet btn-tool" data-i18n="nav.logout">
+                <button id="logoutBtn" class="btn-danger" data-i18n="nav.logout">
                     登出
                 </button>
             </div>
         </div>
+
+        <!-- Brand -->
+        <div class="anim d2 admin-brand">
+            <div class="brand-deco-row">
+                <div class="deco-line-32"></div>
+                <div class="deco-diamond-4"></div>
+                <div class="deco-line-32"></div>
+            </div>
+            <h1 class="admin-brand-h1" data-i18n="brand.title">拍貼機</h1>
+            <div class="brand-deco-col">
+                <div class="deco-v-top-18"></div>
+                <p class="admin-brand-sub" data-i18n="brand.sub">ADMIN · MANAGEMENT</p>
+                <div class="deco-v-bot-18"></div>
+            </div>
+        </div>
+
+        <div class="anim d3 admin-divider"></div>
     </header>
 
     <!-- Tab Navigation -->
@@ -527,7 +693,7 @@
                             尚未上傳底圖，首頁將顯示預設漸層背景。
                         </div>
                         <div class="flex gap-2 flex-wrap">
-                            <label class="cursor-pointer btn-secondary" data-i18n="bg.upload">
+                            <label class="cursor-pointer btn-primary" data-i18n="bg.upload">
                                 上傳底圖
                                 <input type="file" id="bgFile" accept=".jpg,.jpeg,.png,.webp" class="hidden">
                             </label>
@@ -559,7 +725,7 @@
                         尚未上傳；瀏覽器請求網站圖示時會回傳 204。
                     </div>
                     <div class="flex gap-2 flex-wrap">
-                        <label class="cursor-pointer btn-secondary">
+                        <label class="cursor-pointer btn-primary">
                             <span data-i18n="favicon.upload">上傳 ICO</span>
                             <input type="file" id="faviconFile" accept=".ico" class="hidden">
                         </label>
@@ -594,7 +760,7 @@
                             <div class="text-xs text-wa-blue/60 font-light" data-i18n="loading">載入中…</div>
                         </div>
                         <div class="flex items-center gap-3 flex-wrap pt-1">
-                            <label id="fontUploadLabel" class="cursor-pointer btn-secondary" data-i18n="fonts.upload">
+                            <label id="fontUploadLabel" class="cursor-pointer btn-primary" data-i18n="fonts.upload">
                                 上傳字型
                                 <input type="file" id="fontFile" accept=".ttf,.otf,.woff,.woff2" multiple class="hidden">
                             </label>
@@ -647,7 +813,7 @@
                             </select>
                         </div>
                         <div class="flex items-center gap-2">
-                            <button id="saveIndexTextBtn" class="btn-secondary save-btn" data-i18n="btn.saveApply">儲存並套用</button>
+                            <button id="saveIndexTextBtn" class="btn-primary" data-i18n="btn.saveApply">儲存並套用</button>
                         </div>
                     </div>
                 </div>
@@ -677,7 +843,7 @@
                 </div>
             </div>
             <div class="flex items-center gap-3">
-                <button id="saveAnnouncementBtn" class="btn-secondary save-btn" data-i18n="btn.saveApply">儲存並套用</button>
+                <button id="saveAnnouncementBtn" class="btn-primary" data-i18n="btn.saveApply">儲存並套用</button>
             </div>
         </div>
 
@@ -724,7 +890,7 @@
                             <input id="lineAccessToken" type="password" class="wa-input" data-i18n-placeholder="line.tokenPlaceholder">
                         </div>
                         <div class="flex items-center gap-2">
-                            <button id="saveLineConfigBtn" class="btn-secondary save-btn" data-i18n="btn.saveApply">儲存並套用</button>
+                            <button id="saveLineConfigBtn" class="btn-primary" data-i18n="btn.saveApply">儲存並套用</button>
                         </div>
                         <p class="text-xs text-wa-blue/70 font-light" data-i18n="line.hint">
                             訪客傳送 6 碼取件碼給 LINE BOT，即可收到照片。<br>
@@ -827,7 +993,7 @@
                         <span class="block text-xs text-wa-blue font-light" data-i18n="gallery.watermarkHint">顯示於公開 Gallery 縮圖，最多 40 字元</span>
                     </div>
                     <div class="flex items-center gap-3">
-                        <button id="saveGalleryBtn" class="btn-secondary save-btn" data-i18n="btn.saveApply">儲存並套用</button>
+                        <button id="saveGalleryBtn" class="btn-primary" data-i18n="btn.saveApply">儲存並套用</button>
                     </div>
                 </div>
             </div>
@@ -859,7 +1025,7 @@
                         </label>
                     </div>
                     <div class="flex items-center gap-3">
-                        <button id="saveSelfieBtn" class="btn-secondary save-btn" data-i18n="btn.saveApply">儲存並套用</button>
+                        <button id="saveSelfieBtn" class="btn-primary" data-i18n="btn.saveApply">儲存並套用</button>
                     </div>
                     <div class="flex items-center justify-between border-t border-wa-light pt-4">
                         <div>
@@ -892,7 +1058,7 @@
                         上傳照片
                         <input type="file" id="incomingUploadFile" accept=".jpg,.jpeg,.png" multiple class="hidden">
                     </label>
-                    <button id="clearIncomingBtn" class="btn-danger btn-quiet ml-5" data-i18n="photos.clearAll">
+                    <button id="clearIncomingBtn" class="btn-danger ml-5" data-i18n="photos.clearAll">
                         清除全部
                     </button>
                 </div>
@@ -1017,6 +1183,11 @@
 </div><!-- /max-w-4xl -->
 
 <!-- Bottom label -->
+<!-- Bottom label -->
+<div class="bottom-label">
+    <span class="bottom-text-admin">風嶺拍貼機 · PHOTOBOOTH SYSTEM</span>
+</div>
+
 <!-- ── 改密碼 Modal ────────────────────────── -->
 <div id="pwModal" class="fixed inset-0 z-50 hidden items-center justify-center">
     <form id="pwForm" class="rounded-2xl border shadow-lg w-80 mx-4 p-6 space-y-4 modal-panel">
@@ -2035,7 +2206,7 @@
 
         const saveBtn = document.createElement('button');
         saveBtn.type = 'button';
-        saveBtn.className = 'btn-secondary save-btn';
+        saveBtn.className = 'btn-primary';
         saveBtn.dataset.i18n = 'tpl.saveSlots';
         saveBtn.textContent = t('tpl.saveSlots');
         saveBtn.addEventListener('click', () => withButtonLoading(saveBtn, 'tpl.saveSlots', async () => {
@@ -2159,12 +2330,12 @@
 
         const printBtn = document.createElement('button');
         printBtn.dataset.filename = filename;
-        printBtn.className = 'btn-secondary btn-quiet photo-action';
+        printBtn.className = 'btn-secondary photo-action';
         printBtn.dataset.action = 'print';
         printBtn.textContent = t('print.btn');
         const deleteBtn = document.createElement('button');
         deleteBtn.dataset.filename = filename;
-        deleteBtn.className = 'btn-danger btn-quiet photo-action';
+        deleteBtn.className = 'btn-danger photo-action';
         deleteBtn.dataset.action = 'delete';
         deleteBtn.textContent = t('photos.delete');
         const actions = document.createElement('div');
