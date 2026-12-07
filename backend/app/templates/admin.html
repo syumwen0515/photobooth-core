@@ -313,8 +313,12 @@
         .photo-actions { display: grid; gap: 0.5rem; }
         @media (max-width: 600px) {
             .admin-shell { padding: 1.25rem 0.75rem; }
-            .admin-toolbar { align-items: flex-start; }
-            .admin-tools { flex-wrap: wrap; justify-content: flex-end; }
+            .admin-toolbar { align-items: center; gap: 0.5rem; }
+            .admin-tools { flex-wrap: nowrap; justify-content: flex-end; gap: 0.25rem; }
+            .admin-brand-h1 { font-size: 1.25rem; white-space: nowrap; }
+            .btn-icon { padding: 0.4rem 0.5rem; }
+            #themeLabel { display: none; }
+            #logoutBtn { padding: 0.45rem 0.65rem; }
             .tab-navigation { overflow-x: auto; scrollbar-width: thin; }
             .tab-btn { flex: 0 0 auto; min-width: 4.5rem; padding: 0.65rem 0.8rem; }
             #templateList { grid-template-columns: minmax(0, 1fr); }
@@ -2186,24 +2190,58 @@
 
     function _addUploadItem(uid, filename) {
         const list = document.getElementById('uploadFloatList');
-        const safe = escHtml(filename.length > 28 ? filename.slice(0, 25) + '…' : filename);
-        const div  = document.createElement('div');
-        div.id = `upload-item-${uid}`;
-        div.innerHTML = `
-            <div class="upload-item-row">
-                <span class="text-xs font-light truncate upload-item-name">${safe}</span>
-                <span id="upload-pct-${uid}" class="text-xs font-light flex-shrink-0 text-wa-blue">0%</span>
-                <button id="upload-retry-${uid}" class="btn-secondary btn-icon upload-retry-btn" data-uid="${uid}" data-i18n-title="upload.retry" aria-label="${t('upload.retry')}" title="${t('upload.retry')}">
-                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-                        <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>
-                        <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>
-                    </svg>
-                </button>
-            </div>
-            <div class="progress-track">
-                <div id="upload-bar-${uid}" class="upload-bar-active progress-fill"></div>
-            </div>`;
-        list.appendChild(div);
+        const item = document.createElement('div');
+        item.id = `upload-item-${uid}`;
+
+        const row = document.createElement('div');
+        row.className = 'upload-item-row';
+        const name = document.createElement('span');
+        name.className = 'text-xs font-light truncate upload-item-name';
+        name.textContent = filename.length > 28 ? filename.slice(0, 25) + '…' : filename;
+
+        const percentage = document.createElement('span');
+        percentage.id = `upload-pct-${uid}`;
+        percentage.className = 'text-xs font-light flex-shrink-0 text-wa-blue';
+        percentage.textContent = '0%';
+
+        const retry = document.createElement('button');
+        retry.type = 'button';
+        retry.id = `upload-retry-${uid}`;
+        retry.className = 'btn-secondary btn-icon upload-retry-btn';
+        retry.dataset.uid = uid;
+        retry.dataset.i18nTitle = 'upload.retry';
+        retry.setAttribute('aria-label', t('upload.retry'));
+        retry.title = t('upload.retry');
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        svg.setAttribute('width', '12');
+        svg.setAttribute('height', '12');
+        svg.setAttribute('viewBox', '0 0 24 24');
+        svg.setAttribute('fill', 'none');
+        svg.setAttribute('stroke', 'currentColor');
+        svg.setAttribute('stroke-width', '2.5');
+        svg.setAttribute('stroke-linecap', 'round');
+        svg.setAttribute('stroke-linejoin', 'round');
+        [
+            'M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8',
+            'M21 3v5h-5',
+            'M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16',
+            'M8 16H3v5',
+        ].forEach(d => {
+            const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+            path.setAttribute('d', d);
+            svg.appendChild(path);
+        });
+        retry.appendChild(svg);
+        row.append(name, percentage, retry);
+
+        const track = document.createElement('div');
+        track.className = 'progress-track';
+        const bar = document.createElement('div');
+        bar.id = `upload-bar-${uid}`;
+        bar.className = 'upload-bar-active progress-fill';
+        track.appendChild(bar);
+        item.append(row, track);
+        list.appendChild(item);
     }
 
     function _setUploadProgress(uid, pct) {
