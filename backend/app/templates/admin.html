@@ -479,19 +479,20 @@
 
     <!-- Tab Navigation -->
     <nav class="anim d3 flex border-b border-wa-light mb-10">
-        <button class="tab-btn active" data-tab="appearance" data-i18n="tab.appearance">外觀</button>
-        <button class="tab-btn" data-tab="services" data-i18n="tab.services">服務</button>
-        <button class="tab-btn" data-tab="photos" data-i18n="tab.photos">照片</button>
+        <button class="tab-btn active" data-tab="photos" data-i18n="tab.photos">照片</button>
+        <button class="tab-btn" data-tab="activities" data-i18n="tab.activities">活動</button>
+        <button class="tab-btn" data-tab="home" data-i18n="tab.home">首頁</button>
+        <button class="tab-btn" data-tab="connections" data-i18n="tab.connections">連線</button>
         <button class="tab-btn" data-tab="system" data-i18n="tab.system">系統</button>
     </nav>
 
     <!-- ════════════════════════════════════════════════════ -->
     <!-- Tab: 外觀                                           -->
     <!-- ════════════════════════════════════════════════════ -->
-    <div id="tab-appearance" class="tab-panel active anim d4 space-y-3">
+    <div id="tab-home" class="tab-panel anim d4 space-y-3">
 
         <!-- ▸ 首頁底圖 -->
-        <div class="wa-card">
+        <div id="backgroundCard" class="wa-card">
             <button class="acc-trigger w-full flex items-center justify-between px-5 py-4 transition-colors"
                     data-acc="bg">
                 <div class="flex items-center gap-3">
@@ -530,7 +531,7 @@
         </div>
 
         <!-- ▸ 網站圖示 -->
-        <div class="wa-card">
+        <div id="faviconCard" class="wa-card">
             <div class="px-5 py-4">
                 <div class="flex items-center gap-3">
                     <span class="text-base font-light text-wa-gray" data-i18n="favicon.title">網站圖示</span>
@@ -563,7 +564,7 @@
         </div>
 
         <!-- ▸ 自訂字型 -->
-        <div class="wa-card">
+        <div id="customFontsCard" class="wa-card">
             <button class="acc-trigger w-full flex items-center justify-between px-5 py-4 transition-colors"
                     data-acc="customfonts">
                 <div class="flex items-center gap-3">
@@ -595,7 +596,7 @@
         </div>
 
         <!-- ▸ 首頁文字 -->
-        <div class="wa-card">
+        <div id="indexTextCard" class="wa-card">
             <button class="acc-trigger w-full flex items-center justify-between px-5 py-4 transition-colors"
                     data-acc="indextext">
                 <div class="flex items-center gap-3">
@@ -645,7 +646,7 @@
         </div>
 
         <!-- ▸ 系統公告 -->
-        <div class="wa-card px-5 py-4 space-y-4">
+        <div id="announcementCard" class="wa-card px-5 py-4 space-y-4">
             <div class="flex items-center justify-between gap-4">
                 <div>
                     <span class="block text-base font-light text-wa-gray" data-i18n="announcement.title">系統公告</span>
@@ -677,10 +678,10 @@
     <!-- ════════════════════════════════════════════════════ -->
     <!-- Tab: 服務                                           -->
     <!-- ════════════════════════════════════════════════════ -->
-    <div id="tab-services" class="tab-panel anim d4 space-y-3">
+    <div id="tab-connections" class="tab-panel anim d4 space-y-3">
 
         <!-- ▸ LINE BOT -->
-        <div class="wa-card">
+        <div id="lineCard" class="wa-card">
             <button class="acc-trigger w-full flex items-center justify-between px-5 py-4 transition-colors"
                     data-acc="line">
                 <div class="flex items-center gap-3">
@@ -728,7 +729,7 @@
         </div>
 
         <!-- ▸ 外網穿透 -->
-        <div class="wa-card">
+        <div id="ngrokCard" class="wa-card">
             <button class="acc-trigger w-full flex items-center justify-between px-5 py-4 transition-colors"
                     data-acc="ngrok">
                 <div class="flex items-center gap-3">
@@ -778,15 +779,17 @@
             </div>
         </div>
 
-    </div><!-- /tab-services -->
+    </div><!-- /tab-connections -->
+
+    <div id="tab-activities" class="tab-panel anim d4 space-y-3"></div>
 
     <!-- ════════════════════════════════════════════════════ -->
     <!-- Tab: 照片                                           -->
     <!-- ════════════════════════════════════════════════════ -->
-    <div id="tab-photos" class="tab-panel anim d4 space-y-3">
+    <div id="tab-photos" class="tab-panel active anim d4 space-y-3">
 
         <!-- ▸ Gallery 設定 -->
-        <div class="wa-card">
+        <div id="galleryCard" class="wa-card">
             <button class="acc-trigger w-full flex items-center justify-between px-5 py-4 transition-colors"
                     data-acc="gallery-settings">
                 <div class="flex items-center gap-3">
@@ -825,7 +828,7 @@
         </div>
 
         <!-- ▸ 自拍活動與模板 -->
-        <div class="wa-card">
+        <div id="selfieCard" class="wa-card">
             <button class="acc-trigger w-full flex items-center justify-between px-5 py-4 transition-colors"
                     data-acc="selfie-settings">
                 <div class="flex items-center gap-3">
@@ -869,10 +872,11 @@
         </div>
 
         <!-- ▸ 照片列表 -->
-        <div class="wa-card">
+        <div id="incomingCard" class="wa-card">
             <div class="flex items-center justify-between px-5 py-4 border-b border-wa-light">
                 <div class="flex items-center gap-3">
                     <span class="text-base font-light text-wa-gray" data-i18n="photos.title">照片</span>
+                    <span class="text-xs text-wa-blue font-light" data-i18n="photos.desc">拍攝照片、上傳與日常管理</span>
                     <span id="incomingCount" class="text-xs text-wa-blue font-light"></span>
                 </div>
                 <div class="flex items-center gap-2">
@@ -883,7 +887,7 @@
                         上傳照片
                         <input type="file" id="incomingUploadFile" accept=".jpg,.jpeg,.png" multiple class="hidden">
                     </label>
-                    <button id="clearIncomingBtn" class="btn-danger" data-i18n="photos.clearAll">
+                    <button id="clearIncomingBtn" class="btn-danger ml-5" data-i18n="photos.clearAll">
                         清除全部
                     </button>
                 </div>
@@ -925,7 +929,7 @@
         </div>
 
         <!-- ▸ 帳號管理 -->
-        <div class="wa-card">
+        <div id="accountsCard" class="wa-card">
             <button class="acc-trigger w-full flex items-center justify-between px-5 py-4 transition-colors"
                     data-acc="accounts">
                 <div class="flex items-center gap-3">
@@ -1074,6 +1078,9 @@
             'tab.appearance':      '外觀',
             'tab.services':        '服務',
             'tab.photos':          '照片',
+            'tab.activities':      '活動',
+            'tab.home':            '首頁',
+            'tab.connections':     '連線',
             'tab.system':          '系統',
             'bg.title':            '首頁底圖',
             'bg.desc':             '首頁背景圖片管理',
@@ -1151,6 +1158,7 @@
             'print.btn':           '列印',
                         'print.fail':          '無法載入照片以列印',
             'photos.title':        '照片',
+            'photos.desc':         '拍攝照片、上傳與日常管理',
             'photos.upload':       '上傳照片',
             'photos.uploadPanel':  '上傳進度',
             'upload.retry':        '重傳',
@@ -1254,6 +1262,9 @@
             'tab.appearance':      'Appearance',
             'tab.services':        'Services',
             'tab.photos':          'Photos',
+            'tab.activities':      'Activity',
+            'tab.home':            'Homepage',
+            'tab.connections':     'Connections',
             'tab.system':          'System',
             'bg.title':            'Homepage BG',
             'bg.desc':             'Background image management',
@@ -1331,6 +1342,7 @@
             'print.btn':           'Print',
                         'print.fail':          'Cannot load the photo to print',
             'photos.title':        'Photos',
+            'photos.desc':         'Captured photos, uploads, and daily tasks',
             'photos.upload':       'Upload Photos',
             'photos.uploadPanel':  'Upload Progress',
             'upload.retry':        'Retry',
@@ -1508,6 +1520,44 @@
     // ═══════════════════════════════════════════════
     const tabBtns   = document.querySelectorAll('.tab-btn');
     const tabPanels = document.querySelectorAll('.tab-panel');
+    const TAB_ALIASES = { appearance: 'home', services: 'connections' };
+
+    function organizeDashboard() {
+        const cardGroups = {
+            home: ['backgroundCard', 'faviconCard', 'customFontsCard', 'indexTextCard', 'announcementCard', 'galleryCard'],
+            activities: ['selfieCard'],
+            connections: ['ngrokCard', 'lineCard'],
+            photos: ['incomingCard'],
+            system: ['perfCard', 'accountsCard', 'resetCard'],
+        };
+        Object.entries(cardGroups).forEach(([tabId, cardIds]) => {
+            const panel = document.getElementById(`tab-${tabId}`);
+            cardIds.forEach(cardId => {
+                const card = document.getElementById(cardId);
+                if (card) panel.appendChild(card);
+            });
+        });
+
+        ['photos', 'activities', 'home', 'connections', 'system'].forEach(tabId => {
+            const panel = document.getElementById(`tab-${tabId}`);
+            panel.parentElement.appendChild(panel);
+        });
+
+        ['backgroundCard', 'customFontsCard', 'indexTextCard', 'galleryCard', 'selfieCard',
+            'ngrokCard', 'lineCard', 'perfCard', 'accountsCard'].forEach(cardId => {
+            const card = document.getElementById(cardId);
+            const trigger = card?.querySelector('.acc-trigger');
+            const body = card?.querySelector('.acc-body');
+            if (!trigger || !body) return;
+
+            const heading = document.createElement('div');
+            heading.className = 'section-heading flex items-center px-5 py-4 border-b border-wa-light';
+            heading.appendChild(trigger.firstElementChild);
+            trigger.replaceWith(heading);
+            body.classList.remove('acc-body', 'open');
+            body.firstElementChild?.classList.remove('border-t');
+        });
+    }
 
     function switchTab(tabId) {
         tabBtns.forEach(b => b.classList.toggle('active', b.dataset.tab === tabId));
@@ -1519,14 +1569,15 @@
     tabBtns.forEach(btn => btn.addEventListener('click', () => switchTab(btn.dataset.tab)));
 
     function restoreTabFromHash() {
-        const hash = location.hash.replace('#', '');
-        if (['appearance', 'services', 'photos', 'system'].includes(hash)) switchTab(hash);
+        const hash = location.hash.slice(1);
+        const tabId = TAB_ALIASES[hash] || hash;
+        if (['photos', 'activities', 'home', 'connections', 'system'].includes(tabId)) switchTab(tabId);
     }
 
     // ═══════════════════════════════════════════════
     // Accordion
     // ═══════════════════════════════════════════════
-    document.querySelectorAll('.acc-trigger').forEach(btn => {
+    document.querySelectorAll('.acc-trigger[data-acc="reset"]').forEach(btn => {
         btn.addEventListener('click', () => {
             const id    = btn.dataset.acc;
             const body  = document.getElementById(`acc-${id}`);
@@ -1534,7 +1585,6 @@
             const isOpen = body.classList.contains('open');
             body.classList.toggle('open', !isOpen);
             arrow.classList.toggle('open', !isOpen);
-            if (id === 'perf') updatePerfPolling();
         });
     });
 
@@ -1624,7 +1674,6 @@
     function updatePerfPolling() {
         const visible = !document.getElementById('perfCard').classList.contains('hidden')
             && document.getElementById('tab-system').classList.contains('active')
-            && document.getElementById('acc-perf').classList.contains('open')
             && !document.hidden;
         if (visible && !_perfTimer) {
             loadPerf();
@@ -2565,6 +2614,7 @@
             document.getElementById('perfCard').classList.toggle('hidden', !isSuperAdmin);
             document.getElementById('resetCard').classList.toggle('hidden', !isSuperAdmin);
             renderAccounts(res.data.accounts, res.data.current, res.data.super_admin);
+            updatePerfPolling();
         } catch (_) {}
     }
 
@@ -2912,6 +2962,7 @@
     // Init
     // ═══════════════════════════════════════════════
     window.addEventListener('DOMContentLoaded', async () => {
+        organizeDashboard();
         applyTheme(_theme);
         applyLang(_lang);
         restoreTabFromHash();
