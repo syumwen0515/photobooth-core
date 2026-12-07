@@ -685,7 +685,7 @@
                     data-acc="line">
                 <div class="flex items-center gap-3">
                     <span class="text-base font-light text-wa-gray">LINE BOT</span>
-                    <span id="lineBadge" class="text-xs text-wa-blue font-light" data-i18n="line.badge">訪客掃碼取照功能</span>
+                    <span id="lineBadge" class="text-xs text-wa-blue font-light">訪客掃碼取照功能</span>
                 </div>
                 <svg class="acc-arrow w-4 h-4 text-wa-blue" data-acc="line"
                      fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
@@ -697,7 +697,7 @@
                     <div class="pt-4 space-y-3">
                         <div class="flex items-center gap-2">
                             <span id="lineDot" class="inline-block w-2 h-2 rounded-full"></span>
-                            <span id="lineStatus" class="text-sm font-light text-wa-blue" data-i18n="status.notset">未設定</span>
+                            <span id="lineStatus" class="text-sm font-light text-wa-blue">未設定</span>
                         </div>
                         <div id="lineWebhookRow" class="hidden">
                             <p class="text-xs text-wa-blue font-light mb-1" data-i18n="line.webhookLabel">Webhook URL（貼入 LINE Developers Console）</p>
@@ -733,7 +733,7 @@
                     data-acc="ngrok">
                 <div class="flex items-center gap-3">
                     <span class="text-base font-light text-wa-gray" data-i18n="ngrok.title">外網穿透</span>
-                    <span id="ngrokBadge" class="text-xs text-wa-blue font-light" data-i18n="ngrok.badge">ngrok 公開網址</span>
+                    <span id="ngrokBadge" class="text-xs text-wa-blue font-light">ngrok 公開網址</span>
                 </div>
                 <svg class="acc-arrow w-4 h-4 text-wa-blue" data-acc="ngrok"
                      fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
@@ -746,7 +746,7 @@
                         <div class="flex items-center justify-between flex-wrap gap-3">
                             <div class="flex items-center gap-2">
                                 <span id="ngrokDot" class="inline-block w-2 h-2 rounded-full"></span>
-                                <span id="ngrokStatus" class="text-sm font-light text-wa-blue" data-i18n="status.stopped">未啟動</span>
+                                <span id="ngrokStatus" class="text-sm font-light text-wa-blue">未啟動</span>
                             </div>
                             <div class="flex items-center gap-2">
                                 <button id="ngrokStartBtn" class="btn-primary" data-i18n="ngrok.start">啟動 ngrok</button>
@@ -758,7 +758,7 @@
                             <input id="ngrokTokenInput" type="password" class="wa-input flex-1" data-i18n-placeholder="ngrok.tokenPlaceholder">
                             <span id="ngrokTokenSaved" class="text-xs text-wa-blue/70 font-light hidden" data-i18n="ngrok.tokenSaved">✓ 已儲存</span>
                             <button id="ngrokTokenToggle"
-                                    class="btn-outline whitespace-nowrap" data-i18n="btn.show">顯示</button>
+                                    class="btn-outline whitespace-nowrap">顯示</button>
                         </div>
                         <div id="ngrokDomainRow" class="flex items-center gap-2">
                             <span class="text-xs text-wa-blue font-light whitespace-nowrap" data-i18n="ngrok.domain">自訂網域</span>
@@ -985,6 +985,10 @@
                                 <li data-i18n="reset.item4">首頁文字設定</li>
                                 <li data-i18n="reset.item5">系統公告設定</li>
                                 <li data-i18n="reset.item6">網站圖示</li>
+                                <li data-i18n="reset.item7">ngrok 設定</li>
+                                <li data-i18n="reset.item8">Gallery 設定</li>
+                                <li data-i18n="reset.item9">自拍活動設定與所有模板</li>
+                                <li data-i18n="reset.item10">所有自訂字型</li>
                             </ul>
                             <p class="text-xs text-red-400 font-light pt-1" data-i18n="reset.note">帳號資料不受影響。此操作無法復原。</p>
                         </div>
@@ -1012,7 +1016,7 @@
 
 <!-- ── 改密碼 Modal ────────────────────────── -->
 <div id="pwModal" class="fixed inset-0 z-50 hidden items-center justify-center">
-    <div class="rounded-2xl border shadow-lg w-80 mx-4 p-6 space-y-4 modal-panel">
+    <form id="pwForm" class="rounded-2xl border shadow-lg w-80 mx-4 p-6 space-y-4 modal-panel">
         <div class="flex items-center gap-3 mb-1">
             <div class="deco-flex-line"></div>
             <div class="deco-diamond-4"></div>
@@ -1032,10 +1036,10 @@
             <p id="pwModalErr" class="hidden text-xs text-red-400 font-light"></p>
         </div>
         <div class="flex justify-end gap-2 pt-1">
-            <button id="pwCancelBtn" class="btn-outline" data-i18n="btn.cancel">取消</button>
-            <button id="pwSubmitBtn" class="btn-primary" data-i18n="pw.submit">確認變更</button>
+            <button id="pwCancelBtn" type="button" class="btn-outline" data-i18n="btn.cancel">取消</button>
+            <button id="pwSubmitBtn" type="submit" class="btn-primary" data-i18n="pw.submit">確認變更</button>
         </div>
-    </div>
+    </form>
 </div>
 
 <script nonce="__CSP_NONCE__">
@@ -1186,6 +1190,10 @@
             'reset.item4':         '首頁文字設定',
             'reset.item5':         '系統公告設定',
             'reset.item6':         '網站圖示',
+            'reset.item7':         'ngrok 設定',
+            'reset.item8':         'Gallery 設定',
+            'reset.item9':         '自拍活動設定與所有模板',
+            'reset.item10':        '所有自訂字型',
             'reset.note':          '帳號資料不受影響。此操作無法復原。',
             'reset.btn':           '執行重置',
             'pw.title':            '變更密碼',
@@ -1215,7 +1223,8 @@
             'confirm.deleteAccount': '確定要刪除帳號「{0}」？',
             'confirm.deleteBg':    '確定要移除底圖嗎？',
             'confirm.deleteFavicon': '確定要移除網站圖示嗎？',
-            'confirm.reset':       '確定要重置系統？這將清除 LINE BOT 設定、所有照片與取件碼、底圖、網站圖示、首頁文字及系統公告設定。此操作無法復原。',
+            'confirm.deletePhoto': '確定要刪除這張照片嗎？',
+            'confirm.reset':       '確定要重置系統？這將清除 ngrok 與 LINE BOT 設定、所有照片與取件碼、底圖、網站圖示、首頁文字、系統公告、Gallery 設定、自拍活動與模板，以及所有自訂字型。帳號資料不受影響。此操作無法復原。',
             'err.fillFields':      '請填寫帳號與密碼',
             'err.fillLine':        '請填寫 Channel Secret 與 Access Token',
             'err.pwEmpty':         '請輸入新密碼',
@@ -1361,6 +1370,10 @@
             'reset.item4':         'Homepage text settings',
             'reset.item5':         'System announcement settings',
             'reset.item6':         'Website icon',
+            'reset.item7':         'ngrok settings',
+            'reset.item8':         'Gallery settings',
+            'reset.item9':         'Selfie event settings and all templates',
+            'reset.item10':        'All custom fonts',
             'reset.note':          'Account data is not affected. This action cannot be undone.',
             'reset.btn':           'Execute Reset',
             'pw.title':            'Change Password',
@@ -1390,7 +1403,8 @@
             'confirm.deleteAccount': 'Delete account "{0}"?',
             'confirm.deleteBg':    'Remove the background image?',
             'confirm.deleteFavicon': 'Remove the website icon?',
-            'confirm.reset':       'Reset system? This will clear LINE BOT settings, all photos, pickup codes, background, website icon, homepage text, and announcement settings. This cannot be undone.',
+            'confirm.deletePhoto': 'Delete this photo?',
+            'confirm.reset':       'Reset system? This will clear ngrok and LINE BOT settings, all photos and pickup codes, background image, website icon, homepage text, announcement and Gallery settings, selfie event settings and templates, and all custom fonts. Account data is not affected. This cannot be undone.',
             'err.fillFields':      'Please enter username and password',
             'err.fillLine':        'Please enter Channel Secret and Access Token',
             'err.pwEmpty':         'Please enter a new password',
@@ -1453,10 +1467,14 @@
         document.getElementById('langLabel').textContent = lang === 'zh-TW' ? 'EN' : '中';
         // Re-sync theme label text with current language
         document.getElementById('themeLabel').textContent = _theme === 'dark' ? t('toolbar.dark') : t('toolbar.light');
+        renderServiceStates();
     }
 
     function toggleLang() {
         applyLang(_lang === 'zh-TW' ? 'en' : 'zh-TW');
+        loadIncoming();
+        loadAccounts();
+        loadCustomFonts();
         loadTemplates();
         renderPerf();
     }
@@ -1680,10 +1698,17 @@
         }
     }
 
+    let _templateLoadGeneration = 0;
+    const _templateObjectUrls = new Set();
+
     async function loadTemplates() {
+        const generation = ++_templateLoadGeneration;
+        _templateObjectUrls.forEach(url => URL.revokeObjectURL(url));
+        _templateObjectUrls.clear();
         const list = document.getElementById('templateList');
         try {
             const res = await axios.get(`${API_URL}/api/admin/templates`);
+            if (generation !== _templateLoadGeneration) return;
             list.textContent = '';
             if (!res.data.templates.length) {
                 const empty = document.createElement('div');
@@ -1692,11 +1717,11 @@
                 list.appendChild(empty);
                 return;
             }
-            res.data.templates.forEach(tpl => list.appendChild(buildTemplateCard(tpl)));
+            res.data.templates.forEach(tpl => list.appendChild(buildTemplateCard(tpl, generation)));
         } catch (_) {}
     }
 
-    function buildTemplateCard(tpl) {
+    function buildTemplateCard(tpl, generation) {
         const card = document.createElement('div');
         card.className = 'border border-wa-light p-3 tpl-card';
 
@@ -1725,7 +1750,15 @@
             responseType: 'blob',
             headers: { Accept: IMAGE_ACCEPT }
         })
-            .then(r => { img.src = URL.createObjectURL(r.data); })
+            .then(r => {
+                const url = URL.createObjectURL(r.data);
+                if (generation !== _templateLoadGeneration) {
+                    URL.revokeObjectURL(url);
+                    return;
+                }
+                _templateObjectUrls.add(url);
+                img.src = url;
+            })
             .catch(() => {});
 
         const rows = document.createElement('div');
@@ -1865,10 +1898,6 @@
     // ═══════════════════════════════════════════════
     // Incoming photos
     // ═══════════════════════════════════════════════
-    function escHtml(s) {
-        return s.replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
-    }
-
     async function loadIncoming() {
         const grid = document.getElementById('incomingGrid');
         try {
@@ -1876,13 +1905,20 @@
             const photos = res.data.photos;
             updateIncomingCount(photos.length);
             if (photos.length === 0) {
-                grid.innerHTML = `<div class="col-span-full text-center py-12 text-wa-blue font-light text-sm">${t('photos.noPhotos')}</div>`;
+                grid.replaceChildren(createIncomingMessage('photos.noPhotos'));
                 return;
             }
-            grid.innerHTML = photos.map(p => renderIncomingCard(p.filename, p.code)).join('');
+            grid.replaceChildren(...photos.map(p => renderIncomingCard(p.filename, p.code)));
         } catch (_) {
-            grid.innerHTML = `<div class="col-span-full text-center py-12 text-wa-blue font-light text-sm">${t('photos.loadFail')}</div>`;
+            grid.replaceChildren(createIncomingMessage('photos.loadFail'));
         }
+    }
+
+    function createIncomingMessage(key) {
+        const message = document.createElement('div');
+        message.className = 'col-span-full text-center py-12 text-wa-blue font-light text-sm';
+        message.textContent = t(key);
+        return message;
     }
 
     function updateIncomingCount(n) {
@@ -1890,24 +1926,42 @@
     }
 
     function renderIncomingCard(filename, code) {
-        const codeDisplay = code || '—';
-        const safe = escHtml(filename);
-        return `
-            <div id="inc-${CSS.escape(filename)}" class="rounded-lg border overflow-hidden inc-card-bg">
-                <div class="w-full aspect-square overflow-hidden inc-thumb-bg">
-                    <img src="/api/admin/incoming/thumb/${encodeURIComponent(filename)}" class="w-full h-full object-cover" alt="${safe}" loading="lazy">
-                </div>
-                <div class="p-2.5 space-y-2">
-                    <div class="flex items-center justify-between rounded px-2.5 py-1.5 inc-code-bg">
-                        <span class="text-xs text-wa-blue font-light">${t('photos.code')}</span>
-                        <span class="font-mono text-base font-medium tracking-[0.2em] text-wa-gray select-all">${codeDisplay}</span>
-                    </div>
-                    <button data-filename="${safe}" class="print-btn">${t('print.btn')}</button>
-                    <button data-filename="${safe}" class="del-btn">
-                        ${t('photos.delete')}
-                    </button>
-                </div>
-            </div>`;
+        const card = document.createElement('div');
+        card.className = 'rounded-lg border overflow-hidden inc-card-bg inc-card';
+        card.dataset.filename = filename;
+
+        const thumbWrap = document.createElement('div');
+        thumbWrap.className = 'w-full aspect-square overflow-hidden inc-thumb-bg';
+        const img = document.createElement('img');
+        img.src = `/api/admin/incoming/thumb/${encodeURIComponent(filename)}`;
+        img.className = 'w-full h-full object-cover';
+        img.alt = filename;
+        img.loading = 'lazy';
+        thumbWrap.appendChild(img);
+
+        const body = document.createElement('div');
+        body.className = 'p-2.5 space-y-2';
+        const codeWrap = document.createElement('div');
+        codeWrap.className = 'flex items-center justify-between rounded px-2.5 py-1.5 inc-code-bg';
+        const codeLabel = document.createElement('span');
+        codeLabel.className = 'text-xs text-wa-blue font-light';
+        codeLabel.textContent = t('photos.code');
+        const codeValue = document.createElement('span');
+        codeValue.className = 'font-mono text-base font-medium tracking-[0.2em] text-wa-gray select-all';
+        codeValue.textContent = code || '—';
+        codeWrap.append(codeLabel, codeValue);
+
+        const printBtn = document.createElement('button');
+        printBtn.dataset.filename = filename;
+        printBtn.className = 'print-btn';
+        printBtn.textContent = t('print.btn');
+        const deleteBtn = document.createElement('button');
+        deleteBtn.dataset.filename = filename;
+        deleteBtn.className = 'del-btn';
+        deleteBtn.textContent = t('photos.delete');
+        body.append(codeWrap, printBtn, deleteBtn);
+        card.append(thumbWrap, body);
+        return card;
     }
 
     document.getElementById('incomingGrid').addEventListener('click', (e) => {
@@ -1936,23 +1990,29 @@
 
     function prependIncomingCard(filename, code) {
         const grid  = document.getElementById('incomingGrid');
-        if (document.getElementById(`inc-${CSS.escape(filename)}`)) return;
+        if (findIncomingCard(filename)) return;
         const empty = grid.querySelector('.col-span-full');
         if (empty) empty.remove();
-        grid.insertAdjacentHTML('afterbegin', renderIncomingCard(filename, code));
-        const n = grid.querySelectorAll('[id^="inc-"]').length;
+        grid.prepend(renderIncomingCard(filename, code));
+        const n = grid.querySelectorAll('.inc-card').length;
         updateIncomingCount(n);
     }
 
+    function findIncomingCard(filename) {
+        return Array.from(document.querySelectorAll('#incomingGrid .inc-card'))
+            .find(card => card.dataset.filename === filename);
+    }
+
     async function deleteIncomingPhoto(filename) {
+        if (!confirm(t('confirm.deletePhoto'))) return;
         try {
             await axios.delete(`${API_URL}/api/admin/incoming/${encodeURIComponent(filename)}`);
-            document.getElementById(`inc-${CSS.escape(filename)}`)?.remove();
+            findIncomingCard(filename)?.remove();
             const grid = document.getElementById('incomingGrid');
-            const remaining = grid.querySelectorAll('[id^="inc-"]').length;
+            const remaining = grid.querySelectorAll('.inc-card').length;
             updateIncomingCount(remaining);
             if (remaining === 0) {
-                grid.innerHTML = `<div class="col-span-full text-center py-12 text-wa-blue font-light text-sm">${t('photos.empty')}</div>`;
+                grid.replaceChildren(createIncomingMessage('photos.empty'));
             }
         } catch (err) {
             alert(t('err.delFail') + (err.response?.data?.detail || ''));
@@ -2213,6 +2273,7 @@
     // ngrok
     // ═══════════════════════════════════════════════
     function applyNgrokUI(active, url, hasToken) {
+        _ngrokUiState = { active, url, hasToken: hasToken ?? _ngrokUiState.hasToken };
         const dot       = document.getElementById('ngrokDot');
         const label     = document.getElementById('ngrokStatus');
         const badge     = document.getElementById('ngrokBadge');
@@ -2262,6 +2323,15 @@
         } catch (_) {}
     }
 
+    let _ngrokUiState = { active: false, url: null, hasToken: false };
+    let _lineUiState = { configured: false, webhookUrl: null };
+
+    function renderServiceStates() {
+        applyNgrokUI(_ngrokUiState.active, _ngrokUiState.url, _ngrokUiState.hasToken);
+        applyLineUI(_lineUiState.configured, _lineUiState.webhookUrl);
+        toggleTokenVisibility(false);
+    }
+
     async function startNgrok() {
         const btn   = document.getElementById('ngrokStartBtn');
         const token = document.getElementById('ngrokTokenInput').value.trim();
@@ -2299,11 +2369,11 @@
         }
     }
 
-    function toggleTokenVisibility() {
+    function toggleTokenVisibility(shouldToggle = true) {
         const input  = document.getElementById('ngrokTokenInput');
-        const toggle = document.getElementById('ngrokTokenToggle');
-        input.type         = input.type === 'password' ? 'text' : 'password';
-        toggle.textContent = input.type === 'password' ? t('btn.show') : t('btn.hide');
+        const toggleButton = document.getElementById('ngrokTokenToggle');
+        if (shouldToggle) input.type = input.type === 'password' ? 'text' : 'password';
+        toggleButton.textContent = input.type === 'password' ? t('btn.show') : t('btn.hide');
     }
 
     function copyNgrokUrl() {
@@ -2328,6 +2398,7 @@
         const webhookRow = document.getElementById('lineWebhookRow');
         const urlInput   = document.getElementById('lineWebhookUrl');
 
+        _lineUiState = { configured, webhookUrl };
         dot.style.background = configured ? '#4ade80' : 'var(--wa-light)';
         label.textContent    = configured ? t('status.configured') : t('status.notset');
         badge.textContent    = configured ? t('status.enabled') : t('line.badge');
@@ -2581,6 +2652,8 @@
     }
 
     async function submitChangePassword() {
+        const target = _pwTarget;
+        if (!target) return;
         const pw      = document.getElementById('pwInput').value;
         const confirm = document.getElementById('pwConfirmInput').value;
         const errEl   = document.getElementById('pwModalErr');
@@ -2591,9 +2664,9 @@
         if (pw !== confirm) { errEl.textContent = t('err.pwMismatch'); errEl.classList.remove('hidden'); return; }
 
         try {
-            await axios.put(`${API_URL}/api/admin/accounts/${encodeURIComponent(_pwTarget)}/password`, { new_password: pw });
+            await axios.put(`${API_URL}/api/admin/accounts/${encodeURIComponent(target)}/password`, { new_password: pw });
             closePwModal();
-            if (_pwTarget === _currentUser) {
+            if (target === _currentUser) {
                 window.location.href = '/login';
                 return;
             }
@@ -2613,7 +2686,7 @@
             const listEl   = document.getElementById('customFontList');
             const optgroup = document.getElementById('customFontOptgroup');
 
-            listEl.innerHTML = '';
+            listEl.replaceChildren();
             if (fonts.length === 0) {
                 const empty = document.createElement('div');
                 empty.className = 'text-xs text-wa-blue/60 font-light';
@@ -2627,7 +2700,13 @@
                     row.style.cssText = 'border:1px solid var(--border);';
                     const info = document.createElement('div');
                     info.className = 'flex items-center gap-2';
-                    info.innerHTML = `<span class="text-sm font-light font-name">${f.family}</span><span class="text-xs text-wa-blue/50 font-light">.${ext}</span>`;
+                    const family = document.createElement('span');
+                    family.className = 'text-sm font-light font-name';
+                    family.textContent = f.family;
+                    const extension = document.createElement('span');
+                    extension.className = 'text-xs text-wa-blue/50 font-light';
+                    extension.textContent = `.${ext}`;
+                    info.append(family, extension);
                     const btn = document.createElement('button');
                     btn.className = 'btn-danger';
                     btn.style.cssText = 'padding:3px 10px; font-size:0.65rem;';
@@ -2639,7 +2718,7 @@
                 });
             }
 
-            optgroup.innerHTML = fonts.map(f => `<option value="${f.family}">${f.family}</option>`).join('');
+            optgroup.replaceChildren(...fonts.map(f => new Option(f.family, f.family)));
         } catch (_) {}
     }
 
@@ -2769,9 +2848,14 @@
         try {
             const res = await axios.post(`${API_URL}/api/admin/reset`);
             const details = res.data.details;
-            resultEl.innerHTML = Object.entries(details)
-                .map(([k, v]) => `<div><span class="text-wa-blue">${k}</span>：${v}</div>`)
-                .join('');
+            resultEl.replaceChildren(...Object.entries(details).map(([key, value]) => {
+                const row = document.createElement('div');
+                const name = document.createElement('span');
+                name.className = 'text-wa-blue';
+                name.textContent = key;
+                row.append(name, document.createTextNode(`：${value}`));
+                return row;
+            }));
             resultEl.classList.remove('hidden');
             loadIncoming();
             loadGallerySettings();
@@ -2816,9 +2900,12 @@
     document.getElementById('pwModal').addEventListener('click', (e) => {
         if (e.target === e.currentTarget) closePwModal();
     });
+    document.getElementById('pwForm').addEventListener('submit', (e) => {
+        e.preventDefault();
+        submitChangePassword();
+    });
     document.addEventListener('keydown', (e) => {
         if (e.key === 'Escape') closePwModal();
-        if (e.key === 'Enter' && _pwTarget) submitChangePassword();
     });
 
     // ═══════════════════════════════════════════════
@@ -2868,7 +2955,6 @@
         document.getElementById('addAccountBtn').addEventListener('click', addAccount);
         document.getElementById('resetBtn').addEventListener('click', resetSystem);
         document.getElementById('pwCancelBtn').addEventListener('click', closePwModal);
-        document.getElementById('pwSubmitBtn').addEventListener('click', submitChangePassword);
         document.getElementById('uploadPanelCloseBtn').addEventListener('click', _onUploadPanelClose);
         document.getElementById('uploadFloatList').addEventListener('click', e => {
             const btn = e.target.closest('.upload-retry-btn');
