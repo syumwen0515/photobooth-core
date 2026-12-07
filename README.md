@@ -59,6 +59,7 @@ photobooth-core/
 │       ├── fonts_meta.json        # 自訂字型元資料（按需生成）
 │       ├── gallery_config.json    # Gallery 啟用狀態 + 浮水印文字（按需生成）
 │       ├── announcement_config.json # 系統公告開關 + Markdown 文字（按需生成）
+│       ├── favicon.ico             # 管理員上傳的網站圖示（按需生成）
 │       ├── templates/             # 合成模板 PNG（按需生成）
 │       ├── templates.json         # 模板中繼資料與槽位座標（按需生成）
 │       ├── selfie_config.json     # 自拍活動開關（預設關閉，按需生成）
@@ -168,7 +169,7 @@ python -m app.backup restore /secure/backups/photobooth-2026-12-01.zip
 
 ### 上傳請求限制
 
-HTTP request body 預設上限為 1 MiB；照片/底圖為單檔 50 MiB、模板 20 MiB、字型每檔 20 MiB 且每批最多 5 個，客戶合成單張自拍 12 MiB、每個模板最多 12 張。多檔端點另受整體 request body 上限約束；若部署在反向代理後，代理也應設定相同或更小的 request body 限制。磁碟空間低於 `MIN_FREE_STORAGE_BYTES`（預設 100 MiB）時 `/health/ready` 回 503；可依設備容量調整。
+HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/底圖為單檔 50 MiB、模板 20 MiB、字型每檔 20 MiB 且每批最多 5 個，客戶合成單張自拍 12 MiB、每個模板最多 12 張。多檔端點另受整體 request body 上限約束；若部署在反向代理後，代理也應設定相同或更小的 request body 限制。磁碟空間低於 `MIN_FREE_STORAGE_BYTES`（預設 100 MiB）時 `/health/ready` 回 503；可依設備容量調整。
 
 ### 掃描探測限制
 
@@ -194,6 +195,7 @@ HTTP request body 預設上限為 1 MiB；照片/底圖為單檔 50 MiB、模板
 - [x] 管理員登入 / 登出 / Session 管理（5 次失敗鎖定 10 分鐘）
 - [x] 帳號管理（新增 / 刪除 / 改密碼，密碼最短 12 字元；改密碼使用頁內 Modal + 密碼遮罩 + 確認欄位，不使用明碼 `prompt()`）
 - [x] 首頁底圖上傳 / 刪除（自動輸出 JPEG + WebP 雙格式）
+- [x] 管理員上傳 / 移除網站圖示（ICO，最大 1 MB；未設定時 `/favicon.ico` 回傳 204）
 - [x] 首頁文字客製化（主標題 / 副標題 / 中段文字 / 字體）
 - [x] 自訂字型上傳（TTF / OTF / WOFF / WOFF2，最大 20 MB，**支援多選批次上傳**，可在字體選單選用）
 - [x] 相機照片自動監聽（Watchdog）
@@ -203,7 +205,7 @@ HTTP request body 預設上限為 1 MiB；照片/底圖為單檔 50 MiB、模板
 - [x] 縮圖快取系統（480px WebP，`storage/thumbs/`，按需生成；以 `FileResponse` 串流回傳；刪除/清除照片時同步移除管理端與公開縮圖兩份快取）
 - [x] LINE BOT 整合（Webhook / 輸入取件碼查詢）
 - [x] ngrok 外網穿透（API + 管理 UI）
-- [x] 系統一鍵重置（清除所有照片、設定、取件碼、首頁文字、自訂字型）
+- [x] 系統一鍵重置（清除所有照片、設定、取件碼、首頁文字、自訂字型與網站圖示）
 - [x] 管理後台「開啟資料夾」快速開啟 incoming 目錄（跨平台；僅本機存取可用，ngrok 等遠端連線自動隱藏按鈕並由後端 403 雙重封鎖）
 - [x] 管理後台重組為 4 個分類 Tab（外觀 / 服務 / 照片 / 系統）
 - [x] 管理後台深/淺色模式切換（CSS variables + `data-theme`，偏好存 `localStorage`）
@@ -255,6 +257,7 @@ HTTP request body 預設上限為 1 MiB；照片/底圖為單檔 50 MiB、模板
 |------|------|------|
 | GET | `/api` | 健康檢查 |
 | GET | `/` | 首頁 |
+| GET | `/favicon.ico` | 公開網站圖示；尚未上傳時回傳 204 |
 | GET | `/admin` | 管理後台（需登入）|
 | GET | `/login` | 登入頁面 |
 | POST | `/api/admin/reset` | 系統一鍵重置 |
@@ -281,6 +284,16 @@ HTTP request body 預設上限為 1 MiB；照片/底圖為單檔 50 MiB、模板
 | POST | `/api/admin/upload-bg` | 上傳底圖 |
 | DELETE | `/api/admin/bg` | 刪除底圖 |
 | GET | `/api/admin/bg-status` | 底圖狀態（需登入） |
+
+### 網站圖示
+管理後台「外觀」頁籤可上傳、替換或移除 ICO 網站圖示。上傳檔案會驗證 ICO 內容，大小上限為 1 MiB；已設定的圖示透過公開 `/favicon.ico` 提供，移除後回傳 204。
+
+| 方法 | 端點 | 說明 |
+|------|------|------|
+| GET | `/favicon.ico` | 取得網站圖示（公開；未設定時回傳 204）|
+| GET | `/api/admin/favicon-status` | 網站圖示狀態（需登入）|
+| POST | `/api/admin/favicon` | 上傳或替換 ICO（最大 1 MiB；需管理員 Session、CSRF token 及 Origin 驗證）|
+| DELETE | `/api/admin/favicon` | 移除網站圖示（需管理員 Session、CSRF token 及 Origin 驗證）|
 
 ### 首頁文字
 | 方法 | 端點 | 說明 |

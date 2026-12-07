@@ -110,6 +110,8 @@ backend/app/
 
 `storage/` 目錄由程式自動建立，不應納入版本控制（`accounts.json` 含密碼雜湊，`line_config.json` 含 API Token）。
 
+網站圖示存於 `storage/favicon.ico`，由管理員在後台「外觀」頁籤上傳；`/favicon.ico` 對外提供目前圖示，尚未上傳時回傳 204。上傳僅接受有效 ICO，最大 1 MiB；系統重置會移除圖示。
+
 **縮圖快取命名規則：**
 - 管理端縮圖：`storage/thumbs/{filename}.thumb.webp`（含原始檔名）
 - 公開縮圖（含浮水印）：`storage/thumbs/pub_{md5(filename)}.webp`（hash 命名，避免中文/特殊字元相容問題）
@@ -186,6 +188,7 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 | 2026-11-13 | 後台可刪除誤判槽位（確認後立即儲存，至少保留 1 個）；`/app` 新增「從相簿選取照片」（可多選，依序補滿槽位）；相機被拒絕時仍可用相簿 | 偵測可能誤判；使用者不一定能用相機；HTTPS 檢查失敗（非安全環境）時仍整頁顯示提示，不提供相簿上傳 |
 | 2026-11-14 | 後台「列印」改為管理員瀏覽器端列印（部分推翻 2026-06-02 移除 printer）：照片卡片的列印按鈕將圖片載入隱藏 `#printArea`，以 `@media print` 僅顯示該圖並呼叫 `window.print()` | 原設計由伺服器直接列印且僅限本機，經 ngrok 的管理員無法使用；使用者決定直接開啟該管理員自己系統的列印視窗；因此移除 `print_service.py`、`print_config.json` 與相關 API，無新增伺服器端點或常數；圖片經已受保護的 `/static/incoming/` 載入，需管理員登入 |
 | 2026-11-14 | 後台「相機拍照」採 USB 網路攝影機模式（Sony USB Streaming / Imaging Edge Webcam、Canon EOS Webcam Utility），以瀏覽器 `getUserMedia` 擷取並推入既有上傳佇列 | digiCamControl 對 Sony 僅支援舊 Wi-Fi API；不引入相機 SDK、後端零新依賴；解析度受 UVC 限制；需 localhost 或 HTTPS。**現行程式狀態：** `Permissions-Policy` 僅 `/app` 設為 `camera=(self)`，`/admin` 目前為 `camera=()`；此列原先記載的 `/admin` 放寬已不符合目前實作 |
+| 2026-12-07 | 管理員可在後台上傳或移除 ICO 網站圖示；未設定時 `/favicon.ico` 回傳 204 | 圖示固定儲存於 `storage/favicon.ico`，上傳時驗證 ICO 格式與 1 MiB 大小上限，管理端狀態變更沿用 Session／CSRF／Origin 保護；favicon 是公開資源，系統重置會一併移除 |
 | 2026-11-14 | 槽位偵測過濾邊緣透明區 | 模板外圍透明留白會被誤判為槽位；若透明區碰到影像邊緣且存在內部透明區則捨棄，全部皆碰邊（滿版槽位）則保留；取捨：混合版型中刻意貼邊的槽位會被丟棄，需調整模板 |
 | 2026-11-13 | `/app` 路徑的 `Permissions-Policy` 為 `camera=(self)`，其餘路徑維持 `camera=()` | `getUserMedia` 需要相機權限，原全站 `camera=()` 會直接封鎖；僅對 `SELFIE_PAGE_ROUTE` 放寬到同源，其餘頁面不變；CSP 未改動（`/app` 與其他公開頁一樣 `style-src` nonce-only） |
 | 2026-06-03 | 深/淺色模式用 CSS variables + `data-theme` | 無建置工具環境下最輕量；不依賴 Tailwind dark class purge；全域狀態一個 attribute 搞定 |
@@ -248,6 +251,7 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 - **不得**在 WebSocket endpoint 跳過 Session 驗證
 - **不得**在 HTML 模板中直接插入未驗證的用戶輸入（使用 `.strip().upper()` 過濾後的取件碼除外，且只有在查表成功後才插入）
 - **不得**在 `main.py` 中定義新的魔法數字或字串常數 — 必須加到 `config.py`
+- **不得**讓網站圖示上傳繞過管理端 Session／CSRF／Origin 保護或 ICO 格式與大小驗證；`/favicon.ico` 僅在 `storage/favicon.ico` 存在時公開回傳，否則回傳 204
 - **不得**在公開 Gallery 端點改回 `<img src="...">` 渲染 — 必須維持 Canvas + blob URL 模式
 - **不得**對公開縮圖端點（`/api/gallery/thumb/{filename}`）加上 Auth 保護後省略浮水印 — 浮水印是防止 DevTools 直接取圖的最後防線
 - **不得**直接傳 `Path` 物件給 `Image.open()` — 必須改用 `io.BytesIO(path.read_bytes())`

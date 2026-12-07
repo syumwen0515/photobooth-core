@@ -529,6 +529,39 @@
             </div>
         </div>
 
+        <!-- ▸ 網站圖示 -->
+        <div class="wa-card">
+            <div class="px-5 py-4">
+                <div class="flex items-center gap-3">
+                    <span class="text-base font-light text-wa-gray" data-i18n="favicon.title">網站圖示</span>
+                    <span class="text-xs text-wa-blue font-light" data-i18n="favicon.desc">瀏覽器分頁圖示</span>
+                </div>
+            </div>
+            <div class="px-5 pb-5 space-y-3 border-t border-wa-light">
+                <div class="pt-4">
+                    <div id="faviconPreview" class="hidden flex items-center gap-3 mb-3">
+                        <img id="faviconImg" src="" alt="Favicon" class="w-10 h-10 border border-wa-light rounded">
+                        <span class="text-xs text-wa-blue font-light" data-i18n="favicon.current">目前使用中的網站圖示</span>
+                    </div>
+                    <div id="faviconEmpty" class="text-xs text-wa-blue font-light mb-3" data-i18n="favicon.empty">
+                        尚未上傳；瀏覽器請求網站圖示時會回傳 204。
+                    </div>
+                    <div class="flex gap-2 flex-wrap">
+                        <label class="cursor-pointer btn-primary">
+                            <span data-i18n="favicon.upload">上傳 ICO</span>
+                            <input type="file" id="faviconFile" accept=".ico" class="hidden">
+                        </label>
+                        <button id="deleteFaviconBtn" class="hidden btn-danger" data-i18n="favicon.delete">
+                            移除圖示
+                        </button>
+                    </div>
+                    <p class="text-xs text-wa-blue/60 font-light mt-2" data-i18n="favicon.hint">
+                        僅支援有效的 ICO 檔案，最大 1 MB。上傳後會公開提供給瀏覽器。
+                    </p>
+                </div>
+            </div>
+        </div>
+
         <!-- ▸ 自訂字型 -->
         <div class="wa-card">
             <button class="acc-trigger w-full flex items-center justify-between px-5 py-4 transition-colors"
@@ -951,6 +984,7 @@
                                 <li data-i18n="reset.item3">首頁底圖</li>
                                 <li data-i18n="reset.item4">首頁文字設定</li>
                                 <li data-i18n="reset.item5">系統公告設定</li>
+                                <li data-i18n="reset.item6">網站圖示</li>
                             </ul>
                             <p class="text-xs text-red-400 font-light pt-1" data-i18n="reset.note">帳號資料不受影響。此操作無法復原。</p>
                         </div>
@@ -1044,6 +1078,13 @@
             'bg.upload':           '上傳底圖',
             'bg.delete':           '移除底圖',
             'bg.hint':             '支援 JPG / PNG / WebP，建議尺寸 1920×1080 或以上。',
+            'favicon.title':       '網站圖示',
+            'favicon.desc':        '瀏覽器分頁圖示',
+            'favicon.current':     '目前使用中的網站圖示',
+            'favicon.empty':       '尚未上傳；瀏覽器請求網站圖示時會回傳 204。',
+            'favicon.upload':      '上傳 ICO',
+            'favicon.delete':      '移除圖示',
+            'favicon.hint':        '僅支援有效的 ICO 檔案，最大 1 MB。上傳後會公開提供給瀏覽器。',
             'fonts.title':         '自訂字型',
             'fonts.desc':          '上傳本地字型檔案',
             'fonts.upload':        '上傳字型',
@@ -1144,6 +1185,7 @@
             'reset.item3':         '首頁底圖',
             'reset.item4':         '首頁文字設定',
             'reset.item5':         '系統公告設定',
+            'reset.item6':         '網站圖示',
             'reset.note':          '帳號資料不受影響。此操作無法復原。',
             'reset.btn':           '執行重置',
             'pw.title':            '變更密碼',
@@ -1172,7 +1214,8 @@
             'confirm.deleteFont':  '確定要刪除字型「{0}」？',
             'confirm.deleteAccount': '確定要刪除帳號「{0}」？',
             'confirm.deleteBg':    '確定要移除底圖嗎？',
-            'confirm.reset':       '確定要重置系統？這將清除 LINE BOT 設定、所有照片與取件碼、底圖、首頁文字及系統公告設定。此操作無法復原。',
+            'confirm.deleteFavicon': '確定要移除網站圖示嗎？',
+            'confirm.reset':       '確定要重置系統？這將清除 LINE BOT 設定、所有照片與取件碼、底圖、網站圖示、首頁文字及系統公告設定。此操作無法復原。',
             'err.fillFields':      '請填寫帳號與密碼',
             'err.fillLine':        '請填寫 Channel Secret 與 Access Token',
             'err.pwEmpty':         '請輸入新密碼',
@@ -1189,6 +1232,7 @@
             'err.ngrokStopFail':   '停止失敗: ',
             'err.pwFail':          '更新失敗：',
             'err.bgDeleteFail':    '移除失敗: ',
+            'err.faviconDeleteFail': '移除網站圖示失敗: ',
         },
         'en': {
             'vert.admin':          'ADMIN · CONSOLE',
@@ -1209,6 +1253,13 @@
             'bg.upload':           'Upload BG',
             'bg.delete':           'Remove BG',
             'bg.hint':             'Supports JPG / PNG / WebP. Recommended size: 1920×1080 or larger.',
+            'favicon.title':       'Website Icon',
+            'favicon.desc':        'Browser tab icon',
+            'favicon.current':     'Current website icon',
+            'favicon.empty':       'No icon uploaded; browser requests will receive 204.',
+            'favicon.upload':      'Upload ICO',
+            'favicon.delete':      'Remove icon',
+            'favicon.hint':        'Valid ICO files only, up to 1 MB. The uploaded icon is publicly served to browsers.',
             'fonts.title':         'Custom Fonts',
             'fonts.desc':          'Upload local font files',
             'fonts.upload':        'Upload Font',
@@ -1309,6 +1360,7 @@
             'reset.item3':         'Homepage background image',
             'reset.item4':         'Homepage text settings',
             'reset.item5':         'System announcement settings',
+            'reset.item6':         'Website icon',
             'reset.note':          'Account data is not affected. This action cannot be undone.',
             'reset.btn':           'Execute Reset',
             'pw.title':            'Change Password',
@@ -1337,7 +1389,8 @@
             'confirm.deleteFont':  'Delete font "{0}"?',
             'confirm.deleteAccount': 'Delete account "{0}"?',
             'confirm.deleteBg':    'Remove the background image?',
-            'confirm.reset':       'Reset system? This will clear LINE BOT settings, all photos, pickup codes, background, homepage text, and announcement settings. This cannot be undone.',
+            'confirm.deleteFavicon': 'Remove the website icon?',
+            'confirm.reset':       'Reset system? This will clear LINE BOT settings, all photos, pickup codes, background, website icon, homepage text, and announcement settings. This cannot be undone.',
             'err.fillFields':      'Please enter username and password',
             'err.fillLine':        'Please enter Channel Secret and Access Token',
             'err.pwEmpty':         'Please enter a new password',
@@ -1354,6 +1407,7 @@
             'err.ngrokStopFail':   'Stop failed: ',
             'err.pwFail':          'Update failed: ',
             'err.bgDeleteFail':    'Remove failed: ',
+            'err.faviconDeleteFail': 'Remove website icon failed: ',
         }
     };
 
@@ -2320,6 +2374,52 @@
         } catch (_) {}
     }
 
+    async function loadFaviconStatus() {
+        try {
+            const res = await axios.get(`${API_URL}/api/admin/favicon-status`);
+            applyFaviconUI(res.data.exists);
+        } catch (_) {}
+    }
+
+    function applyFaviconUI(exists) {
+        const preview = document.getElementById('faviconPreview');
+        const empty = document.getElementById('faviconEmpty');
+        const deleteBtn = document.getElementById('deleteFaviconBtn');
+        const img = document.getElementById('faviconImg');
+        preview.classList.toggle('hidden', !exists);
+        empty.classList.toggle('hidden', exists);
+        deleteBtn.classList.toggle('hidden', !exists);
+        if (exists) img.src = `/favicon.ico?v=${Date.now()}`;
+        else img.removeAttribute('src');
+    }
+
+    async function uploadFavicon(input) {
+        const file = input.files[0];
+        if (!file) return;
+        const formData = new FormData();
+        formData.append('file', file);
+        try {
+            await axios.post(`${API_URL}/api/admin/favicon`, formData, {
+                headers: { 'Content-Type': 'multipart/form-data' }
+            });
+            applyFaviconUI(true);
+        } catch (err) {
+            alert(t('err.uploadFail') + (err.response?.data?.detail || ''));
+        } finally {
+            input.value = '';
+        }
+    }
+
+    async function deleteFavicon() {
+        if (!confirm(t('confirm.deleteFavicon'))) return;
+        try {
+            await axios.delete(`${API_URL}/api/admin/favicon`);
+            applyFaviconUI(false);
+        } catch (err) {
+            alert(t('err.faviconDeleteFail') + (err.response?.data?.detail || ''));
+        }
+    }
+
     function applyBgUI(exists, url) {
         const preview   = document.getElementById('bgPreview');
         const noBg      = document.getElementById('noBg');
@@ -2680,6 +2780,7 @@
             loadNgrokStatus();
             loadLineConfig();
             loadBgStatus();
+            loadFaviconStatus();
             await loadCustomFonts();
             loadIndexText();
             loadAnnouncementSettings();
@@ -2734,6 +2835,7 @@
         loadNgrokStatus();
         loadLineConfig();
         loadBgStatus();
+        loadFaviconStatus();
         loadAccounts();
         await loadCustomFonts();
         loadIndexText();
@@ -2745,6 +2847,8 @@
         document.getElementById('logoutBtn').addEventListener('click', logout);
         document.getElementById('bgFile').addEventListener('change', e => uploadBg(e.target));
         document.getElementById('deleteBgBtn').addEventListener('click', deleteBg);
+        document.getElementById('faviconFile').addEventListener('change', e => uploadFavicon(e.target));
+        document.getElementById('deleteFaviconBtn').addEventListener('click', deleteFavicon);
         document.getElementById('fontFile').addEventListener('change', e => uploadFont(e.target));
         document.getElementById('saveIndexTextBtn').addEventListener('click', saveIndexText);
         document.getElementById('announcementContent').addEventListener('input', updateAnnouncementCharCount);

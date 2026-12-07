@@ -39,7 +39,7 @@ from app.watcher import start_watcher
 from app.ngrok_manager import start_tunnel, stop_tunnel, normalize_domain, get_tunnel_url, is_active as ngrok_is_active
 from app import auth, line_bot
 from app.services import composite_service, template_service
-from app.persistence import atomic_write_json
+from app.persistence import atomic_write_bytes, atomic_write_json
 from app.request_limits import RequestBodyLimitMiddleware
 from app.config import (
     NGROK_DEFAULT_PORT,
@@ -51,6 +51,8 @@ from app.config import (
     DEFAULT_REQUEST_BODY_LIMIT_BYTES, MAX_STANDARD_UPLOAD_REQUEST_BYTES,
     MAX_FONT_BATCH_REQUEST_BYTES, MAX_FONT_UPLOAD_FILES, MAX_TEMPLATE_REQUEST_BYTES,
     MAX_COMPOSITE_REQUEST_BYTES, MIN_FREE_STORAGE_BYTES,
+    FAVICON_ROUTE, ADMIN_FAVICON_ROUTE, ADMIN_FAVICON_STATUS_ROUTE, FAVICON_FILE,
+    FAVICON_MEDIA_TYPE, MAX_FAVICON_SIZE_BYTES, MAX_FAVICON_DIMENSION, MAX_FAVICON_REQUEST_BYTES,
     ACCOUNT_PASSWORD_MIN_LENGTH,
     STATIC_INCOMING_ROUTE, STATIC_BG_ROUTE, STATIC_FONTS_ROUTE,
     API_ADMIN_PREFIX, API_AUTH_PREFIX, ADMIN_PAGE_ROUTES,
@@ -894,6 +896,7 @@ app.add_middleware(
     default_limit=DEFAULT_REQUEST_BODY_LIMIT_BYTES,
     route_limits={
         ("POST", f"{API_ADMIN_PREFIX}/upload-bg"): MAX_STANDARD_UPLOAD_REQUEST_BYTES,
+        ("POST", ADMIN_FAVICON_ROUTE): MAX_FAVICON_REQUEST_BYTES,
         ("POST", f"{API_ADMIN_PREFIX}/upload-incoming"): MAX_STANDARD_UPLOAD_REQUEST_BYTES,
         ("POST", f"{API_ADMIN_PREFIX}/fonts"): MAX_FONT_BATCH_REQUEST_BYTES,
         ("POST", f"{API_ADMIN_PREFIX}/templates"): MAX_TEMPLATE_REQUEST_BYTES,
@@ -1109,6 +1112,20 @@ def _get_html(name: str) -> str:
 
 
 # ==================== 頁面路由 ====================
+
+@app.get(FAVICON_ROUTE, response_class=Response, status_code=204, include_in_schema=False)
+async def get_favicon() -> Response:
+    loop = asyncio.get_running_loop()
+    try:
+        content = await loop.run_in_executor(None, FAVICON_FILE.read_bytes)
+    except FileNotFoundError:
+        return Response(status_code=204, headers={"Cache-Control": "no-cache"})
+    return Response(
+        content=content,
+        media_type=FAVICON_MEDIA_TYPE,
+        headers={"Cache-Control": "no-cache"},
+    )
+
 
 @app.get("/", response_class=HTMLResponse, tags=["Pages"])
 async def get_index(request: Request) -> str:
@@ -1345,6 +1362,60 @@ async def delete_account(username: str, pb_session: Optional[str] = Cookie(defau
 
 
 # ==================== 底圖管理 API ====================
+
+def _validate_favicon(content: bytes) -> bool:
+    try:
+        with Image.open(io.BytesIO(content)) as icon:
+            if icon.format != "ICO":
+                return False
+            sizes = icon.ico.sizes()
+            if not sizes or any(
+                width > MAX_FAVICON_DIMENSION or height > MAX_FAVICON_DIMENSION
+                for width, height in sizes
+            ):
+                return False
+            for size in sizes:
+                icon.ico.getimage(size).load()
+            return True
+    except (Image.DecompressionBombError, Image.DecompressionBombWarning, OSError, SyntaxError, ValueError):
+        return False
+
+
+@app.post(ADMIN_FAVICON_ROUTE, tags=["Favicon"])
+async def upload_favicon(
+    file: UploadFile = File(...),
+    pb_session: Optional[str] = Cookie(default=None),
+) -> Dict[str, str]:
+    _require_auth(pb_session)
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="請選擇檔案")
+    if Path(file.filename).suffix.lower() != ".ico":
+        raise HTTPException(status_code=400, detail="僅支援 ICO 格式")
+    content = await _read_upload_limited(
+        file, MAX_FAVICON_SIZE_BYTES, "檔案超過 1MB 限制"
+    )
+    loop = asyncio.get_running_loop()
+    if not await loop.run_in_executor(None, _validate_favicon, content):
+        raise HTTPException(status_code=400, detail="無效的 ICO 圖示檔案")
+    atomic_write_bytes(FAVICON_FILE, content)
+    return {"message": "網站圖示已更新"}
+
+
+@app.delete(ADMIN_FAVICON_ROUTE, tags=["Favicon"])
+async def delete_favicon(pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, str]:
+    _require_auth(pb_session)
+    try:
+        FAVICON_FILE.unlink()
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="尚未上傳網站圖示")
+    return {"message": "網站圖示已移除"}
+
+
+@app.get(ADMIN_FAVICON_STATUS_ROUTE, tags=["Favicon"])
+async def get_favicon_status(pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, bool]:
+    _require_auth(pb_session)
+    return {"exists": FAVICON_FILE.is_file()}
+
 
 def _process_bg_image(content: bytes) -> tuple[int, int]:
     img = Image.open(io.BytesIO(content)).convert("RGB")
@@ -2397,6 +2468,13 @@ async def reset_system(pb_session: Optional[str] = Cookie(default=None)) -> Dict
         results["background"] = "已清除" if cleared else "無底圖，略過"
     except Exception as e:
         results["background"] = f"失敗: {e}"
+
+    # 移除 favicon
+    try:
+        FAVICON_FILE.unlink(missing_ok=True)
+        results["favicon"] = "已清除"
+    except Exception as e:
+        results["favicon"] = f"失敗: {e}"
 
     # 重置首頁文字
     try:

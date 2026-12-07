@@ -42,6 +42,16 @@ class ScanDetectionTests(unittest.TestCase):
         main._scan_request_log.clear()
         main._scan_blocked_until.clear()
 
+    def test_favicon_request_returns_no_content_without_scan_probe(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(main, "FAVICON_FILE", Path(directory) / "missing.ico"), \
+                 patch.object(main, "_record_scan_probe", wraps=main._record_scan_probe) as record:
+                response = self.client.get("/favicon.ico")
+
+        self.assertEqual(response.status_code, 204)
+        self.assertEqual(response.content, b"")
+        record.assert_not_called()
+
     def test_sensitive_paths_normalize_and_keep_normal_requests_working(self):
         with patch.object(main, "_record_scan_probe", wraps=main._record_scan_probe) as record:
             for path in ("/.ENV", "/%2F.GiT//config"):
