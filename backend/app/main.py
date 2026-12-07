@@ -23,6 +23,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional, Dict, Any, List
 
+import bleach
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, WebSocket, WebSocketDisconnect, Cookie, Request
 from websockets.exceptions import ConnectionClosedError
 from fastapi.responses import HTMLResponse, FileResponse, RedirectResponse, Response, JSONResponse
@@ -30,7 +31,8 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.routing import Match, Mount
 from PIL import Image, ImageOps, ImageDraw, ImageFont
-from pydantic import BaseModel
+from markdown_it import MarkdownIt
+from pydantic import BaseModel, Field
 from datetime import datetime
 
 from app.watcher import start_watcher
@@ -65,7 +67,9 @@ from app.config import (
     SECURE_COOKIES, ENABLE_API_DOCS,
     PRODUCTION_MODE, ADMIN_ALLOWED_NETWORKS, CSRF_COOKIE_NAME,
     CSRF_HEADER_NAME, CSRF_TOKEN_BYTES, CSRF_TRUSTED_ORIGINS,
-    GALLERY_CONFIG_FILE, GALLERY_CONFIG_DEFAULTS, WM_FONT_CANDIDATES, WM_FONT_MARKER_NAME,
+    GALLERY_CONFIG_FILE, GALLERY_CONFIG_DEFAULTS,
+    ANNOUNCEMENT_CONFIG_FILE, ANNOUNCEMENT_CONFIG_DEFAULTS, MAX_ANNOUNCEMENT_TEXT_LENGTH,
+    WM_FONT_CANDIDATES, WM_FONT_MARKER_NAME,
     LOGIN_RATE_LIMIT, LOGIN_RATE_WINDOW, TRUSTED_PROXY_IPS,
     SCAN_DETECT_WINDOW_SECONDS, SCAN_BLOCK_THRESHOLD, SCAN_BLOCK_DURATION_SECONDS,
     SCAN_SENSITIVE_PATHS, SCAN_LOG_PATH_MAX_LENGTH, SCAN_LOG_KEY_BYTES,
@@ -467,6 +471,84 @@ def _save_gallery_config(data: Dict[str, Any]) -> None:
     global _gallery_config_cache
     atomic_write_json(GALLERY_CONFIG_FILE, data)
     _gallery_config_cache = dict(data)
+
+
+_announcement_config_cache: Optional[Dict[str, Any]] = None
+
+
+_announcement_markdown = MarkdownIt("default", {"html": True}).enable(["table", "strikethrough"])
+_ANNOUNCEMENT_HTML_TAGS = {
+    "a", "blockquote", "br", "code", "del", "em", "h1", "h2", "h3", "h4",
+    "h5", "h6", "hr", "img", "li", "ol", "p", "pre", "s", "strong",
+    "table", "tbody", "td", "th", "thead", "tr", "ul",
+}
+
+
+def _load_announcement_config() -> Dict[str, Any]:
+    global _announcement_config_cache
+    if _announcement_config_cache is not None:
+        return dict(_announcement_config_cache)
+
+    try:
+        raw = ANNOUNCEMENT_CONFIG_FILE.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        _announcement_config_cache = dict(ANNOUNCEMENT_CONFIG_DEFAULTS)
+        return dict(_announcement_config_cache)
+    except OSError as exc:
+        logger.exception("讀取系統公告設定失敗")
+        raise RuntimeError("讀取系統公告設定失敗") from exc
+
+    try:
+        saved = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        logger.exception("系統公告設定檔格式錯誤")
+        raise RuntimeError("系統公告設定檔格式錯誤") from exc
+    if not isinstance(saved, dict):
+        raise RuntimeError("系統公告設定檔格式錯誤")
+
+    enabled = saved.get("enabled", ANNOUNCEMENT_CONFIG_DEFAULTS["enabled"])
+    content = saved.get("content", ANNOUNCEMENT_CONFIG_DEFAULTS["content"])
+    if type(enabled) is not bool or not isinstance(content, str) or len(content) > MAX_ANNOUNCEMENT_TEXT_LENGTH:
+        raise RuntimeError("系統公告設定檔內容無效")
+
+    _announcement_config_cache = {"enabled": enabled, "content": content}
+    return dict(_announcement_config_cache)
+
+
+def _save_announcement_config(data: Dict[str, Any]) -> None:
+    global _announcement_config_cache
+    atomic_write_json(ANNOUNCEMENT_CONFIG_FILE, data)
+    _announcement_config_cache = dict(data)
+
+
+def _announcement_allowed_attribute(tag: str, name: str, value: str) -> bool:
+    if tag == "a":
+        return name in {"href", "title"}
+    if tag == "img":
+        if name in {"alt", "title"}:
+            return True
+        if name == "src":
+            parsed = urlsplit(value)
+            return (
+                value.startswith("/")
+                and not value.startswith("//")
+                and "\\" not in value
+                and not parsed.scheme
+                and not parsed.netloc
+            )
+    return False
+
+
+def _render_announcement_markdown(content: str) -> str:
+    rendered = _announcement_markdown.render(content)
+    return bleach.clean(
+        rendered,
+        tags=_ANNOUNCEMENT_HTML_TAGS,
+        attributes=_announcement_allowed_attribute,
+        protocols={"http", "https", "mailto"},
+        strip=True,
+        strip_comments=True,
+    )
 
 
 # ── 自拍活動設定與模板中繼資料（write-through 記憶體快取）────
@@ -965,6 +1047,11 @@ class GallerySettingsRequest(BaseModel):
     watermark_text: str
 
 
+class AnnouncementSettingsRequest(BaseModel):
+    enabled: bool
+    content: str = Field(max_length=MAX_ANNOUNCEMENT_TEXT_LENGTH)
+
+
 class SelfieSettingsRequest(BaseModel):
     enabled: bool
 
@@ -1453,6 +1540,32 @@ async def update_gallery_settings(
     if watermark_changed:
         _invalidate_public_thumbs()
     return {"message": "Gallery 設定已儲存"}
+
+
+@app.get("/api/announcement", tags=["Public"], summary="公開系統公告")
+async def get_announcement() -> Dict[str, Any]:
+    config = _load_announcement_config()
+    content_html = _render_announcement_markdown(config["content"]) if config["enabled"] else ""
+    return {"enabled": config["enabled"], "content_html": content_html}
+
+
+@app.get(f"{API_ADMIN_PREFIX}/announcement-settings", tags=["System"])
+async def get_announcement_settings(
+    pb_session: Optional[str] = Cookie(default=None),
+) -> Dict[str, Any]:
+    _require_auth(pb_session)
+    return _load_announcement_config()
+
+
+@app.post(f"{API_ADMIN_PREFIX}/announcement-settings", tags=["System"])
+async def update_announcement_settings(
+    request: AnnouncementSettingsRequest,
+    pb_session: Optional[str] = Cookie(default=None),
+) -> Dict[str, str]:
+    _require_auth(pb_session)
+    data = {"enabled": request.enabled, "content": request.content}
+    _save_announcement_config(data)
+    return {"message": "系統公告設定已儲存"}
 
 
 # ==================== 自訂字型 API ====================
@@ -2292,6 +2405,15 @@ async def reset_system(pb_session: Optional[str] = Cookie(default=None)) -> Dict
         results["index_text"] = "已重置為預設值"
     except Exception as e:
         results["index_text"] = f"失敗: {e}"
+
+    # 重置系統公告設定
+    try:
+        global _announcement_config_cache
+        ANNOUNCEMENT_CONFIG_FILE.unlink(missing_ok=True)
+        _announcement_config_cache = None
+        results["announcement_config"] = "已重置為預設值"
+    except Exception as e:
+        results["announcement_config"] = f"失敗: {e}"
 
     # 重置 Gallery 設定（含清除 in-memory 快取）
     try:

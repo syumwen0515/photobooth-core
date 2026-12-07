@@ -103,6 +103,14 @@ GALLERY_CONFIG_DEFAULTS: dict = {
     "watermark_text": "風嶺拍貼機",
 }
 
+# 系統公告設定
+ANNOUNCEMENT_CONFIG_FILE = STORAGE_DIR / "announcement_config.json"
+ANNOUNCEMENT_CONFIG_DEFAULTS: dict = {
+    "enabled": False,
+    "content": "",
+}
+MAX_ANNOUNCEMENT_TEXT_LENGTH = 800
+
 # 記錄公開縮圖所用浮水印字型；字型改變時啟動會清除舊縮圖快取
 WM_FONT_MARKER_NAME = "wm_font.marker"
 

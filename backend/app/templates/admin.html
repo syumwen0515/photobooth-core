@@ -347,6 +347,8 @@
         /* Button size overrides */
         #logoutBtn        { padding: 4px 14px; font-size: 0.7rem; }
         #saveGalleryBtn   { font-size: 0.75rem; padding: 6px 16px; }
+        #saveAnnouncementBtn { font-size: 0.75rem; padding: 6px 16px; }
+        #announcementContent { min-height: 150px; resize: vertical; white-space: pre-wrap; }
         #openFolderBtn,
         #incomingUploadLabel,
         #clearIncomingBtn { font-size: 0.7rem; padding: 5px 12px; }
@@ -606,6 +608,34 @@
                         </div>
                     </div>
                 </div>
+            </div>
+        </div>
+
+        <!-- ▸ 系統公告 -->
+        <div class="wa-card px-5 py-4 space-y-4">
+            <div class="flex items-center justify-between gap-4">
+                <div>
+                    <span class="block text-base font-light text-wa-gray" data-i18n="announcement.title">系統公告</span>
+                    <span class="block text-xs text-wa-blue font-light mt-0.5" data-i18n="announcement.desc">首頁右上角公告浮窗</span>
+                </div>
+                <label class="toggle-switch">
+                    <input type="checkbox" id="announcementEnabled">
+                    <span class="toggle-slider"></span>
+                </label>
+            </div>
+            <div class="space-y-1.5">
+                <label for="announcementContent" class="block text-xs text-wa-blue font-light" data-i18n="announcement.content">公告內容（Markdown）</label>
+                <textarea id="announcementContent" class="wa-input w-full" rows="6"
+                          data-i18n="announcement.placeholder"
+                          placeholder="輸入公告，可使用 Markdown 語法"></textarea>
+                <div class="flex items-center justify-between gap-3">
+                    <span class="text-xs text-wa-blue/70 font-light" data-i18n="announcement.hint">支援 CommonMark 與表格等擴充格式，最多 800 字。</span>
+                    <span id="announcementCharCount" class="text-xs text-wa-blue font-light" aria-live="polite">0/800</span>
+                </div>
+            </div>
+            <div class="flex items-center gap-3">
+                <button id="saveAnnouncementBtn" class="btn-primary" data-i18n="btn.saveApply">儲存並套用</button>
+                <span id="announcementSettingsMsg" class="text-xs text-wa-blue font-light hidden"></span>
             </div>
         </div>
 
@@ -920,6 +950,7 @@
                                 <li data-i18n="reset.item2">所有拍攝照片與取件碼</li>
                                 <li data-i18n="reset.item3">首頁底圖</li>
                                 <li data-i18n="reset.item4">首頁文字設定</li>
+                                <li data-i18n="reset.item5">系統公告設定</li>
                             </ul>
                             <p class="text-xs text-red-400 font-light pt-1" data-i18n="reset.note">帳號資料不受影響。此操作無法復原。</p>
                         </div>
@@ -1025,6 +1056,13 @@
             'idxtext.middle':      '中段文字',
             'idxtext.font':        '字體',
             'idxtext.customFontGroup': '自訂字型',
+            'announcement.title': '系統公告',
+            'announcement.desc': '首頁右上角公告浮窗',
+            'announcement.content': '公告內容（Markdown）',
+            'announcement.placeholder': '輸入公告，可使用 Markdown 語法',
+            'announcement.hint': '支援 CommonMark 與表格等擴充格式，最多 800 字。',
+            'announcement.tooLong': '公告內容不可超過 800 字。',
+            'announcement.loadFail': '載入公告設定失敗：',
             'line.badge':          '訪客掃碼取照功能',
             'line.webhookLabel':   'Webhook URL（貼入 LINE Developers Console）',
             'line.secretPlaceholder':  '從 LINE Developers Console 取得',
@@ -1105,6 +1143,7 @@
             'reset.item2':         '所有拍攝照片與取件碼',
             'reset.item3':         '首頁底圖',
             'reset.item4':         '首頁文字設定',
+            'reset.item5':         '系統公告設定',
             'reset.note':          '帳號資料不受影響。此操作無法復原。',
             'reset.btn':           '執行重置',
             'pw.title':            '變更密碼',
@@ -1133,7 +1172,7 @@
             'confirm.deleteFont':  '確定要刪除字型「{0}」？',
             'confirm.deleteAccount': '確定要刪除帳號「{0}」？',
             'confirm.deleteBg':    '確定要移除底圖嗎？',
-            'confirm.reset':       '確定要重置系統？這將清除 LINE BOT 設定、所有照片與取件碼、底圖、首頁文字設定。此操作無法復原。',
+            'confirm.reset':       '確定要重置系統？這將清除 LINE BOT 設定、所有照片與取件碼、底圖、首頁文字及系統公告設定。此操作無法復原。',
             'err.fillFields':      '請填寫帳號與密碼',
             'err.fillLine':        '請填寫 Channel Secret 與 Access Token',
             'err.pwEmpty':         '請輸入新密碼',
@@ -1182,6 +1221,13 @@
             'idxtext.middle':      'Middle Text',
             'idxtext.font':        'Font',
             'idxtext.customFontGroup': 'Custom Fonts',
+            'announcement.title': 'System Announcement',
+            'announcement.desc': 'Homepage announcement popup',
+            'announcement.content': 'Announcement (Markdown)',
+            'announcement.placeholder': 'Enter an announcement using Markdown',
+            'announcement.hint': 'Supports CommonMark and extensions such as tables. Maximum 800 characters.',
+            'announcement.tooLong': 'Announcement must not exceed 800 characters.',
+            'announcement.loadFail': 'Failed to load announcement settings: ',
             'line.badge':          'Visitor photo pickup via LINE',
             'line.webhookLabel':   'Webhook URL (paste into LINE Developers Console)',
             'line.secretPlaceholder':  'From LINE Developers Console',
@@ -1262,6 +1308,7 @@
             'reset.item2':         'All photos and pickup codes',
             'reset.item3':         'Homepage background image',
             'reset.item4':         'Homepage text settings',
+            'reset.item5':         'System announcement settings',
             'reset.note':          'Account data is not affected. This action cannot be undone.',
             'reset.btn':           'Execute Reset',
             'pw.title':            'Change Password',
@@ -1290,7 +1337,7 @@
             'confirm.deleteFont':  'Delete font "{0}"?',
             'confirm.deleteAccount': 'Delete account "{0}"?',
             'confirm.deleteBg':    'Remove the background image?',
-            'confirm.reset':       'Reset system? This will clear LINE BOT settings, all photos, pickup codes, background, and homepage text. This cannot be undone.',
+            'confirm.reset':       'Reset system? This will clear LINE BOT settings, all photos, pickup codes, background, homepage text, and announcement settings. This cannot be undone.',
             'err.fillFields':      'Please enter username and password',
             'err.fillLine':        'Please enter Channel Secret and Access Token',
             'err.pwEmpty':         'Please enter a new password',
@@ -2570,6 +2617,46 @@
         }
     }
 
+    function updateAnnouncementCharCount() {
+        const content = document.getElementById('announcementContent').value;
+        const length = Array.from(content).length;
+        const counter = document.getElementById('announcementCharCount');
+        counter.textContent = `${length}/800`;
+        counter.classList.toggle('text-red-500', length > 800);
+        document.getElementById('saveAnnouncementBtn').disabled = length > 800;
+    }
+
+    async function loadAnnouncementSettings() {
+        try {
+            const res = await axios.get(`${API_URL}/api/admin/announcement-settings`);
+            document.getElementById('announcementEnabled').checked = res.data.enabled === true;
+            document.getElementById('announcementContent').value = res.data.content || '';
+            updateAnnouncementCharCount();
+        } catch (err) {
+            alert(t('announcement.loadFail') + (err.response?.data?.detail || ''));
+        }
+    }
+
+    async function saveAnnouncementSettings() {
+        const content = document.getElementById('announcementContent').value;
+        if (Array.from(content).length > 800) {
+            alert(t('announcement.tooLong'));
+            return;
+        }
+        try {
+            await axios.post(`${API_URL}/api/admin/announcement-settings`, {
+                enabled: document.getElementById('announcementEnabled').checked,
+                content,
+            });
+            const msg = document.getElementById('announcementSettingsMsg');
+            msg.textContent = t('msg.saved');
+            msg.classList.remove('hidden');
+            setTimeout(() => msg.classList.add('hidden'), 3000);
+        } catch (err) {
+            alert(t('err.saveFail') + (err.response?.data?.detail || ''));
+        }
+    }
+
     // ═══════════════════════════════════════════════
     // System Reset
     // ═══════════════════════════════════════════════
@@ -2595,6 +2682,7 @@
             loadBgStatus();
             await loadCustomFonts();
             loadIndexText();
+            loadAnnouncementSettings();
         } catch (err) {
             alert(t('err.resetFail') + (err.response?.data?.detail || ''));
         } finally {
@@ -2649,6 +2737,7 @@
         loadAccounts();
         await loadCustomFonts();
         loadIndexText();
+        loadAnnouncementSettings();
         connectWebSocket();
 
         document.getElementById('themeToggle').addEventListener('click', toggleTheme);
@@ -2658,6 +2747,7 @@
         document.getElementById('deleteBgBtn').addEventListener('click', deleteBg);
         document.getElementById('fontFile').addEventListener('change', e => uploadFont(e.target));
         document.getElementById('saveIndexTextBtn').addEventListener('click', saveIndexText);
+        document.getElementById('announcementContent').addEventListener('input', updateAnnouncementCharCount);
         document.getElementById('copyWebhookBtn').addEventListener('click', copyWebhookUrl);
         document.getElementById('saveLineConfigBtn').addEventListener('click', saveLineConfig);
         document.getElementById('ngrokStartBtn').addEventListener('click', startNgrok);
@@ -2665,6 +2755,7 @@
         document.getElementById('ngrokTokenToggle').addEventListener('click', toggleTokenVisibility);
         document.getElementById('copyNgrokUrlBtn').addEventListener('click', copyNgrokUrl);
         document.getElementById('saveGalleryBtn').addEventListener('click', saveGallerySettings);
+        document.getElementById('saveAnnouncementBtn').addEventListener('click', saveAnnouncementSettings);
         document.getElementById('saveSelfieBtn').addEventListener('click', saveSelfieSettings);
         document.getElementById('templateUploadFile').addEventListener('change', e => uploadTemplate(e.target));
         document.getElementById('openFolderBtn').addEventListener('click', openIncomingFolder);

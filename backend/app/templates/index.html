@@ -295,6 +295,131 @@
         .gallery-deco-line { width: 24px; height: 1px; background: rgba(184,197,214,0.18); }
         .gallery-deco-diamond { width: 4px; height: 4px; border: 1px solid rgba(184,197,214,0.28); transform: rotate(45deg); }
         .gallery-deco-row { display: flex; align-items: center; gap: 8px; }
+
+        /* System announcement */
+        .announcement-popup {
+            position: fixed;
+            z-index: 30;
+            top: 28px;
+            right: 28px;
+            width: min(420px, calc(100vw - 32px));
+            max-height: min(72vh, 560px);
+            overflow-y: auto;
+            padding: 20px 46px 20px 22px;
+            color: rgba(245,245,240,0.88);
+            background: rgba(12,12,22,0.92);
+            border: 1px solid rgba(184,197,214,0.3);
+            box-shadow: 0 16px 48px rgba(0,0,0,0.38);
+            backdrop-filter: blur(14px);
+            scrollbar-width: thin;
+            scrollbar-color: rgba(184,197,214,0.3) transparent;
+        }
+        .announcement-popup[hidden] { display: none; }
+        .announcement-popup::before,
+        .announcement-popup::after {
+            position: absolute;
+            content: '';
+            width: 16px;
+            height: 1px;
+            left: 0;
+            background: rgba(184,197,214,0.65);
+        }
+        .announcement-popup::before { top: 0; }
+        .announcement-popup::after { bottom: 0; }
+        .announcement-label {
+            margin-bottom: 12px;
+            color: rgba(184,197,214,0.58);
+            font-size: 0.55rem;
+            font-weight: 300;
+            letter-spacing: 0.32em;
+        }
+        .announcement-close {
+            position: absolute;
+            top: 8px;
+            right: 9px;
+            width: 30px;
+            height: 30px;
+            border: 1px solid rgba(184,197,214,0.22);
+            color: rgba(245,245,240,0.7);
+            background: transparent;
+            cursor: pointer;
+            font-size: 1.15rem;
+            font-weight: 200;
+            line-height: 1;
+            transition: color 0.2s, border-color 0.2s, background 0.2s;
+        }
+        .announcement-close:hover {
+            color: #f5f5f0;
+            border-color: rgba(184,197,214,0.62);
+            background: rgba(184,197,214,0.08);
+        }
+        .announcement-content {
+            color: rgba(245,245,240,0.78);
+            font-size: 0.78rem;
+            font-weight: 300;
+            line-height: 1.7;
+            overflow-wrap: anywhere;
+        }
+        .announcement-content > :first-child { margin-top: 0; }
+        .announcement-content > :last-child { margin-bottom: 0; }
+        .announcement-content p,
+        .announcement-content ul,
+        .announcement-content ol,
+        .announcement-content blockquote,
+        .announcement-content pre,
+        .announcement-content table { margin: 0.65em 0; }
+        .announcement-content ul,
+        .announcement-content ol { padding-left: 1.35em; }
+        .announcement-content blockquote {
+            padding-left: 0.8em;
+            border-left: 1px solid rgba(184,197,214,0.42);
+            color: rgba(245,245,240,0.58);
+        }
+        .announcement-content h1,
+        .announcement-content h2,
+        .announcement-content h3,
+        .announcement-content h4,
+        .announcement-content h5,
+        .announcement-content h6 {
+            margin: 0.8em 0 0.4em;
+            color: #f5f5f0;
+            font-weight: 300;
+            letter-spacing: 0.08em;
+        }
+        .announcement-content a { color: #b8c5d6; text-underline-offset: 3px; }
+        .announcement-content img { max-width: 100%; height: auto; }
+        .announcement-content pre {
+            overflow-x: auto;
+            padding: 0.7em;
+            border: 1px solid rgba(184,197,214,0.14);
+            background: rgba(184,197,214,0.05);
+        }
+        .announcement-content code {
+            font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+            font-size: 0.92em;
+        }
+        .announcement-content :not(pre) > code {
+            padding: 0.1em 0.3em;
+            background: rgba(184,197,214,0.1);
+        }
+        .announcement-content table {
+            display: block;
+            width: 100%;
+            overflow-x: auto;
+            border-collapse: collapse;
+        }
+        .announcement-content th,
+        .announcement-content td {
+            padding: 0.35em 0.55em;
+            border: 1px solid rgba(184,197,214,0.22);
+            text-align: left;
+        }
+        .announcement-content th { color: #f5f5f0; font-weight: 400; }
+        .announcement-content hr { border: 0; border-top: 1px solid rgba(184,197,214,0.2); }
+
+        @media (max-width: 600px) {
+            .announcement-popup { top: 14px; right: 14px; width: calc(100vw - 28px); }
+        }
     </style>
 </head>
 <body>
@@ -402,6 +527,12 @@
 
 </div><!-- /scroll-root -->
 
+<aside id="announcementPopup" class="announcement-popup" aria-labelledby="announcementLabel" role="status" aria-live="polite" hidden>
+    <button id="announcementClose" class="announcement-close" type="button" aria-label="關閉公告">×</button>
+    <div id="announcementLabel" class="announcement-label" data-i18n="idx.announcementLabel">系統公告</div>
+    <div id="announcementContent" class="announcement-content"></div>
+</aside>
+
 <script nonce="__CSP_NONCE__">
 /* ── i18n ── */
 const TRANSLATIONS = {
@@ -410,12 +541,16 @@ const TRANSLATIONS = {
         'idx.gallery':      'GALLERY',
         'idx.galleryTitle': '照片集',
         'idx.galleryEmpty': '目前尚無照片',
+        'idx.announcementLabel': '系統公告',
+        'idx.announcementClose': '關閉公告',
     },
     'en': {
         'idx.selfie':       'Start Selfie',
         'idx.gallery':      'GALLERY',
         'idx.galleryTitle': 'Gallery',
         'idx.galleryEmpty': 'No photos yet',
+        'idx.announcementLabel': 'SYSTEM NOTICE',
+        'idx.announcementClose': 'Close announcement',
     }
 };
 const _browserLang = (navigator.language || '').toLowerCase().startsWith('zh') ? 'zh-TW' : 'en';
@@ -430,8 +565,28 @@ function applyLang(lang) {
     document.querySelectorAll('[data-i18n]').forEach(el => {
         el.textContent = t(el.dataset.i18n);
     });
+    document.getElementById('announcementClose').setAttribute('aria-label', t('idx.announcementClose'));
 }
 applyLang(_lang);
+
+async function loadAnnouncement() {
+    try {
+        const response = await fetch('/api/announcement');
+        if (!response.ok) throw new Error(`Announcement request failed: ${response.status}`);
+        const data = await response.json();
+        if (data.enabled === true && typeof data.content_html === 'string' && data.content_html.trim()) {
+            document.getElementById('announcementContent').innerHTML = data.content_html;
+            document.getElementById('announcementPopup').hidden = false;
+        }
+    } catch (error) {
+        console.error('Unable to load system announcement', error);
+    }
+}
+
+document.getElementById('announcementClose').addEventListener('click', () => {
+    document.getElementById('announcementPopup').hidden = true;
+});
+loadAnnouncement();
 
 /* ── Background image ── */
 const bgEl      = document.getElementById('bg');

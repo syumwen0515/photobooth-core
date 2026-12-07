@@ -58,6 +58,7 @@ photobooth-core/
 │       ├── accounts.json
 │       ├── fonts_meta.json        # 自訂字型元資料（按需生成）
 │       ├── gallery_config.json    # Gallery 啟用狀態 + 浮水印文字（按需生成）
+│       ├── announcement_config.json # 系統公告開關 + Markdown 文字（按需生成）
 │       ├── templates/             # 合成模板 PNG（按需生成）
 │       ├── templates.json         # 模板中繼資料與槽位座標（按需生成）
 │       ├── selfie_config.json     # 自拍活動開關（預設關閉，按需生成）
@@ -287,6 +288,15 @@ HTTP request body 預設上限為 1 MiB；照片/底圖為單檔 50 MiB、模板
 | GET | `/api/index-text` | 取得首頁文字設定（公開）|
 | POST | `/api/admin/index-text` | 儲存首頁文字設定 |
 
+### 系統公告
+後台「外觀」頁籤可啟用／停用首頁右上角公告，並編輯最多 800 字的 Markdown。公告預設停用；首頁只在開關啟用且內容非空時顯示。訪客關閉公告後，它只會在目前頁面載入期間隱藏，重新整理後會再依管理員設定顯示。支援 CommonMark 與表格等擴充語法；渲染結果經 HTML allowlist 清理後才呈現。
+
+| 方法 | 端點 | 說明 |
+|------|------|------|
+| GET | `/api/announcement` | 取得啟用狀態及清理後的 Markdown HTML（公開）|
+| GET | `/api/admin/announcement-settings` | 取得公告設定（需管理員 Session）|
+| POST | `/api/admin/announcement-settings` | 儲存公告開關與 Markdown 文字（最多 800 字；需管理員 Session、CSRF token 及 Origin 驗證）|
+
 ### 自訂字型
 | 方法 | 端點 | 說明 |
 |------|------|------|
@@ -409,6 +419,7 @@ LINE 交付沿用現有流程：客戶在 LINE 輸入取件碼取得 `/download/
 | API 文件 | 預設關閉；需明確設定 `ENABLE_API_DOCS=true` 才開放 |
 | 路徑驗證 | 所有檔案操作透過 `validate_filename_safety` + `Path.resolve().relative_to()` 雙重防護 |
 | XSS 防護 | 前端照片卡片 filename 以 HTML escape + `data-*` 屬性 + 事件委派處理；**全頁面所有事件綁定改用 `addEventListener`（已移除所有 `onclick=`、`onchange=` 等 attribute 形式 inline handler）**；CSP Level 3 `script-src 'nonce-*'` 封鎖所有 attribute handler，動態生成元素改用 `data-uid` + delegation |
+| 公告 Markdown 安全 | 公告以 CommonMark 與表格擴充語法渲染，公開 API 僅回傳經 HTML tag／attribute／protocol allowlist 清理的結果；原始 HTML 亦會通過清理，管理端寫入 API 限制 800 字並受 Session、CSRF 與 Origin 保護 |
 | 密碼輸入遮罩 | 改密碼透過頁內 Modal（`type="password"` 欄位）完成，不使用原生 `prompt()`（明碼顯示）|
 | 安全標頭 | `X-Content-Type-Options`、`X-Frame-Options: DENY`、`Referrer-Policy`、`Permissions-Policy`（僅 `/app` 設 `camera=(self)`，其他路徑為 `camera=()`）；HTTPS 環境下另加 `Strict-Transport-Security` |
 | Content-Security-Policy | `default-src 'self'`；`script-src` 使用 per-request nonce（`secrets.token_urlsafe(16)`）+ jsdelivr / tailwind CDN 白名單，無 `unsafe-inline`；HTML 模板所有 attribute event handler 已移除並改用 `addEventListener`；`style-src` 按路徑分流：**公開路徑（`/`、`/app`、`/login`、`/download/`）使用 per-request nonce，無 `unsafe-inline`**；`/admin` 路徑保留 `'unsafe-inline'`（Tailwind Play CDN 動態注入 `<style>` 的必要條件，管理頁本身要求 Session）；`font-src` 白名單 fonts.gstatic.com；`img-src` 允許 `data:` / `blob:`；`connect-src 'self'`；`form-action 'self'`；`frame-ancestors 'none'`；`object-src 'none'`；`base-uri 'self'` |
@@ -451,6 +462,7 @@ LINE 交付沿用現有流程：客戶在 LINE 輸入取件碼取得 `/download/
 | 多語系（i18n）| admin.html | ✅ 完成 | `TRANSLATIONS` 物件 + `data-i18n`，支援 zh-TW / en |
 | 多語系（i18n）| login / index / download | ✅ 完成 | 自動偵測瀏覽器語言；TRANSLATIONS + applyLang + data-i18n；偏好跨頁持久化 |
 | Gallery 管理後台控制 | admin.html | ✅ 完成 | 照片 tab 新增 Gallery 設定卡片：開/關切換（toggle switch）+ 浮水印文字自訂；浮水印變更自動清伺服器快取並以 `wm_version` 使瀏覽器快取失效 |
+| 系統公告 | index.html / admin.html | ✅ 完成 | 後台設定首頁公告開關與最多 800 字 Markdown；首頁右上角顯示安全清理後的 CommonMark／表格內容，可關閉至重新載入頁面 |
 | 模板自動偵測 + 客戶自拍合成 | admin.html / app.html | ✅ 完成 | 後台上傳含透明區域的 PNG 自動偵測槽位（可微調）；`/app` 自拍頁依槽位順序拍攝後合成，結果進入取件碼流程；相機控制與列印尚未實作 |
 | 管理員網頁上傳照片 | admin.html | ✅ 完成 | 照片 tab 新增「上傳照片」按鈕；多選 JPG / PNG；自動安全命名 + 取件碼；即時插卡並廣播 WebSocket |
 | 全域佇列上傳 + 懸浮進度視窗 | admin.html | ✅ 完成 | 2 線程並發全域佇列；第二次點擊繼續排隊不另開 pool；右下角懸浮面板逐檔顯示進度條；完成綠勾 / 失敗紅叉；3 秒自動收起 |

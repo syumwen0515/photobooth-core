@@ -102,7 +102,7 @@ backend/app/
 ├── ngrok_manager.py ← pyngrok 隧道生命週期
 └── templates/       ← 純靜態 HTML，啟動時載入並快取於記憶體
     ├── app.html     ← 客戶自拍頁（/app）
-    ├── index.html   ← 公開首頁（Hero + Gallery 雙區塊 scroll-snap）
+    ├── index.html   ← 公開首頁（Hero + Gallery 雙區塊 scroll-snap + 系統公告浮窗）
     ├── admin.html   ← 管理後台
     ├── login.html
     └── download.html
@@ -117,6 +117,10 @@ backend/app/
 **Gallery 設定：**
 - `storage/gallery_config.json` — `{"enabled": true, "watermark_text": "..."}` （預設值定義在 `config.py` 的 `GALLERY_CONFIG_DEFAULTS`）
 - 浮水印文字變更時，呼叫 `_invalidate_public_thumbs()` 刪除所有 `pub_*.webp`；啟動時 `_sync_wm_font_cache()` 比對 `THUMB_DIR/wm_font.marker`，浮水印字型改變也會清快取；`/api/gallery` 回應帶 `wm_version`（`md5(浮水印文字|字型路徑)` 前 8 碼），前端縮圖 URL 帶 `?v={wm_version}` 使瀏覽器快取同步失效
+
+**系統公告：**
+- `storage/announcement_config.json` — `{"enabled": false, "content": ""}`（預設停用，Markdown 內容最多 800 字）
+- 管理 API 為 `/api/admin/announcement-settings`，公開 API `/api/announcement` 僅回傳經 HTML allowlist sanitizer 清理的 Markdown；首頁關閉按鈕只在本次頁面載入期間隱藏，重置系統會清除此設定
 
 ---
 
@@ -162,6 +166,7 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 
 | 日期 | 決策 | 原因 |
 |------|------|------|
+| 2026-12-07 | 系統公告使用獨立 `announcement_config.json`；後台設定開關與最多 800 字 Markdown，首頁顯示可關閉的浮窗 | 公告與 Gallery／首頁標題是不同設定域；Markdown 使用 CommonMark 與表格擴充渲染，公開 API 僅回傳經 HTML allowlist sanitizer 清理的結果；關閉僅存於當次頁面 DOM，重新載入後依管理員設定顯示 |
 | 2026-12-01 | 管理端新增選用 IP/CIDR 白名單、CSRF token 與 Origin 驗證；Session 只由認證 HTTP 操作刷新 | 保護管理介面、避免 WebSocket 背景活動延長閒置期限；公開取件、自拍與 LINE webhook 不套管理端檢查 |
 | 2026-11-21 | 敏感路徑與異常 404 以 HTTP middleware 按來源 IP 計數，達門檻暫時回傳 429 | 此 middleware 套用於所有 HTTP 路徑（頁面、API、靜態資源）；達門檻後同一來源的所有 HTTP 請求均會暫時回傳 429。來源僅透過 `_get_client_ip`；Uvicorn 停用代理標頭處理；直接比對敏感清單，巢狀比對僅限設定的精確結尾（預設 `/.env`、`/.git/config`、`/.git/head`），排除已匹配路由、已掛載靜態目錄及 `/.well-known`；一般 404 僅計入未匹配路由。自訂敏感清單不得列入有效路由。記錄和封鎖為單程序記憶體狀態，隨每小時清理任務移除過期項，重啟清空、多 worker 不共用；共用 IP 可能誤封，WebSocket 不受 HTTP middleware 限制；已在處理中的請求不保證中止 |
 | 2026-06-02 | 移除 compositor.py / printer.py / borders/ | 不需要合成 / 列印功能，直接使用 incoming 原圖 |
@@ -251,6 +256,7 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 - **不得**在 login form 加回 `method="post"` 或 `action="..."` 屬性 — 登入由 axios JSON POST 提交，並以 CSRF token 和 Origin 驗證保護。
 - **不得**在管理端狀態變更、登入或 WebSocket 移除 CSRF／Origin／IP 白名單或 Session 檢查；新的管理路由應納入既有管理端保護範圍。
 - **不得**在 `update_gallery_settings` 移除 `_invalidate_public_thumbs()` 呼叫 — 浮水印已 bake 進縮圖，不清快取舊浮水印永不消失
+- **不得**將公告 Markdown 原文直接插入 HTML；公告必須經 Markdown renderer 與 HTML tag／attribute／protocol allowlist sanitizer 後才可插入首頁 DOM，管理 API 需維持 800 字限制及既有 Session／CSRF／Origin 保護
 - **不得**在 `loadPhotoToCanvas` 移除 `?v={wm_version}` query — 這是唯一能繞過瀏覽器 24 小時快取使浮水印變更即時生效的機制
 - **不得**在 `_verify_password()` 將 `hmac.compare_digest()` 改回 `==` 字串比較 — `==` 有 short-circuit timing side channel（CWE-697），`hmac.compare_digest` 是正確的恆定時間比較方式
 - **不得**在 `delete_bg` / `delete_font` 中恢復先 `.exists()` 再 `.unlink()` 的模式 — 必須直接 `.unlink()` 並捕捉 `FileNotFoundError`，以消除 TOCTOU 競態（CWE-367）
