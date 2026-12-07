@@ -53,7 +53,7 @@ photobooth-core/
 │   └── storage/
 │       ├── incoming/              # 相機照片輸入資料夾
 │       ├── bg/                    # 首頁底圖（bg.jpg + bg.webp）
-│       ├── thumbs/                # 縮圖快取（480px WebP，按需生成）
+│       ├── thumbs/                # 縮圖快取（480px WebP，新照片預先生成、缺少時按需生成）
 │       ├── fonts/                 # 自訂字型檔案（TTF / OTF / WOFF / WOFF2）
 │       ├── accounts.json
 │       ├── fonts_meta.json        # 自訂字型元資料（按需生成）
@@ -202,7 +202,7 @@ HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/�
 - [x] WebSocket 即時推播到管理後台（連線管理使用 set，斷線移除 O(1)）
 - [x] 取件碼自動指派（6 碼，去除易混淆字元 0/O/1/I）
 - [x] 照片取件頁面（`/download/{code}`）
-- [x] 縮圖快取系統（480px WebP，`storage/thumbs/`，按需生成；以 `FileResponse` 串流回傳；刪除/清除照片時同步移除管理端與公開縮圖兩份快取）
+- [x] 縮圖快取系統（480px WebP，`storage/thumbs/`，新照片預先生成、缺少時按需生成；以 `FileResponse` 串流回傳；刪除/清除照片時同步移除管理端與公開縮圖兩份快取）
 - [x] LINE BOT 整合（Webhook / 輸入取件碼查詢）
 - [x] ngrok 外網穿透（API + 管理 UI）
 - [x] 系統一鍵重置（清除所有照片、設定、取件碼、首頁文字、自訂字型與網站圖示）

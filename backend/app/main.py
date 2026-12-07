@@ -76,7 +76,7 @@ from app.config import (
     SCAN_DETECT_WINDOW_SECONDS, SCAN_BLOCK_THRESHOLD, SCAN_BLOCK_DURATION_SECONDS,
     SCAN_SENSITIVE_PATHS, SCAN_LOG_PATH_MAX_LENGTH, SCAN_LOG_KEY_BYTES,
     SCAN_LOG_DIGEST_BYTES, SCAN_IGNORED_404_PREFIXES, SCAN_NESTED_SENSITIVE_SUFFIXES,
-    THUMB_MAX_CONCURRENCY, THUMB_SIZE, WS_SEND_TIMEOUT, GALLERY_LIST_TTL, STATIC_CACHE_CONTROL,
+    THUMB_MAX_CONCURRENCY, THUMB_SIZE, WS_SEND_TIMEOUT, GALLERY_LIST_TTL, STATIC_CACHE_CONTROL, BG_CACHE_CONTROL,
     PERF_SAMPLE_INTERVAL, PERF_HISTORY_SIZE,
     TEMPLATES_DIR, TEMPLATES_META_FILE, SELFIE_CONFIG_FILE, SELFIE_CONFIG_DEFAULTS,
     API_CUSTOMER_PREFIX, SELFIE_PAGE_ROUTE, TEMPLATE_ID_PREFIX,
@@ -864,7 +864,9 @@ async def lifespan(app: FastAPI):
     if line_cfg:
         _init_line_bot(line_cfg)
     loop = asyncio.get_running_loop()
-    app.state.observer = start_watcher(INCOMING_DIR, manager, loop, code_assigner=_assign_code)
+    app.state.observer = start_watcher(
+        INCOMING_DIR, manager, loop, code_assigner=_assign_code, on_ready=_schedule_prewarm,
+    )
     app.state.cleanup_task = loop.create_task(_session_cleanup_task())
     app.state.perf_task = loop.create_task(_perf_sampler_task())
     logger.info("✓ 拍貼機服務啟動完成")
@@ -1001,14 +1003,18 @@ async def add_security_headers(request: Request, call_next):
 
 app.mount(STATIC_INCOMING_ROUTE, StaticFiles(directory=str(INCOMING_DIR)), name="incoming_photos")
 class _CachedStaticFiles(StaticFiles):
+    def __init__(self, *args, cache_control: str = STATIC_CACHE_CONTROL, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.cache_control = cache_control
+
     async def get_response(self, path, scope):
         resp = await super().get_response(path, scope)
         if resp.status_code == 200:
-            resp.headers["Cache-Control"] = STATIC_CACHE_CONTROL
+            resp.headers["Cache-Control"] = self.cache_control
         return resp
 
 
-app.mount(STATIC_BG_ROUTE, _CachedStaticFiles(directory=str(BG_DIR)), name="bg")
+app.mount(STATIC_BG_ROUTE, _CachedStaticFiles(directory=str(BG_DIR), cache_control=BG_CACHE_CONTROL), name="bg")
 app.mount(STATIC_FONTS_ROUTE, _CachedStaticFiles(directory=str(FONTS_DIR)), name="fonts")
 
 
@@ -1742,6 +1748,44 @@ async def _ensure_thumb(thumb_path: Path, fn, *args) -> None:
     await asyncio.shield(fut)
 
 
+# 預先生成一次只跑一個，保留其餘名額給使用者的即時請求
+_prewarm_lock = asyncio.Semaphore(1)
+_prewarm_tasks: set = set()
+
+
+async def _prewarm_thumbs(filename: str) -> None:
+    """新照片寫入完成後先產生 WebP 縮圖，避免第一位使用者等待轉檔。"""
+    src_path = INCOMING_DIR / filename
+    async with _prewarm_lock:
+        try:
+            if not src_path.exists():
+                return
+            thumb_path = THUMB_DIR / f"{filename}.thumb{WEBP_EXTENSION}"
+            await _ensure_thumb(thumb_path, _generate_thumbnail, src_path, thumb_path, WEBP_FORMAT)
+            gallery_cfg = _load_gallery_config()
+            if gallery_cfg.get("enabled", True):
+                wm_text = gallery_cfg.get("watermark_text") or GALLERY_CONFIG_DEFAULTS["watermark_text"]
+                pub_path = _pub_thumb_path(filename, WEBP_FORMAT)
+                await _ensure_thumb(
+                    pub_path, _generate_public_thumbnail, src_path, pub_path, wm_text, WEBP_FORMAT,
+                )
+        except Exception as e:
+            logger.warning(f"縮圖預先生成失敗 {filename}: {e}")
+
+
+def _schedule_prewarm(filename: str) -> None:
+    task = asyncio.create_task(_prewarm_thumbs(filename))
+    _prewarm_tasks.add(task)
+    task.add_done_callback(_prewarm_tasks.discard)
+
+
+def _write_thumb(thumb_path: Path, data: bytes) -> None:
+    """先寫暫存檔再替換，避免請求讀到寫到一半的縮圖。"""
+    tmp_path = thumb_path.with_name(f"{thumb_path.name}.tmp")
+    tmp_path.write_bytes(data)
+    os.replace(tmp_path, thumb_path)
+
+
 def _open_for_thumb(src_path: Path, mode: str) -> Image.Image:
     img = Image.open(io.BytesIO(src_path.read_bytes()))
     img.draft("RGB", (THUMB_SIZE * 2, THUMB_SIZE * 2))  # JPEG 縮減解碼，非 JPEG 無作用
@@ -1756,7 +1800,7 @@ def _generate_thumbnail(src_path: Path, thumb_path: Path, fmt: str = "WEBP") -> 
         img.save(buf, JPEG_FORMAT, quality=THUMB_JPEG_QUALITY, optimize=True)
     else:
         img.save(buf, WEBP_FORMAT, quality=72, method=4)
-    thumb_path.write_bytes(buf.getvalue())
+    _write_thumb(thumb_path, buf.getvalue())
 
 
 def _template_webp_path(template_id: str) -> Path:
@@ -1867,7 +1911,7 @@ def _generate_public_thumbnail(
         result.save(buf, JPEG_FORMAT, quality=THUMB_JPEG_QUALITY, optimize=True)
     else:
         result.save(buf, WEBP_FORMAT, quality=72, method=4)
-    thumb_path.write_bytes(buf.getvalue())
+    _write_thumb(thumb_path, buf.getvalue())
 
 
 @app.get(f"{API_ADMIN_PREFIX}/incoming/thumb/{{filename}}", tags=["Incoming"])
@@ -2196,7 +2240,7 @@ async def serve_photo_thumb(code: str, request: Request) -> FileResponse:
     return FileResponse(
         str(thumb_path),
         media_type=media_type,
-        headers={"Cache-Control": "private, max-age=86400"},
+        headers={"Cache-Control": "private, max-age=86400", "Vary": "Accept"},
     )
 
 

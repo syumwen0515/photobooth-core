@@ -294,7 +294,8 @@ WS_SEND_TIMEOUT = 5.0           # WebSocket 單一連線送出逾時（秒），
 GALLERY_LIST_TTL = 5.0          # /api/gallery 檔案列表記憶體快取秒數
 PERF_SAMPLE_INTERVAL = 5.0      # 效能取樣間隔（秒）
 PERF_HISTORY_SIZE = 120         # 保留取樣數（約 10 分鐘）
-STATIC_CACHE_CONTROL = "public, max-age=3600"  # 背景圖 / 字型靜態檔快取
+STATIC_CACHE_CONTROL = "public, max-age=3600"  # 字型靜態檔快取
+BG_CACHE_CONTROL = "no-cache"   # 底圖：瀏覽器可快取，使用前以 ETag 確認（未變更回 304）
 
 for directory in [BG_DIR, THUMB_DIR, FONTS_DIR, TEMPLATES_DIR]:
     directory.mkdir(parents=True, exist_ok=True)

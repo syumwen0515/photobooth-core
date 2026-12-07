@@ -601,7 +601,7 @@ function loadBg(src) {
     };
     probe.onerror = function () {
         if (src.endsWith('.webp')) {
-            loadBg('/static/bg/bg.jpg?' + Date.now());
+            loadBg('/static/bg/bg.jpg');
         } else {
             bgEl.style.background = 'radial-gradient(ellipse at 30% 40%, #1a1a2e 0%, #0c0c16 100%)';
             bgEl.style.opacity = '1';
@@ -610,11 +610,10 @@ function loadBg(src) {
     probe.src = src;
 }
 
-const ts = Date.now();
 const cvs = document.createElement('canvas');
 const supportsWebP = cvs.toDataURL('image/webp').startsWith('data:image/webp');
 const galleryAccept = supportsWebP ? 'image/webp,image/jpeg,image/*' : 'image/jpeg,image/*';
-loadBg(supportsWebP ? '/static/bg/bg.webp?' + ts : '/static/bg/bg.jpg?' + ts);
+loadBg(supportsWebP ? '/static/bg/bg.webp' : '/static/bg/bg.jpg');
 
 /* ── Font / index text ── */
 const GOOGLE_FONT_QUERY = {

@@ -42,10 +42,11 @@ async def _wait_for_stable_file(filepath: Path) -> bool:
 class PhotoHandler(FileSystemEventHandler):
     """監聽 incoming 資料夾，偵測到新照片時產生取件碼並透過 WebSocket 通知前端。"""
 
-    def __init__(self, manager, loop: asyncio.AbstractEventLoop, code_assigner=None):
+    def __init__(self, manager, loop: asyncio.AbstractEventLoop, code_assigner=None, on_ready=None):
         self.manager = manager
         self.loop = loop
         self.code_assigner = code_assigner  # callable: filename -> code str
+        self.on_ready = on_ready  # callable: filename -> None（檔案寫入完成後）
 
     def on_created(self, event: FileCreatedEvent) -> None:
         if event.is_directory:
@@ -69,6 +70,8 @@ class PhotoHandler(FileSystemEventHandler):
         if not await _wait_for_stable_file(filepath):
             logger.warning(f"照片檔案未完成寫入或已消失，略過推播: {filepath.name}")
             return
+        if self.on_ready:
+            self.on_ready(filepath.name)
         try:
             code = self.code_assigner(filepath.name) if self.code_assigner else None
             await self.manager.broadcast({
@@ -89,6 +92,7 @@ def start_watcher(
     manager,
     loop: asyncio.AbstractEventLoop,
     code_assigner=None,
+    on_ready=None,
 ) -> Observer:
     """
     啟動資料夾監聽服務。
@@ -99,7 +103,7 @@ def start_watcher(
         loop: FastAPI 的 asyncio event loop
     """
     incoming_dir = Path(incoming_dir)
-    event_handler = PhotoHandler(manager, loop, code_assigner=code_assigner)
+    event_handler = PhotoHandler(manager, loop, code_assigner=code_assigner, on_ready=on_ready)
     observer = Observer()
     observer.schedule(event_handler, path=str(incoming_dir), recursive=False)
     observer.start()
