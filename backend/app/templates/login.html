@@ -8,10 +8,10 @@
             integrity="sha384-LEhCeSYMzzIZgXNDqOnt039uBFADh2Yf9gaWTpae2Da9UHXEkW6C95emO9aEKIlp"
             crossorigin="anonymous"></script>
     <style nonce="__CSP_NONCE__">
-        @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@100;200;300;400&display=swap');
+        @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@300;400&display=swap');
         * { box-sizing: border-box; margin: 0; padding: 0; }
         body {
-            font-family: 'Noto Sans JP', sans-serif;
+            font-family: 'Noto Sans TC', sans-serif;
             min-height: 100svh;
             display: flex;
             align-items: center;
@@ -52,48 +52,47 @@
         .wa-input {
             width: 100%;
             background: #ffffff;
-            border: 1px solid rgba(184, 197, 214, 0.4);
-            border-radius: 3px;
+            border: 1px solid #d3d8de;
+            border-radius: 2px;
             padding: 0.625rem 0.75rem;
-            font-size: 0.78rem;
-            font-weight: 300;
-            font-family: 'Noto Sans JP', sans-serif;
+            font-size: 1rem;
+            font-weight: 400;
+            font-family: 'Noto Sans TC', sans-serif;
             color: #2b2b2b;
             transition: border-color 0.2s;
             outline: none;
         }
-        .wa-input:focus { border-color: rgba(184, 197, 214, 0.7); }
-        .wa-input::placeholder { color: rgba(184, 197, 214, 0.55); }
+        .wa-input:focus { border-color: #4f6585; }
+        .wa-input:focus-visible, .btn-login:focus-visible, .wa-back-link:focus-visible { outline: 2px solid #4f6585; outline-offset: 2px; }
+        .wa-input::placeholder { color: #5f6b7e; opacity: 0.65; }
 
         .btn-login {
             display: block;
             width: 100%;
-            padding: 11px 0;
-            font-size: 0.72rem;
-            font-weight: 300;
+            min-height: 44px;
+            font-size: 0.875rem;
+            font-weight: 400;
             letter-spacing: 0.22em;
             text-indent: 0.22em;
-            border: 1px solid rgba(43, 43, 43, 0.18);
-            color: rgba(43, 43, 43, 0.6);
+            border: 1px solid transparent;
+            color: #ffffff;
             border-radius: 2px;
-            transition: all 0.3s ease;
+            transition: filter 0.2s, transform 0.2s;
             cursor: pointer;
-            background: transparent;
-            font-family: 'Noto Sans JP', sans-serif;
+            background: #4f6585;
+            font-family: 'Noto Sans TC', sans-serif;
         }
-        .btn-login:hover {
-            border-color: rgba(43, 43, 43, 0.4);
-            color: rgba(43, 43, 43, 0.88);
-            background: rgba(43, 43, 43, 0.04);
-        }
-        .btn-login:active { transform: scale(0.98); }
-        .btn-login:disabled { opacity: 0.45; cursor: not-allowed; transform: none; }
+        .btn-login:hover { filter: brightness(0.94); }
+        .btn-login:active { transform: translateY(1px); }
+        .btn-login:disabled { opacity: 0.65; cursor: wait; transform: none; }
 
         .wa-back-link {
-            font-size: 0.65rem;
+            display: inline-block;
+            padding: 0.5rem 0;
+            font-size: 0.8rem;
             letter-spacing: 0.12em;
-            color: rgba(184, 197, 214, 0.65);
-            font-weight: 300;
+            color: #5f6b7e;
+            font-weight: 400;
             text-decoration: none;
             transition: opacity 0.2s;
         }
@@ -120,16 +119,16 @@
         .deco-line       { width: 36px; height: 1px; background: rgba(184,197,214,0.45); }
         .deco-diamond    { width: 5px; height: 5px; border: 1px solid rgba(184,197,214,0.6); transform: rotate(45deg); }
         .brand-block     { text-align: center; margin-bottom: 32px; }
-        .brand-title     { font-size: clamp(1.6rem,6vw,2.4rem); font-weight: 100; letter-spacing: 0.4em; text-indent: 0.4em; color: #2b2b2b; line-height: 1; }
+        .brand-title     { font-size: clamp(1.6rem,6vw,2.4rem); font-weight: 300; letter-spacing: 0.4em; text-indent: 0.4em; color: #2b2b2b; line-height: 1; }
         .brand-deco-col  { display: flex; flex-direction: column; align-items: center; margin-top: 14px; }
         .deco-line-v-top { width: 1px; height: 20px; background: linear-gradient(to bottom, rgba(184,197,214,0.45), rgba(184,197,214,0.1)); }
-        .brand-tagline   { font-size: 0.58rem; letter-spacing: 0.4em; text-indent: 0.4em; color: rgba(184,197,214,0.7); font-weight: 300; margin: 8px 0; }
+        .brand-tagline   { font-size: 0.75rem; letter-spacing: 0.4em; text-indent: 0.4em; color: #5f6b7e; font-weight: 300; margin: 8px 0; }
         .deco-line-v-bot { width: 1px; height: 20px; background: linear-gradient(to bottom, rgba(184,197,214,0.1), transparent); }
 
         /* ── Form ── */
         .login-form { display: flex; flex-direction: column; gap: 16px; }
-        .form-label { display: block; font-size: 0.65rem; color: rgba(43,43,43,0.5); font-weight: 300; letter-spacing: 0.12em; margin-bottom: 7px; }
-        .error-msg  { display: none; text-align: center; font-size: 0.65rem; color: rgba(220,60,60,0.75); font-weight: 300; }
+        .form-label { display: block; font-size: 0.8rem; color: #5f6b7e; font-weight: 400; letter-spacing: 0.12em; margin-bottom: 7px; }
+        .error-msg  { display: none; text-align: center; font-size: 0.8rem; color: #8f2929; font-weight: 400; }
         .submit-row { padding-top: 4px; }
         .back-row   { text-align: right; margin-top: 20px; }
 

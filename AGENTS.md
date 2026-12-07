@@ -532,7 +532,7 @@ navigator.language               ← zh 開頭 → 'zh-TW'；其餘 → 'en'
 
 ### 前端視覺語言
 
-login / download 保留原有和風視覺；admin 採更精簡、重可讀性的獨立樣式。修改前端時依目標頁面遵循：
+login / download 保留和風裝飾；admin 採更精簡的樣式。login 的字型、文字顏色、輸入框與主按鈕已與 admin 對齊（Noto Sans TC、`#5f6b7e` 說明文字、`#4f6585` 主按鈕），下表中 login 的字型與色調以此為準。修改前端時依目標頁面遵循：
 
 | 元件 | 說明 |
 |------|------|
