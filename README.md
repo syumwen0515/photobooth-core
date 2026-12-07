@@ -19,7 +19,7 @@
 - [安全性設計](#安全性設計)
 - [故障排除](#故障排除)
 - [開發狀態與規劃](#開發狀態與規劃)
-- [選用相機與列印](#選用相機與列印)
+- [自拍相機與列印](#自拍相機與列印)
 
 開發慣例與 AI 代理指引見 [`AGENTS.md`](AGENTS.md)；Linux／Windows 服務部署範本見 [`deploy/README.md`](deploy/README.md)。
 
@@ -207,7 +207,7 @@ HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/�
 - [x] ngrok 外網穿透（API + 管理 UI）
 - [x] 系統一鍵重置（清除所有照片、設定、取件碼、首頁文字、自訂字型與網站圖示）
 - [x] 管理後台「開啟資料夾」快速開啟 incoming 目錄（跨平台；僅本機存取可用，ngrok 等遠端連線自動隱藏按鈕並由後端 403 雙重封鎖）
-- [x] 管理後台重組為 4 個分類 Tab（外觀 / 服務 / 照片 / 系統）
+- [x] 管理後台重組為 5 個分類 Tab（照片 / 活動 / 首頁 / 連線 / 系統）
 - [x] 管理後台深/淺色模式切換（CSS variables + `data-theme`，偏好存 `localStorage`）
 - [x] 管理後台多語系（正體中文 / 英文，`data-i18n` 屬性 + `TRANSLATIONS` 物件，偏好存 `localStorage`）
 - [x] **全頁面多語系擴展**（login / index / download 全部支援 zh-TW / en；自動偵測 `navigator.language`，`zh` 開頭→繁中，其餘→英文；`localStorage('pb-lang')` 跨頁持久化，admin.html 手動切換後其他頁面跟隨）
@@ -235,10 +235,10 @@ HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/�
 - [x] `delete_bg` / `delete_font` 消除 TOCTOU 競態（先 exists() 再 unlink() 改為直接 unlink() + 捕捉 FileNotFoundError，CWE-367）
 - [x] LINE API 呼叫設定 10 秒 timeout（防止 LINE 服務無回應時 worker 永久掛起）
 - [x] **ZAP 弱點掃描全面修補**（ZAP by Checkmarx，2026-06-04 掃描結果）
-  - **CSP `style-src 'unsafe-inline'` 最小化**（Medium/High）：這是 2026-06-04 原始掃描的修補記錄，當時涵蓋 4 個模板與 111 個 `style=""` inline attribute；`index.html` 移除 Tailwind Play CDN，公開頁面改用 nonce。後續新增的 `/app` 也使用公開頁面的 nonce CSP（且僅該路徑允許同源相機）；目前共有 5 個 HTML 頁面模板。`/admin` 路徑保留 `'unsafe-inline'`（Tailwind Play CDN 動態注入 `<style>` 的必要條件，頁面仍要求管理員 Session）
+  - **CSP `style-src 'unsafe-inline'` 最小化**（Medium/High）：這是 2026-06-04 原始掃描的修補記錄，當時涵蓋 4 個模板與 111 個 `style=""` inline attribute；`index.html` 移除 Tailwind Play CDN，公開頁面改用 nonce。後續新增的 `/app` 也使用公開頁面的 nonce CSP（且僅該路徑允許同源相機）；目前共有 5 個 HTML 頁面模板。`/admin` 路徑保留 `'unsafe-inline'`（Tailwind Play CDN 動態注入 `<style>` 的必要條件，頁面仍要求管理員 Session）。**此例外已移除**：`admin.html` 現在不載入 Tailwind CDN，全站皆無 `unsafe-inline`
   - **SRI 缺失修補**（Medium/High）：Tailwind Play CDN 為動態 JIT CDN，回應內容不固定無法計算 SRI hash；從 `index.html` 移除解決根本問題
   - **CSRF 防護**：登入及管理端狀態變更須提供與 Cookie 綁定的 CSRF token；有 Origin 時也會驗證。login form 由 axios 提交，不使用原生 `method`／`action`
-  - **跨域 JS 來源消除**（Low/Medium）：`index.html` 移除 Tailwind CDN 後，公開頁面不再載入外部 JS（admin.html 保留 Tailwind CDN，後台頁已驗證身分）
+  - **跨域 JS 來源消除**（Low/Medium）：`index.html` 移除 Tailwind CDN 後，公開頁面不再載入外部 JS（當時 admin.html 保留 Tailwind CDN，之後已移除）
 - [x] **admin.html 互動功能回歸修復**（ZAP 修補後遺症）：ZAP 修補將 `style="display:none"` 移至 CSS 規則後，JS 中 `element.style.display = ''` 無法再顯示元素（空字串只清除 inline style，CSS 規則仍生效）；修復：`#gallerySettingsMsg` 的顯示改為 `style.display = 'inline'`；`showUploadPanel()` 的可見性判斷改用 `getComputedStyle(panel).display === 'none'`，且改為 `style.display = 'block'`
 
 ## 工作流程
@@ -261,6 +261,7 @@ HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/�
 | GET | `/admin` | 管理後台（需登入）|
 | GET | `/login` | 登入頁面 |
 | POST | `/api/admin/reset` | 系統一鍵重置 |
+| GET | `/api/admin/diagnostics` | 效能診斷（僅最高管理者 `admin`）|
 
 ### 身份驗證
 | 方法 | 端點 | 說明 |
@@ -286,7 +287,7 @@ HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/�
 | GET | `/api/admin/bg-status` | 底圖狀態（需登入） |
 
 ### 網站圖示
-管理後台「外觀」頁籤可上傳、替換或移除 ICO 網站圖示。上傳檔案會驗證 ICO 內容，大小上限為 1 MiB；已設定的圖示透過公開 `/favicon.ico` 提供，移除後回傳 204。
+管理後台「首頁」頁籤可上傳、替換或移除 ICO 網站圖示。上傳檔案會驗證 ICO 內容，大小上限為 1 MiB；已設定的圖示透過公開 `/favicon.ico` 提供，移除後回傳 204。
 
 | 方法 | 端點 | 說明 |
 |------|------|------|
@@ -302,7 +303,7 @@ HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/�
 | POST | `/api/admin/index-text` | 儲存首頁文字設定 |
 
 ### 系統公告
-後台「外觀」頁籤可啟用／停用首頁右上角公告，並編輯最多 800 字的 Markdown。公告預設停用；首頁只在開關啟用且內容非空時顯示。訪客關閉公告後，它只會在目前頁面載入期間隱藏，重新整理後會再依管理員設定顯示。支援 CommonMark 與表格等擴充語法；渲染結果經 HTML allowlist 清理後才呈現。
+後台「首頁」頁籤可啟用／停用首頁右上角公告，並編輯最多 800 字的 Markdown。公告預設停用；首頁只在開關啟用且內容非空時顯示。訪客關閉公告後，它只會在目前頁面載入期間隱藏，重新整理後會再依管理員設定顯示。支援 CommonMark 與表格等擴充語法；渲染結果經 HTML allowlist 清理後才呈現。
 
 | 方法 | 端點 | 說明 |
 |------|------|------|
@@ -357,7 +358,7 @@ HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/�
 | POST | `/api/admin/gallery-settings` | 儲存 Gallery 設定（`enabled`、`watermark_text`）；浮水印變更時自動清除公開縮圖快取 |
 
 ### 自拍活動與模板（選用）
-未上傳模板、未開啟「自拍活動」時，系統行為與原本完全相同。合成結果寫入 `incoming/`，沿用取件碼、Gallery 與縮圖機制。
+首頁固定顯示前往 `/app` 的自拍按鈕（原本的管理後台按鈕已改掉；後台請直接開 `/admin`）。未上傳模板、未開啟「自拍活動」時，其餘行為與原本相同。合成結果寫入 `incoming/`，沿用取件碼、Gallery 與縮圖機制。
 
 完成合成後，`/app` 顯示預覽、取件碼、本機產生的 QR code 和取件連結；「再次拍攝」會重新載入可用版型，不會刪除已產生的照片。QR code 使用目前頁面的網址，跨裝置掃描時需使用掃描裝置可連線的 HTTPS 位址（例如 ngrok），不能使用 localhost。
 
@@ -383,7 +384,7 @@ LINE 交付沿用現有流程：客戶在 LINE 輸入取件碼取得 `/download/
 |------|------|------|
 | GET | `/download/{code}` | 取件頁面（速率限制：30 次/分/IP）|
 | GET | `/api/photo/{code}` | 取得照片原檔（`?dl=1` 強制下載；速率限制同上）|
-| GET | `/api/photo/{code}/thumb` | 取件頁預覽縮圖（480px WebP，無浮水印；速率限制同上；有快取）|
+| GET | `/api/photo/{code}/thumb` | 取件頁預覽縮圖（480px，依 `Accept` 回傳 WebP 或 JPEG，無浮水印；速率限制同上；有快取）|
 
 ### 即時通訊
 | 方法 | 端點 | 說明 |
@@ -435,7 +436,7 @@ LINE 交付沿用現有流程：客戶在 LINE 輸入取件碼取得 `/download/
 | 公告 Markdown 安全 | 公告以 CommonMark 與表格擴充語法渲染，公開 API 僅回傳經 HTML tag／attribute／protocol allowlist 清理的結果；原始 HTML 亦會通過清理，管理端寫入 API 限制 800 字並受 Session、CSRF 與 Origin 保護 |
 | 密碼輸入遮罩 | 改密碼透過頁內 Modal（`type="password"` 欄位）完成，不使用原生 `prompt()`（明碼顯示）|
 | 安全標頭 | `X-Content-Type-Options`、`X-Frame-Options: DENY`、`Referrer-Policy`、`Permissions-Policy`（僅 `/app` 設 `camera=(self)`，其他路徑為 `camera=()`）；HTTPS 環境下另加 `Strict-Transport-Security` |
-| Content-Security-Policy | `default-src 'self'`；`script-src` 使用 per-request nonce（`secrets.token_urlsafe(16)`）+ jsdelivr / tailwind CDN 白名單，無 `unsafe-inline`；HTML 模板所有 attribute event handler 已移除並改用 `addEventListener`；`style-src` 按路徑分流：**公開路徑（`/`、`/app`、`/login`、`/download/`）使用 per-request nonce，無 `unsafe-inline`**；`/admin` 路徑保留 `'unsafe-inline'`（Tailwind Play CDN 動態注入 `<style>` 的必要條件，管理頁本身要求 Session）；`font-src` 白名單 fonts.gstatic.com；`img-src` 允許 `data:` / `blob:`；`connect-src 'self'`；`form-action 'self'`；`frame-ancestors 'none'`；`object-src 'none'`；`base-uri 'self'` |
+| Content-Security-Policy | `default-src 'self'`；`script-src` 使用 per-request nonce（`secrets.token_urlsafe(16)`）+ jsdelivr 白名單，無 `unsafe-inline`；HTML 模板所有 attribute event handler 已移除並改用 `addEventListener`；**`style-src` 所有路徑（含 `/admin`）皆使用 per-request nonce，無 `unsafe-inline`**，外部樣式僅允許 fonts.googleapis.com；`font-src` 白名單 fonts.gstatic.com；`img-src` 允許 `data:` / `blob:`；`connect-src 'self'`；`form-action 'self'`；`frame-ancestors 'none'`；`object-src 'none'`；`base-uri 'self'` |
 | HTTP 掃描探測限制 | 所有 HTTP 路徑（含一般網頁）共用來源 IP 探測記錄；達門檻後暫時封鎖該來源的所有 HTTP 請求。有效路由錯誤、靜態掛載與 `/.well-known` 不計入一般未匹配 404 探測；WebSocket 不在此 middleware 範圍內，另由 WebSocket 認證與來源檢查保護 |
 | 客戶自拍 API | `/api/v1/customer/*` 為免登入的客戶流程；自拍合成仍檢查活動開關、IP 速率限制、request body 限制、單張 12 MiB／50M 像素上限及最多 2 個並行合成工作 |
 | Subresource Integrity | `login.html` / `admin.html` 的 Axios CDN 標籤加上 `integrity="sha384-..."` + 版本固定為 `axios@1.16.1`，瀏覽器驗證 hash 失敗時拒絕執行，防止 CDN 供應鏈攻擊 |
@@ -464,7 +465,7 @@ LINE 交付沿用現有流程：客戶在 LINE 輸入取件碼取得 `/download/
 
 ---
 
-**版本**: 0.6.0 | **更新**: 2026-11-13（模板透明槽位偵測、客戶自拍合成 `/app`、左右對稱版型、後台誤判槽位刪除；前次：2026-11-11 帳號權限：admin 為最高管理者、改密碼僅限本人、改自己密碼後自動跳轉登入、後台 401 自動導向登入；前次：Linux 繁中浮水印字型；前次：Linux 啟動、初始化管理員密碼、Gallery 停用端點封鎖、帳號 session 撤銷與回歸測試）| **狀態**: 上線前驗證中
+**版本**: 0.6.0 | **更新**: 2026-12-07（後台改為 5 個分頁並移除 Tailwind CDN、圖片載入加速、文件同步；前次 2026-11-13：模板透明槽位偵測、客戶自拍合成 `/app`、左右對稱版型、後台誤判槽位刪除；前次：2026-11-11 帳號權限：admin 為最高管理者、改密碼僅限本人、改自己密碼後自動跳轉登入、後台 401 自動導向登入；前次：Linux 繁中浮水印字型；前次：Linux 啟動、初始化管理員密碼、Gallery 停用端點封鎖、帳號 session 撤銷與回歸測試）| **狀態**: 上線前驗證中
 
 ## 開發狀態與規劃
 
@@ -474,18 +475,18 @@ LINE 交付沿用現有流程：客戶在 LINE 輸入取件碼取得 `/download/
 | 深/淺色模式切換 | login / index | 🚧 規劃中 | 尚未擴展 |
 | 多語系（i18n）| admin.html | ✅ 完成 | `TRANSLATIONS` 物件 + `data-i18n`，支援 zh-TW / en |
 | 多語系（i18n）| login / index / download | ✅ 完成 | 自動偵測瀏覽器語言；TRANSLATIONS + applyLang + data-i18n；偏好跨頁持久化 |
-| Gallery 管理後台控制 | admin.html | ✅ 完成 | 照片 tab 新增 Gallery 設定卡片：開/關切換（toggle switch）+ 浮水印文字自訂；浮水印變更自動清伺服器快取並以 `wm_version` 使瀏覽器快取失效 |
+| Gallery 管理後台控制 | admin.html | ✅ 完成 | 首頁 tab 的 Gallery 設定卡片：開/關切換（toggle switch）+ 浮水印文字自訂；浮水印變更自動清伺服器快取並以 `wm_version` 使瀏覽器快取失效 |
 | 系統公告 | index.html / admin.html | ✅ 完成 | 後台設定首頁公告開關與最多 800 字 Markdown；首頁右上角顯示安全清理後的 CommonMark／表格內容，可關閉至重新載入頁面 |
-| 模板自動偵測 + 客戶自拍合成 | admin.html / app.html | ✅ 完成 | 後台上傳含透明區域的 PNG 自動偵測槽位（可微調）；`/app` 自拍頁依槽位順序拍攝後合成，結果進入取件碼流程；相機控制與列印尚未實作 |
+| 模板自動偵測 + 客戶自拍合成 | admin.html / app.html | ✅ 完成 | 後台上傳含透明區域的 PNG 自動偵測槽位（可微調）；`/app` 自拍頁依槽位順序拍攝後合成，結果進入取件碼流程；後台照片卡片可用瀏覽器列印，硬體相機控制未實作 |
 | 管理員網頁上傳照片 | admin.html | ✅ 完成 | 照片 tab 新增「上傳照片」按鈕；多選 JPG / PNG；自動安全命名 + 取件碼；即時插卡並廣播 WebSocket |
 | 全域佇列上傳 + 懸浮進度視窗 | admin.html | ✅ 完成 | 2 線程並發全域佇列；第二次點擊繼續排隊不另開 pool；右下角懸浮面板逐檔顯示進度條；完成綠勾 / 失敗紅叉；3 秒自動收起 |
-| CSP `script-src unsafe-inline` 移除；`style-src` 公開路徑 nonce 化 | 全頁面 | ✅ 完成 | Nonce 方案：middleware 生成 per-request nonce，`_apply_nonce()` 注入目前 5 個 HTML 頁面模板；`script-src` 全路徑移除 `unsafe-inline`；`style-src` 按路徑分流（公開路徑含 `/app` 使用 nonce，`/admin` 保留 `unsafe-inline` 供 Tailwind CDN）；原 4 個模板的 111 個 `style=""` inline attribute 全數轉為具名 CSS class；新增的 `app.html` 也使用 nonce 且無 inline style attribute；**所有 attribute event handler 已移除，改用 `addEventListener`** |
-| ZAP 弱點掃描修補 | 全頁面 | ✅ 完成 | style-src unsafe-inline 最小化（公開路徑 nonce-only）、SRI 問題（Tailwind CDN 移除）、管理端 CSRF token 與 Origin 驗證、跨域 JS 來源消除（index.html 無外部 JS） |
+| CSP `unsafe-inline` 移除（`script-src` / `style-src` nonce 化）| 全頁面 | ✅ 完成 | Nonce 方案：middleware 生成 per-request nonce，`_apply_nonce()` 注入目前 5 個 HTML 頁面模板；`script-src` 全路徑移除 `unsafe-inline`；`style-src` 全路徑使用 nonce（`/admin` 原有的 Tailwind CDN 例外已移除）；原 4 個模板的 111 個 `style=""` inline attribute 全數轉為具名 CSS class；新增的 `app.html` 也使用 nonce 且無 inline style attribute；**所有 attribute event handler 已移除，改用 `addEventListener`** |
+| ZAP 弱點掃描修補 | 全頁面 | ✅ 完成 | style-src unsafe-inline 移除、SRI 問題（Tailwind CDN 移除）、管理端 CSRF token 與 Origin 驗證、跨域 JS 來源消除（index.html 無外部 JS） |
 
 
-## 選用相機與列印
+## 自拍相機與列印
 
-- **相機**：後台「相機拍照」使用瀏覽器 `getUserMedia`，將相機當 USB 網路攝影機。Sony A7C / A7 IV 請開啟 USB 串流或安裝 Imaging Edge Webcam；Canon 請安裝 EOS Webcam Utility。需在 localhost 或 HTTPS 開啟後台；拍攝結果加入既有上傳流程。
+- **相機**：僅客戶自拍頁 `/app` 使用瀏覽器 `getUserMedia`（需 localhost 或 HTTPS）。後台的「相機拍照」功能已移除；專業相機的照片請放入 `storage/incoming/` 或從後台上傳。
 - **列印**：照片卡片的「列印」按鈕會在管理員自己的瀏覽器開啟系統列印視窗（經 ngrok 遠端也可使用），由該裝置選擇印表機。
 - **模板偵測**：與影像邊緣相連的透明區在存在內部透明區時會被忽略（視為外圍留白）。
 - `start.bat` 依 lock 檔與安裝 marker 決定是否以 `--require-hashes` 安裝相依套件。

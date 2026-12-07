@@ -105,12 +105,13 @@ backend/app/
     ├── index.html   ← 公開首頁（Hero + Gallery 雙區塊 scroll-snap + 系統公告浮窗）
     ├── admin.html   ← 管理後台
     ├── login.html
-    └── download.html
+    ├── download.html
+    └── vendor/      ← 本地第三方 JS（qrcode-generator，供 /app 產生 QR code）
 ```
 
 `storage/` 目錄由程式自動建立，不應納入版本控制（`accounts.json` 含密碼雜湊，`line_config.json` 含 API Token）。
 
-網站圖示存於 `storage/favicon.ico`，由管理員在後台「外觀」頁籤上傳；`/favicon.ico` 對外提供目前圖示，尚未上傳時回傳 204。上傳僅接受有效 ICO，最大 1 MiB；系統重置會移除圖示。
+網站圖示存於 `storage/favicon.ico`，由管理員在後台「首頁」頁籤上傳；`/favicon.ico` 對外提供目前圖示，尚未上傳時回傳 204。上傳僅接受有效 ICO，最大 1 MiB；系統重置會移除圖示。
 
 **縮圖快取命名規則：**
 - 管理端縮圖：`storage/thumbs/{filename}.thumb.webp`（含原始檔名）
@@ -169,6 +170,7 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 
 | 日期 | 決策 | 原因 |
 |------|------|------|
+| 2026-12-07 | 管理後台改為 5 個分頁（照片／活動／首頁／連線／系統），移除 Tailwind CDN 改用頁內 CSS；視覺維持原本的和風樣式 | 長期疊加使後台凌亂，按使用情境重新分組；曾試過較柔和／現代化的改版，使用者偏好原本風格而還原。舊分頁名稱由 `TAB_ALIASES` 相容 |
 | 2026-12-07 | 系統公告使用獨立 `announcement_config.json`；後台設定開關與最多 800 字 Markdown，首頁顯示可關閉的浮窗 | 公告與 Gallery／首頁標題是不同設定域；Markdown 使用 CommonMark 與表格擴充渲染，公開 API 僅回傳經 HTML allowlist sanitizer 清理的結果；關閉僅存於當次頁面 DOM，重新載入後依管理員設定顯示 |
 | 2026-12-01 | 管理端新增選用 IP/CIDR 白名單、CSRF token 與 Origin 驗證；Session 只由認證 HTTP 操作刷新 | 保護管理介面、避免 WebSocket 背景活動延長閒置期限；公開取件、自拍與 LINE webhook 不套管理端檢查 |
 | 2026-11-21 | 敏感路徑與異常 404 以 HTTP middleware 按來源 IP 計數，達門檻暫時回傳 429 | 此 middleware 套用於所有 HTTP 路徑（頁面、API、靜態資源）；達門檻後同一來源的所有 HTTP 請求均會暫時回傳 429。來源僅透過 `_get_client_ip`；Uvicorn 停用代理標頭處理；直接比對敏感清單，巢狀比對僅限設定的精確結尾（預設 `/.env`、`/.git/config`、`/.git/head`），排除已匹配路由、已掛載靜態目錄及 `/.well-known`；一般 404 僅計入未匹配路由。自訂敏感清單不得列入有效路由。記錄和封鎖為單程序記憶體狀態，隨每小時清理任務移除過期項，重啟清空、多 worker 不共用；共用 IP 可能誤封，WebSocket 不受 HTTP middleware 限制；已在處理中的請求不保證中止 |
@@ -188,7 +190,7 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 | 2026-11-13 | 模板支援左右對稱 `mirror_rows`：同一列（垂直重疊超過一半）的槽位共用一張照片；上傳時若每列恰好 2 槽位則自動啟用，後台可勾選/取消 | 客戶版型為左右對稱（4 列 × 2 = 8 槽放 4 張）；`template_service.photo_groups()` 是「需要幾張照片」的唯一依據，`/api/v1/customer/templates` 只回傳每組的代表槽位，`customer_composite` 驗證照片數須等於組數；舊模板無此欄位視為 false，行為不變 |
 | 2026-11-13 | 後台可刪除誤判槽位（確認後立即儲存，至少保留 1 個）；`/app` 新增「從相簿選取照片」（可多選，依序補滿槽位）；相機被拒絕時仍可用相簿 | 偵測可能誤判；使用者不一定能用相機；HTTPS 檢查失敗（非安全環境）時仍整頁顯示提示，不提供相簿上傳 |
 | 2026-11-14 | 後台「列印」改為管理員瀏覽器端列印（部分推翻 2026-06-02 移除 printer）：照片卡片的列印按鈕將圖片載入隱藏 `#printArea`，以 `@media print` 僅顯示該圖並呼叫 `window.print()` | 原設計由伺服器直接列印且僅限本機，經 ngrok 的管理員無法使用；使用者決定直接開啟該管理員自己系統的列印視窗；因此移除 `print_service.py`、`print_config.json` 與相關 API，無新增伺服器端點或常數；圖片經已受保護的 `/static/incoming/` 載入，需管理員登入 |
-| 2026-11-14 | 後台「相機拍照」採 USB 網路攝影機模式（Sony USB Streaming / Imaging Edge Webcam、Canon EOS Webcam Utility），以瀏覽器 `getUserMedia` 擷取並推入既有上傳佇列 | digiCamControl 對 Sony 僅支援舊 Wi-Fi API；不引入相機 SDK、後端零新依賴；解析度受 UVC 限制；需 localhost 或 HTTPS。**現行程式狀態：** `Permissions-Policy` 僅 `/app` 設為 `camera=(self)`，`/admin` 目前為 `camera=()`；此列原先記載的 `/admin` 放寬已不符合目前實作 |
+| 2026-11-14 | 後台「相機拍照」採 USB 網路攝影機模式（Sony USB Streaming / Imaging Edge Webcam、Canon EOS Webcam Utility），以瀏覽器 `getUserMedia` 擷取並推入既有上傳佇列 | digiCamControl 對 Sony 僅支援舊 Wi-Fi API；不引入相機 SDK、後端零新依賴；解析度受 UVC 限制；需 localhost 或 HTTPS。**現行程式狀態：** `Permissions-Policy` 僅 `/app` 設為 `camera=(self)`，`/admin` 目前為 `camera=()`；此列原先記載的 `/admin` 放寬已不符合目前實作。**後台相機拍照功能其後已移除**（commit `9f61109`），本列僅為歷史紀錄 |
 | 2026-12-07 | 管理員可在後台上傳或移除 ICO 網站圖示；未設定時 `/favicon.ico` 回傳 204 | 圖示固定儲存於 `storage/favicon.ico`，上傳時驗證 ICO 格式與 1 MiB 大小上限，管理端狀態變更沿用 Session／CSRF／Origin 保護；favicon 是公開資源，系統重置會一併移除 |
 | 2026-11-14 | 槽位偵測過濾邊緣透明區 | 模板外圍透明留白會被誤判為槽位；若透明區碰到影像邊緣且存在內部透明區則捨棄，全部皆碰邊（滿版槽位）則保留；取捨：混合版型中刻意貼邊的槽位會被丟棄，需調整模板 |
 | 2026-11-13 | `/app` 路徑的 `Permissions-Policy` 為 `camera=(self)`，其餘路徑維持 `camera=()` | `getUserMedia` 需要相機權限，原全站 `camera=()` 會直接封鎖；僅對 `SELFIE_PAGE_ROUTE` 放寬到同源，其餘頁面不變；CSP 未改動（`/app` 與其他公開頁一樣 `style-src` nonce-only） |
@@ -468,7 +470,7 @@ html = _apply_nonce(_get_html("download.html"), request.state.csp_nonce).replace
 #### 驗收標準
 
 - 瀏覽器 Console 無任何 CSP 違規訊息（`Content Security Policy` 開頭的錯誤）
-- 所有頁面功能正常：admin 4-tab、上傳、Gallery、WebSocket 推播
+- 所有頁面功能正常：admin 5 個分頁（照片／活動／首頁／連線／系統）、上傳、Gallery、WebSocket 推播
 - `curl -I http://localhost:8000/` 的 `Content-Security-Policy` 響應標頭：`script-src` **不含** `unsafe-inline`；`style-src` **含** `nonce-*`，**不含** `unsafe-inline`
 - `curl -I http://localhost:8000/admin` 的 `Content-Security-Policy` 響應標頭：`script-src` 與 `style-src` 均含 `nonce-*`，且均**不含** `unsafe-inline`
 
@@ -504,7 +506,7 @@ html = _apply_nonce(_get_html("download.html"), request.state.csp_nonce).replace
 
 ### 多語系 i18n
 
-**全頁面已完整實作**（admin / login / index / download）
+**全頁面已完整實作**（admin / login / index / app / download）
 
 #### 設計決策
 - 純 JS 方案：在 HTML `<script>` 中定義 `const TRANSLATIONS = { 'zh-TW': {...}, 'en': {...} }`
@@ -551,5 +553,5 @@ navigator.language               ← zh 開頭 → 'zh-TW'；其餘 → 'en'
 - **不需要** migrations — 沒有資料庫，所有資料存在 JSON 文件
 - **不需要** 安裝 bcrypt / argon2 — 已用 Python 內建 `hashlib.pbkdf2_hmac`
 - **不需要** 前端建置工具 — 各頁直接維護 HTML、CSS 與 JavaScript
-- **不需要** Docker — 設計為 Windows 單機直接執行
+- **不需要** Docker — 設計為單機（Windows / Linux）直接執行
 - **不需要** i18n 函式庫（i18next 等）— 純 JS 翻譯物件即可
