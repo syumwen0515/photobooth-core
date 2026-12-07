@@ -35,7 +35,7 @@
 | 圖片處理 | Pillow + numpy（Pillow 操作必須用 `run_in_executor` 非同步化；numpy 僅用於模板透明槽位偵測）|
 | 外網穿透 | pyngrok |
 | LINE 整合 | line-bot-sdk v3 |
-| 前端 | 純 HTML + Axios CDN（無建置工具）；`admin.html` 使用 Tailwind CDN，其餘頁面已移除 |
+| 前端 | 純 HTML + Axios CDN（無建置工具）；各頁樣式以頁面內 CSS 維護 |
 
 ---
 
@@ -235,10 +235,10 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 | 2026-06-04 | 字型上傳改為支援多選批次 | 使用者每次只能選一個字型檔上傳，多字型需重複操作；`upload_font` 後端改為 `files: List[UploadFile]`，逐檔驗證（格式 / 大小），全部成功才一次寫入 metadata，部分失敗時仍儲存成功的字型並以 `errors` 陣列回傳失敗清單；前端 `fontFile` input 加 `multiple` 屬性，`uploadFont()` 改用 `files.forEach(f => formData.append('files', f))` 打包；成功後顯示上傳數量，部分失敗時另以 `alert` 列出失敗檔名與原因 |
 | 2026-06-04 | ngrok 重置、啟動驗證、Token 狀態提示；Gallery 快取重置；pyngrok in-memory 清理；重置後 Gallery UI 不同步 | **Bug 1（重置未清 ngrok）**：`reset_system()` 未清除 `ngrok_config.json` 也未停止隧道；**Fix**：重置最前面加「停止並清除 ngrok 設定」區塊，`stop_tunnel()` → 刪 `NGROK_CONFIG_FILE` → `conf.get_default().auth_token = None`（清 pyngrok in-memory）。**Bug 2（重啟後 Token 輸入框空白）**：`/api/admin/ngrok/status` 不含 token 是否存在的資訊，UI 無法顯示「已儲存」；**Fix**：`get_ngrok_status()` 新增 `has_token` 欄位；`applyNgrokUI()` 加第三參數，非活動狀態時顯示/隱藏 `#ngrokTokenSaved` 徽章；`loadNgrokStatus()` 傳入 `res.data.has_token`；reset handler 補呼叫 `loadNgrokStatus()`。**Bug 3（pyngrok 快取繞過重置）**：pyngrok 自有 token 快取（`~/.ngrok2/ngrok.yml`），重置後不需 token 即可啟動；**Fix 1（API 層）**：`start_ngrok()` 先驗證 `_load_ngrok_token() is not None`，None 則 400；**Fix 2（in-memory）**：重置時呼叫 `conf.get_default().auth_token = None` 清除當前進程的快取。**Bug 4（Gallery 快取未重置）**：`reset_system()` 完全未處理 `gallery_config.json`（未刪除），且即使刪了 `_gallery_config_cache` 仍持有舊資料，重置後 gallery 設定不變；`_invalidate_public_thumbs()` 也未呼叫導致舊浮水印縮圖仍被服務；**Fix**：重置加「重置 Gallery 設定」區塊，刪 `GALLERY_CONFIG_FILE` → `_gallery_config_cache = None` → `_invalidate_public_thumbs()`。**Bug 5（重置後 Gallery UI 不同步）**：`resetSystem()` JS handler 呼叫了 `loadIncoming`、`loadNgrokStatus`、`loadLineConfig` 等，但漏掉 `loadGallerySettings()`，導致 Gallery 區塊的浮水印文字等設定在 admin UI 仍顯示舊值，必須手動重新整理才能看到正確狀態；**Fix**：在 reset handler 的更新序列加入 `loadGallerySettings()` |
 | 2026-06-04 | CSP `unsafe-inline` 移除：採用 Nonce 方案 | 備選方案「抽出 .js/.css 靜態檔」須新增 mount 且 JS 與 HTML 緊密耦合，維護負擔大；「靜態 CSP Hash」每次改 inline 內容都要重算 hash，與直接編輯 HTML 的開發流程衝突；Nonce 方案：`add_security_headers` middleware 在 `call_next` 之前生成 `secrets.token_urlsafe(16)` 存入 `request.state.csp_nonce`，路由層呼叫 `_apply_nonce(html, nonce)` 替換 `__CSP_NONCE__` 佔位符；4 個 HTML 模板的 `<script>`（無 src）與 `<style>` 標籤均已加 `nonce="__CSP_NONCE__"`；HTML cache 仍有效（快取含佔位符的模板，替換在記憶體進行，開銷遠小於磁碟 I/O） |
-| 2026-06-04 | `style-src` 無法移除 `unsafe-inline`（Tailwind Play CDN 根本限制） | Tailwind Play CDN（`cdn.tailwindcss.com`）以 JavaScript 動態插入 `<style>` 元素，無法預先帶 nonce；CSP Level 2 規定：當 `style-src` 含 `nonce-*` 時 `unsafe-inline` 自動被忽略，因此 `style-src 'nonce-{nonce}' 'unsafe-inline'` 也不可行；`<meta property="csp-nonce">` 機制亦測試確認無效；唯一有效方案是 `style-src 'unsafe-inline'`（不含 nonce），Tailwind 動態 style 才能通過；CSS injection 危害遠低於 script injection，為可接受的設計決策 |
+| 2026-06-04 | `style-src` 無法與 Tailwind Play CDN 共用 nonce（已由階段 4 取代） | Tailwind Play CDN（`cdn.tailwindcss.com`）會動態插入沒有 nonce 的 `<style>`；當時因此讓 `/admin` 使用 `style-src 'unsafe-inline'`。階段 4 已移除 admin Tailwind CDN，改用本地 CSS，所有頁面現在皆可使用 per-request style nonce。 |
 | 2026-06-04 | HTML 模板全面移除 inline event handler（attribute 形式），改用 `addEventListener` | inline event handler（`onclick="…"`、`onchange="…"` 等 attribute 形式）屬於「inline script」；在 `script-src` 含有 `nonce-*` 但不含 `unsafe-inline` 的 CSP Level 3 環境下，瀏覽器對這類 attribute event handler **一律封鎖**，且無法為其附加 nonce（nonce 只對 `<script>` 元素本體有效）；0.4.9 nonce 化完成後，所有頁面的互動按鈕功能全部靜默失效（無 console error，僅 handler 不執行）；修正方式：admin.html 22 個 handler 全部移至 `DOMContentLoaded` 的 `addEventListener` 呼叫，動態生成的重試按鈕改用 `data-uid` + 事件委派；index.html 1 個；login.html 的 hover 效果改為 CSS `:hover`；download.html 無 script，無需修改 |
 | 2026-06-06 | Login form 移除 `method="post" action="/api/auth/login"`（撤銷 2026-06-03 決策）| 登入由 JS 攔截並以 JSON POST 提交；2026-12-01 起另外要求 CSRF token 和 Origin 驗證，不依賴 CORS 作為唯一防線 |
-| 2026-06-06 | `index.html` 移除 Tailwind Play CDN；公開頁面 `style-src` 改用 `nonce-{nonce}`；`/admin` 路徑保留 `'unsafe-inline'`（ZAP SRI / 跨域 JS / style-src unsafe-inline 警告）| `cdn.tailwindcss.com` 是 JIT 動態 CDN，每次回應內容不固定，SRI hash 無法計算（ZAP SRI finding）；同時被 ZAP 標記為跨域 JS 來源（cross-domain JS finding）；解法：從 `index.html` 完全移除 Tailwind CDN，所有 utility class 改寫為具名 CSS class 置入 `<style nonce>` 區塊；`admin.html` 保留 Tailwind CDN（後台頁，已驗證身分，遷移成本高）；**Tailwind Play CDN 執行時動態注入無 nonce 的 `<style>` 元素，CSP `style-src nonce` 會封鎖這些注入，導致所有 utility class 失效、layout 崩潰**；解法：`add_security_headers` middleware 根據 `request.url.path` 切換：`/admin` 路徑用 `'unsafe-inline'`（允許 Tailwind CDN 注入），其餘路徑用 `'nonce-{nonce}'`；4 個模板共 111 個 inline `style=""` attribute 全部轉換為具名 CSS class |
+| 2026-06-06 | 公開頁面移除 Tailwind Play CDN（admin 的歷史例外已由階段 4 取代） | 當時 `index.html` 先改用 nonce CSS，`admin.html` 暫留 Tailwind CDN 並以 `/admin` 的 `style-src 'unsafe-inline'` 相容；階段 4 已移除 admin CDN、改用本地 CSS，並讓所有路徑統一使用 per-request style nonce。早期模板的 inline `style=""` 亦已改為具名 CSS class。 |
 | 2026-06-06 | 動態 `@font-face` 注入改用預埋 `<style nonce>` + CSSOM 修改（`style-src nonce` 修補的必要手段）| `applyFont()` 原本以 `document.createElement('style')` 動態插入 `@font-face`；移除 `style-src 'unsafe-inline'` 後，動態建立的 `<style>` 元素無 nonce，被 CSP 封鎖；解法：HTML 預埋 `<style id="custom-font-style" nonce="__CSP_NONCE__">` 空元素，JS 改為 `document.getElementById('custom-font-style').textContent = "@font-face{...}"`（CSSOM `.textContent` 操作已通過 nonce 審核的元素，不觸發 CSP 重新驗證）；`element.style.property = value`（CSSOM API）亦不受 CSP style-src 管控，可安全使用 |
 
 ---
@@ -277,7 +277,7 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 - **不得**恢復 `admin/admin` 預設密碼 — 新安裝必須使用 `PB_INITIAL_ADMIN_PASSWORD`（至少 12 字元）或由 `secrets.token_urlsafe()` 產生一次性密碼；舊的 `admin/admin` 帳號在啟動時必須輪替
 - **不得**在 `open_incoming_folder()` 恢復使用 `Host` header 做本機檢查 — `Host` header 是用戶端可控制的 HTTP 標頭；透過 ngrok 的請求可偽造 `Host: localhost` 通過檢查；必須改用 `request.client.host`（TCP 連線來源 IP）
 - **不得**移除 `change_password` / `delete_account` 路由的權限檢查 — 改密碼僅限本人或 `SUPER_ADMIN_USERNAME`；刪帳號僅 `SUPER_ADMIN_USERNAME`，且該帳號不可被刪（`auth.delete_account` 亦拒絕）；僅隱藏前端按鈕不足以防護
-- **不得**在 `script-src` 中重新加入 `'unsafe-inline'` — nonce 已替代 `unsafe-inline`，重新加入使 XSS 攻擊者可注入任意 script；`style-src` 的 `'unsafe-inline'` 僅允許存在於 `/admin` 路徑（Tailwind Play CDN 動態注入 `<style>` 的必要條件），**不得**擴展到 `/`、`/login`、`/download/` 等公開路徑
+- **不得**在任何路徑的 `script-src` 或 `style-src` 中加入 `'unsafe-inline'` — 全站均使用 per-request nonce；admin 的 Tailwind CDN 例外已移除
 - **不得**在任何 HTML 模板中新增無 `nonce` 屬性的 `<script>` 標籤（無 `src`）— 缺少 nonce 的 inline script 會被 `script-src 'nonce-...'` 阻擋，造成 JS 功能中斷
 - **不得**對 `_apply_nonce(html, nonce)` 傳入靜態或可預測的 nonce 字串 — nonce 必須來自 `request.state.csp_nonce`（每請求由 `secrets.token_urlsafe(16)` 生成），重用或可預測的 nonce 使 CSP nonce 保護失效
 - **不得**在 HTML 模板中使用 attribute 形式的 inline event handler（`onclick="…"`、`onchange="…"`、`onmouseover="…"` 等）— CSP Level 3 `script-src 'nonce-*'` 會封鎖所有 attribute event handler（nonce 對 `<script>` 元素有效，對 HTML attribute 無效）；所有事件綁定必須在 `<script nonce="__CSP_NONCE__">` 區塊內以 `addEventListener` 完成；動態生成的元素（如重試按鈕）改用 `data-*` 屬性 + 事件委派（event delegation）
@@ -335,7 +335,7 @@ async def public_thing(code: str, request: Request) -> ...:
 
 ## 前端修改
 
-`templates/` 下的 HTML 是純靜態檔案，Tailwind 和 Axios 從 CDN 載入。沒有建置流程，直接編輯 HTML 即可。
+`templates/` 下的 HTML 是純靜態檔案，Axios 從 CDN 載入；樣式和翻譯物件留在各頁 HTML。沒有建置流程，直接編輯 HTML 即可。
 
 修改前端後，若伺服器已啟動，需設 `RELOAD_ADMIN_HTML=true` 或重啟伺服器（預設會快取 HTML）。
 
@@ -362,7 +362,7 @@ curl -s https://cdn.jsdelivr.net/npm/axios@X.Y.Z/dist/axios.min.js | \
 
 | 指令 | 允許來源 |
 |------|---------|
-| `script-src` | `cdn.jsdelivr.net`、`cdn.tailwindcss.com` |
+| `script-src` | `cdn.jsdelivr.net` |
 | `style-src` | `fonts.googleapis.com` |
 | `font-src` | `fonts.gstatic.com` |
 
@@ -372,19 +372,18 @@ curl -s https://cdn.jsdelivr.net/npm/axios@X.Y.Z/dist/axios.min.js | \
 
 ### CSP Nonce
 
-**目標**：移除 `script-src 'unsafe-inline'`（XSS）；在不破壞 admin.html Tailwind CDN 的前提下，盡量限縮 `style-src 'unsafe-inline'` 的範圍。  
-**方案**：script-src 全路徑 nonce；style-src 按 `request.url.path` 分流：
+**目標**：script-src 與 style-src 均使用 per-request nonce，不使用 `'unsafe-inline'`。
+**方案**：所有路徑共用相同的 CSP nonce 策略：
 
 | 路徑 | `style-src` |
 |------|------------|
-| `/admin` | `'unsafe-inline' https://fonts.googleapis.com`（Tailwind Play CDN 動態注入 `<style>` 的必要條件）|
-| 其餘路徑 | `'nonce-{nonce}' https://fonts.googleapis.com`（嚴格 nonce）|
+| 所有頁面 | `'nonce-{nonce}' https://fonts.googleapis.com` |
 
-> **Tailwind Play CDN 根本限制**：Tailwind Play CDN 在瀏覽器中執行時，掃描 DOM class list 並以 JavaScript 動態 `document.head.appendChild(style)` 注入 CSS。這些 `<style>` 元素沒有 nonce，`style-src 'nonce-*'` 會封鎖全部注入，所有 utility class（`flex`、`p-4`、`min-h-screen` 等）失效，layout 完全崩潰。唯一解法是保留 `'unsafe-inline'`，或將 admin.html 完全遷離 Tailwind CDN（成本過高）。
+> `admin.html` 不載入 Tailwind CDN；所需的 layout、typography 和 preflight 樣式由本地 `<style nonce="__CSP_NONCE__">` 提供。編輯或新增動態 class 時，須同步維護該 stylesheet。
 
 > **script-src `unsafe-inline` 移除**（0.4.9）：per-request nonce（`secrets.token_urlsafe(16)`）存入 `request.state.csp_nonce`，路由層呼叫 `_apply_nonce(html, nonce)` 替換 `__CSP_NONCE__` 佔位符，所有無 src 的 `<script>` 標籤加 nonce 屬性，attribute event handler 全數移除改用 `addEventListener`。
 >
-> **style-src 公開路徑 nonce 化**（0.5.x ZAP 修補）：`index.html` 移除 Tailwind Play CDN；原始 4 個模板的 111 個 `style=""` inline attribute 轉換為具名 CSS class 置入 `<style nonce>` 區塊。後續新增的 `app.html` 也使用 per-request nonce，且不含 `style=""` attribute；目前共有 5 個頁面模板（`index.html`、`app.html`、`admin.html`、`login.html`、`download.html`）。動態 `@font-face` 注入改用預埋空 `<style id="custom-font-style" nonce>` + CSSOM `.textContent`；middleware 對非 `/admin` 路徑（含 `/app`）改用 `'nonce-{nonce}'`。
+> **style-src nonce**：目前 5 個頁面模板（`index.html`、`app.html`、`admin.html`、`login.html`、`download.html`）均使用 per-request nonce，且不含 `style=""` attribute。動態 `@font-face` 注入使用預埋空 `<style id="custom-font-style" nonce>` + CSSOM `.textContent`。
 
 #### Phase 1：後端 Nonce 基礎設施（`main.py`）
 
@@ -396,15 +395,10 @@ async def add_security_headers(request: Request, call_next):
     nonce = secrets.token_urlsafe(16)
     request.state.csp_nonce = nonce
     response = await call_next(request)
-    # /admin keeps unsafe-inline for Tailwind Play CDN; all other paths use nonce
-    if request.url.path == "/admin":
-        style_src = "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
-    else:
-        style_src = f"style-src 'self' 'nonce-{nonce}' https://fonts.googleapis.com; "
     response.headers["Content-Security-Policy"] = (
         "default-src 'self'; "
-        f"script-src 'self' 'nonce-{nonce}' https://cdn.jsdelivr.net https://cdn.tailwindcss.com; "
-        f"{style_src}"
+        f"script-src 'self' 'nonce-{nonce}' https://cdn.jsdelivr.net; "
+        f"style-src 'self' 'nonce-{nonce}' https://fonts.googleapis.com; "
         "font-src 'self' https://fonts.gstatic.com; "
         "img-src 'self' data: blob:; "
         "connect-src 'self'; "
@@ -449,7 +443,7 @@ html = _apply_nonce(_get_html("download.html"), request.state.csp_nonce).replace
 
 #### Phase 2：HTML 模板標記（目前 5 個頁面模板）
 
-頁面模板為 `index.html`、`app.html`、`admin.html`、`login.html`、`download.html`。`/app` 是公開頁面，適用非 `/admin` 路徑的 `style-src 'nonce-{nonce}'`；相機權限僅由 `Permissions-Policy` 對 `/app` 放行。
+頁面模板為 `index.html`、`app.html`、`admin.html`、`login.html`、`download.html`。所有頁面均使用 `style-src 'nonce-{nonce}'`；相機權限僅由 `Permissions-Policy` 對 `/app` 放行。
 
 所有**無 `src` 屬性**的 `<script>` 加上 `nonce="__CSP_NONCE__"`（受 script-src nonce 強制驗證）；  
 `<style>` 標籤同樣加上 `nonce="__CSP_NONCE__"`（受 style-src nonce 強制驗證）；  
@@ -457,24 +451,17 @@ html = _apply_nonce(_get_html("download.html"), request.state.csp_nonce).replace
 **所有 attribute 形式的 inline event handler（`onclick=`、`onchange=` 等）必須移除**，改為在 `<script nonce>` 區塊以 `addEventListener` 綁定（CSP Level 3 的 nonce 只對 `<script>` 元素有效，attribute handler 同樣被封鎖）：
 
 ```html
-<!-- Before -->
-<script>tailwind.config = { darkMode: 'class' }</script>
-<style> ... </style>
-<script> /* 主 JS */ </script>
-
-<!-- After -->
-<script nonce="__CSP_NONCE__">tailwind.config = { darkMode: 'class' }</script>
+<!-- All inline scripts and styles use the per-response nonce. -->
 <style nonce="__CSP_NONCE__"> ... </style>
 <script nonce="__CSP_NONCE__"> /* 主 JS */ </script>
 ```
 
-帶 `src` 的**外部 CDN script**（Axios、Tailwind）**不需加 nonce**，已由 domain 白名單覆蓋：
+帶 `src` 的 **Axios CDN script** 不需加 nonce，已由 domain 白名單覆蓋：
 
 ```html
 <!-- 不需修改 -->
 <script src="https://cdn.jsdelivr.net/npm/axios@1.16.1/dist/axios.min.js"
         integrity="sha384-..." crossorigin="anonymous"></script>
-<script src="https://cdn.tailwindcss.com"></script>
 ```
 
 #### 驗收標準
@@ -482,7 +469,7 @@ html = _apply_nonce(_get_html("download.html"), request.state.csp_nonce).replace
 - 瀏覽器 Console 無任何 CSP 違規訊息（`Content Security Policy` 開頭的錯誤）
 - 所有頁面功能正常：admin 4-tab、上傳、Gallery、WebSocket 推播
 - `curl -I http://localhost:8000/` 的 `Content-Security-Policy` 響應標頭：`script-src` **不含** `unsafe-inline`；`style-src` **含** `nonce-*`，**不含** `unsafe-inline`
-- `curl -I http://localhost:8000/admin` 的 `Content-Security-Policy` 響應標頭：`script-src` **不含** `unsafe-inline`；`style-src` **含** `unsafe-inline`（/admin 路徑 Tailwind CDN 允許）
+- `curl -I http://localhost:8000/admin` 的 `Content-Security-Policy` 響應標頭：`script-src` 與 `style-src` 均含 `nonce-*`，且均**不含** `unsafe-inline`
 
 #### 不應採用的替代方案
 
@@ -490,8 +477,8 @@ html = _apply_nonce(_get_html("download.html"), request.state.csp_nonce).replace
 |------|---------|
 | 抽出為外部 `.js` / `.css` 靜態檔 | 需新增 `StaticFiles` mount 且 JS/CSS 與 HTML 緊密耦合，維護負擔大 |
 | CSP Hash（`sha256-...`）靜態計算 | 每次修改 inline script 都須手動重算 hash，與直接編輯 HTML 的開發流程衝突 |
-| 保留 Tailwind CDN + `style-src 'unsafe-inline'` | CSS injection 風險雖低於 script injection，但 ZAP 仍評為 Medium；已改用移除 Tailwind CDN + nonce 方案消除此警告 |
-| `<meta property="csp-nonce">` 讓 Tailwind CDN 讀取 nonce | Tailwind Play CDN 不支援此機制（測試確認無效），此方案已被排除 |
+| 使用 Tailwind Play CDN | 動態注入的 style 無 per-request nonce；admin 已改用本地 CSS，不再需要放寬 CSP |
+| `<meta property="csp-nonce">` 讓 Tailwind CDN 讀取 nonce | Tailwind Play CDN 不支援此機制（測試確認無效）；admin 已移除 CDN |
 
 ---
 
@@ -507,7 +494,7 @@ html = _apply_nonce(_get_html("download.html"), request.state.csp_nonce).replace
 #### 規則
 - 切換按鈕（`.btn-icon`）放在 admin header 右上角，登出按鈕左側
 - 不引入額外函式庫；`document.documentElement.setAttribute('data-theme', theme)` 套用
-- Tailwind CDN 版本設定 `darkMode: 'class'`，但實際顏色全部走 CSS variables，Tailwind 只負責 layout utilities
+- 顏色與 layout 均由頁面內 CSS variables 和具名 class 管理，不載入 Tailwind CDN
 
 #### 擴展到其他頁面
 複製 `:root` / `[data-theme="dark"]` token block 與 `toggleTheme()` 函數到目標頁面即可。login / download 目前無需 dark mode。
@@ -559,6 +546,6 @@ login / download 保留原有和風視覺；admin 採更精簡、重可讀性的
 
 - **不需要** migrations — 沒有資料庫，所有資料存在 JSON 文件
 - **不需要** 安裝 bcrypt / argon2 — 已用 Python 內建 `hashlib.pbkdf2_hmac`
-- **不需要** 前端建置工具 — Tailwind 透過 CDN 載入
+- **不需要** 前端建置工具 — 各頁直接維護 HTML、CSS 與 JavaScript
 - **不需要** Docker — 設計為 Windows 單機直接執行
 - **不需要** i18n 函式庫（i18next 等）— 純 JS 翻譯物件即可

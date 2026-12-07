@@ -983,16 +983,10 @@ async def add_security_headers(request: Request, call_next):
     # 只有客戶自拍頁需要相機權限；其餘路徑維持全面禁用
     camera_policy = "camera=(self)" if request.url.path == SELFIE_PAGE_ROUTE else "camera=()"
     response.headers["Permissions-Policy"] = f"{camera_policy}, microphone=(), geolocation=()"
-    # admin.html uses Tailwind Play CDN which injects <style> at runtime without nonces;
-    # restrict unsafe-inline to the authenticated /admin path only.
-    if request.url.path == "/admin":
-        style_src = "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
-    else:
-        style_src = f"style-src 'self' 'nonce-{nonce}' https://fonts.googleapis.com; "
     response.headers["Content-Security-Policy"] = (
         "default-src 'self'; "
-        f"script-src 'self' 'nonce-{nonce}' https://cdn.jsdelivr.net https://cdn.tailwindcss.com; "
-        f"{style_src}"
+        f"script-src 'self' 'nonce-{nonce}' https://cdn.jsdelivr.net; "
+        f"style-src 'self' 'nonce-{nonce}' https://fonts.googleapis.com; "
         "font-src 'self' https://fonts.gstatic.com; "
         "img-src 'self' data: blob:; "
         "connect-src 'self'; "

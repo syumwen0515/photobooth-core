@@ -217,6 +217,10 @@ class SelfieFlowTests(unittest.TestCase):
     def test_admin_page_does_not_allow_camera(self):
         res = self.client.get("/admin")
         self.assertIn("camera=()", res.headers["Permissions-Policy"])
+        csp = res.headers["Content-Security-Policy"]
+        self.assertNotIn("unsafe-inline", csp)
+        self.assertNotIn("cdn.tailwindcss.com", csp)
+        self.assertRegex(csp, r"style-src 'self' 'nonce-[^']+'")
         self.assertNotIn('id="cameraStartBtn"', res.text)
 
     def test_index_selfie_button_links_to_app(self):
