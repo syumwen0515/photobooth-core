@@ -26,7 +26,7 @@ class HealthTests(unittest.TestCase):
 
     def test_readiness_reports_storage_and_background_processes(self):
         with (
-            patch.object(main, "MIN_FREE_STORAGE_BYTES", 0),
+            patch.dict(main._runtime_settings._values, {"min_free_storage_bytes": 0}),
             patch.object(main.app.state, "observer", _Observer(True), create=True),
             patch.object(main.app.state, "cleanup_task", _RunningTask(), create=True),
             patch.object(main.app.state, "perf_task", _RunningTask(), create=True),
@@ -38,7 +38,7 @@ class HealthTests(unittest.TestCase):
 
     def test_readiness_returns_service_unavailable_when_watcher_stops(self):
         with (
-            patch.object(main, "MIN_FREE_STORAGE_BYTES", 0),
+            patch.dict(main._runtime_settings._values, {"min_free_storage_bytes": 0}),
             patch.object(main.app.state, "observer", _Observer(False), create=True),
             patch.object(main.app.state, "cleanup_task", _RunningTask(), create=True),
             patch.object(main.app.state, "perf_task", _RunningTask(), create=True),
@@ -49,7 +49,7 @@ class HealthTests(unittest.TestCase):
 
     def test_readiness_returns_service_unavailable_when_disk_is_low(self):
         with (
-            patch.object(main, "MIN_FREE_STORAGE_BYTES", 10**30),
+            patch.dict(main._runtime_settings._values, {"min_free_storage_bytes": 10**30}),
             patch.object(main.app.state, "observer", _Observer(True), create=True),
             patch.object(main.app.state, "cleanup_task", _RunningTask(), create=True),
             patch.object(main.app.state, "perf_task", _RunningTask(), create=True),

@@ -46,6 +46,7 @@ from app.backup import delete_pre_restore_dir, list_pre_restore_dirs, restore_ba
 from app.restore_jobs import RestoreBusyError, RestoreManager, RestoreWindowExpiredError
 from app.services import composite_service, template_service
 from app.persistence import atomic_write_bytes, atomic_write_json
+from app.runtime_settings import RuntimeSettings, SettingsValidationError
 from app.request_limits import RequestBodyLimitMiddleware
 from app.config import (
     NGROK_DEFAULT_PORT,
@@ -56,7 +57,7 @@ from app.config import (
     MAX_FILE_SIZE_BYTES, SUPPORTED_IMAGE_FORMATS,
     DEFAULT_REQUEST_BODY_LIMIT_BYTES, MAX_STANDARD_UPLOAD_REQUEST_BYTES,
     MAX_FONT_BATCH_REQUEST_BYTES, MAX_FONT_UPLOAD_FILES, MAX_TEMPLATE_REQUEST_BYTES,
-    MAX_COMPOSITE_REQUEST_BYTES, MIN_FREE_STORAGE_BYTES,
+    MAX_COMPOSITE_REQUEST_BYTES,
     FAVICON_ROUTE, ADMIN_FAVICON_ROUTE, ADMIN_FAVICON_STATUS_ROUTE, FAVICON_FILE,
     FAVICON_MEDIA_TYPE, MAX_FAVICON_SIZE_BYTES, MAX_FAVICON_DIMENSION, MAX_FAVICON_REQUEST_BYTES,
     ACCOUNT_PASSWORD_MIN_LENGTH,
@@ -78,8 +79,7 @@ from app.config import (
     GALLERY_CONFIG_FILE, GALLERY_CONFIG_DEFAULTS,
     ANNOUNCEMENT_CONFIG_FILE, ANNOUNCEMENT_CONFIG_DEFAULTS, MAX_ANNOUNCEMENT_TEXT_LENGTH,
     WM_FONT_CANDIDATES, WM_FONT_MARKER_NAME,
-    LOGIN_RATE_LIMIT, LOGIN_RATE_WINDOW, CODE_RATE_LIMIT, CODE_RATE_WINDOW, TRUSTED_PROXY_IPS,
-    SCAN_DETECT_WINDOW_SECONDS, SCAN_BLOCK_THRESHOLD, SCAN_BLOCK_DURATION_SECONDS,
+    LOGIN_RATE_WINDOW, CODE_RATE_LIMIT, CODE_RATE_WINDOW, TRUSTED_PROXY_IPS,
     SCAN_SENSITIVE_PATHS, SCAN_LOG_PATH_MAX_LENGTH, SCAN_LOG_KEY_BYTES,
     SCAN_LOG_DIGEST_BYTES, SCAN_IGNORED_404_PREFIXES, SCAN_NESTED_SENSITIVE_SUFFIXES,
     THUMB_MAX_CONCURRENCY, THUMB_SIZE, WS_SEND_TIMEOUT, GALLERY_LIST_TTL, STATIC_CACHE_CONTROL, BG_CACHE_CONTROL,
@@ -88,14 +88,14 @@ from app.config import (
     API_CUSTOMER_PREFIX, SELFIE_PAGE_ROUTE, TEMPLATE_ID_PREFIX,
     TEMPLATE_MAX_BYTES, TEMPLATE_MAX_SLOTS,
     COMPOSITE_MAX_UPLOAD_BYTES, COMPOSITE_MAX_CONCURRENCY,
-    SELFIE_RATE_LIMIT, SELFIE_RATE_WINDOW,
+    SELFIE_RATE_WINDOW,
     WEBP_FORMAT, WEBP_MEDIA_TYPE, WEBP_EXTENSION, WEBP_METHOD,
     JPEG_FORMAT, JPEG_MEDIA_TYPE, JPEG_EXTENSION, PNG_MEDIA_TYPE, THUMB_JPEG_QUALITY,
     BACKUP_WORK_DIR, BACKUP_FILE_EXTENSION, BACKUP_FILENAME_PREFIX,
     BACKUP_DOWNLOAD_TTL_SECONDS, BACKUP_FREE_SPACE_MARGIN_BYTES, API_ADMIN_BACKUP_ROUTE,
     BACKUP_PASSWORD_MAX_LENGTH, BACKUP_MEDIA_TYPE,
     BACKUP_CANCEL_CONFIRM_HEADER, BACKUP_GUARD_EXEMPT_PREFIXES, BACKUP_HOUSEKEEPING_INTERVAL_SECONDS,
-    BACKUP_RESTORE_WINDOW_SECONDS,
+    SYSTEM_SETTINGS_FILE, SYSTEM_SETTING_SPECS, API_ADMIN_SYSTEM_SETTINGS_ROUTE,
     BACKUP_KEY_FILE_EXTENSION, BACKUP_KEY_MEDIA_TYPE, BACKUP_KEY_FILE_MAX_BYTES,
     API_ADMIN_RESTORE_ROUTE, API_ADMIN_RESTORE_UPLOAD_ROUTE, API_ADMIN_RESTORE_STATUS_ROUTE,
     BACKUP_RESTORE_MAX_UPLOAD_BYTES, BACKUP_RESTORE_UPLOAD_TTL_SECONDS, BACKUP_RESTORE_DRAIN_SECONDS,
@@ -105,6 +105,20 @@ from app.config import (
 
 logging.basicConfig(level=getattr(logging, LOG_LEVEL), format=LOG_FORMAT)
 logger = logging.getLogger(__name__)
+
+# ── 後台可即時調整的系統參數（環境變數優先，其次 storage/system_settings.json）──
+_runtime_settings = RuntimeSettings(SYSTEM_SETTING_SPECS, SYSTEM_SETTINGS_FILE)
+
+
+def _setting(key: str) -> Any:
+    return _runtime_settings.get(key)
+
+
+def _apply_runtime_settings() -> None:
+    """把需要額外套用的參數同步到對應元件（啟動、儲存、還原與重置後呼叫）。"""
+    logging.getLogger().setLevel(getattr(logging, _setting("log_level")))
+    if "_restore_jobs" in globals():
+        _restore_jobs.window_seconds = _setting("backup_restore_window_seconds")
 
 
 # ── IP 速率限制（防止暴力枚舉取件碼）───────────────────────────
@@ -136,8 +150,10 @@ _backup_jobs = BackupJobManager(
 
 
 _restore_jobs = RestoreManager(
-    BACKUP_WORK_DIR, BACKUP_RESTORE_UPLOAD_TTL_SECONDS, window_seconds=BACKUP_RESTORE_WINDOW_SECONDS,
+    BACKUP_WORK_DIR, BACKUP_RESTORE_UPLOAD_TTL_SECONDS,
+    window_seconds=_setting("backup_restore_window_seconds"),
 )
+_apply_runtime_settings()
 # 還原期間的維護模式：除還原狀態與存活檢查外，所有 HTTP 請求回傳 503
 _maintenance_active = False
 _inflight_requests = 0
@@ -246,16 +262,17 @@ def _scan_is_blocked(ip: str, now: float) -> bool:
 def _record_scan_probe(ip: str, path: str, now: float) -> bool:
     if _scan_is_blocked(ip, now):
         return True
-    cutoff = now - SCAN_DETECT_WINDOW_SECONDS
+    cutoff = now - _setting("scan_detect_window_seconds")
     timestamps = [timestamp for timestamp in _scan_request_log.get(ip, []) if timestamp > cutoff]
     timestamps.append(now)
-    if len(timestamps) >= SCAN_BLOCK_THRESHOLD:
+    if len(timestamps) >= _setting("scan_block_threshold"):
+        block_seconds = _setting("scan_block_duration_seconds")
         _scan_request_log.pop(ip, None)
-        _scan_blocked_until[ip] = now + SCAN_BLOCK_DURATION_SECONDS
+        _scan_blocked_until[ip] = now + block_seconds
         ip_id = hashlib.blake2s(ip.encode("utf-8"), key=_scan_log_key, digest_size=SCAN_LOG_DIGEST_BYTES).hexdigest()
         logger.warning(
             "掃描偵測：來源=%s 路徑=%r 封鎖=%s 秒",
-            ip_id, path[:SCAN_LOG_PATH_MAX_LENGTH], SCAN_BLOCK_DURATION_SECONDS,
+            ip_id, path[:SCAN_LOG_PATH_MAX_LENGTH], block_seconds,
         )
         return True
     _scan_request_log[ip] = timestamps
@@ -263,7 +280,7 @@ def _record_scan_probe(ip: str, path: str, now: float) -> bool:
 
 
 def _cleanup_scan_records(now: float) -> None:
-    cutoff = now - SCAN_DETECT_WINDOW_SECONDS
+    cutoff = now - _setting("scan_detect_window_seconds")
     for ip, timestamps in list(_scan_request_log.items()):
         fresh = [timestamp for timestamp in timestamps if timestamp > cutoff]
         if fresh:
@@ -288,7 +305,7 @@ def _check_login_rate_limit(ip: str) -> bool:
     now = time.monotonic()
     cutoff = now - LOGIN_RATE_WINDOW
     _login_request_log[ip] = [t for t in _login_request_log[ip] if t > cutoff]
-    if len(_login_request_log[ip]) >= LOGIN_RATE_LIMIT:
+    if len(_login_request_log[ip]) >= _setting("login_rate_limit"):
         return False
     _login_request_log[ip].append(now)
     return True
@@ -298,7 +315,7 @@ def _check_selfie_rate_limit(ip: str) -> bool:
     now = time.monotonic()
     cutoff = now - SELFIE_RATE_WINDOW
     _selfie_request_log[ip] = [t for t in _selfie_request_log[ip] if t > cutoff]
-    if len(_selfie_request_log[ip]) >= SELFIE_RATE_LIMIT:
+    if len(_selfie_request_log[ip]) >= _setting("selfie_rate_limit"):
         return False
     _selfie_request_log[ip].append(now)
     return True
@@ -1157,6 +1174,10 @@ class AddAccountRequest(BaseModel):
 class ChangePasswordRequest(BaseModel):
     new_password: str
 
+class SystemSettingsUpdateRequest(BaseModel):
+    # 值保留原始 JSON 型別，由 RuntimeSettings 嚴格驗證（不接受 "10" 或 true 當作整數）；null 代表恢復預設
+    values: Dict[str, Any]
+
 class LineConfigRequest(BaseModel):
     channel_secret: str
     channel_access_token: str
@@ -1374,7 +1395,7 @@ async def health_ready() -> JSONResponse:
     )
     checks = {
         "storage_writable": storage_writable,
-        "storage_space": storage_free_bytes >= MIN_FREE_STORAGE_BYTES,
+        "storage_space": storage_free_bytes >= _setting("min_free_storage_bytes"),
         "watcher_running": watcher_running,
         "background_tasks_running": background_tasks_running,
     }
@@ -1777,6 +1798,11 @@ def _reload_state_after_restore() -> List[str]:
     _selfie_config_cache = None
     _templates_cache = None
     _gallery_list_cache.clear()
+    try:
+        _runtime_settings.load()
+        _apply_runtime_settings()
+    except Exception as exc:  # noqa: BLE001
+        warnings.append(f"系統參數載入失敗: {exc}")
     _photo_codes.clear()
     _code_to_file.clear()
     try:
@@ -1861,7 +1887,7 @@ async def get_restore_status(pb_session: Optional[str] = Cookie(default=None)) -
     pending = _restore_jobs.pending_for(username)
     return {
         "max_upload_bytes": BACKUP_RESTORE_MAX_UPLOAD_BYTES,
-        "window_seconds": BACKUP_RESTORE_WINDOW_SECONDS,
+        "window_seconds": _setting("backup_restore_window_seconds"),
         "last_expired": _restore_jobs.last_expired,
         "maintenance": _maintenance_active,
         "pending": pending.public() if pending else None,
@@ -2916,6 +2942,33 @@ async def customer_composite(
     return {"code": code, "download_url": f"/download/{code}"}
 
 
+# ==================== 系統參數 API ====================
+
+@app.get(API_ADMIN_SYSTEM_SETTINGS_ROUTE, tags=["System"], summary="系統參數（僅最高管理者）")
+async def get_system_settings(pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, Any]:
+    _require_super_admin(pb_session, "僅 admin 可查看系統參數")
+    return {"settings": _runtime_settings.describe()}
+
+
+@app.put(API_ADMIN_SYSTEM_SETTINGS_ROUTE, tags=["System"], summary="更新系統參數（僅最高管理者，立即生效）")
+async def update_system_settings(
+    request: SystemSettingsUpdateRequest, pb_session: Optional[str] = Cookie(default=None),
+) -> Dict[str, Any]:
+    username = _require_super_admin(pb_session, "僅 admin 可修改系統參數")
+    try:
+        changed = _runtime_settings.update(request.values)
+    except SettingsValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    _apply_runtime_settings()
+    if changed:
+        # 安全相關設定的變更以 WARNING 記錄，避免被調低的日誌等級隱藏
+        logger.warning(
+            "系統參數已由 %s 變更：%s", username,
+            ", ".join(f"{key} {old} → {new}" for key, (old, new) in changed.items()),
+        )
+    return {"settings": _runtime_settings.describe(), "changed": sorted(changed)}
+
+
 @app.post(f"{API_ADMIN_PREFIX}/reset", tags=["System"])
 async def reset_system(pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, Any]:
     if _require_auth(pb_session) != SUPER_ADMIN_USERNAME:
@@ -2982,6 +3035,14 @@ async def reset_system(pb_session: Optional[str] = Cookie(default=None)) -> Dict
         results["background"] = "已清除" if cleared else "無底圖，略過"
     except Exception as e:
         results["background"] = f"失敗: {e}"
+
+    # 系統參數恢復預設值（環境變數仍優先）
+    try:
+        _runtime_settings.reset()
+        _apply_runtime_settings()
+        results["system_settings"] = "已重置為預設值"
+    except Exception as e:
+        results["system_settings"] = f"失敗: {e}"
 
     # 移除 favicon
     try:
