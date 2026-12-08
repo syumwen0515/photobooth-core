@@ -3,7 +3,9 @@ import hashlib
 import hmac
 import json
 import logging
+import os
 import secrets
+import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional
@@ -11,6 +13,7 @@ from typing import Optional
 from app.config import (
     ACCOUNT_PASSWORD_MIN_LENGTH,
     INITIAL_ADMIN_PASSWORD,
+    INITIAL_ADMIN_PASSWORD_FILE,
     INITIAL_ADMIN_PASSWORD_MIN_LENGTH,
     SESSION_IDLE_TTL_HOURS,
     SESSION_MAX_TTL_HOURS,
@@ -34,6 +37,7 @@ def init(accounts_file: Path) -> None:
     global _ACCOUNTS_FILE
     _ACCOUNTS_FILE = accounts_file
     _ensure_default_account()
+    _cleanup_stale_initial_password_file()
 
 
 # ── 密碼雜湊（PBKDF2-HMAC-SHA256，向下相容舊 SHA-256）──────────
@@ -128,7 +132,63 @@ def _ensure_default_account() -> None:
     _save_accounts(accounts)
 
     if generated:
-        logger.warning("初次啟動管理員密碼（請立即保存）：%s", password)
+        _publish_generated_password(password)
+    else:
+        _remove_initial_password_file()
+
+
+def _write_private_file(path: Path, text: str) -> None:
+    """建立只有服務帳號可讀寫（0600）的檔案；先建暫存檔再換名，避免讀到寫一半的內容。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{secrets.token_hex(4)}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.chmod(tmp, 0o600)  # 不受 umask 影響
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def _publish_generated_password(password: str) -> None:
+    """把隨機產生的初次密碼交給管理者，但不經過 logging（日誌檔與後台「系統日誌」都看不到）。
+
+    優先寫入 0600 檔案；寫不進去時才直接印到 stderr（systemd 下進 journald，Windows 下在主控台視窗）。
+    """
+    path = INITIAL_ADMIN_PASSWORD_FILE
+    try:
+        _write_private_file(path, password + "\n")
+    except OSError as exc:
+        logger.warning("無法寫入初次啟動密碼檔 %s（%s），改為只輸出到主控台（stderr）", path, exc)
+        print(f"初次啟動管理員密碼（請立即保存，不會寫進日誌檔）：{password}", file=sys.stderr, flush=True)
+        return
+    logger.warning(
+        "已產生初次啟動管理員密碼，存放於 %s（僅服務帳號可讀）。登入帳號 admin 並修改密碼後，此檔會自動刪除",
+        path,
+    )
+
+
+def _remove_initial_password_file() -> None:
+    try:
+        INITIAL_ADMIN_PASSWORD_FILE.unlink(missing_ok=True)
+    except OSError as exc:
+        logger.warning("無法刪除初次啟動密碼檔 %s：%s，請手動刪除", INITIAL_ADMIN_PASSWORD_FILE, exc)
+
+
+def _cleanup_stale_initial_password_file() -> None:
+    """admin 已改過密碼（檔案內的密碼不再有效）時，刪掉遺留的初次密碼檔。"""
+    path = INITIAL_ADMIN_PASSWORD_FILE
+    if not path.exists():
+        return
+    try:
+        stored = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return
+    admin = next((a for a in _load_accounts() if a["username"] == SUPER_ADMIN_USERNAME), None)
+    if admin is None or not stored or not _verify_password(stored, admin):
+        _remove_initial_password_file()
 
 
 # ── 登入失敗鎖定 ─────────────────────────────────────────────
@@ -293,5 +353,7 @@ def change_password(username: str, new_password: str) -> tuple[bool, str]:
             acc["algo"] = "pbkdf2"
             _save_accounts(accounts)
             destroy_user_sessions(username)
+            if username == SUPER_ADMIN_USERNAME:
+                _remove_initial_password_file()
             return True, "密碼已更新"
     return False, "帳號不存在"

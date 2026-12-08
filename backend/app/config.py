@@ -72,6 +72,12 @@ if LOG_FILE_MAX_BYTES < 64 * 1024:
     raise ValueError("LOG_FILE_MAX_BYTES must be at least 65536")
 if not 1 <= LOG_FILE_BACKUP_COUNT <= 20:
     raise ValueError("LOG_FILE_BACKUP_COUNT must be between 1 and 20")
+# 未設 PB_INITIAL_ADMIN_PASSWORD 時，隨機產生的初次密碼只寫進這個檔案（權限 0600），不寫進日誌。
+# 預設放在 LOG_DIR：正式部署時服務帳號一定能寫入（backend/ 本身通常屬於 root），且不在 storage 內、不進備份；
+# 後台「系統日誌」只讀 photobooth.log*，看不到這個檔案。admin 改密碼後自動刪除。
+INITIAL_ADMIN_PASSWORD_FILE = Path(
+    os.getenv("PB_INITIAL_ADMIN_PASSWORD_FILE", str(LOG_DIR / "initial-admin-password.txt"))
+).resolve()
 # 同時寫入日誌檔的第三方 logger（uvicorn 的 logger 不往 root 傳遞，需個別掛上）
 LOG_FILE_EXTRA_LOGGERS = ("uvicorn", "uvicorn.access")
 LOG_VIEW_DEFAULT_LIMIT = 200
