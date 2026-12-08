@@ -37,6 +37,7 @@ photobooth-core/
 │   │   ├── backup.py              # storage 備份 / 驗證 / 還原 CLI
 │   │   ├── backup_crypto.py       # 備份串流加密（AES-256-GCM 分段）
 │   │   ├── backup_jobs.py         # 後台建立／下載加密備份的工作管理
+│   │   ├── restore_jobs.py        # 後台上傳／驗證待還原備份的狀態管理
 │   │   ├── persistence.py         # JSON 原子寫入
 │   │   ├── request_limits.py      # HTTP body 大小限制
 │   │   ├── line_bot.py            # LINE Webhook 處理
@@ -184,12 +185,26 @@ python -m app.backup restore /secure/backups/photobooth-2026-12-01.zip
 - 備份檔建立在 `BACKUP_WORK_DIR`（預設 `backend/backup_work/`，必須在 storage 之外），下載連結只能使用一次，下載後或 30 分鐘未下載即刪除；同時只能有一個備份在建立中。
 - 備份期間照片仍可寫入：每個檔案以單次讀取同時寫入與計算 SHA-256，各檔案內容一致；備份途中新增的照片可能不在備份內。
 - **金鑰遺失就無法還原任何加密備份**；搬到新伺服器時必須設定同一把金鑰。請將金鑰與備份分開保存（例如密碼管理器）。
-- 命令列也可建立或還原加密備份；還原會自動辨識加密檔：
+- 命令列也可建立或還原加密備份；還原會自動辨識加密檔（後台還原見下節）：
 
   ```bash
   python -m app.backup create /secure/backups/photobooth.pbbak --encrypt [--exclude-sensitive]
   python -m app.backup restore /secure/backups/photobooth.pbbak
   ```
+
+#### 後台上傳還原
+
+最高管理者可在後台「系統 → 還原備份」上傳 `.pbbak`，服務不需停止：
+
+1. **上傳**：瀏覽器把檔案串流到伺服器的 `BACKUP_WORK_DIR/restore/`（在 storage 之外），上限 `BACKUP_RESTORE_MAX_UPLOAD_BYTES`（預設 50 GiB）。只接受加密備份，未加密的 ZIP 會被拒絕。
+2. **驗證**：伺服器完整解密並檢查清單，顯示建立時間、照片數、大小、是否含帳號與憑證。被修改、截斷、重新壓縮或用其他金鑰建立的檔案在這一步就會被拒絕，storage 不會被動到。
+3. **確認**：重新輸入密碼後開始還原。網站進入維護模式（其他請求回 503，頁面顯示維護中並自動重新整理），中斷 WebSocket、等待進行中的請求、停止 Watchdog，再完整解密、逐檔驗證 SHA-256 後替換 storage。
+4. **完成**：重新載入取件碼、Gallery／公告／自拍／模板快取、浮水印快取、帳號與 LINE 設定，重新啟動 Watchdog，所有人需重新登入。失敗時 storage 維持原狀。
+
+- 備份不含高敏感資料時，還原會沿用目前的帳號密碼、LINE 與 ngrok 設定；含的話會換成備份中的版本，需用備份當時的密碼登入。執行中的 ngrok 隧道不會中斷，新設定在下次啟動隧道時生效。
+- 原 storage 保留為 `backend/.storage-pre-restore-*`，**不會自動刪除**；可在同一張卡片輸入密碼後手動永久刪除。
+- Windows 上若 storage 內仍有開啟中的檔案導致整個目錄無法改名，會重試數次後改為逐項搬移；任一項搬移失敗即全部復原。
+- 需要的磁碟空間約為備份大小的三倍（上傳檔、解密暫存、解壓後的資料）。
 
 ### 管理 API 的 CSRF 防護
 
@@ -441,6 +456,7 @@ LINE 交付沿用現有流程：客戶在 LINE 輸入取件碼取得 `/download/
 | `LOGIN_RATE_LIMIT` | `10` | 每個 IP 每分鐘最多幾次登入嘗試（可調高，建議不低於 5）|
 | `SELFIE_RATE_LIMIT` | `6` | 客戶自拍合成端點每個 IP 每分鐘最多幾次 |
 | `BACKUP_ENCRYPTION_KEY` | 空（停用後台備份） | 加密備份金鑰，32 bytes 的 base64（`python -m app.backup keygen` 產生）；正式模式下格式錯誤會拒絕啟動。遺失即無法還原備份 |
+| `BACKUP_RESTORE_MAX_UPLOAD_BYTES` | `53687091200`（50 GiB） | 後台上傳還原的備份檔大小上限 |
 | `BACKUP_WORK_DIR` | `backend/backup_work` | 後台建立備份時的暫存目錄，必須在 storage 之外，且需有足夠空間容納一份完整備份 |
 | `TRUSTED_PROXY_IPS` | 空（不信任） | 逗號分隔的可信代理 IP，設定後才信任 `X-Forwarded-For`；例如 `127.0.0.1,::1`（放在 nginx 後方時使用）|
 

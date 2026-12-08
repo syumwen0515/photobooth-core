@@ -1,0 +1,214 @@
+import time
+from contextlib import asynccontextmanager
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app import auth, main
+from app.backup import create_backup
+from app.backup_crypto import generate_key, parse_key
+from app.backup_jobs import BackupJobManager
+from app.restore_jobs import RestoreManager
+
+ROUTE = main.API_ADMIN_RESTORE_ROUTE
+UPLOAD = main.API_ADMIN_RESTORE_UPLOAD_ROUTE
+STATUS = main.API_ADMIN_RESTORE_STATUS_ROUTE
+
+
+@pytest.fixture
+def env(tmp_path):
+    storage = tmp_path / "storage"
+    (storage / "incoming").mkdir(parents=True)
+    (storage / "incoming" / "a.jpg").write_bytes(b"jpeg")
+    key_text = generate_key()
+    key = parse_key(key_text)
+    backup_file = create_backup(tmp_path / "b.pbbak", storage, encryption_key=key, include_sensitive=False)
+    restore_manager = RestoreManager(tmp_path / "work", ttl_seconds=60)
+    backup_manager = BackupJobManager(
+        tmp_path / "work", storage, ttl_seconds=60, free_space_margin=0,
+        filename_prefix="p", extension=".pbbak",
+    )
+    calls = {"restore": [], "reload": 0, "watcher": 0}
+
+    def fake_restore(path, storage_dir, *, encryption_key, require_encrypted):
+        calls["restore"].append((Path(path).read_bytes()[:8], require_encrypted, encryption_key == key))
+        return tmp_path / ".storage-pre-restore-20261208-000000-abcd1234"
+
+    def fake_reload():
+        calls["reload"] += 1
+        auth._sessions.clear()
+        return []
+
+    auth._sessions.clear()
+    with patch.object(main, "_restore_jobs", restore_manager), \
+         patch.object(main, "_backup_jobs", backup_manager), \
+         patch.object(main, "BACKUP_ENCRYPTION_KEY", key_text), \
+         patch.object(main, "restore_backup", fake_restore), \
+         patch.object(main, "_reload_state_after_restore", fake_reload), \
+         patch.object(main, "_start_watcher", lambda loop: calls.__setitem__("watcher", calls["watcher"] + 1)):
+        yield backup_file, restore_manager, calls
+    auth._sessions.clear()
+    main._maintenance_active = False
+
+
+@asynccontextmanager
+async def _no_lifespan(app):
+    yield
+
+
+@pytest.fixture(autouse=True)
+def persistent_loop():
+    """還原在背景 task 執行，需要跨請求存活的事件迴圈（不啟動 Watchdog 等 lifespan 工作）。"""
+    global _shared
+    with patch.object(main.app.router, "lifespan_context", _no_lifespan):
+        _shared = TestClient(main.app)
+        with _shared:
+            yield
+    _shared = None
+
+
+_shared = None
+
+
+def _client(username="admin"):
+    client = _shared  # 共用同一個事件迴圈；切換帳號時清除 cookie
+    client.cookies.clear()
+    client.cookies.set(main.SESSION_COOKIE_NAME, auth.create_session(username))
+    csrf = client.get("/api/auth/csrf").json()["token"]
+    return client, {"X-CSRF-Token": csrf}
+
+
+def _upload(client, headers, data, name="b.pbbak"):
+    return client.post(UPLOAD, content=data, headers={
+        **headers, "Content-Type": "application/octet-stream", "X-Backup-Filename": name,
+    })
+
+
+def _wait_pending(client, wanted):
+    for _ in range(200):
+        pending = client.get(STATUS).json()["pending"]
+        if pending and pending["state"] in wanted:
+            return pending
+        time.sleep(0.02)
+    raise AssertionError(f"pending never reached {wanted}")
+
+
+def test_upload_verifies_and_restore_runs_in_maintenance_mode(env):
+    backup_file, manager, calls = env
+    client, headers = _client()
+    response = _upload(client, headers, backup_file.read_bytes())
+    assert response.status_code == 200
+    pending = _wait_pending(client, {"verified"})
+    assert pending["info"]["photo_count"] == 1
+    assert pending["info"]["includes_sensitive"] is False
+
+    with patch.object(auth, "verify_credentials", return_value=False):
+        assert client.post(f"{ROUTE}/{pending['id']}/confirm", json={"password": "x"}, headers=headers).status_code == 403
+    assert calls["restore"] == []
+
+    with patch.object(auth, "verify_credentials", return_value=True):
+        response = client.post(f"{ROUTE}/{pending['id']}/confirm", json={"password": "pw"}, headers=headers)
+    assert response.status_code == 200
+    for _ in range(200):
+        if manager.last_result:
+            break
+        time.sleep(0.02)
+    result = manager.last_result
+    assert result["state"] == "done", result
+    assert result["previous"] == ".storage-pre-restore-20261208-000000-abcd1234"
+    assert calls["restore"] == [(b"PBBAKENC", True, True)]
+    assert calls["reload"] == 1 and calls["watcher"] == 1
+    assert main._maintenance_active is False
+    # 所有 session 失效，需要重新登入
+    assert client.get(STATUS).status_code == 401
+    assert not any((manager.upload_dir).glob("*.pbbak"))
+
+
+def test_tampered_upload_is_rejected_before_confirm(env):
+    backup_file, manager, calls = env
+    client, headers = _client()
+    data = bytearray(backup_file.read_bytes())
+    data[len(data) // 2] ^= 0x40
+    assert _upload(client, headers, bytes(data)).status_code == 200
+    pending = _wait_pending(client, {"invalid"})
+    assert "驗證失敗" in pending["error"] or "修改" in pending["error"]
+    with patch.object(auth, "verify_credentials", return_value=True):
+        assert client.post(f"{ROUTE}/{pending['id']}/confirm", json={"password": "pw"}, headers=headers).status_code == 404
+    assert calls["restore"] == []
+    assert not any(manager.upload_dir.glob("*.pbbak"))
+
+
+def test_plain_zip_upload_is_rejected(env, tmp_path):
+    backup_file, manager, calls = env
+    client, headers = _client()
+    plain = create_backup(tmp_path / "plain.zip", tmp_path / "storage")
+    _upload(client, headers, plain.read_bytes())
+    pending = _wait_pending(client, {"invalid"})
+    assert "加密備份" in pending["error"]
+
+
+def test_restore_routes_require_super_admin_and_csrf(env):
+    backup_file, _, _ = env
+    staff, staff_headers = _client("staff")
+    assert staff.get(STATUS).status_code == 403
+    assert _upload(staff, staff_headers, b"x").status_code == 403
+    admin, _ = _client()
+    assert admin.post(UPLOAD, content=b"x").status_code == 403  # 缺 CSRF
+
+
+def test_upload_size_limit(env):
+    client, headers = _client()
+    with patch.object(main, "BACKUP_RESTORE_MAX_UPLOAD_BYTES", 10):
+        response = _upload(client, headers, b"PBBAKENC" + b"\0" * 100)
+    assert response.status_code == 413
+    pending = client.get(STATUS).json()["pending"]
+    assert pending is None or pending["state"] == "invalid"
+
+
+def test_cancel_removes_pending_upload(env):
+    backup_file, manager, _ = env
+    client, headers = _client()
+    _upload(client, headers, backup_file.read_bytes())
+    _wait_pending(client, {"verified"})
+    assert client.delete(UPLOAD, headers=headers).json() == {"removed": True}
+    assert client.get(STATUS).json()["pending"] is None
+    assert not any(manager.upload_dir.glob("*.pbbak"))
+
+
+def test_maintenance_gate_blocks_requests_but_allows_status(env):
+    client, _ = _client()
+    main._maintenance_active = True
+    try:
+        response = client.get("/api/gallery")
+        assert response.status_code == 503
+        assert response.headers["retry-after"]
+        assert client.get("/health/live").status_code == 200
+        page = client.get("/login")
+        assert page.status_code == 503 and "text/html" in page.headers["content-type"]
+        assert client.get(STATUS).json()["maintenance"] is True
+    finally:
+        main._maintenance_active = False
+
+
+def test_failed_restore_keeps_sessions_and_reports_error(env):
+    backup_file, manager, calls = env
+    client, headers = _client()
+    _upload(client, headers, backup_file.read_bytes())
+    pending = _wait_pending(client, {"verified"})
+
+    def broken_restore(*args, **kwargs):
+        raise ValueError("磁碟空間不足，無法安全還原")
+
+    with patch.object(main, "restore_backup", broken_restore), \
+         patch.object(auth, "verify_credentials", return_value=True):
+        client.post(f"{ROUTE}/{pending['id']}/confirm", json={"password": "pw"}, headers=headers)
+        for _ in range(200):
+            if manager.last_result:
+                break
+            time.sleep(0.02)
+    assert manager.last_result["state"] == "failed"
+    assert "磁碟空間不足" in manager.last_result["error"]
+    assert calls["reload"] == 0 and calls["watcher"] == 1
+    assert client.get(STATUS).status_code == 200

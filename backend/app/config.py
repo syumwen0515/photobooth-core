@@ -313,5 +313,25 @@ API_ADMIN_BACKUP_ROUTE = f"{API_ADMIN_PREFIX}/backup"
 BACKUP_PASSWORD_MAX_LENGTH = 256
 BACKUP_MEDIA_TYPE = "application/octet-stream"
 
+# 後台上傳還原
+API_ADMIN_RESTORE_ROUTE = f"{API_ADMIN_PREFIX}/restore"
+API_ADMIN_RESTORE_UPLOAD_ROUTE = f"{API_ADMIN_RESTORE_ROUTE}/upload"
+API_ADMIN_RESTORE_STATUS_ROUTE = f"{API_ADMIN_RESTORE_ROUTE}/status"
+BACKUP_RESTORE_MAX_UPLOAD_BYTES = int(os.getenv("BACKUP_RESTORE_MAX_UPLOAD_BYTES", str(50 * 1024 ** 3)))
+BACKUP_RESTORE_UPLOAD_TTL_SECONDS = 30 * 60      # 已上傳、尚未確認的備份保留時間
+BACKUP_RESTORE_DRAIN_SECONDS = 15                # 維護模式等待進行中請求結束的上限
+BACKUP_RESTORE_RETRY_AFTER_SECONDS = 60
+BACKUP_RESTORE_FILENAME_HEADER = "X-Backup-Filename"
+BACKUP_UPLOAD_WRITE_CHUNK_BYTES = 4 * 1024 * 1024
+HEALTH_LIVE_ROUTE = "/health/live"
+WS_CLOSE_SERVICE_RESTART = 1012
+WS_CLOSE_TRY_AGAIN_LATER = 1013
+MAINTENANCE_PAGE_HTML = (
+    '<!DOCTYPE html><html lang="zh-Hant"><head><meta charset="utf-8">'
+    '<meta http-equiv="refresh" content="10"><title>系統維護中</title></head>'
+    "<body><p>系統正在還原資料，請稍候，頁面會自動重新整理。</p>"
+    "<p>The system is restoring data. This page will refresh automatically.</p></body></html>"
+)
+
 for directory in [BG_DIR, THUMB_DIR, FONTS_DIR, TEMPLATES_DIR]:
     directory.mkdir(parents=True, exist_ok=True)

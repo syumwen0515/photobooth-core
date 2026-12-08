@@ -73,7 +73,7 @@ $env:LINE_CHANNEL_ACCESS_TOKEN="your_line_token"
 
 `start.sh` / `start.bat` 以 `PORT` 環境變數指定監聽埠（預設 8000）。回歸測試位於 `backend/tests/`，於 `backend/` 下執行 `python -m pytest -q tests`。
 
-`PRODUCTION_MODE=true` 時啟動必須設定 `SECURE_COOKIES=true`、HTTPS `PUBLIC_BASE_URL` 和單一 worker；此檢查不驗證代理 TLS、公開網路或 CLI 指定的 worker 數量。`deploy/` 是 Linux／Windows 服務與營運範本，實際監控、告警、加密備份及定期還原演練須由營運方設定。備份與還原前須停止服務與照片寫入；不自動刪照。
+`PRODUCTION_MODE=true` 時啟動必須設定 `SECURE_COOKIES=true`、HTTPS `PUBLIC_BASE_URL` 和單一 worker；此檢查不驗證代理 TLS、公開網路或 CLI 指定的 worker 數量。`deploy/` 是 Linux／Windows 服務與營運範本，實際監控、告警、加密備份及定期還原演練須由營運方設定。以 CLI 備份與還原前須停止服務與照片寫入（後台備份／還原會自行處理）；不自動刪照。
 
 啟動必須停用 Uvicorn 代理標頭處理（`--no-proxy-headers`），以保留原始連線來源供 `_get_client_ip()` 判斷；其他部署框架亦不得先改寫 ASGI client。`TRUSTED_PROXY_IPS` 只列明確可信的直接反向代理 IP，代理必須覆寫用戶提供的 `X-Forwarded-For`，使第一個值為已驗證的真實來源；多層代理必須確認整條鏈的可信性。此選項亦停用 `X-Forwarded-Proto`：TLS 終止於代理時應確認絕對 URL／轉址（必要時由代理改寫 `Location`），並啟用 `SECURE_COOKIES`。
 
@@ -94,6 +94,7 @@ backend/app/
 ├── backup.py        ← 備份／驗證／還原 CLI（可加密，自動辨識加密檔）
 ├── backup_crypto.py ← 備份串流認證加密（AES-256-GCM 分段 STREAM 構造）
 ├── backup_jobs.py   ← 後台建立／一次性下載加密備份的工作管理
+├── restore_jobs.py  ← 後台上傳、驗證待還原備份的狀態管理（還原流程本身在 main.py）
 ├── persistence.py   ← JSON 原子寫入
 ├── request_limits.py ← HTTP request body 限制
 ├── line_bot.py      ← LINE Webhook handler（stateless，透過 init() 注入依賴）
@@ -172,7 +173,8 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 
 | 日期 | 決策 | 原因 |
 |------|------|------|
-| 2026-12-08 | 後台「系統 → 加密備份」：admin 重新輸入密碼後建立 `.pbbak` 加密備份並一次性下載；可選是否含高敏感資料（預設不含） | 使用者希望不用指令即可下載備份，且任何解開、修改或重新壓縮後的檔案都無法還原。採 AES-256-GCM 分段加密（HKDF 每檔獨立金鑰、計數器 nonce、header 與 final 旗標作為 AAD，防截斷／重排），金鑰只在 `BACKUP_ENCRYPTION_KEY` 環境變數；ZIP 直接串流進加密器，明文不落盤；工作目錄在 storage 外，下載一次即刪除、30 分鐘逾時清除。未暫停 Watchdog：JSON 皆為原子寫入，每檔單次讀取同時雜湊，跨檔案新增照片可由啟動時補發取件碼處理。不含敏感資料的備份還原時沿用目前的帳號與憑證。上傳還原尚未提供（另一個 PR） |
+| 2026-12-08 | 後台「系統 → 還原備份」：上傳 `.pbbak` → 背景完整解密驗證並顯示摘要 → 重新輸入密碼確認 → 維護模式還原 | 上傳以 raw body 串流寫到 storage 外（`BACKUP_RESTORE_MAX_UPLOAD_BYTES` 由 `RequestBodyLimitMiddleware` 與端點雙重限制），只接受加密備份；確認後 `restore_maintenance_gate` 讓其他 HTTP 請求回 503（還原狀態與 `/health/live` 例外），WebSocket 以 1012 關閉、等待進行中請求（最多 15 秒）、停止 Watchdog、等縮圖工作，再以 `restore_backup(require_encrypted=True)` 替換；成功後 `_reload_state_after_restore()` 重載所有記憶體快取、帳號與 LINE，清除所有 Session；失敗時 storage 不變、Session 保留。整個目錄改名失敗（Windows 檔案鎖）時重試後逐項搬移並可復原。解壓時超出清單大小立即中止。還原前資料不自動刪除，後台以密碼確認後手動刪除。ngrok 隧道不重啟 |
+| 2026-12-08 | 後台「系統 → 加密備份」：admin 重新輸入密碼後建立 `.pbbak` 加密備份並一次性下載；可選是否含高敏感資料（預設不含） | 使用者希望不用指令即可下載備份，且任何解開、修改或重新壓縮後的檔案都無法還原。採 AES-256-GCM 分段加密（HKDF 每檔獨立金鑰、計數器 nonce、header 與 final 旗標作為 AAD，防截斷／重排），金鑰只在 `BACKUP_ENCRYPTION_KEY` 環境變數；ZIP 直接串流進加密器，明文不落盤；工作目錄在 storage 外，下載一次即刪除、30 分鐘逾時清除。未暫停 Watchdog：JSON 皆為原子寫入，每檔單次讀取同時雜湊，跨檔案新增照片可由啟動時補發取件碼處理。不含敏感資料的備份還原時沿用目前的帳號與憑證 |
 | 2026-12-07 | 管理後台改為 5 個分頁（照片／活動／首頁／連線／系統），移除 Tailwind CDN 改用頁內 CSS；視覺維持原本的和風樣式 | 長期疊加使後台凌亂，按使用情境重新分組；曾試過較柔和／現代化的改版，使用者偏好原本風格而還原。舊分頁名稱由 `TAB_ALIASES` 相容 |
 | 2026-12-07 | 系統公告使用獨立 `announcement_config.json`；後台設定開關與最多 800 字 Markdown，首頁顯示可關閉的浮窗 | 公告與 Gallery／首頁標題是不同設定域；Markdown 使用 CommonMark 與表格擴充渲染，公開 API 僅回傳經 HTML allowlist sanitizer 清理的結果；關閉僅存於當次頁面 DOM，重新載入後依管理員設定顯示 |
 | 2026-12-01 | 管理端新增選用 IP/CIDR 白名單、CSRF token 與 Origin 驗證；Session 只由認證 HTTP 操作刷新 | 保護管理介面、避免 WebSocket 背景活動延長閒置期限；公開取件、自拍與 LINE webhook 不套管理端檢查 |
@@ -258,6 +260,7 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 - **不得**在 HTML 模板中直接插入未驗證的用戶輸入（使用 `.strip().upper()` 過濾後的取件碼除外，且只有在查表成功後才插入）
 - **不得**在 `main.py` 中定義新的魔法數字或字串常數 — 必須加到 `config.py`
 - **不得**讓後台備份端點略過 `SUPER_ADMIN_USERNAME` 檢查、密碼再確認或既有 Session／CSRF／Origin 保護；**不得**將備份金鑰寫入 `storage/` 或備份檔、在伺服器保留明文備份、或在工作目錄位於 storage 內時建立備份；後台下載的備份必須經 `EncryptingWriter` 加密
+- **不得**讓後台還原接受未加密 ZIP、略過完整解密驗證或密碼再確認、在維護模式外替換 storage、或在還原後保留舊 Session；**不得**自動刪除 `.storage-pre-restore-*`；新增任何記憶體快取或從 storage 載入的狀態時，必須同步加入 `_reload_state_after_restore()`
 - **不得**讓網站圖示上傳繞過管理端 Session／CSRF／Origin 保護或 ICO 格式與大小驗證；`/favicon.ico` 僅在 `storage/favicon.ico` 存在時公開回傳，否則回傳 204
 - **不得**在公開 Gallery 端點改回 `<img src="...">` 渲染 — 必須維持 Canvas + blob URL 模式
 - **不得**對公開縮圖端點（`/api/gallery/thumb/{filename}`）加上 Auth 保護後省略浮水印 — 浮水印是防止 DevTools 直接取圖的最後防線

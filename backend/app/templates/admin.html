@@ -1188,6 +1188,66 @@
             </div>
         </div>
 
+        <!-- ▸ 還原備份（僅 admin 可見） -->
+        <div id="restoreCard" class="wa-card hidden">
+            <button class="acc-trigger w-full flex items-center justify-between px-5 py-4 transition-colors"
+                    data-acc="restore">
+                <div class="flex items-center gap-3">
+                    <span class="text-base font-light text-wa-gray" data-i18n="restore.title">還原備份</span>
+                    <span class="text-xs text-wa-blue font-light" data-i18n="restore.desc">上傳加密備份並還原整個系統</span>
+                </div>
+                <svg class="acc-arrow w-4 h-4 text-wa-blue" data-acc="restore"
+                     fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/>
+                </svg>
+            </button>
+            <div class="acc-body" id="acc-restore">
+                <div class="px-5 pb-5 space-y-4 border-t border-wa-light">
+                    <div class="pt-4 space-y-3">
+                        <p class="text-xs text-wa-blue font-light" data-i18n="restore.intro">只接受本系統建立的 .pbbak 加密備份。上傳後會先完整解密驗證，確認內容後才會還原。還原會取代目前所有照片與設定，期間網站暫停服務，完成後所有人都需要重新登入。目前的資料會保留在伺服器上，可在下方手動刪除。</p>
+                        <div id="restoreKeyMissing" class="hidden rounded-lg px-4 py-3 reset-warning-box">
+                            <p class="text-xs font-medium text-red-500" data-i18n="restore.keyMissing">伺服器尚未設定 BACKUP_ENCRYPTION_KEY，無法驗證加密備份。</p>
+                        </div>
+                        <div id="restoreLastResult" class="hidden rounded-lg px-4 py-3 text-xs font-light space-y-1"></div>
+
+                        <div id="restoreUploadForm" class="space-y-3">
+                            <input type="file" id="restoreFile" accept=".pbbak" class="wa-input">
+                            <button id="restoreUploadBtn" class="btn-secondary" data-i18n="restore.upload">上傳並驗證</button>
+                        </div>
+                        <div id="restoreProgress" class="hidden space-y-1">
+                            <div class="progress-track"><div id="restoreProgressFill" class="progress-fill"></div></div>
+                            <p id="restoreProgressText" class="text-xs text-wa-blue font-light"></p>
+                        </div>
+
+                        <div id="restoreVerified" class="hidden space-y-3">
+                            <div class="rounded-lg px-4 py-3 space-y-1 reset-warning-box">
+                                <p class="text-xs font-medium text-red-500" data-i18n="restore.verified">備份驗證通過，內容如下：</p>
+                                <ul id="restoreSummary" class="text-xs text-red-400 font-light space-y-0.5 list-disc list-inside"></ul>
+                                <p id="restoreSensitiveNote" class="text-xs text-red-400 font-light pt-1"></p>
+                            </div>
+                            <div>
+                                <label class="block text-xs text-wa-blue font-light mb-1" data-i18n="backup.password">確認目前密碼</label>
+                                <input type="password" id="restorePassword" class="wa-input" autocomplete="current-password">
+                            </div>
+                            <div class="flex items-center gap-3">
+                                <button id="restoreConfirmBtn" class="btn-danger" data-i18n="restore.confirm">確認還原</button>
+                                <button id="restoreCancelBtn" class="btn-secondary" data-i18n="restore.cancel">取消</button>
+                            </div>
+                        </div>
+
+                        <div class="space-y-2 pt-2">
+                            <p class="text-xs text-wa-blue font-light" data-i18n="restore.previousTitle">還原前保留的資料</p>
+                            <div id="restorePreviousList" class="space-y-2"></div>
+                            <div id="restorePreviousPasswordRow" class="hidden">
+                                <label class="block text-xs text-wa-blue font-light mb-1" data-i18n="restore.previousPassword">刪除前請輸入目前密碼</label>
+                                <input type="password" id="restorePreviousPassword" class="wa-input" autocomplete="current-password">
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
         <!-- ▸ 系統重置 -->
         <div id="resetCard" class="mt-6 reset-card hidden">
             <button class="acc-trigger w-full flex items-center justify-between px-5 py-4 transition-colors"
@@ -1407,6 +1467,38 @@
             'accounts.add':        '新增帳號',
             'accounts.changepw':   '改密碼',
             'accounts.delete':     '刪除',
+            'restore.title':       '還原備份',
+            'restore.desc':        '上傳加密備份並還原整個系統',
+            'restore.intro':       '只接受本系統建立的 .pbbak 加密備份。上傳後會先完整解密驗證，確認內容後才會還原。還原會取代目前所有照片與設定，期間網站暫停服務，完成後所有人都需要重新登入。目前的資料會保留在伺服器上，可在下方手動刪除。',
+            'restore.keyMissing':  '伺服器尚未設定 BACKUP_ENCRYPTION_KEY，無法驗證加密備份。',
+            'restore.upload':      '上傳並驗證',
+            'restore.chooseFile':  '請先選擇 .pbbak 備份檔',
+            'restore.uploading':   '上傳中',
+            'restore.verifying':   '正在解密並驗證備份…',
+            'restore.verified':    '備份驗證通過，內容如下：',
+            'restore.invalid':     '備份無法使用：',
+            'restore.fileName':    '檔案：{v}',
+            'restore.createdAt':   '建立時間：{v}',
+            'restore.photos':      '照片：{v} 張',
+            'restore.files':       '檔案數：{v}（共 {size}）',
+            'restore.withSensitive': '此備份包含帳號與憑證：還原後的帳號密碼、LINE 與 ngrok 設定會換成備份中的版本，請用備份當時的密碼登入。',
+            'restore.withoutSensitive': '此備份不含帳號與憑證：還原後會沿用目前的帳號密碼、LINE 與 ngrok 設定。',
+            'restore.confirm':     '確認還原',
+            'restore.cancel':      '取消',
+            'restore.confirmDialog': '確定要還原嗎？目前所有照片與設定會被取代（原資料會保留在伺服器上），網站會暫停服務，完成後所有人都需要重新登入。',
+            'restore.running':     '正在還原，網站暫停服務中，請勿關閉此頁…',
+            'restore.done':        '上次還原完成（{time}，{file}）。',
+            'restore.doneKept':    '原資料保留為 {name}。',
+            'restore.failed':      '上次還原失敗（{time}）：{error}。目前資料沒有變動。',
+            'restore.warning':     '注意：{v}',
+            'restore.previousTitle': '還原前保留的資料',
+            'restore.previousEmpty': '目前沒有保留的資料',
+            'restore.previousItem': '{time} · {count} 個檔案 · {size}',
+            'restore.previousPassword': '刪除前請輸入目前密碼',
+            'restore.previousDelete': '永久刪除',
+            'restore.previousConfirm': '確定要永久刪除這份還原前資料嗎？其中的照片將無法復原。',
+            'restore.previousDeleted': '已刪除',
+            'restore.failedAction': '操作失敗：',
             'backup.title':        '加密備份',
             'backup.desc':         '下載整個系統的加密備份',
             'backup.intro':        '備份包含所有照片、取件碼、模板、字型與網站設定（不含縮圖快取）。檔案以伺服器金鑰加密（AES-256-GCM），只能由持有同一把金鑰的伺服器還原；檔案被修改、解壓縮後重新壓縮都會無法還原。',
@@ -1611,6 +1703,38 @@
             'accounts.add':        'Add Account',
             'accounts.changepw':   'Change PW',
             'accounts.delete':     'Delete',
+            'restore.title':       'Restore Backup',
+            'restore.desc':        'Upload an encrypted backup and restore the whole system',
+            'restore.intro':       'Only .pbbak encrypted backups created by this system are accepted. The upload is fully decrypted and verified first, and nothing is restored until you confirm. Restoring replaces all current photos and settings, the site pauses during the restore, and everyone must sign in again afterwards. Current data is kept on the server and can be deleted manually below.',
+            'restore.keyMissing':  'BACKUP_ENCRYPTION_KEY is not set on the server, so encrypted backups cannot be verified.',
+            'restore.upload':      'Upload & Verify',
+            'restore.chooseFile':  'Please choose a .pbbak backup file first',
+            'restore.uploading':   'Uploading',
+            'restore.verifying':   'Decrypting and verifying backup…',
+            'restore.verified':    'Backup verified. It contains:',
+            'restore.invalid':     'Backup cannot be used: ',
+            'restore.fileName':    'File: {v}',
+            'restore.createdAt':   'Created: {v}',
+            'restore.photos':      'Photos: {v}',
+            'restore.files':       'Files: {v} ({size} total)',
+            'restore.withSensitive': 'This backup includes accounts and credentials: passwords, LINE and ngrok settings will be replaced by the backup versions. Sign in with the password from when the backup was made.',
+            'restore.withoutSensitive': 'This backup excludes accounts and credentials: the current passwords, LINE and ngrok settings are kept.',
+            'restore.confirm':     'Restore Now',
+            'restore.cancel':      'Cancel',
+            'restore.confirmDialog': 'Restore this backup? All current photos and settings will be replaced (the current data is kept on the server), the site will pause, and everyone must sign in again.',
+            'restore.running':     'Restoring. The site is paused; please keep this page open…',
+            'restore.done':        'Last restore completed ({time}, {file}).',
+            'restore.doneKept':    'Previous data kept as {name}.',
+            'restore.failed':      'Last restore failed ({time}): {error}. Current data was not changed.',
+            'restore.warning':     'Note: {v}',
+            'restore.previousTitle': 'Data kept from before restores',
+            'restore.previousEmpty': 'Nothing kept',
+            'restore.previousItem': '{time} · {count} files · {size}',
+            'restore.previousPassword': 'Enter your current password to delete',
+            'restore.previousDelete': 'Delete permanently',
+            'restore.previousConfirm': 'Permanently delete this pre-restore data? Its photos cannot be recovered.',
+            'restore.previousDeleted': 'Deleted',
+            'restore.failedAction': 'Action failed: ',
             'backup.title':        'Encrypted Backup',
             'backup.desc':         'Download an encrypted backup of the whole system',
             'backup.intro':        'Includes all photos, pickup codes, templates, fonts and site settings (thumbnail cache excluded). The file is encrypted with the server key (AES-256-GCM) and can only be restored by a server holding the same key; any modification, or unzipping and re-zipping, makes it unrestorable.',
@@ -1921,7 +2045,7 @@
             activities: ['selfieCard'],
             connections: ['ngrokCard', 'lineCard'],
             photos: ['incomingCard'],
-            system: ['perfCard', 'accountsCard', 'backupCard', 'resetCard'],
+            system: ['perfCard', 'accountsCard', 'backupCard', 'restoreCard', 'resetCard'],
         };
         Object.entries(cardGroups).forEach(([tabId, cardIds]) => {
             const panel = document.getElementById(`tab-${tabId}`);
@@ -1937,7 +2061,7 @@
         });
 
         ['backgroundCard', 'customFontsCard', 'indexTextCard', 'galleryCard', 'selfieCard',
-            'ngrokCard', 'lineCard', 'perfCard', 'accountsCard', 'backupCard'].forEach(cardId => {
+            'ngrokCard', 'lineCard', 'perfCard', 'accountsCard', 'backupCard', 'restoreCard'].forEach(cardId => {
             const card = document.getElementById(cardId);
             const trigger = card?.querySelector('.acc-trigger');
             const body = card?.querySelector('.acc-body');
@@ -3072,7 +3196,12 @@
             document.getElementById('perfCard').classList.toggle('hidden', !isSuperAdmin);
             document.getElementById('resetCard').classList.toggle('hidden', !isSuperAdmin);
             document.getElementById('backupCard').classList.toggle('hidden', !isSuperAdmin);
-            if (isSuperAdmin) loadBackupStatus();
+            document.getElementById('restoreCard').classList.toggle('hidden', !isSuperAdmin);
+            if (isSuperAdmin) {
+                loadBackupStatus();
+                loadRestoreStatus();
+                loadPreviousStorage();
+            }
             renderAccounts(res.data.accounts, res.data.current, res.data.super_admin);
             updatePerfPolling();
         } catch (_) {}
@@ -3450,6 +3579,246 @@
     }
 
     // ═══════════════════════════════════════════════
+    // Restore Backup
+    // ═══════════════════════════════════════════════
+    const RESTORE_API = `${API_URL}/api/admin/restore`;
+    let _restorePollTimer = null;
+    let _restorePendingId = null;
+    let _restoreRunning = false;
+
+    function _fmtTime(seconds) {
+        return seconds ? new Date(seconds * 1000).toLocaleString() : '';
+    }
+
+    function _fill(key, values) {
+        return Object.entries(values).reduce((text, [k, v]) => text.replace(`{${k}}`, v), t(key));
+    }
+
+    function _setRestoreProgress(text, pct) {
+        const box = document.getElementById('restoreProgress');
+        box.classList.toggle('hidden', text === null);
+        if (text === null) return;
+        document.getElementById('restoreProgressFill').style.width = `${pct ?? 100}%`;
+        document.getElementById('restoreProgressText').textContent = text;
+    }
+
+    function renderRestoreResult(result) {
+        const el = document.getElementById('restoreLastResult');
+        el.classList.toggle('hidden', !result);
+        if (!result) return;
+        el.className = 'rounded-lg px-4 py-3 text-xs font-light space-y-1 '
+            + (result.state === 'done' ? 'bg-wa-cream' : 'reset-warning-box');
+        const lines = [];
+        if (result.state === 'done') {
+            lines.push(_fill('restore.done', { time: _fmtTime(result.finished_at), file: result.filename }));
+            if (result.previous) lines.push(_fill('restore.doneKept', { name: result.previous }));
+        } else {
+            lines.push(_fill('restore.failed', { time: _fmtTime(result.finished_at), error: result.error || '' }));
+        }
+        (result.warnings || []).forEach(w => lines.push(_fill('restore.warning', { v: w })));
+        el.replaceChildren(...lines.map(text => {
+            const p = document.createElement('p');
+            p.textContent = text;
+            return p;
+        }));
+    }
+
+    function renderRestorePending(pending) {
+        const verified = document.getElementById('restoreVerified');
+        const form = document.getElementById('restoreUploadForm');
+        verified.classList.add('hidden');
+        form.classList.remove('hidden');
+        _restorePendingId = null;
+        if (!pending) {
+            if (!_restoreRunning) _setRestoreProgress(null);
+            return;
+        }
+        if (pending.state === 'verifying' || pending.state === 'uploading') {
+            form.classList.add('hidden');
+            _setRestoreProgress(t('restore.verifying'), 100);
+            _scheduleRestorePoll();
+        } else if (pending.state === 'verified') {
+            _setRestoreProgress(null);
+            form.classList.add('hidden');
+            verified.classList.remove('hidden');
+            _restorePendingId = pending.id;
+            const info = pending.info || {};
+            const items = [
+                _fill('restore.fileName', { v: pending.filename }),
+                _fill('restore.createdAt', { v: info.created_at ? new Date(info.created_at).toLocaleString() : '—' }),
+                _fill('restore.photos', { v: info.photo_count }),
+                _fill('restore.files', { v: info.file_count, size: _formatBytes(info.total_bytes) }),
+            ];
+            document.getElementById('restoreSummary').replaceChildren(...items.map(text => {
+                const li = document.createElement('li');
+                li.textContent = text;
+                return li;
+            }));
+            document.getElementById('restoreSensitiveNote').textContent =
+                t(info.includes_sensitive ? 'restore.withSensitive' : 'restore.withoutSensitive');
+        } else if (pending.state === 'invalid') {
+            _setRestoreProgress(null);
+            showToast(t('restore.invalid') + (pending.error || ''), 'error');
+            axios.delete(`${RESTORE_API}/upload`).catch(() => {});
+        } else if (pending.state === 'restoring') {
+            form.classList.add('hidden');
+            _restoreRunning = true;
+            _setRestoreProgress(t('restore.running'), 100);
+            _scheduleRestorePoll();
+        }
+    }
+
+    function _scheduleRestorePoll() {
+        clearTimeout(_restorePollTimer);
+        _restorePollTimer = setTimeout(loadRestoreStatus, 1500);
+    }
+
+    async function loadRestoreStatus() {
+        try {
+            const res = await axios.get(`${RESTORE_API}/status`);
+            const data = res.data;
+            document.getElementById('restoreKeyMissing').classList.toggle('hidden', data.key_configured);
+            document.getElementById('restoreUploadForm').classList.toggle('hidden', !data.key_configured);
+            if (data.maintenance) {
+                _restoreRunning = true;
+                _setRestoreProgress(t('restore.running'), 100);
+                _scheduleRestorePoll();
+                return;
+            }
+            if (_restoreRunning) {
+                _restoreRunning = false;
+                loadPreviousStorage();
+            }
+            renderRestoreResult(data.last_result);
+            if (data.key_configured) renderRestorePending(data.pending);
+        } catch (err) {
+            // 還原完成後所有 session 失效：401 攔截器會導向登入頁
+            if (_restoreRunning && err.response?.status !== 401) _scheduleRestorePoll();
+        }
+    }
+
+    async function uploadRestoreBackup() {
+        const file = document.getElementById('restoreFile').files[0];
+        if (!file) {
+            showToast(t('restore.chooseFile'), 'error');
+            return;
+        }
+        const btn = document.getElementById('restoreUploadBtn');
+        btn.disabled = true;
+        _setRestoreProgress(`${t('restore.uploading')} 0%`, 0);
+        try {
+            await axios.post(`${RESTORE_API}/upload`, file, {
+                headers: {
+                    'Content-Type': 'application/octet-stream',
+                    'X-Backup-Filename': encodeURIComponent(file.name),
+                },
+                timeout: 0,
+                onUploadProgress: e => {
+                    const pct = e.total ? Math.round(e.loaded / e.total * 100) : 0;
+                    _setRestoreProgress(
+                        `${t('restore.uploading')} ${pct}%（${_formatBytes(e.loaded)} / ${_formatBytes(e.total || file.size)}）`, pct);
+                },
+            });
+            document.getElementById('restoreFile').value = '';
+            _setRestoreProgress(t('restore.verifying'), 100);
+            _scheduleRestorePoll();
+        } catch (err) {
+            _setRestoreProgress(null);
+            showToast(t('restore.failedAction') + (err.response?.data?.detail || err.message || ''), 'error');
+        } finally {
+            btn.disabled = false;
+        }
+    }
+
+    async function confirmRestore() {
+        const passwordEl = document.getElementById('restorePassword');
+        if (!_restorePendingId) return;
+        if (!passwordEl.value) {
+            showToast(t('backup.needPassword'), 'error');
+            return;
+        }
+        if (!await confirmAction(t('restore.confirmDialog'))) return;
+        const btn = document.getElementById('restoreConfirmBtn');
+        btn.disabled = true;
+        try {
+            await axios.post(`${RESTORE_API}/${encodeURIComponent(_restorePendingId)}/confirm`, { password: passwordEl.value });
+            passwordEl.value = '';
+            document.getElementById('restoreVerified').classList.add('hidden');
+            _restoreRunning = true;
+            _setRestoreProgress(t('restore.running'), 100);
+            _scheduleRestorePoll();
+        } catch (err) {
+            showToast(t('restore.failedAction') + (err.response?.data?.detail || ''), 'error');
+        } finally {
+            btn.disabled = false;
+        }
+    }
+
+    async function cancelRestore() {
+        try {
+            await axios.delete(`${RESTORE_API}/upload`);
+        } catch (_) {}
+        document.getElementById('restorePassword').value = '';
+        renderRestorePending(null);
+    }
+
+    async function loadPreviousStorage() {
+        const list = document.getElementById('restorePreviousList');
+        try {
+            const res = await axios.get(`${RESTORE_API}/previous`);
+            const entries = res.data.entries || [];
+            document.getElementById('restorePreviousPasswordRow').classList.toggle('hidden', !entries.length);
+            if (!entries.length) {
+                const empty = document.createElement('p');
+                empty.className = 'text-xs text-wa-blue font-light';
+                empty.textContent = t('restore.previousEmpty');
+                list.replaceChildren(empty);
+                return;
+            }
+            list.replaceChildren(...entries.map(entry => {
+                const row = document.createElement('div');
+                row.className = 'flex items-center justify-between gap-3';
+                const label = document.createElement('div');
+                const name = document.createElement('span');
+                name.className = 'block text-xs text-wa-gray font-light';
+                name.textContent = entry.name;
+                const meta = document.createElement('span');
+                meta.className = 'block text-xs text-wa-blue font-light';
+                meta.textContent = _fill('restore.previousItem', {
+                    time: _fmtTime(entry.modified_at), count: entry.file_count, size: _formatBytes(entry.total_bytes),
+                });
+                label.append(name, meta);
+                const btn = document.createElement('button');
+                btn.className = 'btn-danger';
+                btn.dataset.previousName = entry.name;
+                btn.textContent = t('restore.previousDelete');
+                row.append(label, btn);
+                return row;
+            }));
+        } catch (_) {}
+    }
+
+    async function deletePreviousStorage(name, btn) {
+        const passwordEl = document.getElementById('restorePreviousPassword');
+        if (!passwordEl.value) {
+            showToast(t('backup.needPassword'), 'error');
+            passwordEl.focus();
+            return;
+        }
+        if (!await confirmAction(t('restore.previousConfirm'))) return;
+        btn.disabled = true;
+        try {
+            await axios.post(`${RESTORE_API}/previous/${encodeURIComponent(name)}/delete`, { password: passwordEl.value });
+            passwordEl.value = '';
+            showToast(t('restore.previousDeleted'));
+            loadPreviousStorage();
+        } catch (err) {
+            btn.disabled = false;
+            showToast(t('restore.failedAction') + (err.response?.data?.detail || ''), 'error');
+        }
+    }
+
+    // ═══════════════════════════════════════════════
     // System Reset
     // ═══════════════════════════════════════════════
     async function resetSystem() {
@@ -3576,6 +3945,13 @@
         bindLoadingAction('addAccountBtn', 'accounts.add', addAccount);
         document.getElementById('resetBtn').addEventListener('click', resetSystem);
         document.getElementById('backupCreateBtn').addEventListener('click', createBackup);
+        document.getElementById('restoreUploadBtn').addEventListener('click', uploadRestoreBackup);
+        document.getElementById('restoreConfirmBtn').addEventListener('click', confirmRestore);
+        document.getElementById('restoreCancelBtn').addEventListener('click', cancelRestore);
+        document.getElementById('restorePreviousList').addEventListener('click', event => {
+            const btn = event.target.closest('[data-previous-name]');
+            if (btn) deletePreviousStorage(btn.dataset.previousName, btn);
+        });
         document.getElementById('backupDownloadBtn').addEventListener('click', () => {
             downloadBackup(document.getElementById('backupReady').dataset.jobId);
         });
