@@ -35,6 +35,8 @@ photobooth-core/
 │   │   ├── auth.py                # Session 管理、PBKDF2 密碼雜湊
 │   │   ├── ngrok_manager.py       # pyngrok 隧道控制
 │   │   ├── backup.py              # storage 備份 / 驗證 / 還原 CLI
+│   │   ├── backup_crypto.py       # 備份串流加密（AES-256-GCM 分段）
+│   │   ├── backup_jobs.py         # 後台建立／下載加密備份的工作管理
 │   │   ├── persistence.py         # JSON 原子寫入
 │   │   ├── request_limits.py      # HTTP body 大小限制
 │   │   ├── line_bot.py            # LINE Webhook 處理
@@ -162,6 +164,32 @@ python -m app.backup restore /secure/backups/photobooth-2026-12-01.zip
 ```
 
 確認服務與資料正常後，再依組織的備份政策安全清理舊 storage。備份不包含可重建的縮圖快取。
+
+#### 後台建立並下載加密備份
+
+最高管理者（`admin`）可在後台「系統 → 加密備份」重新輸入密碼後建立備份，瀏覽器會直接下載 `.pbbak` 檔。服務不需停止。
+
+1. 在伺服器產生金鑰並設定環境變數（**只做一次**）：
+
+   ```bash
+   cd backend
+   python -m app.backup keygen        # 輸出一把 base64 金鑰
+   export BACKUP_ENCRYPTION_KEY=...    # Windows: $env:BACKUP_ENCRYPTION_KEY="..."
+   ```
+
+2. 重新啟動服務後，後台即可建立備份。未設定金鑰時，後台只顯示設定說明。
+
+- 備份以 AES-256-GCM 分段加密（每個檔案以 HKDF 衍生獨立金鑰，分段序號與「最後一段」標記都納入驗證）。檔案的任何位元被修改、被截斷、或解開後重新壓縮，還原時都會被拒絕。ZIP 直接串流進加密器，伺服器上不會留下明文備份。
+- 可選擇是否包含**高敏感資料**（`accounts.json` 帳號密碼雜湊、`line_config.json`、`ngrok_config.json`），預設不包含。不包含時，還原會沿用伺服器目前的帳號與憑證。
+- 備份檔建立在 `BACKUP_WORK_DIR`（預設 `backend/backup_work/`，必須在 storage 之外），下載連結只能使用一次，下載後或 30 分鐘未下載即刪除；同時只能有一個備份在建立中。
+- 備份期間照片仍可寫入：每個檔案以單次讀取同時寫入與計算 SHA-256，各檔案內容一致；備份途中新增的照片可能不在備份內。
+- **金鑰遺失就無法還原任何加密備份**；搬到新伺服器時必須設定同一把金鑰。請將金鑰與備份分開保存（例如密碼管理器）。
+- 命令列也可建立或還原加密備份；還原會自動辨識加密檔：
+
+  ```bash
+  python -m app.backup create /secure/backups/photobooth.pbbak --encrypt [--exclude-sensitive]
+  python -m app.backup restore /secure/backups/photobooth.pbbak
+  ```
 
 ### 管理 API 的 CSRF 防護
 
@@ -412,6 +440,8 @@ LINE 交付沿用現有流程：客戶在 LINE 輸入取件碼取得 `/download/
 | `RELOAD_ADMIN_HTML` | `false` | 設為 `true` 停用 HTML 快取（開發用）|
 | `LOGIN_RATE_LIMIT` | `10` | 每個 IP 每分鐘最多幾次登入嘗試（可調高，建議不低於 5）|
 | `SELFIE_RATE_LIMIT` | `6` | 客戶自拍合成端點每個 IP 每分鐘最多幾次 |
+| `BACKUP_ENCRYPTION_KEY` | 空（停用後台備份） | 加密備份金鑰，32 bytes 的 base64（`python -m app.backup keygen` 產生）；正式模式下格式錯誤會拒絕啟動。遺失即無法還原備份 |
+| `BACKUP_WORK_DIR` | `backend/backup_work` | 後台建立備份時的暫存目錄，必須在 storage 之外，且需有足夠空間容納一份完整備份 |
 | `TRUSTED_PROXY_IPS` | 空（不信任） | 逗號分隔的可信代理 IP，設定後才信任 `X-Forwarded-For`；例如 `127.0.0.1,::1`（放在 nginx 後方時使用）|
 
 > **安全建議**：生產展場部署時，建議透過環境變數注入所有敏感 Token（`NGROK_AUTHTOKEN`、`LINE_CHANNEL_SECRET`、`LINE_CHANNEL_ACCESS_TOKEN`），避免憑證以明文形式落盤於 `storage/` 目錄。

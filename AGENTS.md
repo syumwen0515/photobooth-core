@@ -91,7 +91,9 @@ backend/app/
 ├── config.py        ← 所有常數與環境變數的唯一來源
 ├── main.py          ← FastAPI app、所有路由、middleware、lifespan
 ├── auth.py          ← 密碼雜湊（PBKDF2）、Session、帳號 CRUD
-├── backup.py        ← 停機備份／驗證／還原 CLI
+├── backup.py        ← 備份／驗證／還原 CLI（可加密，自動辨識加密檔）
+├── backup_crypto.py ← 備份串流認證加密（AES-256-GCM 分段 STREAM 構造）
+├── backup_jobs.py   ← 後台建立／一次性下載加密備份的工作管理
 ├── persistence.py   ← JSON 原子寫入
 ├── request_limits.py ← HTTP request body 限制
 ├── line_bot.py      ← LINE Webhook handler（stateless，透過 init() 注入依賴）
@@ -170,6 +172,7 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 
 | 日期 | 決策 | 原因 |
 |------|------|------|
+| 2026-12-08 | 後台「系統 → 加密備份」：admin 重新輸入密碼後建立 `.pbbak` 加密備份並一次性下載；可選是否含高敏感資料（預設不含） | 使用者希望不用指令即可下載備份，且任何解開、修改或重新壓縮後的檔案都無法還原。採 AES-256-GCM 分段加密（HKDF 每檔獨立金鑰、計數器 nonce、header 與 final 旗標作為 AAD，防截斷／重排），金鑰只在 `BACKUP_ENCRYPTION_KEY` 環境變數；ZIP 直接串流進加密器，明文不落盤；工作目錄在 storage 外，下載一次即刪除、30 分鐘逾時清除。未暫停 Watchdog：JSON 皆為原子寫入，每檔單次讀取同時雜湊，跨檔案新增照片可由啟動時補發取件碼處理。不含敏感資料的備份還原時沿用目前的帳號與憑證。上傳還原尚未提供（另一個 PR） |
 | 2026-12-07 | 管理後台改為 5 個分頁（照片／活動／首頁／連線／系統），移除 Tailwind CDN 改用頁內 CSS；視覺維持原本的和風樣式 | 長期疊加使後台凌亂，按使用情境重新分組；曾試過較柔和／現代化的改版，使用者偏好原本風格而還原。舊分頁名稱由 `TAB_ALIASES` 相容 |
 | 2026-12-07 | 系統公告使用獨立 `announcement_config.json`；後台設定開關與最多 800 字 Markdown，首頁顯示可關閉的浮窗 | 公告與 Gallery／首頁標題是不同設定域；Markdown 使用 CommonMark 與表格擴充渲染，公開 API 僅回傳經 HTML allowlist sanitizer 清理的結果；關閉僅存於當次頁面 DOM，重新載入後依管理員設定顯示 |
 | 2026-12-01 | 管理端新增選用 IP/CIDR 白名單、CSRF token 與 Origin 驗證；Session 只由認證 HTTP 操作刷新 | 保護管理介面、避免 WebSocket 背景活動延長閒置期限；公開取件、自拍與 LINE webhook 不套管理端檢查 |
@@ -254,6 +257,7 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 - **不得**在 WebSocket endpoint 跳過 Session 驗證
 - **不得**在 HTML 模板中直接插入未驗證的用戶輸入（使用 `.strip().upper()` 過濾後的取件碼除外，且只有在查表成功後才插入）
 - **不得**在 `main.py` 中定義新的魔法數字或字串常數 — 必須加到 `config.py`
+- **不得**讓後台備份端點略過 `SUPER_ADMIN_USERNAME` 檢查、密碼再確認或既有 Session／CSRF／Origin 保護；**不得**將備份金鑰寫入 `storage/` 或備份檔、在伺服器保留明文備份、或在工作目錄位於 storage 內時建立備份；後台下載的備份必須經 `EncryptingWriter` 加密
 - **不得**讓網站圖示上傳繞過管理端 Session／CSRF／Origin 保護或 ICO 格式與大小驗證；`/favicon.ico` 僅在 `storage/favicon.ico` 存在時公開回傳，否則回傳 204
 - **不得**在公開 Gallery 端點改回 `<img src="...">` 渲染 — 必須維持 Canvas + blob URL 模式
 - **不得**對公開縮圖端點（`/api/gallery/thumb/{filename}`）加上 Auth 保護後省略浮水印 — 浮水印是防止 DevTools 直接取圖的最後防線

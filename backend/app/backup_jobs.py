@@ -1,0 +1,206 @@
+"""後台「建立並下載加密備份」的工作管理（單一程序、記憶體狀態）。
+
+- 同一時間只允許一個備份在建立中；開始新的備份會刪除先前尚未下載的檔案。
+- 備份檔建立在 storage 之外的工作目錄，下載一次後即刪除，逾時未下載也會刪除。
+- 明文不落盤：ZIP 直接串流進 AES-256-GCM 加密器。
+"""
+from __future__ import annotations
+
+import logging
+import secrets
+import shutil
+import threading
+import time
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Dict, Optional
+
+from app import backup
+
+logger = logging.getLogger(__name__)
+
+STATE_RUNNING = "running"
+STATE_READY = "ready"
+STATE_FAILED = "failed"
+
+
+class BackupBusyError(RuntimeError):
+    pass
+
+
+@dataclass
+class BackupJob:
+    id: str
+    owner: str
+    include_sensitive: bool
+    filename: str
+    path: Path
+    state: str = STATE_RUNNING
+    created_at: float = field(default_factory=time.time)
+    finished_at: Optional[float] = None
+    bytes_done: int = 0
+    bytes_total: int = 0
+    size: int = 0
+    error: Optional[str] = None
+
+    def public(self) -> Dict[str, Any]:
+        return {
+            "id": self.id,
+            "state": self.state,
+            "include_sensitive": self.include_sensitive,
+            "filename": self.filename,
+            "created_at": self.created_at,
+            "finished_at": self.finished_at,
+            "bytes_done": self.bytes_done,
+            "bytes_total": self.bytes_total,
+            "size": self.size,
+            "error": self.error,
+        }
+
+
+class BackupJobManager:
+    def __init__(
+        self,
+        work_dir: Path,
+        storage_dir: Path,
+        *,
+        ttl_seconds: float,
+        free_space_margin: int,
+        filename_prefix: str,
+        extension: str,
+    ):
+        self.work_dir = Path(work_dir).resolve()
+        self.storage_dir = Path(storage_dir).resolve()
+        self.ttl_seconds = ttl_seconds
+        self.free_space_margin = free_space_margin
+        self.filename_prefix = filename_prefix
+        self.extension = extension
+        self._lock = threading.Lock()
+        self._jobs: Dict[str, BackupJob] = {}
+
+    # ── 生命週期 ─────────────────────────────────────────────
+    def validate_work_dir(self) -> None:
+        if self.work_dir == self.storage_dir or self.work_dir.is_relative_to(self.storage_dir):
+            raise ValueError("BACKUP_WORK_DIR 必須在 storage 目錄之外")
+        if self.storage_dir.is_relative_to(self.work_dir):
+            raise ValueError("BACKUP_WORK_DIR 不可包含 storage 目錄")
+
+    def reset_work_dir(self) -> None:
+        """啟動時清除上次異常結束殘留的備份檔。"""
+        self.validate_work_dir()
+        with self._lock:
+            self._jobs.clear()
+        if self.work_dir.exists():
+            for entry in self.work_dir.iterdir():
+                if entry.is_dir() and not entry.is_symlink():
+                    shutil.rmtree(entry, ignore_errors=True)
+                else:
+                    entry.unlink(missing_ok=True)
+
+    # ── 建立 ─────────────────────────────────────────────────
+    def prepare(self, owner: str, include_sensitive: bool) -> BackupJob:
+        """登記新工作（快速、可在事件迴圈呼叫）；實際建立由 run() 在背景執行緒進行。"""
+        self.validate_work_dir()
+        with self._lock:
+            if any(job.state == STATE_RUNNING for job in self._jobs.values()):
+                raise BackupBusyError("已有備份正在建立中，請稍候")
+            for job in list(self._jobs.values()):
+                self._discard_locked(job)
+            stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+            suffix = "full" if include_sensitive else "no-credentials"
+            filename = f"{self.filename_prefix}-{stamp}-{suffix}{self.extension}"
+            job_id = secrets.token_urlsafe(16)
+            job = BackupJob(
+                id=job_id,
+                owner=owner,
+                include_sensitive=include_sensitive,
+                filename=filename,
+                path=self.work_dir / job_id / filename,
+            )
+            self._jobs[job_id] = job
+            return job
+
+    def run(self, job: BackupJob, encryption_key: bytes) -> None:
+        def on_progress(done: int, total: int) -> None:
+            job.bytes_done = done
+            job.bytes_total = total
+
+        try:
+            files, _ = backup.collect_backup_files(self.storage_dir, job.include_sensitive)
+            needed = sum(_size(path) for path in files)
+            job.bytes_total = needed
+            job.path.parent.mkdir(parents=True, exist_ok=True)
+            if shutil.disk_usage(job.path.parent).free < needed + self.free_space_margin:
+                raise ValueError("磁碟空間不足，無法建立備份")
+            backup.create_backup(
+                job.path,
+                self.storage_dir,
+                encryption_key=encryption_key,
+                include_sensitive=job.include_sensitive,
+                progress=on_progress,
+            )
+            with self._lock:
+                if self._jobs.get(job.id) is not job:
+                    # 建立期間被取消或清除
+                    shutil.rmtree(job.path.parent, ignore_errors=True)
+                    return
+                job.size = job.path.stat().st_size
+                job.state = STATE_READY
+                job.finished_at = time.time()
+            logger.info("✓ 已建立加密備份 %s（%d bytes）", job.filename, job.size)
+        except Exception as exc:  # noqa: BLE001 — 錯誤需回報給後台
+            shutil.rmtree(job.path.parent, ignore_errors=True)
+            job.error = str(exc) if isinstance(exc, (ValueError, OSError)) else "建立備份失敗"
+            job.state = STATE_FAILED
+            job.finished_at = time.time()
+            logger.exception("✗ 建立備份失敗")
+
+    # ── 查詢與下載 ───────────────────────────────────────────
+    def latest_for(self, owner: str) -> Optional[BackupJob]:
+        self.expire()
+        with self._lock:
+            jobs = [job for job in self._jobs.values() if job.owner == owner]
+        return max(jobs, key=lambda job: job.created_at) if jobs else None
+
+    def get(self, job_id: str, owner: str) -> Optional[BackupJob]:
+        self.expire()
+        with self._lock:
+            job = self._jobs.get(job_id)
+        if job is None or job.owner != owner:
+            return None
+        return job
+
+    def claim_download(self, job_id: str, owner: str) -> Optional[BackupJob]:
+        """取出可下載的工作並從清單移除（一次性下載連結）。"""
+        self.expire()
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None or job.owner != owner or job.state != STATE_READY or not job.path.is_file():
+                return None
+            del self._jobs[job_id]
+            return job
+
+    def discard_file(self, job: BackupJob) -> None:
+        shutil.rmtree(job.path.parent, ignore_errors=True)
+
+    def expire(self) -> int:
+        now = time.time()
+        removed = 0
+        with self._lock:
+            for job in list(self._jobs.values()):
+                if job.state != STATE_RUNNING and job.finished_at and now - job.finished_at > self.ttl_seconds:
+                    self._discard_locked(job)
+                    removed += 1
+        return removed
+
+    def _discard_locked(self, job: BackupJob) -> None:
+        self._jobs.pop(job.id, None)
+        shutil.rmtree(job.path.parent, ignore_errors=True)
+
+
+def _size(path: Path) -> int:
+    try:
+        return path.stat().st_size
+    except FileNotFoundError:
+        return 0
