@@ -99,7 +99,7 @@ SECURE_COOKIES=true
 PUBLIC_BASE_URL=https://photo.example.com
 WEB_CONCURRENCY=1
 
-# 首次啟動用的 admin 密碼（至少 12 字元）；不設則隨機產生並存進 backend/initial-admin-password.txt（0600）。登入改密碼後可刪掉這行
+# 首次啟動用的 admin 密碼（至少 12 字元）；不設則隨機產生並存進 backend/logs/initial-admin-password.txt（0600）。登入改密碼後可刪掉這行
 PB_INITIAL_ADMIN_PASSWORD=請換成一組長密碼
 
 # 只有在確認代理會「覆寫」X-Forwarded-For 後才設定，見第 3 節
@@ -137,10 +137,10 @@ curl -s http://127.0.0.1:8000/health/ready   # 全部檢查通過才是 200
 沒設 `PB_INITIAL_ADMIN_PASSWORD` 時，隨機密碼**不會寫進任何日誌**（journald、`backend/logs/photobooth.log`、後台「系統日誌」都看不到），只存進權限 `0600` 的檔案，只有服務帳號讀得到：
 
 ```bash
-sudo cat /opt/photobooth-core/backend/initial-admin-password.txt
+sudo cat /opt/photobooth-core/backend/logs/initial-admin-password.txt
 ```
 
-日誌裡只會有一行「已產生初次啟動管理員密碼，存放於 …」告訴你檔案位置（可用 `PB_INITIAL_ADMIN_PASSWORD_FILE` 改路徑）。這個檔案不在 `storage` 內，不會進備份。萬一檔案寫不進去（例如目錄沒有寫入權限），密碼改為只印到主控台，用 `sudo journalctl -u photobooth | grep '初次啟動管理員密碼'` 找；這種情況 journald 會留著這行，改完密碼後可用 `sudo journalctl --rotate && sudo journalctl --vacuum-time=1s` 清掉舊紀錄（會清掉所有服務的舊日誌）。
+日誌裡只會有一行「已產生初次啟動管理員密碼，存放於 …」告訴你檔案位置（可用 `PB_INITIAL_ADMIN_PASSWORD_FILE` 改路徑）。這個檔案放在服務帳號可寫的 `logs/`（`LOG_DIR`）裡，不在 `storage` 內、不會進備份，後台「系統日誌」也不會列出它；`PB_INITIAL_ADMIN_PASSWORD_FILE` 若改到別處，該目錄必須讓服務帳號可寫。萬一檔案寫不進去（例如目錄沒有寫入權限），密碼改為只印到主控台，用 `sudo journalctl -u photobooth | grep '初次啟動管理員密碼'` 找；這種情況 journald 會留著這行，改完密碼後可用 `sudo journalctl --rotate && sudo journalctl --vacuum-time=1s` 清掉舊紀錄（會清掉所有服務的舊日誌）。
 
 第一次登入後台（帳號 `admin`）後**立刻改密碼**；改完密碼檔會自動刪除（服務重啟時若發現檔內密碼已失效也會刪除）。有設 `PB_INITIAL_ADMIN_PASSWORD` 的話，改完就把那行從環境變數檔刪掉。
 
