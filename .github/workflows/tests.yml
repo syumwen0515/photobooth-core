@@ -38,11 +38,12 @@ jobs:
       - name: start-service.ps1 refuses to start without python\
         shell: powershell
         run: |
-          # 預期子程序會寫 stderr 並失敗；Actions 預設 ErrorActionPreference=Stop 會把它當成終止錯誤
+          # The child is expected to fail and write to stderr; don't let that stop this step.
           $ErrorActionPreference = 'Continue'
           powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File deploy\start-service.ps1 *> missing.log
           if ($LASTEXITCODE -eq 0) { throw 'start-service.ps1 should fail when python\python.exe is missing' }
           if (-not (Select-String -Path missing.log -Pattern 'first_run_setup.bat' -Quiet)) { Get-Content missing.log; throw 'missing first_run_setup.bat hint' }
+          exit 0
       - name: Download Windows embeddable Python
         shell: powershell
         run: |
@@ -75,3 +76,4 @@ jobs:
           Get-Content svc-err.log -Tail 40
           if (-not $ready) { throw 'service did not become ready on 127.0.0.1:8765' }
           if ($listen.Count -eq 0 -or @($listen | Where-Object LocalAddress -ne '127.0.0.1').Count) { throw 'service must listen on 127.0.0.1 only' }
+          exit 0
