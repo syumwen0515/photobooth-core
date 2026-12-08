@@ -21,7 +21,7 @@ from collections import defaultdict, deque
 from urllib.parse import quote, unquote, urlsplit
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Optional, Dict, Any, List
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 import bleach
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, WebSocket, WebSocketDisconnect, Cookie, Request
@@ -74,14 +74,14 @@ from app.config import (
     FONTS_DIR, FONTS_META_FILE,
     GOOGLE_FONTS, SUPPORTED_FONT_EXTS, MAX_FONT_SIZE_BYTES,
     SECURE_COOKIES, ENABLE_API_DOCS,
-    PRODUCTION_MODE, ADMIN_ALLOWED_NETWORKS, CSRF_COOKIE_NAME,
-    CSRF_HEADER_NAME, CSRF_TOKEN_BYTES, CSRF_TRUSTED_ORIGINS,
+    PRODUCTION_MODE, CSRF_COOKIE_NAME,
+    CSRF_HEADER_NAME, CSRF_TOKEN_BYTES,
     GALLERY_CONFIG_FILE, GALLERY_CONFIG_DEFAULTS,
     ANNOUNCEMENT_CONFIG_FILE, ANNOUNCEMENT_CONFIG_DEFAULTS, MAX_ANNOUNCEMENT_TEXT_LENGTH,
     WM_FONT_CANDIDATES, WM_FONT_MARKER_NAME,
     LOGIN_RATE_WINDOW, CODE_RATE_LIMIT, CODE_RATE_WINDOW, TRUSTED_PROXY_IPS,
-    SCAN_SENSITIVE_PATHS, SCAN_LOG_PATH_MAX_LENGTH, SCAN_LOG_KEY_BYTES,
-    SCAN_LOG_DIGEST_BYTES, SCAN_IGNORED_404_PREFIXES, SCAN_NESTED_SENSITIVE_SUFFIXES,
+    SCAN_LOG_PATH_MAX_LENGTH, SCAN_LOG_KEY_BYTES,
+    SCAN_LOG_DIGEST_BYTES, SCAN_IGNORED_404_PREFIXES,
     THUMB_MAX_CONCURRENCY, THUMB_SIZE, WS_SEND_TIMEOUT, GALLERY_LIST_TTL, STATIC_CACHE_CONTROL, BG_CACHE_CONTROL,
     PERF_SAMPLE_INTERVAL, PERF_HISTORY_SIZE,
     TEMPLATES_DIR, TEMPLATES_META_FILE, SELFIE_CONFIG_FILE, SELFIE_CONFIG_DEFAULTS,
@@ -95,7 +95,7 @@ from app.config import (
     BACKUP_DOWNLOAD_TTL_SECONDS, BACKUP_FREE_SPACE_MARGIN_BYTES, API_ADMIN_BACKUP_ROUTE,
     BACKUP_PASSWORD_MAX_LENGTH, BACKUP_MEDIA_TYPE,
     BACKUP_CANCEL_CONFIRM_HEADER, BACKUP_GUARD_EXEMPT_PREFIXES, BACKUP_HOUSEKEEPING_INTERVAL_SECONDS,
-    SYSTEM_SETTINGS_FILE, SYSTEM_SETTING_SPECS, API_ADMIN_SYSTEM_SETTINGS_ROUTE,
+    SYSTEM_SETTINGS_FILE, SYSTEM_SETTING_SPECS, API_ADMIN_SYSTEM_SETTINGS_ROUTE, DIRECT_LOCAL_PROXY_HEADERS,
     BACKUP_KEY_FILE_EXTENSION, BACKUP_KEY_MEDIA_TYPE, BACKUP_KEY_FILE_MAX_BYTES,
     API_ADMIN_RESTORE_ROUTE, API_ADMIN_RESTORE_UPLOAD_ROUTE, API_ADMIN_RESTORE_STATUS_ROUTE,
     BACKUP_RESTORE_MAX_UPLOAD_BYTES, BACKUP_RESTORE_UPLOAD_TTL_SECONDS, BACKUP_RESTORE_DRAIN_SECONDS,
@@ -171,21 +171,50 @@ def _get_client_ip(request: Request | WebSocket) -> str:
     return client_host or "unknown"
 
 
-def _admin_ip_allowed(request: Request | WebSocket) -> bool:
-    if not ADMIN_ALLOWED_NETWORKS:
-        return True
+@functools.lru_cache(maxsize=8)
+def _parse_networks(values: Tuple[str, ...]) -> Tuple[Any, ...]:
+    return tuple(ipaddress.ip_network(value, strict=False) for value in values)
+
+
+def _is_direct_local_request(request: Request | WebSocket) -> bool:
+    """在伺服器本機直接開啟（TCP 來源為 loopback 且未經任何代理或通道）。
+
+    ngrok 與反向代理同樣從本機連進來，但一定會加上轉送標頭，因此不算本機直接開啟。
+    """
+    client_host = request.client.host if request.client else ""
     try:
-        address = ipaddress.ip_address(_get_client_ip(request))
+        if not ipaddress.ip_address(client_host).is_loopback:
+            return False
     except ValueError:
         return False
-    return any(address in network for network in ADMIN_ALLOWED_NETWORKS)
+    return not any(header in request.headers for header in DIRECT_LOCAL_PROXY_HEADERS)
 
 
-def _origin_allowed(request: Request | WebSocket) -> bool:
+def _ip_in_networks(ip: str, networks: Tuple[Any, ...]) -> bool:
+    try:
+        address = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    return any(address in network for network in networks)
+
+
+def _admin_ip_allowed(request: Request | WebSocket) -> bool:
+    networks = _parse_networks(tuple(_setting("admin_allowed_networks")))
+    if not networks:
+        return True
+    # 救援通道：白名單設錯時，仍可在伺服器本機直接開啟後台修正
+    if _is_direct_local_request(request):
+        return True
+    return _ip_in_networks(_get_client_ip(request), networks)
+
+
+def _origin_allowed(request: Request | WebSocket, trusted_origins: Optional[List[str]] = None) -> bool:
     origin = request.headers.get("origin")
     if origin is None:
         return True
-    allowed = set(CSRF_TRUSTED_ORIGINS)
+    if trusted_origins is None:
+        trusted_origins = _setting("csrf_trusted_origins")
+    allowed = set(trusted_origins)
     for base_url in (PUBLIC_BASE_URL, get_tunnel_url()):
         parsed = urlsplit(base_url or "")
         if parsed.scheme in ("http", "https") and parsed.netloc:
@@ -224,8 +253,8 @@ def _normalize_scan_path(path: str) -> str:
     return posixpath.normpath(re.sub(r"/+", "/", path)).lower()
 
 
-def _is_sensitive_scan_path(path: str) -> bool:
-    for pattern in SCAN_SENSITIVE_PATHS:
+def _is_sensitive_scan_path(path: str, patterns: Optional[List[str]] = None) -> bool:
+    for pattern in (_setting("scan_sensitive_paths") if patterns is None else patterns):
         if pattern.endswith("*"):
             if path.startswith(pattern[:-1]):
                 return True
@@ -235,7 +264,7 @@ def _is_sensitive_scan_path(path: str) -> bool:
 
 
 def _is_nested_sensitive_scan_path(path: str, request: Request) -> bool:
-    if not any(path.endswith(suffix) for suffix in SCAN_NESTED_SENSITIVE_SUFFIXES):
+    if not any(path.endswith(suffix) for suffix in _setting("scan_nested_sensitive_suffixes")):
         return False
     if any(path == prefix or path.startswith(prefix + "/") for prefix in SCAN_IGNORED_404_PREFIXES):
         return False
@@ -993,8 +1022,17 @@ app.add_middleware(
     },
 )
 
+class RuntimeCORSMiddleware(CORSMiddleware):
+    """允許的跨來源以後台系統參數為準，儲存後立即生效（環境變數 CORS_ORIGINS 仍優先）。"""
+
+    def is_allowed_origin(self, origin: str) -> bool:
+        if self.allow_all_origins:
+            return True
+        return origin.lower() in _setting("cors_origins")
+
+
 app.add_middleware(
-    CORSMiddleware,
+    RuntimeCORSMiddleware,
     allow_origins=CORS_ORIGINS,
     allow_credentials=CORS_ALLOW_CREDENTIALS,
     allow_methods=CORS_ALLOW_METHODS,
@@ -1177,6 +1215,8 @@ class ChangePasswordRequest(BaseModel):
 class SystemSettingsUpdateRequest(BaseModel):
     # 值保留原始 JSON 型別，由 RuntimeSettings 嚴格驗證（不接受 "10" 或 true 當作整數）；null 代表恢復預設
     values: Dict[str, Any]
+    # 變更 IP 白名單、信任來源或 CORS 時必填
+    password: Optional[str] = Field(default=None, max_length=BACKUP_PASSWORD_MAX_LENGTH)
 
 class LineConfigRequest(BaseModel):
     channel_secret: str
@@ -2944,19 +2984,64 @@ async def customer_composite(
 
 # ==================== 系統參數 API ====================
 
+def _scan_route_samples() -> List[str]:
+    """現有頁面、API 與靜態目錄的代表路徑（路徑參數以 x 代入），用來避免掃描清單擋到正常網址。"""
+    samples = []
+    for route in app.router.routes:
+        path = getattr(route, "path", "") or ""
+        if not path:
+            continue
+        sample = re.sub(r"\{[^}]+\}", "x", path)
+        if isinstance(route, Mount):
+            sample = sample.rstrip("/") + "/x"
+        samples.append(_normalize_scan_path(sample))
+    return samples
+
+
+def _system_settings_guard(request: Request) -> Callable[[Mapping[str, Any]], None]:
+    """儲存前檢查：不能讓目前這個連線被擋在後台外，也不能讓掃描清單擋到現有網址。"""
+    def check(values: Mapping[str, Any]) -> None:
+        networks = _parse_networks(tuple(values["admin_allowed_networks"]))
+        client_ip = _get_client_ip(request)
+        if networks and not _is_direct_local_request(request) and not _ip_in_networks(client_ip, networks):
+            raise SettingsValidationError(
+                f"你目前的連線 IP 是 {client_ip}，不在新的白名單內；儲存後會無法進入後台，請先把它加入白名單"
+            )
+        if not _origin_allowed(request, list(values["csrf_trusted_origins"])):
+            raise SettingsValidationError(
+                f"目前使用的網址 {request.headers.get('origin')} 不在信任來源內；儲存後後台將無法操作，請先把它加入"
+            )
+        samples = _scan_route_samples()
+        for sample in samples:
+            if _is_sensitive_scan_path(sample, list(values["scan_sensitive_paths"])):
+                raise SettingsValidationError(f"敏感路徑清單會擋到現有網址 {sample}，請移除對應項目")
+            for suffix in values["scan_nested_sensitive_suffixes"]:
+                if sample.endswith(suffix):
+                    raise SettingsValidationError(f"巢狀敏感路徑「{suffix}」會擋到現有網址 {sample}，請移除")
+    return check
+
+
 @app.get(API_ADMIN_SYSTEM_SETTINGS_ROUTE, tags=["System"], summary="系統參數（僅最高管理者）")
-async def get_system_settings(pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, Any]:
+async def get_system_settings(request: Request, pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, Any]:
     _require_super_admin(pb_session, "僅 admin 可查看系統參數")
-    return {"settings": _runtime_settings.describe()}
+    return {
+        "settings": _runtime_settings.describe(),
+        "client_ip": _get_client_ip(request),
+        "direct_local": _is_direct_local_request(request),
+    }
 
 
 @app.put(API_ADMIN_SYSTEM_SETTINGS_ROUTE, tags=["System"], summary="更新系統參數（僅最高管理者，立即生效）")
 async def update_system_settings(
-    request: SystemSettingsUpdateRequest, pb_session: Optional[str] = Cookie(default=None),
+    body: SystemSettingsUpdateRequest, request: Request, pb_session: Optional[str] = Cookie(default=None),
 ) -> Dict[str, Any]:
     username = _require_super_admin(pb_session, "僅 admin 可修改系統參數")
+    if any(_runtime_settings.requires_password(key) for key in body.values):
+        if not body.password:
+            raise HTTPException(status_code=400, detail="變更後台存取限制需要輸入目前的密碼")
+        await _confirm_password(username, body.password)
     try:
-        changed = _runtime_settings.update(request.values)
+        changed = _runtime_settings.update(body.values, check=_system_settings_guard(request))
     except SettingsValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     _apply_runtime_settings()
@@ -2966,7 +3051,12 @@ async def update_system_settings(
             "系統參數已由 %s 變更：%s", username,
             ", ".join(f"{key} {old} → {new}" for key, (old, new) in changed.items()),
         )
-    return {"settings": _runtime_settings.describe(), "changed": sorted(changed)}
+    return {
+        "settings": _runtime_settings.describe(),
+        "client_ip": _get_client_ip(request),
+        "direct_local": _is_direct_local_request(request),
+        "changed": sorted(changed),
+    }
 
 
 @app.post(f"{API_ADMIN_PREFIX}/reset", tags=["System"])

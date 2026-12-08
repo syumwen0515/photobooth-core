@@ -26,7 +26,8 @@ class RuntimeSettingsUnitTests(unittest.TestCase):
     def test_defaults_without_file(self):
         settings = self.make()
         for spec in SYSTEM_SETTING_SPECS:
-            self.assertEqual(settings.get(spec["key"]), spec["default"])
+            expected = list(spec["default"]) if spec["kind"] == "list" else spec["default"]
+            self.assertEqual(settings.get(spec["key"]), expected)
         self.assertFalse(self.path.exists())
 
     def test_update_validates_bounds_and_types_atomically(self):
@@ -161,3 +162,140 @@ class SystemSettingsApiTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ListSettingsUnitTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.path = Path(self.temp_dir.name) / "system_settings.json"
+
+    def tearDown(self):
+        self.temp_dir.cleanup()
+
+    def test_list_items_are_normalized_and_validated(self):
+        settings = RuntimeSettings(SYSTEM_SETTING_SPECS, self.path, environ={})
+        settings.update({
+            "admin_allowed_networks": ["192.168.1.7/24", " 10.0.0.1 ", "", "192.168.1.0/24"],
+            "csrf_trusted_origins": ["HTTPS://Photo.Example.com/"],
+            "scan_sensitive_paths": ["/Secret/", "/private*"],
+        })
+        self.assertEqual(settings.get("admin_allowed_networks"), ["192.168.1.0/24", "10.0.0.1/32"])
+        self.assertEqual(settings.get("csrf_trusted_origins"), ["https://photo.example.com"])
+        self.assertEqual(settings.get("scan_sensitive_paths"), ["/secret", "/private*"])
+        for key, value in (
+            ("admin_allowed_networks", ["not-an-ip"]),
+            ("csrf_trusted_origins", ["https://example.com/path"]),
+            ("cors_origins", ["*"]),
+            ("cors_origins", "https://example.com"),
+            ("scan_sensitive_paths", ["/a*b"]),
+            ("scan_nested_sensitive_suffixes", ["/../x"]),
+            ("admin_allowed_networks", [f"10.0.{i // 256}.{i % 256}" for i in range(65)]),
+        ):
+            with self.subTest(key=key, value=value), self.assertRaises(SettingsValidationError):
+                settings.update({key: value})
+
+    def test_empty_list_environment_variable_still_locks(self):
+        settings = RuntimeSettings(SYSTEM_SETTING_SPECS, self.path, environ={"SCAN_SENSITIVE_PATHS": ""})
+        item = next(i for i in settings.describe() if i["key"] == "scan_sensitive_paths")
+        self.assertTrue(item["env_locked"])
+        with self.assertRaises(SettingsValidationError):
+            settings.update({"scan_sensitive_paths": ["/x"]})
+
+
+class AccessSettingsApiTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.path = Path(self.temp_dir.name) / "system_settings.json"
+        self.settings = RuntimeSettings(SYSTEM_SETTING_SPECS, self.path, environ={})
+        self.patches = [
+            patch.object(main, "_runtime_settings", self.settings),
+            patch.object(main, "TRUSTED_PROXY_IPS", set()),
+            patch.object(auth, "verify_credentials", side_effect=lambda user, pw: pw == "right"),
+        ]
+        for item in self.patches:
+            item.start()
+        self.tokens = []
+
+    def tearDown(self):
+        for token in self.tokens:
+            auth.destroy_session(token)
+        for item in reversed(self.patches):
+            item.stop()
+        self.temp_dir.cleanup()
+
+    def client(self, ip):
+        client = TestClient(main.app, client=(ip, 1234))
+        token = auth.create_session("admin")
+        self.tokens.append(token)
+        client.cookies.set(main.SESSION_COOKIE_NAME, token)
+        return client, client.get("/api/auth/csrf").json()["token"]
+
+    def put(self, client, csrf, values, password="right", headers=None):
+        body = {"values": values}
+        if password is not None:
+            body["password"] = password
+        return client.put(
+            main.API_ADMIN_SYSTEM_SETTINGS_ROUTE,
+            headers={"X-CSRF-Token": csrf, **(headers or {})}, json=body,
+        )
+
+    def test_allowlist_requires_password_and_cannot_lock_out_current_ip(self):
+        client, csrf = self.client("198.51.100.9")
+        self.assertEqual(self.put(client, csrf, {"admin_allowed_networks": ["198.51.100.0/24"]}, password=None).status_code, 400)
+        self.assertEqual(self.put(client, csrf, {"admin_allowed_networks": ["198.51.100.0/24"]}, password="wrong").status_code, 403)
+        blocked = self.put(client, csrf, {"admin_allowed_networks": ["203.0.113.0/24"]})
+        self.assertEqual(blocked.status_code, 400)
+        self.assertIn("198.51.100.9", blocked.json()["detail"])
+        self.assertFalse(self.path.exists())
+
+        ok = self.put(client, csrf, {"admin_allowed_networks": ["198.51.100.0/24"]})
+        self.assertEqual(ok.status_code, 200, ok.text)
+        self.assertEqual(client.get("/login").status_code, 200)
+        other = TestClient(main.app, client=("203.0.113.5", 1234))
+        self.assertEqual(other.get("/login").status_code, 403)
+        self.assertEqual(other.get("/api/auth/csrf").status_code, 403)
+        # 不需密碼的設定照常儲存
+        self.assertEqual(self.put(client, csrf, {"login_rate_limit": 20}, password=None).status_code, 200)
+
+    def test_direct_local_access_is_rescue_but_proxied_loopback_is_not(self):
+        self.settings.update({"admin_allowed_networks": ["203.0.113.0/24"]})
+        local = TestClient(main.app, client=("127.0.0.1", 1234))
+        self.assertEqual(local.get("/login").status_code, 200)
+        # ngrok／反向代理從本機轉送進來，但會帶轉送標頭
+        self.assertEqual(local.get("/login", headers={"X-Forwarded-For": "198.51.100.9"}).status_code, 403)
+        ipv6_local = TestClient(main.app, client=("::1", 1234))
+        self.assertEqual(ipv6_local.get("/login").status_code, 200)
+
+    def test_trusted_origins_cannot_drop_current_origin(self):
+        with patch.object(main, "PRODUCTION_MODE", True), patch.object(main, "PUBLIC_BASE_URL", ""):
+            self.settings.update({"csrf_trusted_origins": ["https://admin.example.com"]})
+            client, csrf = self.client("198.51.100.9")
+            origin = {"Origin": "https://admin.example.com"}
+            blocked = self.put(client, csrf, {"csrf_trusted_origins": ["https://other.example.com"]}, headers=origin)
+            self.assertEqual(blocked.status_code, 400)
+            ok = self.put(client, csrf, {"csrf_trusted_origins": ["https://admin.example.com", "https://other.example.com"]}, headers=origin)
+            self.assertEqual(ok.status_code, 200, ok.text)
+
+    def test_cors_origins_apply_immediately(self):
+        client, csrf = self.client("198.51.100.9")
+        probe = {"Origin": "https://kiosk.example.com"}
+        self.assertNotIn("access-control-allow-origin", client.get("/api/gallery", headers=probe).headers)
+        self.assertEqual(self.put(client, csrf, {"cors_origins": ["https://kiosk.example.com"]}).status_code, 200)
+        self.assertEqual(
+            client.get("/api/gallery", headers=probe).headers.get("access-control-allow-origin"),
+            "https://kiosk.example.com",
+        )
+
+    def test_scan_lists_cannot_block_existing_routes(self):
+        client, csrf = self.client("198.51.100.9")
+        for values in (
+            {"scan_sensitive_paths": ["/api*"]},
+            {"scan_sensitive_paths": ["/download"]},
+            {"scan_nested_sensitive_suffixes": ["/login"]},
+        ):
+            with self.subTest(values=values):
+                self.assertEqual(self.put(client, csrf, values).status_code, 400)
+        ok = self.put(client, csrf, {"scan_sensitive_paths": ["/.env", "/wp-admin*"]})
+        self.assertEqual(ok.status_code, 200, ok.text)
+        self.assertTrue(main._is_sensitive_scan_path("/wp-admin/setup.php"))
+        self.assertFalse(main._is_sensitive_scan_path("/phpinfo.php"))

@@ -9,12 +9,14 @@
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
 import os
 import threading
 from pathlib import Path
-from typing import Any, Dict, Iterable, Mapping, Optional
+from typing import Any, Callable, Dict, Iterable, Mapping, Optional
+from urllib.parse import urlsplit
 
 from app.persistence import atomic_write_json
 
@@ -25,10 +27,59 @@ class SettingsValidationError(ValueError):
     pass
 
 
+LIST_ITEM_MAX_LENGTH = 200
+
+
+def _normalize_network(value: str) -> str:
+    try:
+        return str(ipaddress.ip_network(value, strict=False))
+    except ValueError as exc:
+        raise SettingsValidationError(f"「{value}」不是有效的 IP 或 CIDR 網段") from exc
+
+
+def _normalize_origin(value: str) -> str:
+    origin = value.rstrip("/").lower()
+    parsed = urlsplit(origin)
+    try:
+        parsed.port
+    except ValueError as exc:
+        raise SettingsValidationError(f"「{value}」的連接埠無效") from exc
+    if (parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.path
+            or parsed.query or parsed.fragment or parsed.username or parsed.password):
+        raise SettingsValidationError(f"「{value}」必須是完整的來源，例如 https://photo.example.com（不含路徑）")
+    return origin
+
+
+def _normalize_scan_path(value: str) -> str:
+    path = value.lower().rstrip("/")
+    if not path.startswith("/") or path == "/*" or "*" in path[:-1] or "//" in path:
+        raise SettingsValidationError(f"「{value}」必須是以 / 開頭的路徑，只能在結尾使用 *")
+    return path
+
+
+def _normalize_scan_suffix(value: str) -> str:
+    path = value.lower().rstrip("/")
+    if (not path.startswith("/") or "*" in path or "//" in path
+            or any(part in (".", "..") for part in path.split("/"))):
+        raise SettingsValidationError(f"「{value}」必須是以 / 開頭的完整路徑結尾，不能使用 *")
+    return path
+
+
+LIST_ITEM_NORMALIZERS: Dict[str, Callable[[str], str]] = {
+    "network": _normalize_network,
+    "origin": _normalize_origin,
+    "scan_path": _normalize_scan_path,
+    "scan_suffix": _normalize_scan_suffix,
+}
+
+
 class RuntimeSettings:
     def __init__(self, specs: Iterable[Mapping[str, Any]], path: Path,
                  environ: Optional[Mapping[str, str]] = None):
         self._specs: Dict[str, Dict[str, Any]] = {spec["key"]: dict(spec) for spec in specs}
+        for spec in self._specs.values():
+            if spec["kind"] == "list":
+                spec["default"] = [str(item) for item in spec["default"]]
         self._path = Path(path)
         self._environ = os.environ if environ is None else environ
         self._lock = threading.Lock()
@@ -41,7 +92,14 @@ class RuntimeSettings:
         return self._values[key]
 
     def env_locked(self, key: str) -> bool:
-        return bool(self._environ.get(self._specs[key]["env"], "").strip())
+        spec = self._specs[key]
+        if spec["kind"] == "list":
+            # 清單型環境變數設為空字串也有意義（停用該清單），只要有設定就以環境變數為準
+            return spec["env"] in self._environ
+        return bool(self._environ.get(spec["env"], "").strip())
+
+    def requires_password(self, key: str) -> bool:
+        return bool(self._specs.get(key, {}).get("password"))
 
     def describe(self) -> list[Dict[str, Any]]:
         items = []
@@ -57,6 +115,11 @@ class RuntimeSettings:
             }
             if spec["kind"] == "int":
                 item.update(min=spec["min"], max=spec["max"], ui_scale=spec.get("ui_scale", 1))
+            elif spec["kind"] == "list":
+                item.update(
+                    value=list(self._values[key]), default=list(spec["default"]),
+                    item=spec["item"], max_items=spec["max_items"], password=bool(spec.get("password")),
+                )
             else:
                 item["choices"] = list(spec["choices"])
             items.append(item)
@@ -73,6 +136,23 @@ class RuntimeSettings:
             if not spec["min"] <= value <= spec["max"]:
                 raise SettingsValidationError(f"{key} 必須介於 {spec['min']} 到 {spec['max']} 之間")
             return value
+        if spec["kind"] == "list":
+            if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+                raise SettingsValidationError(f"{key} 必須是文字清單")
+            normalize = LIST_ITEM_NORMALIZERS[spec["item"]]
+            result: list[str] = []
+            for raw in value:
+                raw = raw.strip()
+                if not raw:
+                    continue
+                if len(raw) > LIST_ITEM_MAX_LENGTH:
+                    raise SettingsValidationError(f"{key} 的項目過長（最多 {LIST_ITEM_MAX_LENGTH} 字元）")
+                item = normalize(raw)
+                if item not in result:
+                    result.append(item)
+            if len(result) > spec["max_items"]:
+                raise SettingsValidationError(f"{key} 最多 {spec['max_items']} 項")
+            return result
         if not isinstance(value, str) or value.strip().upper() not in spec["choices"]:
             raise SettingsValidationError(f"{key} 必須是 {', '.join(spec['choices'])} 之一")
         return value.strip().upper()
@@ -108,10 +188,12 @@ class RuntimeSettings:
                 values[key] = stored[key]
         return values
 
-    def update(self, changes: Mapping[str, Any]) -> Dict[str, Any]:
+    def update(self, changes: Mapping[str, Any],
+               check: Optional[Callable[[Mapping[str, Any]], None]] = None) -> Dict[str, Any]:
         """驗證並儲存變更；回傳實際改變的 {key: (舊值, 新值)}。
 
         值為 None 代表恢復預設。被環境變數鎖定的參數不可修改。全部通過驗證才會寫入。
+        check 收到套用後的完整設定值，可拋出 SettingsValidationError 拒絕這次變更（例如防止把自己鎖在外面）。
         """
         if not isinstance(changes, Mapping) or not changes:
             raise SettingsValidationError("沒有要儲存的設定")
@@ -129,6 +211,8 @@ class RuntimeSettings:
                 else:
                     stored[key] = self._validate(key, value)
             new_values = self._effective(stored)
+            if check is not None:
+                check(new_values)
             if stored != self._stored:
                 atomic_write_json(self._path, stored)
             changed = {

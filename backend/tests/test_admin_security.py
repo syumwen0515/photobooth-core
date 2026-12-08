@@ -1,4 +1,3 @@
-import ipaddress
 from datetime import datetime, timedelta
 from unittest.mock import patch
 
@@ -34,8 +33,7 @@ def test_csrf_requires_token_and_rejects_untrusted_origin():
 
 def test_admin_allowlist_uses_only_trusted_proxy():
     client = TestClient(main.app, client=("192.0.2.1", 1234))
-    allowed = (ipaddress.ip_network("198.51.100.0/24"),)
-    with patch.object(main, "ADMIN_ALLOWED_NETWORKS", allowed):
+    with patch.dict(main._runtime_settings._values, {"admin_allowed_networks": ["198.51.100.0/24"]}):
         headers = {"X-Forwarded-For": "198.51.100.9"}
         assert client.get("/login", headers=headers).status_code == 403
         assert client.get("/api/gallery", headers=headers).status_code == 200
@@ -49,10 +47,10 @@ def test_admin_allowlist_applies_to_websocket_and_ipv6():
     token = auth.create_session("staff")
     client = TestClient(main.app, client=("2001:db8::1", 1234))
     client.cookies.set(main.SESSION_COOKIE_NAME, token)
-    with patch.object(main, "ADMIN_ALLOWED_NETWORKS", (ipaddress.ip_network("2001:db8::/32"),)):
+    with patch.dict(main._runtime_settings._values, {"admin_allowed_networks": ["2001:db8::/32"]}):
         with client.websocket_connect("/ws/photos"):
             pass
-    with patch.object(main, "ADMIN_ALLOWED_NETWORKS", (ipaddress.ip_network("2001:db9::/32"),)):
+    with patch.dict(main._runtime_settings._values, {"admin_allowed_networks": ["2001:db9::/32"]}):
         with pytest.raises(WebSocketDisconnect) as exc:
             with client.websocket_connect("/ws/photos"):
                 pass
