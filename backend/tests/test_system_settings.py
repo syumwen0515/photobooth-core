@@ -266,6 +266,34 @@ class AccessSettingsApiTests(unittest.TestCase):
         ipv6_local = TestClient(main.app, client=("::1", 1234))
         self.assertEqual(ipv6_local.get("/login").status_code, 200)
 
+    def test_ssh_tunnel_localhost_origin_works_in_production(self):
+        """ssh -L 8000:127.0.0.1:8000 後以 http://localhost:8000 開後台：正式模式也要能登入操作。"""
+        with patch.object(main, "PRODUCTION_MODE", True), patch.object(main, "PUBLIC_BASE_URL", "https://photo.example.com"):
+            local = TestClient(main.app, base_url="http://localhost:8000", client=("127.0.0.1", 1234))
+            csrf = local.get("/api/auth/csrf").json()["token"]
+            login = local.post(
+                "/api/auth/login",
+                headers={"X-CSRF-Token": csrf, "Origin": "http://localhost:8000"},
+                json={"username": "admin", "password": "wrong"},
+            )
+            self.assertNotEqual(login.status_code, 403, login.text)
+            # 經代理／ngrok 轉送（帶轉送標頭）的 localhost 來源不適用
+            proxied = local.post(
+                "/api/auth/login",
+                headers={"X-CSRF-Token": csrf, "Origin": "http://localhost:8000", "X-Forwarded-For": "198.51.100.9"},
+                json={"username": "admin", "password": "wrong"},
+            )
+            self.assertEqual(proxied.status_code, 403)
+            # 本機連線但 Host 不是 loopback 名稱（DNS rebinding）也不適用
+            rebinding = TestClient(main.app, base_url="http://evil.example:8000", client=("127.0.0.1", 1234))
+            csrf = rebinding.get("/api/auth/csrf").json()["token"]
+            blocked = rebinding.post(
+                "/api/auth/login",
+                headers={"X-CSRF-Token": csrf, "Origin": "http://evil.example:8000"},
+                json={"username": "admin", "password": "wrong"},
+            )
+            self.assertEqual(blocked.status_code, 403)
+
     def test_trusted_origins_cannot_drop_current_origin(self):
         with patch.object(main, "PRODUCTION_MODE", True), patch.object(main, "PUBLIC_BASE_URL", ""):
             self.settings.update({"csrf_trusted_origins": ["https://admin.example.com"]})

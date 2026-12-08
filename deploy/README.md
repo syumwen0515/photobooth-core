@@ -1,45 +1,386 @@
-# 單機正式部署範本
+# 正式部署指南
 
-這些範本不會安裝服務、建立排程、加密備份或設定告警；應在測試環境調整與驗證後，由營運方部署。固定使用單個 Uvicorn worker；Session、速率限制及 WebSocket 為程序內狀態，重啟會失效，不能使用多 worker 或多副本。
+這份指南帶你把拍貼機部署成一台**長期執行的正式服務**。主要情境是一台沒有桌面的 Linux 伺服器（Ubuntu／Debian），以 systemd 常駐，對外用反向代理或 ngrok 提供 HTTPS；Windows 見[最後一節](#windows)。只是想在自己電腦上試用，看[主 README 的快速開始](../README.md#快速開始)即可。
+
+> **單一程序限制**：Session、速率限制、掃描封鎖與 WebSocket 都存在程序記憶體裡，重啟就清空，也不會跨程序共享。永遠只啟動**一個** Uvicorn worker，不能開多個 worker 或多台副本做負載平衡。
 
 ## 目錄
 
-- [共通設定](#共通設定)
-- [Linux](#linux)
-- [Windows](#windows)
-- [監控與演練](#監控與演練)
+1. [部署前先決定：怎麼對外](#1-部署前先決定怎麼對外)
+2. [Linux 安裝步驟](#2-linux-安裝步驟)
+3. [對外連線：反向代理或 ngrok](#3-對外連線反向代理或-ngrok)
+4. [上線前驗證](#4-上線前驗證)
+5. [哪些設定放環境變數、哪些在後台調](#5-哪些設定放環境變數哪些在後台調)
+6. [被擋在後台外時的救援](#6-被擋在後台外時的救援)
+7. [備份與還原](#7-備份與還原)
+8. [升級](#8-升級)
+9. [監控](#9-監控)
+10. [Windows](#windows)
+11. [容量與併發測試](#容量與併發測試)
 
-安裝與使用說明見[主 README](../README.md)；程式開發慣例見 [`AGENTS.md`](../AGENTS.md)。
+範例一律假設：程式放在 `/opt/photobooth-core`、服務帳號 `photobooth`、服務只聽 `127.0.0.1:8000`、對外網址 `https://photo.example.com`。請換成你的實際值。
 
-## 共通設定
+---
 
-以受限制的服務帳號執行，僅允許該帳號讀寫 `backend/storage/`。預先安裝鎖定依賴及 CJK 浮水印字型，使用可信 TLS 代理或 ngrok 提供 HTTPS：
+## 1. 部署前先決定：怎麼對外
 
-```text
+服務本身只講 HTTP，HTTPS 一定要由前面的一層提供。擇一：
+
+| 方式 | 適合 | 重點 |
+|---|---|---|
+| **A. 反向代理（nginx 等）＋自己的網域** | 伺服器有公開 IP 或在可設定轉發的網路內 | 最穩定；代理覆寫 `X-Forwarded-For`，可安全設定 `TRUSTED_PROXY_IPS` |
+| **B. ngrok 固定網域** | 伺服器在 NAT 後面、沒有公開 IP | 不需開放任何連入埠；需要 ngrok 帳號的固定網域（免費帳號也有一個） |
+
+不論哪種方式，`PUBLIC_BASE_URL` 都要設成**固定**的 HTTPS 網址（取件 QR Code、LINE Webhook 都用它）。ngrok 免費的隨機網址每次啟動都會變，不適合正式部署。
+
+---
+
+## 2. Linux 安裝步驟
+
+以下指令用有 sudo 權限的帳號執行。
+
+### 2.1 系統套件與服務帳號
+
+```bash
+sudo apt update
+sudo apt install git python3 python3-venv python3-pip fonts-noto-cjk
+
+# 服務帳號：不能登入，家目錄放 ngrok 執行檔與設定（方式 B 由後台啟動 ngrok 時需要）
+sudo useradd --system --create-home --home-dir /var/lib/photobooth --shell /usr/sbin/nologin photobooth
+```
+
+`fonts-noto-cjk`（或 `fonts-wqy-zenhei`）是 Gallery 浮水印的中文字型，沒裝會變方塊。
+
+### 2.2 取得程式碼並安裝依賴
+
+```bash
+sudo git clone https://github.com/syumwen0515/photobooth-core.git /opt/photobooth-core
+cd /opt/photobooth-core
+sudo git checkout <要部署的版本或分支>
+
+sudo python3 -m venv .venv
+sudo .venv/bin/python -m pip install --require-hashes -r backend/requirements.lock.txt
+```
+
+一律用 `--require-hashes` 安裝鎖定檔，確保每台機器裝到的套件完全相同。程式碼與 `.venv` 由 root 擁有、服務帳號只讀即可。
+
+### 2.3 建立可寫目錄並設定權限
+
+服務帳號只需要寫入這三個目錄（都在 repository 內、已列入 `.gitignore`）：
+
+| 目錄 | 內容 | 可改位置？ |
+|---|---|---|
+| `backend/storage/` | 照片、取件碼、帳號、所有後台設定 | 不行（固定路徑）。要放到別顆硬碟，請把那顆硬碟 bind mount 到這個路徑 |
+| `backend/logs/` | 輪替日誌檔，供後台「維護 → 系統日誌」 | `LOG_DIR` |
+| `backend/backup_work/` | 後台建立備份與還原上傳的暫存，**啟動時會清空** | `BACKUP_WORK_DIR`（必須在 storage 外） |
+
+```bash
+cd /opt/photobooth-core/backend
+sudo install -d -o photobooth -g photobooth -m 0700 storage logs backup_work
+```
+
+`backup_work` 所在的磁碟要放得下一份完整備份；後台上傳還原約需備份大小的**三倍**空間。日誌目錄無法寫入時服務仍會啟動，只是後台看不到日誌（journald 照常有）。
+
+### 2.4 環境變數檔
+
+建立 `/etc/photobooth-core/environment`，只有 root 可讀（systemd 以 root 讀取後才切換身分）：
+
+```bash
+sudo install -d -m 0755 /etc/photobooth-core
+sudo install -m 0600 /dev/null /etc/photobooth-core/environment
+sudoedit /etc/photobooth-core/environment
+```
+
+最小內容：
+
+```ini
 PRODUCTION_MODE=true
 SECURE_COOKIES=true
 PUBLIC_BASE_URL=https://photo.example.com
 WEB_CONCURRENCY=1
+
+# 首次啟動用的 admin 密碼（至少 12 字元）；不設則隨機產生並寫進日誌。登入改密碼後可刪掉這行
+PB_INITIAL_ADMIN_PASSWORD=請換成一組長密碼
+
+# 只有在確認代理會「覆寫」X-Forwarded-For 後才設定，見第 3 節
+# TRUSTED_PROXY_IPS=127.0.0.1,::1
+
+# 選用：憑證放這裡比存進 storage 安全（環境變數優先於後台設定）
+# NGROK_AUTHTOKEN=...
+# NGROK_DOMAIN=photo-example.ngrok-free.app
+# LINE_CHANNEL_SECRET=...
+# LINE_CHANNEL_ACCESS_TOKEN=...
 ```
 
-將範例網址替換為實際 HTTPS 網址。`PRODUCTION_MODE` 檢查設定，但不驗證公開網址的 TLS 證書、連通性、代理是否安全或 CLI 指定的 worker 數量；部署時必須確認只啟動單一 worker。請在外部實測 HTTPS、`/login`、Cookie Secure、相機及取件；直接對外的管理介面可配置 `ADMIN_ALLOWED_NETWORKS`。白名單預設停用，不替代 MFA 或 VPN。
+`PRODUCTION_MODE=true` 時啟動會檢查：`SECURE_COOKIES=true`、`PUBLIC_BASE_URL` 是不含路徑的 `https://` 網址、`WEB_CONCURRENCY=1`，不符合就**拒絕啟動**；備份工作目錄無法使用也會拒絕啟動。它不會檢查 TLS 憑證或實際連通性，也看不到命令列的 `--workers`，這些要自己確認。
 
-設定 `TRUSTED_PROXY_IPS` 前，確認直接代理會**覆寫**客戶端 `X-Forwarded-For`；不得讓 Uvicorn 或其他上游改寫 ASGI client。多層代理需驗證完整來源鏈。`--no-proxy-headers` 也關閉 forwarded proto 處理，需驗證 Location／絕對網址，必要時由可信代理改寫。
+**哪些變數不要放進這個檔**：見[第 5 節](#5-哪些設定放環境變數哪些在後台調)。後台可以調的參數一旦寫進環境變數，就會被鎖成唯讀。
 
-使用服務帳號的受限環境或系統密鑰管理器注入 LINE/ngrok 憑證，不放在版本控制、腳本或不受限的日誌；初始管理員密碼可能輸出於日誌，應限制日誌存取並立即輪替。日誌保留及空間限制應由營運方依政策設定。
+### 2.5 安裝 systemd unit
 
-## Linux
+[`photobooth.service`](photobooth.service) 是範本：固定單一 worker、只聽 `127.0.0.1:8000`、`--no-proxy-headers`、`UMask=0077`。路徑、帳號或埠不同時先修改（**埠要改 `ExecStart` 裡的 `--port`**，`PORT` 環境變數只影響 `start.sh` 與 ngrok 的備援值）。
 
-`photobooth.service` 是 systemd 範本，部署前替換 `/opt/photobooth-core`、使用者、群組與埠；建立只有服務帳號可讀的 `/etc/photobooth-core/environment`，設定上列變數。確保 storage 與 `backend/logs/`（或 `LOG_DIR`）目錄可寫，`.venv` 已用 `--require-hashes` 安裝，然後由管理員安裝並啟用 unit。日誌進 journald，同時寫一份輪替日誌檔供後台「維護 → 系統日誌」檢視與下載（總量上限約 12 MiB，見主 README）；由管理員設置 journald 空間與保留上限，監控重啟次數，不將環境檔存入 repository。範本只監聽 loopback；如代理／ngrok 在另一個網路命名空間，需依實際拓撲配置。
+```bash
+sudo cp /opt/photobooth-core/deploy/photobooth.service /etc/systemd/system/photobooth.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now photobooth
+systemctl status photobooth
+```
+
+### 2.6 首次啟動與 admin 密碼
+
+```bash
+curl -s http://127.0.0.1:8000/health/live    # {"status":"live"}
+curl -s http://127.0.0.1:8000/health/ready   # 全部檢查通過才是 200
+```
+
+沒設 `PB_INITIAL_ADMIN_PASSWORD` 時，隨機密碼印在日誌：
+
+```bash
+sudo journalctl -u photobooth | grep '初次啟動管理員密碼'
+```
+
+這行也可能出現在 `backend/logs/photobooth.log`（後台「系統日誌」看得到）。第一次登入後台（帳號 `admin`）後**立刻改密碼**；有設 `PB_INITIAL_ADMIN_PASSWORD` 的話，改完就把那行從環境變數檔刪掉。
+
+伺服器沒有桌面也能先登入後台：在**你自己的電腦**開 SSH 通道，再用瀏覽器開 `http://localhost:8000/admin`（建議 Chrome 或 Firefox，`Secure` Cookie 在 `http://localhost` 上才會被接受）：
+
+```bash
+ssh -L 8000:127.0.0.1:8000 你的帳號@伺服器
+```
+
+---
+
+## 3. 對外連線：反向代理或 ngrok
+
+### 來源 IP 與 `TRUSTED_PROXY_IPS`
+
+服務以 `--no-proxy-headers` 啟動，只在連線**直接**來自 `TRUSTED_PROXY_IPS` 裡的位址時，才採用 `X-Forwarded-For` 的**第一個**值當作客人 IP。這個 IP 用於登入／自拍速率限制、掃描封鎖和管理員 IP 白名單。
+
+- **沒設定**：所有經代理或 ngrok 進來的人都會被當成 `127.0.0.1`。後果是大家共用同一組速率限制，而且**任何一個掃描機器人觸發封鎖，會把整個網站擋住數分鐘**；管理員 IP 白名單也無法使用。
+- **設定了但代理只是「附加」而非覆寫**：客人可以自己送 `X-Forwarded-For` 偽造 IP，繞過速率限制與白名單。
+
+所以要先確認代理會**覆寫**這個標頭，再設定 `TRUSTED_PROXY_IPS=127.0.0.1,::1`（代理在同一台機器時），並用下面的[實測方法](#實測代理是否覆寫-x-forwarded-for)驗證。
+
+### 方式 A：nginx
+
+```nginx
+# 放在 http {} 區塊（例如 /etc/nginx/conf.d/photobooth.conf 的最上方）
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
+server {
+    listen 443 ssl http2;
+    server_name photo.example.com;
+    # ssl_certificate / ssl_certificate_key 依你的憑證設定（例如 certbot）
+
+    client_max_body_size 300m;          # 一般上傳最大為自拍合成約 12 張 × 12 MiB
+    proxy_read_timeout 300s;
+
+    # 寫在 server 層，讓每個 location 都帶轉送標頭（見下方說明）
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $remote_addr;   # 覆寫，不要用 $proxy_add_x_forwarded_for
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_http_version 1.1;
+
+    location / {
+        proxy_set_header Upgrade $http_upgrade;          # /ws/photos WebSocket
+        proxy_set_header Connection $connection_upgrade;
+        proxy_set_header Host $host;                     # location 內一有 proxy_set_header，就不再繼承 server 層的，所以重寫一次
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_pass http://127.0.0.1:8000;
+    }
+
+    # 詳細的 readiness 資訊不需要給外部訪客
+    location = /health/ready {
+        allow 127.0.0.1;
+        allow ::1;
+        deny all;
+        proxy_pass http://127.0.0.1:8000;
+    }
+}
+```
+
+**每個轉送到服務的 location 都必須帶 `X-Forwarded-For`**：服務把「來自 127.0.0.1、而且沒有任何轉送標頭」的連線當成在伺服器本機直接操作（救援用，見第 6 節），會放行 IP 白名單。nginx 的 `proxy_set_header` 只要 location 內寫了任何一條，就不會繼承 server 層的設定，新增 location 時要特別注意。
+
+後台上傳還原的備份檔可能好幾 GB（上限 `BACKUP_RESTORE_MAX_UPLOAD_BYTES`，預設 50 GiB），不建議為此放寬代理限制；大檔還原請改用 SSH 通道直接連服務（見[第 7 節](#7-備份與還原)）。
+
+### 方式 B：ngrok
+
+先在 ngrok 後台申請一個固定網域，把它設成 `PUBLIC_BASE_URL=https://<網域>`。有兩種跑法：
+
+**B1. 由後台啟動（最簡單）**：環境變數設 `NGROK_AUTHTOKEN`、`NGROK_DOMAIN`（或在後台「外網穿透」填），再從後台按啟動。第一次啟動時 pyngrok 會下載 ngrok 執行檔到服務帳號家目錄（`~/.config/ngrok/`），所以 2.1 建立的家目錄必須可寫、伺服器要能連外。**注意：服務重啟後隧道不會自動恢復**，要用 SSH 通道進後台重新按啟動。
+
+**B2. ngrok 自己當一個 systemd 服務（建議無人看管的伺服器使用）**：依 ngrok 官方文件安裝 ngrok agent、`ngrok config add-authtoken`，再建立一個 unit 執行：
+
+```ini
+ExecStart=/usr/local/bin/ngrok http 127.0.0.1:8000 --url=https://<網域>
+Restart=always
+```
+
+（舊版 ngrok 用 `--domain=<網域>`。）這種跑法隧道跟著開機自動起來；後台「外網穿透」卡片會顯示未啟動，這是正常的，取件連結與 LINE Webhook 網址改由 `PUBLIC_BASE_URL` 產生。B2 不需要在環境變數或後台設定 ngrok Token。
+
+ngrok 是否覆寫 `X-Forwarded-For`，請依下面的方法實測後再決定要不要設 `TRUSTED_PROXY_IPS`。
+
+### 實測代理是否覆寫 X-Forwarded-For
+
+設定 `TRUSTED_PROXY_IPS=127.0.0.1,::1` 並重啟後，從**外部網路**（例如手機熱點）執行：
+
+```bash
+for i in 1 2 3 4 5 6; do
+  curl -s -o /dev/null -w '%{http_code}\n' -H 'X-Forwarded-For: 203.0.113.77' https://photo.example.com/.env
+done
+curl -s -o /dev/null -w '%{http_code}\n' https://photo.example.com/health/live
+```
+
+前幾次 `.env` 會回 404，達到掃描門檻（預設 60 秒內 5 次）後封鎖。看最後一行：
+
+- **429**：被封鎖的是你真正的 IP，代表代理有覆寫標頭，設定正確（等 5 分鐘自動解除）。
+- **200**：被封鎖的是你偽造的 `203.0.113.77`，代表代理只是附加，客人可以偽造 IP。請**移除** `TRUSTED_PROXY_IPS` 或改代理設定。
+
+---
+
+## 4. 上線前驗證
+
+- [ ] 從外部開 `https://photo.example.com/`、`/login`、`/app`（自拍需允許相機）都正常；瀏覽器開發者工具看 `pb_session` Cookie 有 `Secure`。
+- [ ] 後台登入、上傳一張照片、用取件碼在手機取件，QR Code 網址是 `PUBLIC_BASE_URL`。
+- [ ] 後台「維護 → 系統日誌」看得到紀錄。
+- [ ] 完成第 3 節的 `X-Forwarded-For` 實測。
+- [ ] 建立一份加密備份，並在另一台測試機實際還原過一次。
+- [ ] `systemctl restart photobooth` 後服務自己回來（方式 B1 記得重啟隧道）。
+- [ ] 回歸測試（需開發依賴）：`cd backend && ../.venv/bin/python -m pip install --require-hashes -r requirements-dev.lock.txt && ../.venv/bin/python -m pytest -q tests`。建議在測試機或 CI 跑，正式機不必裝開發依賴。
+- [ ] 若開放客人自拍或公開 Gallery，已公告拍攝目的、公開範圍、保存期限、刪除方式與聯絡窗口。照片不會自動刪除，需自訂保留期限與人工清理流程。
+
+---
+
+## 5. 哪些設定放環境變數、哪些在後台調
+
+**後台可調的參數不要寫進環境變數**：只要設了環境變數（即使是空字串），後台就顯示為唯讀、以環境變數為準。
+
+| 類別 | 變數 | 在哪裡改 | 生效 |
+|---|---|---|---|
+| 只能用環境變數 | `PRODUCTION_MODE`、`SECURE_COOKIES`、`PUBLIC_BASE_URL`、`WEB_CONCURRENCY`、`TRUSTED_PROXY_IPS`、`PB_INITIAL_ADMIN_PASSWORD`（只在建立 admin 時用） | 環境變數檔 | 重啟服務 |
+| 只能用環境變數（路徑與上限） | `LOG_DIR`、`LOG_FILE_ENABLED`、`LOG_FILE_MAX_BYTES`、`LOG_FILE_BACKUP_COUNT`、`BACKUP_WORK_DIR`、`BACKUP_RESTORE_MAX_UPLOAD_BYTES`；埠號改 unit 的 `--port` | 環境變數檔／unit | 重啟服務 |
+| 正式環境保持預設 | `ENABLE_API_DOCS=false`、`RELOAD_ADMIN_HTML=false` | — | — |
+| 憑證（兩邊都可，環境變數優先） | `NGROK_AUTHTOKEN`、`NGROK_DOMAIN`、`LINE_CHANNEL_SECRET`、`LINE_CHANNEL_ACCESS_TOKEN` | 建議環境變數檔；或後台「外網穿透」「LINE BOT」 | 重啟／下次啟動隧道 |
+| 後台「安全 → 系統參數」 | `LOGIN_RATE_LIMIT`、`SELFIE_RATE_LIMIT`、`SCAN_DETECT_WINDOW_SECONDS`、`SCAN_BLOCK_THRESHOLD`、`SCAN_BLOCK_DURATION_SECONDS`、`MIN_FREE_STORAGE_BYTES`、`BACKUP_RESTORE_WINDOW_SECONDS`、`LOG_LEVEL` | 後台 | 立即 |
+| 後台「安全 → 存取與來源限制」 | `ADMIN_ALLOWED_NETWORKS`、`CSRF_TRUSTED_ORIGINS`、`CORS_ORIGINS`、`SCAN_SENSITIVE_PATHS`、`SCAN_NESTED_SENSITIVE_SUFFIXES` | 後台（白名單、信任網址、CORS 需重新輸入密碼） | 立即 |
+
+後台設定存在 `backend/storage/system_settings.json`，會隨備份一起備份與還原。每個變數的預設值與說明見[主 README 的環境變數表](../README.md#環境變數)。
+
+---
+
+## 6. 被擋在後台外時的救援
+
+後台儲存白名單或信任網址前會檢查「目前這個連線還進得來」，但換了網路、IP 變了，仍可能被擋。兩種救援方式都只需要 SSH：
+
+**方法一：用指令清除存取設定**（以服務帳號執行，避免設定檔擁有者被改掉）
+
+```bash
+cd /opt/photobooth-core/backend
+sudo -u photobooth ../.venv/bin/python -m app.settings_cli reset-access   # 清除 IP 白名單、信任網址與 CORS
+sudo -u photobooth ../.venv/bin/python -m app.settings_cli show           # 查看所有參數
+sudo -u photobooth ../.venv/bin/python -m app.settings_cli reset KEY ...  # 把指定參數恢復預設
+```
+
+執行中的服務每 5 秒檢查一次設定檔，被修改就自動套用，不必重啟。
+
+**方法二：SSH 通道直接進後台**
+
+```bash
+ssh -L 8000:127.0.0.1:8000 你的帳號@伺服器
+```
+
+再開 `http://localhost:8000/admin`。從伺服器本機 loopback、而且**沒有任何轉送標頭**的連線不受 IP 白名單限制，網址是 `localhost`／`127.0.0.1`／`[::1]` 時在正式模式下也被視為信任來源，所以可以直接登入修正設定。經 ngrok 或反向代理進來的請求一定帶轉送標頭，不適用這個例外。
+
+如果白名單是用**環境變數**設的，上面兩種方法都改不到：請修改環境變數檔後 `sudo systemctl restart photobooth`。
+
+---
+
+## 7. 備份與還原
+
+所有資料都在 `backend/storage/`。兩種備份方式格式相同，可以互相還原。
+
+### 後台加密備份（不需停服務，建議）
+
+`admin` 在「維護 → 加密備份」重新輸入密碼後建立。每份備份會得到**一對檔案**：
+
+- `xxx.pbbak`：加密備份（AES-256-GCM）
+- `xxx.pbkey`：**這一份備份專屬**的金鑰；伺服器不保存，30 分鐘後或建立下一份時就從記憶體清除
+
+兩個檔案缺一不可，必須**分開保存**（例如金鑰放密碼管理器、備份放雲端硬碟）；金鑰遺失就無法還原那一份。預設不含帳號密碼雜湊與 LINE／ngrok 憑證，需要的話建立時勾選。建立期間可取消；建立中若在後台做會改動資料的操作，會先提醒並在確認後取消備份。
+
+### 後台上傳還原
+
+「維護 → 還原備份」上傳同一組 `.pbbak` + `.pbkey`，驗證後再輸入密碼確認。還原期間網站進入維護模式，完成後所有人需重新登入；原資料保留為 `backend/.storage-pre-restore-*`，要手動刪除。必須在 `BACKUP_RESTORE_WINDOW_SECONDS`（預設 60 分鐘）內上傳完兩個檔案。
+
+備份檔很大時，經 ngrok 或代理上傳可能被大小或逾時限制擋下，改走 SSH 通道（`ssh -L 8000:127.0.0.1:8000 …`，開 `http://localhost:8000/admin`）上傳即可，不受代理限制。
+
+### 指令列（排程備份用）
+
+指令列備份請**先停止服務**以取得一致的快照，並以服務帳號執行；輸出路徑必須在 `backend/storage/` 外、服務帳號可寫：
+
+```bash
+sudo systemctl stop photobooth
+cd /opt/photobooth-core/backend
+sudo -u photobooth ../.venv/bin/python -m app.backup create /srv/photobooth-backups/2026-12-08.pbbak \
+    --encrypt --key-out /srv/photobooth-keys/2026-12-08.pbkey
+sudo systemctl start photobooth
+```
+
+- 不加 `--encrypt` 會產生未加密 ZIP，只有 SHA-256 完整性檢查，**不加密也無法驗證來源**。
+- `--exclude-sensitive` 不含帳號雜湊與 LINE／ngrok 憑證。
+- 還原（同樣先停服務）：`sudo -u photobooth ../.venv/bin/python -m app.backup restore <檔案.pbbak> --key <檔案.pbkey>`。原 storage 會保留為 `backend/.storage-pre-restore-*`。
+- 排程腳本任何一步失敗都要告警，並確保最後一定會把服務啟動回來。
+
+更細的備份格式與限制見[主 README 的備份與還原](../README.md#備份與還原)。
+
+---
+
+## 8. 升級
+
+1. 先在後台建立一份加密備份並下載（含 `.pbkey`）。確認**沒有**備份正在建立、也沒有還原上傳進行中：重啟會清空 `backup_work/`。
+2. 取得新版程式並更新依賴：
+
+   ```bash
+   cd /opt/photobooth-core
+   sudo git fetch origin
+   sudo git checkout <新版本或分支>
+   sudo git pull --ff-only        # 部署的是分支時才需要；部署標籤（tag）時省略
+   sudo .venv/bin/python -m pip install --require-hashes -r backend/requirements.lock.txt
+   ```
+
+3. 看一下新版 `deploy/photobooth.service` 與本文件是否有變動；有的話同步到 `/etc/systemd/system/` 並 `sudo systemctl daemon-reload`。
+4. `sudo systemctl restart photobooth`，確認 `curl -s http://127.0.0.1:8000/health/ready` 回 200，並看 `sudo journalctl -u photobooth -n 50` 沒有錯誤。方式 B1 記得重新啟動隧道。
+5. 重啟後所有 Session 失效，大家需重新登入（這是正常的）。
+
+出問題時 `git checkout` 回舊版本、重新安裝依賴並重啟；資料格式有變動時，用步驟 1 的備份還原。
+
+---
+
+## 9. 監控
+
+- 從可信的監控主機輪詢 `/health/live`（程序活著）與 `/health/ready`（storage 可寫、剩餘空間 ≥ `MIN_FREE_STORAGE_BYTES`、Watchdog 與背景工作正常；任一失敗回 503）。`/health/ready` 不會自動停止寫入。
+- 告警條件：非 200、連線失敗、短時間內反覆重啟（`systemctl show photobooth -p NRestarts`）、storage 磁碟空間不足。
+- journald 的保留與空間上限由系統管理員設定（`/etc/systemd/journald.conf`）。應用程式自己的日誌檔總量上限約 12 MiB，在 storage 外、不會被備份。
+- 長期觀察 CPU、記憶體、`backend/storage/` 成長、WebSocket 連線數、錯誤率與延遲；照片目前不會自動清除。
+
+---
 
 ## Windows
 
-生產與開發 lock 已加入跨平台標記；部署前須在目標機器實際驗證生產 lock 與服務。執行 `first_run_setup.bat` 安裝依賴，並為服務帳號設定共通環境變數；`start-service.ps1` 為非互動式啟動範本，需由 Windows 服務監督器設定自動重啟、受限帳號及 stdout/stderr 輪替。依系統政策設定執行 PowerShell 指令碼；不要以互動式 `start.bat` 當服務。實際 Windows 安裝、服務權限、事件日誌和自動重啟均須在目標機器演練。
+Windows 範本尚未在實際的 Windows 服務環境驗證過，正式使用前請先在目標機器完整演練。
 
-## 監控與演練
+1. 依 `first_run_setup.bat` 的提示把 Windows embeddable Python 解壓到 `python\`，執行 `first_run_setup.bat` 安裝依賴（新機器選 N 保留資料，或 Y 清空）。
+2. 為服務帳號設定[第 2.4 節](#24-環境變數檔)的環境變數（系統內容 → 環境變數，或服務監督器的設定），不要寫進指令碼。
+3. [`start-service.ps1`](start-service.ps1) 是非互動式啟動範本（單一 worker、只聽 `127.0.0.1`、埠讀 `PORT`），交給 Windows 服務監督器（例如 NSSM 或工作排程器）執行，並設定自動重啟、受限帳號與 stdout/stderr 輪替。依系統政策設定 PowerShell 執行原則。
+4. 不要用互動式的 `start.bat` 當正式服務（它聽 `0.0.0.0`）。
+5. 對外連線、`TRUSTED_PROXY_IPS` 實測、備份、升級與救援流程與 Linux 相同；指令裡的 `../.venv/bin/python` 換成 `..\python\python.exe`。
 
-從可信監控主機輪詢 `/health/live` 與 `/health/ready`，非 200、連線失敗、長期重啟或磁碟剩餘空間過低時告警。`/health/ready` 會檢查 storage 可寫、剩餘空間、Watchdog 和背景工作，但不會自動停止寫入；不應將詳細 readiness 資訊暴露給不需要的外部訪客。監控 CPU、記憶體、磁碟、目錄增長、WebSocket 數量、錯誤率與延遲，並為日誌／備份及照片容量設定獨立告警。
+---
 
-備份前停止服務與照片寫入來源，以確保快照一致；手動或受控維護排程於服務停止後在 `backend/` 下執行 `python -m app.backup create <輸出路徑.zip>`，將 ZIP 儲存於 repository 外、受限的加密磁碟，並建立受限的加密異地副本。未加 `--encrypt` 時 SHA-256 僅檢驗完整性，**不加密也不驗證來源**；加 `--encrypt` 可產生 AES-256-GCM 認證加密備份，並把這份備份專屬的金鑰寫成 `.pbkey`（`--key-out` 指定位置；後台「系統 → 加密備份」也使用同一格式），金鑰檔須與備份分開保存，遺失即無法還原該份備份；還原時以 `--key` 提供，或在後台同時上傳兩個檔案。後台「系統 → 還原備份」可上傳加密備份並在維護模式下還原（需要約三倍備份大小的磁碟空間），原資料保留為 `.storage-pre-restore-*` 由管理員手動刪除。確認備份成功再重啟服務；排程必須在任一步失敗時告警，不可當作成功。定期在隔離設備執行還原、啟動及照片／取件碼驗證，依既定政策安全處理舊 storage 與備份。不得自動刪除照片。
+## 容量與併發測試
 
-容量與併發測試應在隔離測試機、測試 storage 和合成影像上進行，先記錄硬體、資料量與最大預期併發。可用 `python -m pytest -q tests/test_perf_thumbs.py tests/test_selfie_flow.py` 驗證既有並發與自拍流程，再以本機 HTTP 負載工具逐步增加公開讀取、管理上傳及合成請求，記錄 p95 延遲、錯誤率、CPU、記憶體和磁碟；需依展場需求制定通過門檻。不得使用正式客戶照片或對正式服務做壓測。
+在隔離測試機、測試 storage 和合成影像上進行，先記錄硬體、資料量與預期最大併發。可用 `python -m pytest -q tests/test_perf_thumbs.py tests/test_selfie_flow.py` 驗證既有並發與自拍流程，再以 HTTP 負載工具逐步增加公開讀取、管理上傳及合成請求，記錄 p95 延遲、錯誤率、CPU、記憶體和磁碟，依展場需求訂出通過門檻。不得使用正式客戶照片，也不要對正式服務做壓測。

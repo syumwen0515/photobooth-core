@@ -7,6 +7,7 @@
 - [專案結構](#專案結構)
 - [快速開始](#快速開始)
 - [部署與維運](#部署與維運)
+  - [正式部署](#正式部署)
   - [正式部署檢查](#正式部署檢查)
   - [備份與還原](#備份與還原)
   - [管理 API 的 CSRF 防護](#管理-api-的-csrf-防護)
@@ -21,7 +22,7 @@
 - [開發狀態與規劃](#開發狀態與規劃)
 - [自拍相機與列印](#自拍相機與列印)
 
-開發慣例與 AI 代理指引見 [`AGENTS.md`](AGENTS.md)；Linux／Windows 服務部署範本見 [`deploy/README.md`](deploy/README.md)。
+開發慣例與 AI 代理指引見 [`AGENTS.md`](AGENTS.md)；正式部署的完整步驟見 [`deploy/README.md`](deploy/README.md)。
 
 ## 專案結構
 
@@ -143,6 +144,20 @@ ngrok 隧道會自動使用伺服器實際監聽的 port，無須手動填寫。
 
 ## 部署與維運
 
+### 正式部署
+
+要在伺服器上長期執行（例如沒有桌面的 Linux 主機），請照 **[`deploy/README.md` 正式部署指南](deploy/README.md)** 一步步做。內容包括：
+
+- 安裝：服務帳號、venv 與鎖定依賴、可寫目錄權限（`storage/`、`LOG_DIR`、`BACKUP_WORK_DIR`）
+- 環境變數檔與 systemd 服務（[`deploy/photobooth.service`](deploy/photobooth.service)），以及首次 admin 密碼
+- 對外 HTTPS：nginx 反向代理或 ngrok 固定網域，`TRUSTED_PROXY_IPS` 的設定與實測方法
+- 哪些設定只能用環境變數、哪些在後台「安全」分頁即時調整
+- 被擋在後台外的救援（`python -m app.settings_cli reset-access` 或 `ssh -L` 通道）
+- 備份（每份 `.pbbak` 配一個 `.pbkey`）、還原、升級、健康檢查與監控
+- Windows 服務範本（[`deploy/start-service.ps1`](deploy/start-service.ps1)）
+
+`start.sh`／`start.bat` 是給試用與開發的互動式啟動方式（監聽 `0.0.0.0`），不要直接當正式服務。
+
 ### 正式部署檢查
 - 對外服務必須使用 HTTPS；設定 `PRODUCTION_MODE=true`、`SECURE_COOKIES=true` 和實際的 HTTPS `PUBLIC_BASE_URL`。啟動檢查不能取代外部 TLS／連通性驗證；不可在明文 HTTP 上登入管理後台。
 - 若經反向代理，依下方來源 IP 說明設定 `TRUSTED_PROXY_IPS`；代理須覆寫用戶端提供的 `X-Forwarded-For`，並停用 Uvicorn proxy headers。
@@ -152,7 +167,7 @@ ngrok 隧道會自動使用伺服器實際監聽的 port，無須手動填寫。
 - 目前不會自動清除照片；上線前應制定保留期限與人工清理流程，並監控 `storage/` 所在磁碟空間。
 - 在使用客戶自拍或公開 Gallery 前，營運方應提供拍攝目的、公開範圍、保存期限、刪除方式及聯絡窗口的清楚告知；不要假設瀏覽器端防另存能阻止用戶保存已收到的影像。
 - 正式部署前執行回歸測試：`cd backend && ../.venv/bin/python -m pytest -q tests`（開發環境依賴見 `backend/requirements-dev.lock.txt`）。
-- 單程序部署、服務常駐、備份、告警、容量測試及照片政策見 [`deploy/README.md`](deploy/README.md)。不可使用多個 Uvicorn worker；狀態不會跨程序共享。
+- 完整步驟見 [`deploy/README.md`](deploy/README.md)。不可使用多個 Uvicorn worker；狀態不會跨程序共享。
 
 ### 備份與還原
 
@@ -519,7 +534,7 @@ cd /path/to/photobooth-core/backend
 ../.venv/bin/python -m app.settings_cli reset KEY ...   # 把指定參數恢復預設
 ```
 
-執行中的服務每 5 秒檢查一次設定檔，被修改時自動套用，不需重新啟動。也可以用 SSH 通道直接連到服務的埠（`ssh -L 8000:127.0.0.1:8000 user@server`，再開 `http://localhost:8000/admin`）：TCP 來源為 127.0.0.1／::1 且沒有任何轉送標頭的連線，白名單一律放行。經 ngrok 或反向代理轉送的請求一定帶轉送標頭，不適用此例外。若白名單是由環境變數設定，請改環境變數後重新啟動服務。這些清單型環境變數只要有設定（即使是空字串）就以環境變數為準。
+執行中的服務每 5 秒檢查一次設定檔，被修改時自動套用，不需重新啟動。也可以用 SSH 通道直接連到服務的埠（`ssh -L 8000:127.0.0.1:8000 user@server`，再開 `http://localhost:8000/admin`）：TCP 來源為 127.0.0.1／::1 且沒有任何轉送標頭的連線，白名單一律放行；網址是 `localhost`／`127.0.0.1`／`[::1]` 時，即使 `PRODUCTION_MODE=true` 也視為信任來源，可正常登入操作。經 ngrok 或反向代理轉送的請求一定帶轉送標頭，不適用此例外。若白名單是由環境變數設定，請改環境變數後重新啟動服務。這些清單型環境變數只要有設定（即使是空字串）就以環境變數為準。
 
 > **安全建議**：生產展場部署時，建議透過環境變數注入所有敏感 Token（`NGROK_AUTHTOKEN`、`LINE_CHANNEL_SECRET`、`LINE_CHANNEL_ACCESS_TOKEN`），避免憑證以明文形式落盤於 `storage/` 目錄。
 

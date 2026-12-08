@@ -407,6 +407,8 @@ SYSTEM_SETTINGS_RELOAD_INTERVAL_SECONDS = 5   # 偵測設定檔被外部修改�
 SYSTEM_ACCESS_SETTING_KEYS = ("admin_allowed_networks", "csrf_trusted_origins", "cors_origins")
 # 這些標頭代表請求經過反向代理或通道（含 ngrok）；有任何一個就不算「在伺服器本機直接開啟」
 DIRECT_LOCAL_PROXY_HEADERS = ("x-forwarded-for", "forwarded", "x-real-ip", "x-forwarded-host")
+# 經 ssh -L 通道或在伺服器本機開啟後台時，瀏覽器網址列使用的主機名稱
+LOOPBACK_HOSTNAMES = frozenset({"localhost", "127.0.0.1", "::1"})
 
 HEALTH_LIVE_ROUTE = "/health/live"
 WS_CLOSE_SERVICE_RESTART = 1012
