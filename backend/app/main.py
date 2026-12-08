@@ -96,7 +96,7 @@ from app.config import (
     BACKUP_DOWNLOAD_TTL_SECONDS, BACKUP_FREE_SPACE_MARGIN_BYTES, API_ADMIN_BACKUP_ROUTE,
     BACKUP_PASSWORD_MAX_LENGTH, BACKUP_MEDIA_TYPE,
     BACKUP_CANCEL_CONFIRM_HEADER, BACKUP_GUARD_EXEMPT_PREFIXES, BACKUP_HOUSEKEEPING_INTERVAL_SECONDS,
-    SYSTEM_SETTINGS_FILE, SYSTEM_SETTING_SPECS, API_ADMIN_SYSTEM_SETTINGS_ROUTE, DIRECT_LOCAL_PROXY_HEADERS,
+    SYSTEM_SETTINGS_FILE, SYSTEM_SETTING_SPECS, API_ADMIN_SYSTEM_SETTINGS_ROUTE, DIRECT_LOCAL_PROXY_HEADERS, LOOPBACK_HOSTNAMES,
     LOG_FILE_ENABLED, LOG_DIR, LOG_FILE_NAME, LOG_FILE_MAX_BYTES, LOG_FILE_BACKUP_COUNT, LOG_FILE_EXTRA_LOGGERS,
     LOG_VIEW_DEFAULT_LIMIT, LOG_VIEW_MAX_LIMIT, LOG_VIEW_QUERY_MAX_LENGTH, LOG_REDACT_CODE_PATH_PREFIXES,
     API_ADMIN_LOGS_ROUTE, API_ADMIN_LOGS_DOWNLOAD_ROUTE,
@@ -252,7 +252,11 @@ def _origin_allowed(request: Request | WebSocket, trusted_origins: Optional[List
         parsed = urlsplit(base_url or "")
         if parsed.scheme in ("http", "https") and parsed.netloc:
             allowed.add(f"{parsed.scheme}://{parsed.netloc}")
-    if not PRODUCTION_MODE:
+    if not PRODUCTION_MODE or (
+        # 救援通道：在伺服器本機或經 ssh -L 通道以 localhost 開啟後台時，信任這個本機網址
+        # （只限 loopback 主機名稱，避免 DNS rebinding 借用任意 Host）
+        _is_direct_local_request(request) and request.url.hostname in LOOPBACK_HOSTNAMES
+    ):
         scheme = "https" if request.url.scheme in ("https", "wss") else "http"
         allowed.add(f"{scheme}://{request.url.netloc}")
     return origin in allowed
