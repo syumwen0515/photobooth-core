@@ -27,6 +27,7 @@ import bleach
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, WebSocket, WebSocketDisconnect, Cookie, Request
 from websockets.exceptions import ConnectionClosedError
 from fastapi.responses import HTMLResponse, FileResponse, RedirectResponse, Response, JSONResponse
+from starlette.background import BackgroundTask
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.routing import Match, Mount
@@ -38,6 +39,8 @@ from datetime import datetime
 from app.watcher import start_watcher
 from app.ngrok_manager import start_tunnel, stop_tunnel, normalize_domain, get_tunnel_url, is_active as ngrok_is_active
 from app import auth, line_bot
+from app.backup_crypto import BackupKeyError, parse_key as parse_backup_key
+from app.backup_jobs import BackupBusyError, BackupJobManager
 from app.services import composite_service, template_service
 from app.persistence import atomic_write_bytes, atomic_write_json
 from app.request_limits import RequestBodyLimitMiddleware
@@ -85,6 +88,9 @@ from app.config import (
     SELFIE_RATE_LIMIT, SELFIE_RATE_WINDOW,
     WEBP_FORMAT, WEBP_MEDIA_TYPE, WEBP_EXTENSION, WEBP_METHOD,
     JPEG_FORMAT, JPEG_MEDIA_TYPE, JPEG_EXTENSION, PNG_MEDIA_TYPE, THUMB_JPEG_QUALITY,
+    BACKUP_ENCRYPTION_KEY, BACKUP_WORK_DIR, BACKUP_FILE_EXTENSION, BACKUP_FILENAME_PREFIX,
+    BACKUP_DOWNLOAD_TTL_SECONDS, BACKUP_FREE_SPACE_MARGIN_BYTES, API_ADMIN_BACKUP_ROUTE,
+    BACKUP_PASSWORD_MAX_LENGTH, BACKUP_MEDIA_TYPE,
 )
 
 logging.basicConfig(level=getattr(logging, LOG_LEVEL), format=LOG_FORMAT)
@@ -108,6 +114,26 @@ _scan_request_log: Dict[str, List[float]] = {}
 _scan_blocked_until: Dict[str, float] = {}
 _scan_log_key = secrets.token_bytes(SCAN_LOG_KEY_BYTES)
 _csrf_key = secrets.token_bytes(CSRF_TOKEN_BYTES)
+
+# ── 後台加密備份 ───────────────────────────────────────────────
+_backup_jobs = BackupJobManager(
+    BACKUP_WORK_DIR,
+    STORAGE_DIR,
+    ttl_seconds=BACKUP_DOWNLOAD_TTL_SECONDS,
+    free_space_margin=BACKUP_FREE_SPACE_MARGIN_BYTES,
+    filename_prefix=BACKUP_FILENAME_PREFIX,
+    extension=BACKUP_FILE_EXTENSION,
+)
+
+
+def _backup_key_status() -> tuple[Optional[bytes], Optional[str]]:
+    """回傳 (金鑰, 錯誤訊息)；未設定或格式錯誤時金鑰為 None。"""
+    if not BACKUP_ENCRYPTION_KEY:
+        return None, None
+    try:
+        return parse_backup_key(BACKUP_ENCRYPTION_KEY), None
+    except BackupKeyError as exc:
+        return None, str(exc)
 
 
 def _get_client_ip(request: Request | WebSocket) -> str:
@@ -791,6 +817,7 @@ async def _session_cleanup_task() -> None:
         for ip in stale_selfie_ips:
             del _selfie_request_log[ip]
         _cleanup_scan_records(now)
+        _backup_jobs.expire()
 
 
 _perf_history: "deque[Dict[str, Any]]" = deque(maxlen=PERF_HISTORY_SIZE)
@@ -851,12 +878,21 @@ def _validate_production_config() -> None:
         raise RuntimeError("正式環境 URL 的埠號或 WEB_CONCURRENCY 無效") from exc
     if workers != 1:
         raise RuntimeError("正式環境只支援單一 worker")
+    _, key_error = _backup_key_status()
+    if key_error:
+        raise RuntimeError(f"正式環境的備份金鑰設定錯誤：{key_error}")
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     _validate_production_config()
     auth.init(ACCOUNTS_FILE)
+    try:
+        _backup_jobs.reset_work_dir()
+    except (OSError, ValueError) as exc:
+        if PRODUCTION_MODE:
+            raise RuntimeError(f"備份工作目錄設定錯誤：{exc}") from exc
+        logger.warning(f"⚠ 備份工作目錄無法使用：{exc}")
     _sync_wm_font_cache()
     _load_photo_codes()
     _assign_codes_for_existing_incoming()
@@ -1053,6 +1089,11 @@ class GallerySettingsRequest(BaseModel):
 class AnnouncementSettingsRequest(BaseModel):
     enabled: bool
     content: str = Field(max_length=MAX_ANNOUNCEMENT_TEXT_LENGTH)
+
+
+class BackupCreateRequest(BaseModel):
+    password: str = Field(min_length=1, max_length=BACKUP_PASSWORD_MAX_LENGTH)
+    include_sensitive: bool = False
 
 
 class SelfieSettingsRequest(BaseModel):
@@ -1514,6 +1555,78 @@ async def get_diagnostics(pb_session: Optional[str] = Cookie(default=None)) -> D
     info["storage_total_bytes"] = usage.total
     info["storage_free_bytes"] = usage.free
     return info
+
+
+# ==================== 備份 API ====================
+
+def _require_super_admin(pb_session: Optional[str], detail: str) -> str:
+    username = _require_auth(pb_session)
+    if username != SUPER_ADMIN_USERNAME:
+        raise HTTPException(status_code=403, detail=detail)
+    return username
+
+
+@app.get(f"{API_ADMIN_BACKUP_ROUTE}/status", tags=["Backup"], summary="備份狀態（僅最高管理者）")
+async def get_backup_status(pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, Any]:
+    username = _require_super_admin(pb_session, "僅 admin 可建立備份")
+    key, key_error = _backup_key_status()
+    job = _backup_jobs.latest_for(username)
+    return {
+        "key_configured": key is not None,
+        "key_error": key_error,
+        "download_ttl_seconds": BACKUP_DOWNLOAD_TTL_SECONDS,
+        "job": job.public() if job else None,
+    }
+
+
+@app.post(API_ADMIN_BACKUP_ROUTE, tags=["Backup"], summary="建立加密備份（僅最高管理者）")
+async def create_admin_backup(
+    body: BackupCreateRequest, pb_session: Optional[str] = Cookie(default=None),
+) -> Dict[str, Any]:
+    username = _require_super_admin(pb_session, "僅 admin 可建立備份")
+    key, key_error = _backup_key_status()
+    if key is None:
+        raise HTTPException(status_code=400, detail=key_error or "伺服器尚未設定 BACKUP_ENCRYPTION_KEY，無法建立加密備份")
+    if auth.is_account_locked(username):
+        raise HTTPException(status_code=429, detail="密碼錯誤次數過多，請稍後再試")
+    loop = asyncio.get_running_loop()
+    # 下載備份等同取得所有照片與設定：再次確認密碼（PBKDF2 不可在事件迴圈內執行）
+    if not await loop.run_in_executor(None, auth.verify_credentials, username, body.password):
+        raise HTTPException(status_code=403, detail="密碼錯誤")
+    try:
+        job = _backup_jobs.prepare(username, body.include_sensitive)
+    except BackupBusyError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+    loop.run_in_executor(None, _backup_jobs.run, job, key)
+    logger.info(f"✓ {username} 開始建立備份（含敏感資料: {body.include_sensitive}）")
+    return {"job": job.public()}
+
+
+@app.get(f"{API_ADMIN_BACKUP_ROUTE}/{{job_id}}", tags=["Backup"], summary="查詢備份進度")
+async def get_admin_backup_job(job_id: str, pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, Any]:
+    username = _require_super_admin(pb_session, "僅 admin 可建立備份")
+    job = _backup_jobs.get(job_id, username)
+    if job is None:
+        raise HTTPException(status_code=404, detail="找不到備份，可能已下載或逾時")
+    return {"job": job.public()}
+
+
+@app.get(f"{API_ADMIN_BACKUP_ROUTE}/{{job_id}}/download", tags=["Backup"], summary="下載加密備份（一次性）")
+async def download_admin_backup(job_id: str, pb_session: Optional[str] = Cookie(default=None)) -> FileResponse:
+    username = _require_super_admin(pb_session, "僅 admin 可下載備份")
+    job = _backup_jobs.claim_download(job_id, username)
+    if job is None:
+        raise HTTPException(status_code=404, detail="找不到備份，可能已下載或逾時，請重新建立")
+    logger.info(f"✓ {username} 下載備份 {job.filename}")
+    return FileResponse(
+        str(job.path),
+        media_type=BACKUP_MEDIA_TYPE,
+        filename=job.filename,
+        headers={"Cache-Control": "no-store"},
+        background=BackgroundTask(_backup_jobs.discard_file, job),
+    )
 
 
 # ==================== 公開照片集 API ====================

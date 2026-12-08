@@ -11,6 +11,8 @@ __pycache__/
 backend/storage/
 backend/.storage-pre-restore-*/
 *.photobooth-backup.zip
+backend/backup_work/
+*.pbbak
 
 # 環境變數設定檔
 .env

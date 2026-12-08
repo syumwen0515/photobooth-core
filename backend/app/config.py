@@ -297,5 +297,21 @@ PERF_HISTORY_SIZE = 120         # 保留取樣數（約 10 分鐘）
 STATIC_CACHE_CONTROL = "public, max-age=3600"  # 字型靜態檔快取
 BG_CACHE_CONTROL = "no-cache"   # 底圖：瀏覽器可快取，使用前以 ETag 確認（未變更回 304）
 
+# 後台加密備份
+# BACKUP_ENCRYPTION_KEY：base64 編碼的 32 bytes 金鑰（python -m app.backup keygen 產生）。
+# 金鑰只存在環境變數，不寫入 storage、也不會進入備份；遺失金鑰即無法還原任何加密備份。
+BACKUP_ENCRYPTION_KEY = os.getenv("BACKUP_ENCRYPTION_KEY", "").strip()
+# 建立備份時的暫存目錄（必須在 storage 之外）；預設為 backend/backup_work
+BACKUP_WORK_DIR = Path(os.getenv("BACKUP_WORK_DIR", str(BASE_DIR / "backup_work"))).resolve()
+BACKUP_FILE_EXTENSION = ".pbbak"
+BACKUP_FILENAME_PREFIX = "photobooth-backup"
+BACKUP_DOWNLOAD_TTL_SECONDS = 30 * 60   # 建好的備份檔保留多久等待下載
+BACKUP_FREE_SPACE_MARGIN_BYTES = 256 * 1024 * 1024
+# 高敏感資料：帳號密碼雜湊、LINE 憑證、ngrok token / 網域設定
+BACKUP_SENSITIVE_FILES = ("accounts.json", "line_config.json", "ngrok_config.json")
+API_ADMIN_BACKUP_ROUTE = f"{API_ADMIN_PREFIX}/backup"
+BACKUP_PASSWORD_MAX_LENGTH = 256
+BACKUP_MEDIA_TYPE = "application/octet-stream"
+
 for directory in [BG_DIR, THUMB_DIR, FONTS_DIR, TEMPLATES_DIR]:
     directory.mkdir(parents=True, exist_ok=True)
