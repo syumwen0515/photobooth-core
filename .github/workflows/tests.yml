@@ -28,3 +28,52 @@ jobs:
       - name: Run backend tests
         working-directory: backend
         run: python -m pytest -q tests
+
+  windows-service-template:
+    # 依 deploy/README.md 的 Windows 步驟：真正的 embeddable Python → first_run_setup.bat → deploy/start-service.ps1
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: start-service.ps1 refuses to start without python\
+        shell: powershell
+        run: |
+          # The child is expected to fail and write to stderr; don't let that stop this step.
+          $ErrorActionPreference = 'Continue'
+          powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File deploy\start-service.ps1 *> missing.log
+          if ($LASTEXITCODE -eq 0) { throw 'start-service.ps1 should fail when python\python.exe is missing' }
+          if (-not (Select-String -Path missing.log -Pattern 'first_run_setup.bat' -Quiet)) { Get-Content missing.log; throw 'missing first_run_setup.bat hint' }
+          exit 0
+      - name: Download Windows embeddable Python
+        shell: powershell
+        run: |
+          Invoke-WebRequest -UseBasicParsing https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip -OutFile py.zip
+          Expand-Archive py.zip -DestinationPath python
+      - name: first_run_setup.bat (answer N, keep data)
+        shell: cmd
+        timeout-minutes: 10
+        env:
+          PB_SETUP_CLEAR_DATA: N
+        run: first_run_setup.bat < nul
+      - name: Run deploy\start-service.ps1 and probe health
+        shell: powershell
+        env:
+          PORT: '8765'
+          PB_INITIAL_ADMIN_PASSWORD: ci-only-password-not-secret
+        run: |
+          $p = Start-Process powershell -PassThru -RedirectStandardOutput svc-out.log -RedirectStandardError svc-err.log `
+            -ArgumentList '-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File','deploy\start-service.ps1'
+          $ready = $false
+          for ($i = 0; $i -lt 60 -and -not $p.HasExited; $i++) {
+            Start-Sleep -Seconds 2
+            try {
+              if ((Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8765/health/ready -TimeoutSec 5).StatusCode -eq 200) { $ready = $true; break }
+            } catch {}
+          }
+          $listen = @(Get-NetTCPConnection -LocalPort 8765 -State Listen -ErrorAction SilentlyContinue)
+          $listen | Format-Table LocalAddress, LocalPort, OwningProcess
+          if (-not $p.HasExited) { taskkill /T /F /PID $p.Id | Out-Null }
+          Get-Content svc-err.log -Tail 40
+          if (-not $ready) { throw 'service did not become ready on 127.0.0.1:8765' }
+          if ($listen.Count -eq 0 -or @($listen | Where-Object LocalAddress -ne '127.0.0.1').Count) { throw 'service must listen on 127.0.0.1 only' }
+          exit 0

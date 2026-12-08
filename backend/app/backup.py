@@ -31,6 +31,23 @@ _SWAP_RETRIES = 5
 _SWAP_RETRY_DELAY_SECONDS = 0.5
 
 
+def restore_location_problem(storage_dir: Path = STORAGE_DIR) -> str | None:
+    """還原需要在 storage 的上一層建立暫存並把 storage 整個換掉；做不到時回傳原因，可以時回傳 None。"""
+    storage_dir = storage_dir.resolve()
+    parent = storage_dir.parent
+    if storage_dir.exists() and os.path.ismount(storage_dir):
+        return (
+            f"{storage_dir} 是掛載點，無法整個替換，還原會失敗。"
+            "請改為掛載上一層目錄，再讓 storage 指向其中的子目錄（見 deploy/README.md 2.3 節）"
+        )
+    if not parent.is_dir() or not os.access(parent, os.W_OK | os.X_OK):
+        return (
+            f"服務帳號無法寫入 storage 的上一層目錄 {parent}，備份還原會失敗。"
+            "請把 storage 放在服務帳號可寫的目錄中（見 deploy/README.md 2.3 節）"
+        )
+    return None
+
+
 def _is_within(path: Path, parent: Path) -> bool:
     try:
         path.relative_to(parent)
@@ -236,6 +253,8 @@ def restore_backup(
         return _restore_archive(archive_path, storage_dir)
     if encryption_key is None:
         raise BackupKeyError("這是加密備份，需要提供建立備份時一起產生的金鑰檔")
+    if problem := restore_location_problem(storage_dir):
+        raise ValueError(problem)
 
     storage_dir.parent.mkdir(parents=True, exist_ok=True)
     encrypted_size = archive_path.stat().st_size
@@ -405,6 +424,8 @@ def delete_pre_restore_dir(name: str, storage_dir: Path = STORAGE_DIR) -> None:
 
 def _restore_archive(archive_path: Path, storage_dir: Path) -> Path | None:
     storage_dir.parent.mkdir(parents=True, exist_ok=True)
+    if problem := restore_location_problem(storage_dir):
+        raise ValueError(problem)
     temporary_dir = Path(tempfile.mkdtemp(prefix=f".{storage_dir.name}-restore-", dir=storage_dir.parent))
     previous_dir = storage_dir.parent / (
         f".{storage_dir.name}-pre-restore-{datetime.now().strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(4)}"

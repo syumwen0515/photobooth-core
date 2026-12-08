@@ -305,3 +305,13 @@ def test_restore_upload_during_backup_warns_then_cancels_backup(env):
     response = _upload(client, {**headers, main.BACKUP_CANCEL_CONFIRM_HEADER: "1"}, backup_file.read_bytes())
     assert response.status_code == 200
     assert job.state == "cancelled"
+
+
+def test_upload_is_refused_up_front_when_restore_cannot_swap_storage(env):
+    backup_file, manager, calls = env
+    client, headers = _client()
+    with patch.object(main, "restore_location_problem", lambda storage_dir: "服務帳號無法寫入 storage 的上一層目錄"):
+        response = _upload(client, headers, backup_file.read_bytes())
+    assert response.status_code == 409
+    assert "上一層目錄" in response.json()["detail"]
+    assert client.get(STATUS).json()["pending"] is None

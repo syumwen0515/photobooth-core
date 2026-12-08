@@ -65,6 +65,9 @@ echo.
 echo   Select N to keep existing data.
 echo ============================================
 echo.
+rem Unattended / CI: set PB_SETUP_CLEAR_DATA=Y or N to skip the prompt.
+if /i "%PB_SETUP_CLEAR_DATA%"=="Y" goto :clear_data
+if /i "%PB_SETUP_CLEAR_DATA%"=="N" goto :setup_done
 choice /c YN /m "Clear previous data"
 if %errorlevel%==1 goto :clear_data
 goto :setup_done

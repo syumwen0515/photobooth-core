@@ -43,7 +43,7 @@ from app.log_store import LogStore, Redactor, LEVEL_ORDER as LOG_LEVEL_ORDER
 from app.backup_crypto import BackupKeyError
 from app.backup_keys import build_key_file, parse_key_file
 from app.backup_jobs import BackupBusyError, BackupJobManager
-from app.backup import delete_pre_restore_dir, list_pre_restore_dirs, restore_backup
+from app.backup import delete_pre_restore_dir, list_pre_restore_dirs, restore_backup, restore_location_problem
 from app.restore_jobs import RestoreBusyError, RestoreManager, RestoreWindowExpiredError
 from app.services import composite_service, template_service
 from app.persistence import atomic_write_bytes, atomic_write_json
@@ -1024,6 +1024,8 @@ async def lifespan(app: FastAPI):
         if PRODUCTION_MODE:
             raise RuntimeError(f"備份工作目錄設定錯誤：{exc}") from exc
         logger.warning(f"⚠ 備份工作目錄無法使用：{exc}")
+    if problem := restore_location_problem(STORAGE_DIR):
+        logger.warning(f"⚠ {problem}")
     _sync_wm_font_cache()
     _load_photo_codes()
     _assign_codes_for_existing_incoming()
@@ -2017,6 +2019,9 @@ async def upload_restore_backup(request: Request, pb_session: Optional[str] = Co
     username = _require_super_admin(pb_session, "僅 admin 可還原備份")
     if _backup_jobs.is_running():
         raise HTTPException(status_code=409, detail="備份建立中，請稍後再上傳")
+    if problem := await asyncio.get_running_loop().run_in_executor(None, restore_location_problem, STORAGE_DIR):
+        # 先擋下，免得上傳好幾 GB 後才在維護模式中失敗
+        raise HTTPException(status_code=409, detail=problem)
     declared = request.headers.get("content-length")
     if declared and declared.isdigit():
         usage = await asyncio.get_running_loop().run_in_executor(None, shutil.disk_usage, BACKUP_WORK_DIR.parent)
