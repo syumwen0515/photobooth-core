@@ -369,7 +369,23 @@ SYSTEM_SETTING_SPECS = (
      "default": BACKUP_RESTORE_WINDOW_SECONDS, "min": 5 * 60, "max": 24 * 60 * 60, "ui_scale": 60},
     {"key": "log_level", "env": "LOG_LEVEL", "kind": "choice",
      "default": LOG_LEVEL, "choices": LOG_LEVEL_CHOICES},
+    # 清單型設定：password=True 表示儲存時須重新輸入密碼（會影響誰能進入後台或讀取 API）
+    {"key": "admin_allowed_networks", "env": "ADMIN_ALLOWED_NETWORKS", "kind": "list", "item": "network",
+     "default": tuple(str(network) for network in ADMIN_ALLOWED_NETWORKS), "max_items": 64, "password": True},
+    {"key": "csrf_trusted_origins", "env": "CSRF_TRUSTED_ORIGINS", "kind": "list", "item": "origin",
+     "default": CSRF_TRUSTED_ORIGINS, "max_items": 32, "password": True},
+    {"key": "cors_origins", "env": "CORS_ORIGINS", "kind": "list", "item": "origin",
+     "default": tuple(CORS_ORIGINS), "max_items": 32, "password": True},
+    {"key": "scan_sensitive_paths", "env": "SCAN_SENSITIVE_PATHS", "kind": "list", "item": "scan_path",
+     "default": SCAN_SENSITIVE_PATHS, "max_items": 200},
+    {"key": "scan_nested_sensitive_suffixes", "env": "SCAN_NESTED_SENSITIVE_SUFFIXES", "kind": "list",
+     "item": "scan_suffix", "default": SCAN_NESTED_SENSITIVE_SUFFIXES, "max_items": 50},
 )
+SYSTEM_SETTINGS_RELOAD_INTERVAL_SECONDS = 5   # 偵測設定檔被外部修改（settings_cli）的間隔
+# 後台存取相關設定：設錯被擋在後台外時，可在伺服器上以 python -m app.settings_cli reset-access 清除
+SYSTEM_ACCESS_SETTING_KEYS = ("admin_allowed_networks", "csrf_trusted_origins", "cors_origins")
+# 這些標頭代表請求經過反向代理或通道（含 ngrok）；有任何一個就不算「在伺服器本機直接開啟」
+DIRECT_LOCAL_PROXY_HEADERS = ("x-forwarded-for", "forwarded", "x-real-ip", "x-forwarded-host")
 
 HEALTH_LIVE_ROUTE = "/health/live"
 WS_CLOSE_SERVICE_RESTART = 1012
