@@ -192,48 +192,72 @@ def _cleanup_stale_initial_password_file() -> None:
 
 
 # ── 登入失敗鎖定 ─────────────────────────────────────────────
+# 失敗次數以「帳號＋嘗試來源」為單位：登入用來源 IP，已登入後的密碼再確認用 CONFIRM_SCOPE。
+# 只以帳號為單位時，任何人送 5 次錯誤密碼就能把固定名稱的 admin 一直鎖在外面。
 
-def _is_locked_out(username: str) -> bool:
-    record = _failed_logins.get(username)
+CONFIRM_SCOPE = "confirm"
+_DUMMY_SALT = secrets.token_hex(16)
+
+
+def _attempt_key(username: str, scope: str) -> tuple:
+    return (username, scope)
+
+
+def _is_locked_out(username: str, scope: str = "") -> bool:
+    key = _attempt_key(username, scope)
+    record = _failed_logins.get(key)
     if not record:
         return False
     if datetime.now() - record["first_at"] > timedelta(minutes=_LOGIN_LOCKOUT_MINUTES):
-        _failed_logins.pop(username, None)
+        _failed_logins.pop(key, None)
         return False
     return record["count"] >= _LOGIN_MAX_ATTEMPTS
 
 
-def _record_failed_login(username: str) -> None:
-    record = _failed_logins.get(username)
+def _record_failed_login(username: str, scope: str = "") -> None:
+    key = _attempt_key(username, scope)
+    record = _failed_logins.get(key)
     if not record or datetime.now() - record["first_at"] > timedelta(minutes=_LOGIN_LOCKOUT_MINUTES):
-        _failed_logins[username] = {"count": 1, "first_at": datetime.now()}
+        _failed_logins[key] = {"count": 1, "first_at": datetime.now()}
     else:
         record["count"] += 1
 
 
-def _clear_failed_logins(username: str) -> None:
-    _failed_logins.pop(username, None)
+def _clear_failed_logins(username: str, scope: str = "") -> None:
+    _failed_logins.pop(_attempt_key(username, scope), None)
 
 
-def verify_credentials(username: str, password: str) -> bool:
-    if _is_locked_out(username):
+def cleanup_failed_logins() -> int:
+    """移除已超過鎖定時間的失敗紀錄（由每小時清理工作呼叫），回傳移除數量。"""
+    cutoff = datetime.now() - timedelta(minutes=_LOGIN_LOCKOUT_MINUTES)
+    stale = [key for key, record in _failed_logins.items() if record["first_at"] < cutoff]
+    for key in stale:
+        del _failed_logins[key]
+    return len(stale)
+
+
+def verify_credentials(username: str, password: str, scope: str = "") -> bool:
+    """驗證帳密；scope 決定失敗次數記在哪個來源（見 _attempt_key）。"""
+    if _is_locked_out(username, scope):
         return False
     for acc in _load_accounts():
         if acc["username"] == username:
             if _verify_password(password, acc):
-                _clear_failed_logins(username)
+                _clear_failed_logins(username, scope)
                 # 舊帳號靜默升級
                 if acc.get("algo", "sha256") == "sha256":
                     _upgrade_to_pbkdf2(username, password)
                 return True
-            _record_failed_login(username)
+            _record_failed_login(username, scope)
             return False
-    _record_failed_login(username)
+    # 帳號不存在也跑一次 PBKDF2，避免以回應時間判斷帳號是否存在
+    _hash_password_pbkdf2(password, _DUMMY_SALT)
+    _record_failed_login(username, scope)
     return False
 
 
-def is_account_locked(username: str) -> bool:
-    return _is_locked_out(username)
+def is_account_locked(username: str, scope: str = "") -> bool:
+    return _is_locked_out(username, scope)
 
 
 # ── Session 管理 ─────────────────────────────────────────────

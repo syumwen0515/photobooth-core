@@ -210,7 +210,7 @@ class AccessSettingsApiTests(unittest.TestCase):
         self.patches = [
             patch.object(main, "_runtime_settings", self.settings),
             patch.object(main, "TRUSTED_PROXY_IPS", set()),
-            patch.object(auth, "verify_credentials", side_effect=lambda user, pw: pw == "right"),
+            patch.object(auth, "verify_credentials", side_effect=lambda user, pw, scope="": pw == "right"),
         ]
         for item in self.patches:
             item.start()

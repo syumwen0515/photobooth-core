@@ -196,15 +196,59 @@ _inflight_requests = 0
 _restore_task: Optional["asyncio.Task[None]"] = None
 
 
+@functools.lru_cache(maxsize=8)
+def _trusted_proxy_networks(entries: Tuple[str, ...]) -> Tuple[Any, ...]:
+    networks = []
+    for entry in entries:
+        try:
+            networks.append(ipaddress.ip_network(entry, strict=False))
+        except ValueError:
+            continue  # 非 IP 的項目（例如測試用的主機名稱）只做字串比對
+    return tuple(networks)
+
+
+def _is_trusted_proxy(host: str) -> bool:
+    if not TRUSTED_PROXY_IPS:
+        return False
+    if host in TRUSTED_PROXY_IPS:
+        return True
+    return _ip_in_networks(host, _trusted_proxy_networks(tuple(sorted(TRUSTED_PROXY_IPS))))
+
+
 def _get_client_ip(request: Request | WebSocket) -> str:
-    # 只有當 TCP 連線來自已設定的可信代理 IP 時，才信任 X-Forwarded-For
-    # 未設定 TRUSTED_PROXY_IPS 時（預設），直接使用 TCP 遠端位址，防止 header 偽造
+    """客人的 IP：只有 TCP 連線來自可信代理（TRUSTED_PROXY_IPS，可用 IP 或 CIDR）時才看 X-Forwarded-For。
+
+    從 X-Forwarded-For 的右邊往左找第一個不是可信代理的位址。最左邊的值是客人自己能填的，
+    代理若是「附加」而非覆寫，取最左邊就能被偽造；從右邊取在覆寫與附加兩種代理下都正確。
+    未設定 TRUSTED_PROXY_IPS 時（預設）直接使用 TCP 遠端位址。
+    """
     client_host = request.client.host if request.client else ""
-    if TRUSTED_PROXY_IPS and client_host in TRUSTED_PROXY_IPS:
-        forwarded = request.headers.get("X-Forwarded-For")
-        if forwarded:
-            return forwarded.split(",")[0].strip()
+    if _is_trusted_proxy(client_host):
+        hops = [
+            hop.strip()
+            for header in request.headers.getlist("x-forwarded-for")
+            for hop in header.split(",")
+            if hop.strip()
+        ]
+        for hop in reversed(hops):
+            if not _is_trusted_proxy(hop):
+                return hop
+        if hops:
+            return hops[0]
     return client_host or "unknown"
+
+
+def _rate_limit_key(ip: str) -> str:
+    """速率限制與掃描封鎖的計數單位：IPv6 以 /64 網段計（一般用戶就分到一整個 /64，可任意換位址）。"""
+    try:
+        address = ipaddress.ip_address(ip)
+    except ValueError:
+        return ip
+    if address.version == 6:
+        if address.ipv4_mapped is not None:
+            return str(address.ipv4_mapped)
+        return str(ipaddress.ip_network(f"{address}/64", strict=False))
+    return str(address)
 
 
 @functools.lru_cache(maxsize=8)
@@ -371,6 +415,7 @@ def _scan_block_response(ip: str, now: float) -> JSONResponse:
 
 
 def _check_login_rate_limit(ip: str) -> bool:
+    ip = _rate_limit_key(ip)
     now = time.monotonic()
     cutoff = now - LOGIN_RATE_WINDOW
     _login_request_log[ip] = [t for t in _login_request_log[ip] if t > cutoff]
@@ -381,6 +426,7 @@ def _check_login_rate_limit(ip: str) -> bool:
 
 
 def _check_selfie_rate_limit(ip: str) -> bool:
+    ip = _rate_limit_key(ip)
     now = time.monotonic()
     cutoff = now - SELFIE_RATE_WINDOW
     _selfie_request_log[ip] = [t for t in _selfie_request_log[ip] if t > cutoff]
@@ -391,6 +437,7 @@ def _check_selfie_rate_limit(ip: str) -> bool:
 
 
 def _check_code_rate_limit(ip: str) -> bool:
+    ip = _rate_limit_key(ip)
     now = time.monotonic()
     cutoff = now - CODE_RATE_WINDOW
     log = _code_request_log[ip]
@@ -917,6 +964,7 @@ async def _session_cleanup_task() -> None:
         for ip in stale_selfie_ips:
             del _selfie_request_log[ip]
         _cleanup_scan_records(now)
+        auth.cleanup_failed_logins()
         _backup_jobs.expire()
 
 
@@ -1212,7 +1260,7 @@ async def protect_static_incoming(request: Request, call_next):
 
 @app.middleware("http")
 async def detect_scan_probes(request: Request, call_next):
-    ip = _get_client_ip(request)
+    ip = _rate_limit_key(_get_client_ip(request))
     now = time.monotonic()
     if _scan_is_blocked(ip, now):
         return _scan_block_response(ip, now)
@@ -1321,6 +1369,8 @@ class AddAccountRequest(BaseModel):
 
 class ChangePasswordRequest(BaseModel):
     new_password: str
+    # 操作者自己目前的密碼（改自己或 admin 重設他人密碼都需要），防止被盜用的 session 直接換掉密碼
+    current_password: str = Field(min_length=1, max_length=BACKUP_PASSWORD_MAX_LENGTH)
 
 class SystemSettingsUpdateRequest(BaseModel):
     # 值保留原始 JSON 型別，由 RuntimeSettings 嚴格驗證（不接受 "10" 或 true 當作整數）；null 代表恢復預設
@@ -1594,11 +1644,13 @@ async def login(body: LoginRequest, http_request: Request, response: Response) -
     client_ip = _get_client_ip(http_request)
     if not _check_login_rate_limit(client_ip):
         raise HTTPException(status_code=429, detail="登入嘗試次數過多，請稍後再試")
-    if auth.is_account_locked(body.username):
+    # 失敗鎖定以「帳號＋來源 IP」計算：別人猜錯 admin 密碼只會鎖住他自己的來源
+    scope = f"ip:{_rate_limit_key(client_ip)}"
+    if auth.is_account_locked(body.username, scope):
         raise HTTPException(status_code=429, detail="登入嘗試次數過多，請稍後再試")
     loop = asyncio.get_running_loop()
     # PBKDF2 為 CPU 密集，不可在事件迴圈內直接執行
-    if not await loop.run_in_executor(None, auth.verify_credentials, body.username, body.password):
+    if not await loop.run_in_executor(None, auth.verify_credentials, body.username, body.password, scope):
         raise HTTPException(status_code=401, detail="帳號或密碼錯誤")
     token = auth.create_session(body.username)
     response.set_cookie(
@@ -1646,7 +1698,8 @@ async def list_accounts(pb_session: Optional[str] = Cookie(default=None)) -> Dic
 
 @app.post(f"{API_ADMIN_PREFIX}/accounts", tags=["Accounts"])
 async def add_account(request: AddAccountRequest, pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, str]:
-    _require_auth(pb_session)
+    # 只有 admin 能新增帳號：一般帳號被盜用時，不能藉此建立後門帳號
+    _require_super_admin(pb_session, "僅 admin 可新增帳號")
     ok, msg = auth.add_account(request.username, request.password)
     if not ok:
         raise HTTPException(status_code=400, detail=msg)
@@ -1658,6 +1711,7 @@ async def change_password(username: str, request: ChangePasswordRequest, pb_sess
     operator = _require_auth(pb_session)
     if operator != SUPER_ADMIN_USERNAME and operator != username:
         raise HTTPException(status_code=403, detail="只能修改自己的密碼")
+    await _confirm_password(operator, request.current_password)
     ok, msg = auth.change_password(username, request.new_password)
     if not ok:
         raise HTTPException(status_code=400, detail=msg)
@@ -1864,12 +1918,9 @@ async def create_admin_backup(
     body: BackupCreateRequest, pb_session: Optional[str] = Cookie(default=None),
 ) -> Dict[str, Any]:
     username = _require_super_admin(pb_session, "僅 admin 可建立備份")
-    if auth.is_account_locked(username):
-        raise HTTPException(status_code=429, detail="密碼錯誤次數過多，請稍後再試")
+    # 下載備份等同取得所有照片與設定：再次確認密碼
+    await _confirm_password(username, body.password)
     loop = asyncio.get_running_loop()
-    # 下載備份等同取得所有照片與設定：再次確認密碼（PBKDF2 不可在事件迴圈內執行）
-    if not await loop.run_in_executor(None, auth.verify_credentials, username, body.password):
-        raise HTTPException(status_code=403, detail="密碼錯誤")
     if _restore_jobs.is_busy():
         raise HTTPException(status_code=409, detail="正在上傳或還原備份，請稍後再建立")
     try:
@@ -1939,11 +1990,15 @@ async def download_admin_backup_key(job_id: str, pb_session: Optional[str] = Coo
 
 # ==================== 還原 API ====================
 
-async def _confirm_password(username: str, password: str) -> None:
-    if auth.is_account_locked(username):
+async def _confirm_password(username: str, password: Optional[str]) -> None:
+    """已登入者執行敏感操作前再次確認密碼。失敗次數獨立計算，不會連帶鎖住登入。"""
+    if not password:
+        raise HTTPException(status_code=400, detail="請輸入密碼以確認此操作")
+    if auth.is_account_locked(username, auth.CONFIRM_SCOPE):
         raise HTTPException(status_code=429, detail="密碼錯誤次數過多，請稍後再試")
     loop = asyncio.get_running_loop()
-    if not await loop.run_in_executor(None, auth.verify_credentials, username, password):
+    # PBKDF2 為 CPU 密集，不可在事件迴圈內直接執行
+    if not await loop.run_in_executor(None, auth.verify_credentials, username, password, auth.CONFIRM_SCOPE):
         raise HTTPException(status_code=403, detail="密碼錯誤")
 
 
@@ -2685,8 +2740,12 @@ async def delete_incoming(filename: str, pb_session: Optional[str] = Cookie(defa
 
 
 @app.delete(f"{API_ADMIN_PREFIX}/incoming", tags=["Incoming"])
-async def clear_incoming(pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, Any]:
-    _require_auth(pb_session)
+async def clear_incoming(
+    body: Optional[PasswordConfirmRequest] = None, pb_session: Optional[str] = Cookie(default=None),
+) -> Dict[str, Any]:
+    # 一次刪除所有照片與取件碼且無法復原：與備份還原一樣再次確認密碼
+    username = _require_auth(pb_session)
+    await _confirm_password(username, body.password if body else None)
     deleted, errors = [], []
     for p in INCOMING_DIR.iterdir():
         if p.suffix.lower() in SUPPORTED_IMAGE_FORMATS:
@@ -2711,6 +2770,7 @@ async def clear_incoming(pb_session: Optional[str] = Cookie(default=None)) -> Di
     _gallery_list_cache.clear()
     if deleted:
         _save_photo_codes()
+    logger.warning("⚠ %s 清空了所有照片（%d 張）", username, len(deleted))
     return {"deleted": deleted, "errors": errors, "count": len(deleted)}
 
 
@@ -2789,7 +2849,7 @@ class NgrokDomainRequest(BaseModel):
 
 @app.post(f"{API_ADMIN_PREFIX}/ngrok/domain", tags=["Ngrok"])
 async def save_ngrok_domain(request: NgrokDomainRequest, pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, Any]:
-    _require_auth(pb_session)
+    _require_super_admin(pb_session, "僅 admin 可修改 ngrok 設定")
     try:
         domain = normalize_domain(request.domain)
     except ValueError as e:
@@ -2804,7 +2864,7 @@ async def save_ngrok_domain(request: NgrokDomainRequest, pb_session: Optional[st
 
 @app.post(f"{API_ADMIN_PREFIX}/ngrok/token", tags=["Ngrok"])
 async def save_ngrok_token(request: NgrokTokenRequest, pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, str]:
-    _require_auth(pb_session)
+    _require_super_admin(pb_session, "僅 admin 可修改 ngrok 設定")
     if not request.auth_token.strip():
         raise HTTPException(status_code=400, detail="Auth Token 不得為空")
     try:
@@ -2855,7 +2915,7 @@ async def get_line_config(pb_session: Optional[str] = Cookie(default=None)) -> D
 
 @app.post(f"{API_ADMIN_PREFIX}/line/config", tags=["LINE"])
 async def save_line_config(request: LineConfigRequest, pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, str]:
-    _require_auth(pb_session)
+    _require_super_admin(pb_session, "僅 admin 可修改 LINE BOT 設定")
     if not request.channel_secret or not request.channel_access_token:
         raise HTTPException(status_code=400, detail="Channel Secret 與 Access Token 不得為空")
     try:
@@ -3286,9 +3346,12 @@ async def download_system_logs(
 
 
 @app.post(f"{API_ADMIN_PREFIX}/reset", tags=["System"])
-async def reset_system(pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, Any]:
-    if _require_auth(pb_session) != SUPER_ADMIN_USERNAME:
-        raise HTTPException(status_code=403, detail="僅 admin 可重置系統")
+async def reset_system(
+    body: Optional[PasswordConfirmRequest] = None, pb_session: Optional[str] = Cookie(default=None),
+) -> Dict[str, Any]:
+    username = _require_super_admin(pb_session, "僅 admin 可重置系統")
+    # 重置會刪除所有照片、模板與設定且無法復原：再次確認密碼
+    await _confirm_password(username, body.password if body else None)
     global _photo_codes, _code_to_file
 
     results = {}
@@ -3424,7 +3487,7 @@ async def reset_system(pb_session: Optional[str] = Cookie(default=None)) -> Dict
     except Exception as e:
         results["custom_fonts"] = f"失敗: {e}"
 
-    logger.info("✓ 系統已執行重置")
+    logger.warning("⚠ %s 已執行系統重置", username)
     return {"message": "系統已重置完成", "details": results}
 
 
