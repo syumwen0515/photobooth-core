@@ -2301,6 +2301,8 @@
             body.classList.remove('acc-body', 'open');
             body.firstElementChild?.classList.remove('border-t');
         });
+        // 帳號權限載入前先隱藏只有 admin 才有內容的分頁，避免閃現
+        updateTabVisibility();
     }
 
     async function switchTab(tabId) {
@@ -2313,6 +2315,23 @@
     }
 
     tabBtns.forEach(btn => btn.addEventListener('click', () => switchTab(btn.dataset.tab)));
+
+    // 分頁內的卡片全部對目前帳號隱藏（例如非 admin 的「維護」）時，連分頁按鈕一起隱藏
+    function updateTabVisibility() {
+        let activeHidden = false;
+        tabBtns.forEach(btn => {
+            const panel = document.getElementById(`tab-${btn.dataset.tab}`);
+            const cards = Array.from(panel.children);
+            const empty = cards.length > 0 && cards.every(card => card.classList.contains('hidden'));
+            btn.classList.toggle('hidden', empty);
+            if (empty && panel.classList.contains('active')) activeHidden = true;
+        });
+        if (activeHidden) {
+            tabBtns.forEach(b => b.classList.toggle('active', b.dataset.tab === 'photos'));
+            tabPanels.forEach(p => p.classList.toggle('active', p.id === 'tab-photos'));
+            history.replaceState(null, '', '#photos');
+        }
+    }
 
     function restoreTabFromHash() {
         const hash = location.hash.slice(1);
@@ -3453,6 +3472,7 @@
             document.getElementById('systemSettingsCard').classList.toggle('hidden', !isSuperAdmin);
             document.getElementById('accessSettingsCard').classList.toggle('hidden', !isSuperAdmin);
             document.getElementById('restoreCard').classList.toggle('hidden', !isSuperAdmin);
+            updateTabVisibility();
             if (isSuperAdmin) {
                 loadSystemSettings();
                 loadBackupStatus();
