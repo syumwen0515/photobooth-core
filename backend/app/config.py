@@ -135,8 +135,9 @@ FONTS_META_FILE = STORAGE_DIR / "fonts_meta.json"
 
 # Gallery 設定
 GALLERY_CONFIG_FILE = STORAGE_DIR / "gallery_config.json"
+# 公開照片集預設關閉：開啟後所有照片（含客人自拍）都會出現在首頁，需由管理員確認告知後再開
 GALLERY_CONFIG_DEFAULTS: dict = {
-    "enabled": True,
+    "enabled": False,
     "watermark_text": "風嶺拍貼機",
 }
 
@@ -305,7 +306,15 @@ TEMPLATE_ALPHA_THRESHOLD = 10             # alpha <= 此值視為透明
 TEMPLATE_MAX_RUNS = 200_000               # 透明連續區段上限（防止紋理型 alpha 拖垮偵測）
 TEMPLATE_MIN_SLOT_AREA = 400              # 小於此面積（px）的透明區域視為雜訊
 COMPOSITE_MAX_UPLOAD_BYTES = 12 * 1024 * 1024   # 客戶單張自拍大小上限
-COMPOSITE_MAX_PHOTO_PIXELS = 50_000_000         # 單張照片像素上限
+# 單張照片像素上限：JPEG 會在解碼時直接縮小（draft），不會展開成原尺寸，
+# 所以可以接受 1 億像素級的高階手機原圖；需低於 Pillow 自身的炸彈防護門檻（約 1.79 億）
+COMPOSITE_MAX_PHOTO_PIXELS = 170_000_000
+# PNG／WebP 等無法縮小解碼的格式必須完整展開，上限較低（自拍頁一律送 JPEG）
+COMPOSITE_MAX_FULL_DECODE_PIXELS = 25_000_000
+# 單一請求所有照片原始像素總和上限（最後一道防線，限制解碼 CPU 時間）
+COMPOSITE_MAX_REQUEST_PIXELS = 600_000_000
+# 照片縮到槽位尺寸的幾倍後才合成（保留裁切與縮放的畫質餘裕）
+COMPOSITE_SLOT_OVERSAMPLE = 2
 COMPOSITE_MAX_CONCURRENCY = 2                   # 同時合成的工作數
 COMPOSITE_JPEG_QUALITY = 92
 MAX_COMPOSITE_REQUEST_BYTES = (

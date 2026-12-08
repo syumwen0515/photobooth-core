@@ -44,11 +44,21 @@ class GalleryVisibilityTests(unittest.TestCase):
 
     def test_gallery_failure_is_not_returned_as_an_empty_success(self):
         main._gallery_list_cache.clear()
-        with patch.object(main, "_scan_incoming_names", side_effect=OSError("disk unavailable")):
+        with patch.object(main, "_scan_incoming_names", side_effect=OSError("disk unavailable")), \
+             patch.object(main, "_load_gallery_config", return_value={"enabled": True}):
             with self.assertRaises(HTTPException) as raised:
                 asyncio.run(main.get_gallery_list())
 
         self.assertEqual(raised.exception.status_code, 503)
+
+
+    def test_gallery_is_disabled_by_default(self):
+        self.assertFalse(main.GALLERY_CONFIG_DEFAULTS["enabled"])
+        with patch.object(main, "GALLERY_CONFIG_FILE", self.root / "missing.json"), \
+             patch.object(main, "_gallery_config_cache", None):
+            listing = asyncio.run(main.get_gallery_list())
+        self.assertFalse(listing["enabled"])
+        self.assertEqual(listing["photos"], [])
 
 
 if __name__ == "__main__":

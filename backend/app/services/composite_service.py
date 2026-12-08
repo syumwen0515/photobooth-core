@@ -1,20 +1,54 @@
 """照片 + 模板合成：所有函式皆為同步 CPU 工作，呼叫端需以 run_in_executor 包裝。"""
 
 import io
-from typing import Dict, List
+import math
+from typing import Dict, List, Optional, Tuple
 
 from PIL import Image, ImageOps
 
-from app.config import COMPOSITE_JPEG_QUALITY, COMPOSITE_MAX_PHOTO_PIXELS
+from app.config import (
+    COMPOSITE_JPEG_QUALITY,
+    COMPOSITE_MAX_FULL_DECODE_PIXELS,
+    COMPOSITE_MAX_PHOTO_PIXELS,
+)
+
+# 支援縮小解碼（DCT scaling）的格式；MPO 是部分手機的多圖 JPEG
+_DRAFT_FORMATS = ("JPEG", "MPO")
 
 
-def decode_photo(image_bytes: bytes) -> Image.Image:
-    """以 BytesIO 讀取照片並正規化為 RGB；無效或過大時拋出 ValueError。"""
+def photo_pixels(image_bytes: bytes) -> int:
+    """只讀檔頭取得原始像素數，不解碼；無效圖片拋出 ValueError。"""
+    try:
+        with Image.open(io.BytesIO(image_bytes)) as img:
+            return img.width * img.height
+    except Exception as e:
+        raise ValueError(f"無法讀取照片: {e}") from e
+
+
+def decode_photo(image_bytes: bytes, cover: Optional[Tuple[int, int]] = None) -> Image.Image:
+    """讀取照片並正規化為 RGB；無效或過大時拋出 ValueError。
+
+    指定 cover=(寬, 高) 時，照片會縮到「剛好仍能完整蓋住這個尺寸」：JPEG 在解碼當下就縮小
+    （最多 1/8），解碼後再縮到目標大小。記憶體用量取決於槽位大小而不是原圖像素，
+    高階手機的原圖不會在記憶體裡展開成原尺寸。
+    """
     try:
         img = Image.open(io.BytesIO(image_bytes))
-        if img.width * img.height > COMPOSITE_MAX_PHOTO_PIXELS:
+        width, height = img.size
+        if width * height > COMPOSITE_MAX_PHOTO_PIXELS:
+            raise ValueError("照片像素過大")
+        if cover is not None and img.format in _DRAFT_FORMATS:
+            # EXIF 可能把照片轉 90°：用短邊對長邊估算，轉向後兩邊仍不小於目標
+            need = min(1.0, max(cover) / max(1, min(width, height)))
+            img.draft("RGB", (math.ceil(width * need), math.ceil(height * need)))
+        elif width * height > COMPOSITE_MAX_FULL_DECODE_PIXELS:
             raise ValueError("照片像素過大")
         img = ImageOps.exif_transpose(img)
+        if cover is not None:
+            scale = max(cover[0] / img.width, cover[1] / img.height)
+            if scale < 1:
+                size = (max(1, math.ceil(img.width * scale)), max(1, math.ceil(img.height * scale)))
+                img = img.resize(size, Image.LANCZOS, reducing_gap=3.0)
         return img.convert("RGB")
     except ValueError:
         raise

@@ -270,7 +270,13 @@ def session_remaining_seconds(token: Optional[str]) -> float:
         sess["created_at"] + timedelta(hours=SESSION_MAX_TTL_HOURS),
         sess.get("last_seen_at", sess["created_at"]) + timedelta(hours=SESSION_IDLE_TTL_HOURS),
     )
-    return max(0.0, (deadline - datetime.now()).total_seconds())
+    remaining = (deadline - datetime.now()).total_seconds()
+    if remaining <= 0:
+        # validate_session 與這裡各自讀一次時鐘：剛好跨過期限時（Windows 時鐘粒度約 15 ms 更容易發生）
+        # 前者仍判定有效，這裡要負責把過期的 session 移除，不能只回傳 0
+        _sessions.pop(token, None)
+        return 0.0
+    return remaining
 
 
 def destroy_session(token: str) -> None:
