@@ -40,12 +40,10 @@ from app.watcher import start_watcher
 from app.ngrok_manager import start_tunnel, stop_tunnel, normalize_domain, get_tunnel_url, is_active as ngrok_is_active
 from app import auth, line_bot
 from app.backup_crypto import BackupKeyError
-from app.backup_keys import (
-    KeyStatus, build_key_file, generate_key_file_content, parse_key_file, resolve_key, save_new_key_file,
-)
+from app.backup_keys import build_key_file, parse_key_file
 from app.backup_jobs import BackupBusyError, BackupJobManager
 from app.backup import delete_pre_restore_dir, list_pre_restore_dirs, restore_backup
-from app.restore_jobs import STATE_VERIFYING, RestoreBusyError, RestoreManager
+from app.restore_jobs import RestoreBusyError, RestoreManager
 from app.services import composite_service, template_service
 from app.persistence import atomic_write_bytes, atomic_write_json
 from app.request_limits import RequestBodyLimitMiddleware
@@ -93,11 +91,10 @@ from app.config import (
     SELFIE_RATE_LIMIT, SELFIE_RATE_WINDOW,
     WEBP_FORMAT, WEBP_MEDIA_TYPE, WEBP_EXTENSION, WEBP_METHOD,
     JPEG_FORMAT, JPEG_MEDIA_TYPE, JPEG_EXTENSION, PNG_MEDIA_TYPE, THUMB_JPEG_QUALITY,
-    BACKUP_ENCRYPTION_KEY, BACKUP_WORK_DIR, BACKUP_FILE_EXTENSION, BACKUP_FILENAME_PREFIX,
+    BACKUP_WORK_DIR, BACKUP_FILE_EXTENSION, BACKUP_FILENAME_PREFIX,
     BACKUP_DOWNLOAD_TTL_SECONDS, BACKUP_FREE_SPACE_MARGIN_BYTES, API_ADMIN_BACKUP_ROUTE,
     BACKUP_PASSWORD_MAX_LENGTH, BACKUP_MEDIA_TYPE,
-    BACKUP_KEY_FILE, BACKUP_KEY_FILE_EXTENSION, BACKUP_KEY_MEDIA_TYPE, BACKUP_KEY_DOWNLOAD_NAME,
-    BACKUP_KEY_FILE_MAX_BYTES, API_ADMIN_BACKUP_KEY_ROUTE,
+    BACKUP_KEY_FILE_EXTENSION, BACKUP_KEY_MEDIA_TYPE, BACKUP_KEY_FILE_MAX_BYTES,
     API_ADMIN_RESTORE_ROUTE, API_ADMIN_RESTORE_UPLOAD_ROUTE, API_ADMIN_RESTORE_STATUS_ROUTE,
     BACKUP_RESTORE_MAX_UPLOAD_BYTES, BACKUP_RESTORE_UPLOAD_TTL_SECONDS, BACKUP_RESTORE_DRAIN_SECONDS,
     BACKUP_RESTORE_RETRY_AFTER_SECONDS, BACKUP_RESTORE_FILENAME_HEADER, BACKUP_UPLOAD_WRITE_CHUNK_BYTES,
@@ -134,6 +131,7 @@ _backup_jobs = BackupJobManager(
     free_space_margin=BACKUP_FREE_SPACE_MARGIN_BYTES,
     filename_prefix=BACKUP_FILENAME_PREFIX,
     extension=BACKUP_FILE_EXTENSION,
+    key_extension=BACKUP_KEY_FILE_EXTENSION,
 )
 
 
@@ -142,20 +140,6 @@ _restore_jobs = RestoreManager(BACKUP_WORK_DIR, BACKUP_RESTORE_UPLOAD_TTL_SECOND
 _maintenance_active = False
 _inflight_requests = 0
 _restore_task: Optional["asyncio.Task[None]"] = None
-
-
-def _backup_key_info() -> KeyStatus:
-    """目前生效的備份金鑰：環境變數 BACKUP_ENCRYPTION_KEY 優先，其次是後台產生／匯入的金鑰檔。"""
-    if BACKUP_KEY_FILE.is_relative_to(STORAGE_DIR):
-        # 金鑰檔放在 storage 內會跟著進入備份，等於把鑰匙和保險箱放在一起
-        return KeyStatus(None, None, "BACKUP_KEY_FILE 不可位於 storage 目錄內")
-    return resolve_key(BACKUP_ENCRYPTION_KEY, BACKUP_KEY_FILE)
-
-
-def _backup_key_status() -> tuple[Optional[bytes], Optional[str]]:
-    """回傳 (金鑰, 錯誤訊息)；未設定或格式錯誤時金鑰為 None。"""
-    status = _backup_key_info()
-    return status.key, status.error
 
 
 def _get_client_ip(request: Request | WebSocket) -> str:
@@ -904,9 +888,6 @@ def _validate_production_config() -> None:
         raise RuntimeError("正式環境 URL 的埠號或 WEB_CONCURRENCY 無效") from exc
     if workers != 1:
         raise RuntimeError("正式環境只支援單一 worker")
-    _, key_error = _backup_key_status()
-    if key_error:
-        raise RuntimeError(f"正式環境的備份金鑰設定錯誤：{key_error}")
 
 
 def _start_watcher(loop: asyncio.AbstractEventLoop) -> None:
@@ -1164,8 +1145,7 @@ class PasswordConfirmRequest(BaseModel):
     password: str = Field(min_length=1, max_length=BACKUP_PASSWORD_MAX_LENGTH)
 
 
-class BackupKeyImportRequest(BaseModel):
-    password: str = Field(min_length=1, max_length=BACKUP_PASSWORD_MAX_LENGTH)
+class BackupKeyFileRequest(BaseModel):
     content: str = Field(min_length=1, max_length=BACKUP_KEY_FILE_MAX_BYTES)
 
 
@@ -1645,12 +1625,8 @@ def _require_super_admin(pb_session: Optional[str], detail: str) -> str:
 @app.get(f"{API_ADMIN_BACKUP_ROUTE}/status", tags=["Backup"], summary="備份狀態（僅最高管理者）")
 async def get_backup_status(pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, Any]:
     username = _require_super_admin(pb_session, "僅 admin 可建立備份")
-    key, key_error = _backup_key_status()
     job = _backup_jobs.latest_for(username)
     return {
-        "key_configured": key is not None,
-        "key_error": key_error,
-        "key": _backup_key_info().public(),
         "download_ttl_seconds": BACKUP_DOWNLOAD_TTL_SECONDS,
         "job": job.public() if job else None,
     }
@@ -1661,9 +1637,6 @@ async def create_admin_backup(
     body: BackupCreateRequest, pb_session: Optional[str] = Cookie(default=None),
 ) -> Dict[str, Any]:
     username = _require_super_admin(pb_session, "僅 admin 可建立備份")
-    key, key_error = _backup_key_status()
-    if key is None:
-        raise HTTPException(status_code=400, detail=key_error or "伺服器尚未設定備份金鑰，請先在「加密備份」產生或匯入金鑰檔")
     if auth.is_account_locked(username):
         raise HTTPException(status_code=429, detail="密碼錯誤次數過多，請稍後再試")
     loop = asyncio.get_running_loop()
@@ -1678,7 +1651,7 @@ async def create_admin_backup(
         raise HTTPException(status_code=409, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=500, detail=str(exc))
-    loop.run_in_executor(None, _backup_jobs.run, job, key)
+    loop.run_in_executor(None, _backup_jobs.run, job)
     logger.info(f"✓ {username} 開始建立備份（含敏感資料: {body.include_sensitive}）")
     return {"job": job.public()}
 
@@ -1708,89 +1681,23 @@ async def download_admin_backup(job_id: str, pb_session: Optional[str] = Cookie(
     )
 
 
-# ==================== 備份金鑰 API ====================
-
-def _key_file_response(content: bytes, key_id: str) -> Response:
-    filename = f"{BACKUP_KEY_DOWNLOAD_NAME}-{key_id[:8]}{BACKUP_KEY_FILE_EXTENSION}"
+@app.get(f"{API_ADMIN_BACKUP_ROUTE}/{{job_id}}/key", tags=["Backup"], summary="下載這份備份專屬的金鑰檔")
+async def download_admin_backup_key(job_id: str, pb_session: Optional[str] = Cookie(default=None)) -> Response:
+    username = _require_super_admin(pb_session, "僅 admin 可下載備份")
+    job = _backup_jobs.key_for(job_id, username)
+    if job is None or not job.key:
+        raise HTTPException(status_code=404, detail="找不到這份備份的金鑰，可能已逾時，請重新建立備份")
+    content = build_key_file(job.key, backup_file=job.filename)
+    logger.info(f"✓ {username} 下載備份金鑰檔 {job.key_filename}")
     return Response(
         content=content,
         media_type=BACKUP_KEY_MEDIA_TYPE,
         headers={
-            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Content-Disposition": f'attachment; filename="{job.key_filename}"',
             "Cache-Control": "no-store",
             "X-Content-Type-Options": "nosniff",
         },
     )
-
-
-def _ensure_no_backup_key() -> None:
-    """已有金鑰（含格式錯誤的金鑰）時拒絕產生或匯入，避免舊備份無法還原。"""
-    status = _backup_key_info()
-    if status.key is not None or status.error or BACKUP_KEY_FILE.exists():
-        raise HTTPException(status_code=409, detail="伺服器已設定備份金鑰，不能從網頁覆蓋或更換")
-
-
-@app.get(API_ADMIN_BACKUP_KEY_ROUTE, tags=["Backup"], summary="備份金鑰狀態（僅最高管理者）")
-async def get_backup_key_status(pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, Any]:
-    _require_super_admin(pb_session, "僅 admin 可管理備份金鑰")
-    return {"key": _backup_key_info().public()}
-
-
-@app.post(f"{API_ADMIN_BACKUP_KEY_ROUTE}/generate", tags=["Backup"], summary="產生備份金鑰並下載金鑰檔")
-async def generate_backup_key(
-    body: PasswordConfirmRequest, pb_session: Optional[str] = Cookie(default=None),
-) -> Response:
-    username = _require_super_admin(pb_session, "僅 admin 可管理備份金鑰")
-    await _confirm_password(username, body.password)
-    _ensure_no_backup_key()
-    content = generate_key_file_content()
-    try:
-        save_new_key_file(BACKUP_KEY_FILE, content)
-    except BackupKeyError as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
-    except OSError as exc:
-        logger.error(f"寫入備份金鑰檔失敗: {exc}")
-        raise HTTPException(status_code=500, detail="無法寫入金鑰檔，請檢查伺服器目錄權限")
-    status = _backup_key_info()
-    logger.info(f"✓ {username} 產生備份金鑰 {status.key_id}")
-    return _key_file_response(content, status.key_id or "")
-
-
-@app.post(f"{API_ADMIN_BACKUP_KEY_ROUTE}/export", tags=["Backup"], summary="再次下載目前的金鑰檔")
-async def export_backup_key(
-    body: PasswordConfirmRequest, pb_session: Optional[str] = Cookie(default=None),
-) -> Response:
-    username = _require_super_admin(pb_session, "僅 admin 可管理備份金鑰")
-    await _confirm_password(username, body.password)
-    status = _backup_key_info()
-    if status.key is None:
-        raise HTTPException(status_code=404, detail=status.error or "伺服器尚未設定備份金鑰")
-    logger.info(f"✓ {username} 下載備份金鑰檔 {status.key_id}（來源: {status.source}）")
-    return _key_file_response(build_key_file(status.key, status.created_at), status.key_id or "")
-
-
-@app.post(f"{API_ADMIN_BACKUP_KEY_ROUTE}/import", tags=["Backup"], summary="匯入金鑰檔（伺服器尚無金鑰時）")
-async def import_backup_key(
-    body: BackupKeyImportRequest, pb_session: Optional[str] = Cookie(default=None),
-) -> Dict[str, Any]:
-    username = _require_super_admin(pb_session, "僅 admin 可管理備份金鑰")
-    await _confirm_password(username, body.password)
-    _ensure_no_backup_key()
-    try:
-        key, created_at = parse_key_file(body.content.encode("utf-8"))
-    except BackupKeyError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-    try:
-        # 重新產生標準格式再寫入，避免把上傳內容原封不動存到伺服器
-        save_new_key_file(BACKUP_KEY_FILE, build_key_file(key, created_at))
-    except BackupKeyError as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
-    except OSError as exc:
-        logger.error(f"寫入備份金鑰檔失敗: {exc}")
-        raise HTTPException(status_code=500, detail="無法寫入金鑰檔，請檢查伺服器目錄權限")
-    status = _backup_key_info()
-    logger.info(f"✓ {username} 匯入備份金鑰 {status.key_id}")
-    return {"key": status.public()}
 
 
 # ==================== 還原 API ====================
@@ -1899,11 +1806,8 @@ async def _run_restore(pending, encryption_key: bytes, username: str) -> None:
 @app.get(API_ADMIN_RESTORE_STATUS_ROUTE, tags=["Backup"], summary="還原狀態（僅最高管理者）")
 async def get_restore_status(pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, Any]:
     username = _require_super_admin(pb_session, "僅 admin 可還原備份")
-    key, key_error = _backup_key_status()
     pending = _restore_jobs.pending_for(username)
     return {
-        "key_configured": key is not None,
-        "key_error": key_error,
         "max_upload_bytes": BACKUP_RESTORE_MAX_UPLOAD_BYTES,
         "maintenance": _maintenance_active,
         "pending": pending.public() if pending else None,
@@ -1935,9 +1839,6 @@ async def _stream_request_to_file(request: Request, destination: Path) -> int:
 @app.post(API_ADMIN_RESTORE_UPLOAD_ROUTE, tags=["Backup"], summary="上傳加密備份並驗證（僅最高管理者）")
 async def upload_restore_backup(request: Request, pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, Any]:
     username = _require_super_admin(pb_session, "僅 admin 可還原備份")
-    key, key_error = _backup_key_status()
-    if key is None:
-        raise HTTPException(status_code=400, detail=key_error or "伺服器尚未設定備份金鑰，請先匯入建立備份時使用的金鑰檔")
     if _backup_jobs.is_running():
         raise HTTPException(status_code=409, detail="備份建立中，請稍後再上傳")
     declared = request.headers.get("content-length")
@@ -1962,10 +1863,25 @@ async def upload_restore_backup(request: Request, pb_session: Optional[str] = Co
     if size == 0:
         _restore_jobs.fail(pending, "上傳的檔案是空的")
         raise HTTPException(status_code=400, detail="上傳的檔案是空的")
-    pending.uploaded_bytes = size
-    pending.state = STATE_VERIFYING
+    _restore_jobs.mark_uploaded(pending, size)
+    logger.info(f"✓ {username} 上傳備份 {pending.filename}（{size} bytes），等待金鑰檔")
+    return {"pending": pending.public()}
+
+
+@app.post(f"{API_ADMIN_RESTORE_ROUTE}/{{pending_id}}/key", tags=["Backup"], summary="提供金鑰檔並驗證已上傳的備份")
+async def verify_restore_with_key(
+    pending_id: str, body: BackupKeyFileRequest, pb_session: Optional[str] = Cookie(default=None),
+) -> Dict[str, Any]:
+    username = _require_super_admin(pb_session, "僅 admin 可還原備份")
+    try:
+        key, _ = parse_key_file(body.content.encode("utf-8"))
+    except BackupKeyError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    pending = _restore_jobs.start_verify(pending_id, username)
+    if pending is None:
+        raise HTTPException(status_code=404, detail="找不到等待金鑰的備份，請重新上傳")
     asyncio.get_running_loop().run_in_executor(None, _restore_jobs.verify, pending, key)
-    logger.info(f"✓ {username} 上傳備份 {pending.filename}（{size} bytes），開始驗證")
+    logger.info(f"✓ {username} 提供金鑰檔，開始驗證 {pending.filename}")
     return {"pending": pending.public()}
 
 
@@ -1985,16 +1901,13 @@ async def confirm_restore(
 ) -> Dict[str, Any]:
     global _restore_task
     username = _require_super_admin(pb_session, "僅 admin 可還原備份")
-    key, key_error = _backup_key_status()
-    if key is None:
-        raise HTTPException(status_code=400, detail=key_error or "伺服器尚未設定備份金鑰")
     await _confirm_password(username, body.password)
     if _backup_jobs.is_running() or _maintenance_active:
         raise HTTPException(status_code=409, detail="備份建立或還原進行中，請稍後再試")
     pending = _restore_jobs.claim(pending_id, username)
     if pending is None:
         raise HTTPException(status_code=404, detail="找不到已驗證的備份，請重新上傳")
-    _restore_task = asyncio.create_task(_run_restore(pending, key, username))
+    _restore_task = asyncio.create_task(_run_restore(pending, pending.key, username))
     return {"state": "restoring"}
 
 

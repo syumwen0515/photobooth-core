@@ -8,8 +8,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import auth, main
-from app.backup_crypto import decrypt_stream, generate_key, parse_key
+from app.backup_crypto import BackupKeyError, decrypt_stream
 from app.backup_jobs import BackupJobManager
+from app.backup_keys import parse_key_file
 
 ROUTE = main.API_ADMIN_BACKUP_ROUTE
 
@@ -25,11 +26,9 @@ def env(tmp_path):
         tmp_path / "work", storage, ttl_seconds=60, free_space_margin=0,
         filename_prefix="photobooth-backup", extension=".pbbak",
     )
-    key_text = generate_key()
     auth._sessions.clear()
-    with patch.object(main, "_backup_jobs", manager), patch.object(main, "BACKUP_ENCRYPTION_KEY", key_text), \
-            patch.object(main, "BACKUP_KEY_FILE", tmp_path / "missing.pbkey"):
-        yield tmp_path, manager, parse_key(key_text)
+    with patch.object(main, "_backup_jobs", manager):
+        yield tmp_path, manager
     auth._sessions.clear()
 
 
@@ -57,10 +56,10 @@ def _plain_names(blob, key):
 
 
 def test_super_admin_can_create_and_download_once(env):
-    tmp_path, manager, key = env
+    tmp_path, manager = env
     client, headers = _client()
     status = client.get(f"{ROUTE}/status").json()
-    assert status["key_configured"] is True and status["job"] is None
+    assert status["job"] is None
 
     with patch.object(auth, "verify_credentials", return_value=True):
         response = client.post(ROUTE, json={"password": "pw"}, headers=headers)
@@ -68,6 +67,14 @@ def test_super_admin_can_create_and_download_once(env):
     job = _wait_ready(client, response.json()["job"]["id"])
     assert job["state"] == "ready"
     assert job["filename"].endswith("-no-credentials.pbbak")
+    assert job["key_filename"] == job["filename"].replace(".pbbak", ".pbkey")
+    assert "key" not in job
+
+    key_response = client.get(f"{ROUTE}/{job['id']}/key")
+    assert key_response.status_code == 200
+    assert job["key_filename"] in key_response.headers["content-disposition"]
+    assert key_response.headers["cache-control"] == "no-store"
+    key, _ = parse_key_file(key_response.content)
 
     download = client.get(f"{ROUTE}/{job['id']}/download")
     assert download.status_code == 200
@@ -79,20 +86,42 @@ def test_super_admin_can_create_and_download_once(env):
     # 一次性：下載後檔案刪除、連結失效
     assert client.get(f"{ROUTE}/{job['id']}/download").status_code == 404
     assert not any((tmp_path / "work").rglob("*.pbbak"))
+    # 金鑰檔仍可再次下載（同一把），逾時後清除
+    assert parse_key_file(client.get(f"{ROUTE}/{job['id']}/key").content)[0] == key
+    assert client.get(f"{ROUTE}/{job['id']}").json()["job"]["backup_downloaded"] is True
+    manager.get(job["id"], "admin").finished_at -= 3600
+    assert client.get(f"{ROUTE}/{job['id']}/key").status_code == 404
+
+
+def test_each_backup_gets_its_own_key(env):
+    _, manager = env
+    client, headers = _client()
+    blobs = []
+    for _ in range(2):
+        with patch.object(auth, "verify_credentials", return_value=True):
+            job_id = client.post(ROUTE, json={"password": "pw"}, headers=headers).json()["job"]["id"]
+        _wait_ready(client, job_id)
+        key, _ = parse_key_file(client.get(f"{ROUTE}/{job_id}/key").content)
+        blobs.append((key, client.get(f"{ROUTE}/{job_id}/download").content))
+    (key_a, blob_a), (key_b, blob_b) = blobs
+    assert key_a != key_b
+    assert "incoming/a.jpg" in _plain_names(blob_b, key_b)
+    with pytest.raises(BackupKeyError, match="不是同一組"):
+        _plain_names(blob_a, key_b)
 
 
 def test_include_sensitive_option(env):
-    _, _, key = env
     client, headers = _client()
     with patch.object(auth, "verify_credentials", return_value=True):
         job_id = client.post(ROUTE, json={"password": "pw", "include_sensitive": True}, headers=headers).json()["job"]["id"]
     job = _wait_ready(client, job_id)
     assert job["filename"].endswith("-full.pbbak")
+    key, _ = parse_key_file(client.get(f"{ROUTE}/{job_id}/key").content)
     names = _plain_names(client.get(f"{ROUTE}/{job_id}/download").content, key)
     assert {"accounts.json", "line_config.json"} <= names
 
 
-def test_requires_password_super_admin_csrf_and_key(env):
+def test_requires_password_super_admin_and_csrf(env):
     client, headers = _client()
     assert client.post(ROUTE, json={"password": "pw"}).status_code == 403  # 缺 CSRF
     with patch.object(auth, "verify_credentials", return_value=False):
@@ -104,34 +133,32 @@ def test_requires_password_super_admin_csrf_and_key(env):
         assert staff.post(ROUTE, json={"password": "pw"}, headers=staff_headers).status_code == 403
     assert staff.get(f"{ROUTE}/status").status_code == 403
 
-    with patch.object(main, "BACKUP_ENCRYPTION_KEY", ""), patch.object(auth, "verify_credentials", return_value=True):
-        response = client.post(ROUTE, json={"password": "pw"}, headers=headers)
-        assert response.status_code == 400
-        assert client.get(f"{ROUTE}/status").json()["key_configured"] is False
-
 
 def test_other_user_cannot_download_and_unknown_job_is_404(env):
-    _, manager, key = env
+    _, manager = env
     job = manager.prepare("admin", False)
-    manager.run(job, key)
+    manager.run(job)
     other = TestClient(main.app)
     assert other.get(f"{ROUTE}/{job.id}/download").status_code == 401
+    assert other.get(f"{ROUTE}/{job.id}/key").status_code == 401
+    assert manager.key_for(job.id, "someone-else") is None
     assert manager.get(job.id, "someone-else") is None
     assert manager.claim_download(job.id, "someone-else") is None
     client, _ = _client()
     assert client.get(f"{ROUTE}/does-not-exist/download").status_code == 404
+    assert client.get(f"{ROUTE}/does-not-exist/key").status_code == 404
 
 
 def test_only_one_running_job_and_expiry_removes_file(env):
-    _, manager, key = env
+    _, manager = env
     first = manager.prepare("admin", False)
     with pytest.raises(main.BackupBusyError):
         manager.prepare("admin", False)
-    manager.run(first, key)
+    manager.run(first)
     assert first.path.is_file()
     second = manager.prepare("admin", False)  # 新備份會清掉先前未下載的檔案
     assert not first.path.exists()
-    manager.run(second, key)
+    manager.run(second)
     second.finished_at -= 3600
     assert manager.expire() == 1
     assert not second.path.exists()
@@ -149,20 +176,11 @@ def test_work_dir_must_be_outside_storage(tmp_path):
 
 
 def test_failed_backup_reports_error_and_cleans_up(env):
-    _, manager, key = env
+    _, manager = env
     job = manager.prepare("admin", False)
     with patch("app.backup_jobs.shutil.disk_usage") as usage:
         usage.return_value.free = 0
-        manager.run(job, key)
+        manager.run(job)
     assert job.state == "failed"
     assert "磁碟空間不足" in job.error
     assert not job.path.parent.exists()
-
-
-def test_invalid_key_blocks_production_startup():
-    with patch.object(main, "PRODUCTION_MODE", True), \
-         patch.object(main, "SECURE_COOKIES", True), \
-         patch.object(main, "PUBLIC_BASE_URL", "https://photo.example.com"), \
-         patch.object(main, "BACKUP_ENCRYPTION_KEY", "short"):
-        with pytest.raises(RuntimeError, match="備份金鑰"):
-            main._validate_production_config()

@@ -71,7 +71,7 @@ class StreamEncryptionTests(unittest.TestCase):
 
     def test_wrong_key_is_reported(self):
         blob = _encrypt(b"secret", self.key, 16)
-        with self.assertRaisesRegex(BackupKeyError, "BACKUP_ENCRYPTION_KEY"):
+        with self.assertRaisesRegex(BackupKeyError, "不是同一組"):
             _decrypt(blob, parse_key(generate_key()))
 
     def test_parse_key_validates_length_and_format(self):
