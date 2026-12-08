@@ -8,7 +8,8 @@ __pycache__/
 *.pyd
 
 # 使用者資料與執行期設定（不進版控）
-backend/storage/
+# 不加結尾斜線：正式部署時 backend/storage 是符號連結（deploy/README.md 2.3）
+backend/storage
 backend/.storage-pre-restore-*/
 *.photobooth-backup.zip
 backend/backup_work/

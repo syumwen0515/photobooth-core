@@ -39,6 +39,8 @@
 
 以下指令用有 sudo 權限的帳號執行。
 
+需要 **Python 3.12 以上**：Ubuntu 24.04、Debian 13 或更新版本的系統 Python 即可。Debian 12 內建 Python 3.11，安裝鎖定檔會失敗，請升級系統或另外安裝 3.12 以上（建立 venv 時改用那個版本，例如 `python3.12 -m venv .venv`）。
+
 ### 2.1 系統套件與服務帳號
 
 ```bash
@@ -66,18 +68,28 @@ sudo .venv/bin/python -m pip install --require-hashes -r backend/requirements.lo
 
 ### 2.3 建立可寫目錄並設定權限
 
-服務帳號只需要寫入這三個目錄（都在 repository 內、已列入 `.gitignore`）：
+服務帳號需要寫入這三個地方（都已列入 `.gitignore`）：
 
-| 目錄 | 內容 | 可改位置？ |
+| 位置 | 內容 | 可改位置？ |
 |---|---|---|
-| `backend/storage/` | 照片、取件碼、帳號、所有後台設定 | 不行（固定路徑）。要放到別顆硬碟，請把那顆硬碟 bind mount 到這個路徑 |
+| `backend/storage` | 照片、取件碼、帳號、所有後台設定 | 程式固定讀這個路徑，但它應該是**符號連結**，指向服務帳號可寫目錄裡的實際資料夾（見下方說明） |
 | `backend/logs/` | 輪替日誌檔，供後台「維護 → 系統日誌」 | `LOG_DIR` |
 | `backend/backup_work/` | 後台建立備份與還原上傳的暫存，**啟動時會清空** | `BACKUP_WORK_DIR`（必須在 storage 外） |
 
 ```bash
+# 實際資料放在服務帳號家目錄下，backend/storage 只是連結
+sudo install -d -o photobooth -g photobooth -m 0700 /var/lib/photobooth/data /var/lib/photobooth/data/storage
+sudo ln -s /var/lib/photobooth/data/storage /opt/photobooth-core/backend/storage
+
 cd /opt/photobooth-core/backend
-sudo install -d -o photobooth -g photobooth -m 0700 storage logs backup_work
+sudo install -d -o photobooth -g photobooth -m 0700 logs backup_work
 ```
+
+**為什麼 storage 不能直接建在 `backend/` 裡**：還原備份（後台或指令列）會在 storage 的**上一層**建立暫存、把整個 storage 換掉，並把原資料留在旁邊的 `.storage-pre-restore-*`。`backend/` 屬於 root、服務帳號不能寫，所以 storage 若直接放在裡面，還原一定失敗（服務啟動時日誌會出現警告，後台上傳還原也會直接拒絕）。用上面的連結，還原的暫存與 `.storage-pre-restore-*` 都會放在 `/var/lib/photobooth/data/`。
+
+要把資料放到別顆硬碟：把硬碟掛載在 `/var/lib/photobooth/data`（掛載後再執行上面的 `install -d` 讓服務帳號擁有它）。**不要**直接掛載在 storage 本身：掛載點無法整個替換，還原同樣會失敗。
+
+已經照舊版指南把 storage 建在 `backend/` 裡的話：先停服務，`sudo mv /opt/photobooth-core/backend/storage /var/lib/photobooth/data/storage`（`data` 目錄先依上面建立），再建立連結、啟動服務。
 
 `backup_work` 所在的磁碟要放得下一份完整備份；後台上傳還原約需備份大小的**三倍**空間。日誌目錄無法寫入時服務仍會啟動，只是後台看不到日誌（journald 照常有）。
 
@@ -171,7 +183,7 @@ map $http_upgrade $connection_upgrade {
 }
 
 server {
-    listen 443 ssl http2;
+    listen 443 ssl http2;               # nginx 1.25.1 以上（例如 Debian 13）改寫成 listen 443 ssl; 加一行 http2 on;
     server_name photo.example.com;
     # ssl_certificate / ssl_certificate_key 依你的憑證設定（例如 certbot）
 
@@ -301,7 +313,7 @@ ssh -L 8000:127.0.0.1:8000 你的帳號@伺服器
 
 ## 7. 備份與還原
 
-所有資料都在 `backend/storage/`。兩種備份方式格式相同，可以互相還原。
+所有資料都在 `backend/storage`（照本指南設定時實際位於 `/var/lib/photobooth/data/storage`）。兩種備份方式格式相同，可以互相還原。
 
 ### 後台加密備份（不需停服務，建議）
 
@@ -314,7 +326,7 @@ ssh -L 8000:127.0.0.1:8000 你的帳號@伺服器
 
 ### 後台上傳還原
 
-「維護 → 還原備份」上傳同一組 `.pbbak` + `.pbkey`，驗證後再輸入密碼確認。還原期間網站進入維護模式，完成後所有人需重新登入；原資料保留為 `backend/.storage-pre-restore-*`，要手動刪除。必須在 `BACKUP_RESTORE_WINDOW_SECONDS`（預設 60 分鐘）內上傳完兩個檔案。
+「維護 → 還原備份」上傳同一組 `.pbbak` + `.pbkey`，驗證後再輸入密碼確認。還原期間網站進入維護模式，完成後所有人需重新登入；原資料保留為 storage 旁邊的 `.storage-pre-restore-*`（照本指南設定時在 `/var/lib/photobooth/data/`），可在同一張卡片輸入密碼後刪除。必須在 `BACKUP_RESTORE_WINDOW_SECONDS`（預設 60 分鐘）內上傳完兩個檔案。
 
 備份檔很大時，經 ngrok 或代理上傳可能被大小或逾時限制擋下，改走 SSH 通道（`ssh -L 8000:127.0.0.1:8000 …`，開 `http://localhost:8000/admin`）上傳即可，不受代理限制。
 
@@ -323,6 +335,8 @@ ssh -L 8000:127.0.0.1:8000 你的帳號@伺服器
 指令列備份請**先停止服務**以取得一致的快照，並以服務帳號執行；輸出路徑必須在 `backend/storage/` 外、服務帳號可寫：
 
 ```bash
+sudo install -d -o photobooth -g photobooth -m 0700 /srv/photobooth-backups /srv/photobooth-keys   # 只需第一次
+
 sudo systemctl stop photobooth
 cd /opt/photobooth-core/backend
 sudo -u photobooth ../.venv/bin/python -m app.backup create /srv/photobooth-backups/2026-12-08.pbbak \
@@ -332,7 +346,7 @@ sudo systemctl start photobooth
 
 - 不加 `--encrypt` 會產生未加密 ZIP，只有 SHA-256 完整性檢查，**不加密也無法驗證來源**。
 - `--exclude-sensitive` 不含帳號雜湊與 LINE／ngrok 憑證。
-- 還原（同樣先停服務）：`sudo -u photobooth ../.venv/bin/python -m app.backup restore <檔案.pbbak> --key <檔案.pbkey>`。原 storage 會保留為 `backend/.storage-pre-restore-*`。
+- 還原（同樣先停服務）：`sudo -u photobooth ../.venv/bin/python -m app.backup restore <檔案.pbbak> --key <檔案.pbkey>`。原 storage 會保留在 `/var/lib/photobooth/data/.storage-pre-restore-*`。
 - 排程腳本任何一步失敗都要告警，並確保最後一定會把服務啟動回來。
 
 更細的備份格式與限制見[主 README 的備份與還原](../README.md#備份與還原)。

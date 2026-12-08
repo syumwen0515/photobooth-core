@@ -136,3 +136,50 @@ def test_list_and_delete_pre_restore_dirs(tmp_path, storage, key):
     delete_pre_restore_dir(previous.name, storage)
     assert not previous.exists()
     assert list_pre_restore_dirs(storage) == []
+
+
+def test_restore_refuses_early_when_storage_parent_is_not_writable(tmp_path, storage, key):
+    # 正式部署時程式碼目錄屬於 root；storage 的上一層不可寫時要在動到任何東西前清楚說明
+    path = create_backup(tmp_path / "b.pbbak", storage, encryption_key=key)
+    real_access = os.access
+
+    def no_write(target, mode, *args, **kwargs):
+        if Path(target) == tmp_path and mode & os.W_OK:
+            return False
+        return real_access(target, mode, *args, **kwargs)
+
+    with patch.object(backup.os, "access", no_write):
+        assert "上一層目錄" in backup.restore_location_problem(storage)
+        with pytest.raises(ValueError, match="上一層目錄"):
+            restore_backup(path, storage, encryption_key=key)
+    assert (storage / "incoming" / "a.jpg").read_bytes() == b"new-photo"
+    assert not any(p.name.startswith(".storage-") for p in tmp_path.iterdir())
+
+
+def test_restore_refuses_when_storage_is_a_mount_point(tmp_path, storage, key):
+    path = create_backup(tmp_path / "b.pbbak", storage, encryption_key=key)
+    with patch.object(backup.os.path, "ismount", lambda target: Path(target) == storage):
+        with pytest.raises(ValueError, match="掛載點"):
+            restore_backup(path, storage, encryption_key=key)
+    assert not any(p.name.startswith(".storage-") for p in tmp_path.iterdir())
+
+
+def test_restore_through_storage_symlink_keeps_previous_next_to_real_dir(tmp_path, key):
+    # deploy/README.md 2.3：backend/storage 是指向服務帳號可寫目錄的符號連結
+    data = tmp_path / "data"
+    real = data / "storage"
+    (real / "incoming").mkdir(parents=True)
+    (real / "incoming" / "a.jpg").write_bytes(b"old")
+    code_dir = tmp_path / "backend"
+    code_dir.mkdir()
+    link = code_dir / "storage"
+    link.symlink_to(real, target_is_directory=True)
+    path = create_backup(tmp_path / "b.pbbak", link, encryption_key=key)
+    (real / "incoming" / "a.jpg").write_bytes(b"changed")
+
+    previous = restore_backup(path, link, encryption_key=key)
+
+    assert previous.parent == data
+    assert link.is_symlink() and (link / "incoming" / "a.jpg").read_bytes() == b"old"
+    assert [entry["name"] for entry in list_pre_restore_dirs(link)] == [previous.name]
+    assert list(code_dir.iterdir()) == [link]
