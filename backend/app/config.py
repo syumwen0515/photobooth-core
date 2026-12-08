@@ -328,6 +328,16 @@ PERF_SAMPLE_INTERVAL = 5.0      # 效能取樣間隔（秒）
 PERF_HISTORY_SIZE = 120         # 保留取樣數（約 10 分鐘）
 STATIC_CACHE_CONTROL = "public, max-age=3600"  # 字型靜態檔快取
 BG_CACHE_CONTROL = "no-cache"   # 底圖：瀏覽器可快取，使用前以 ETag 確認（未變更回 304）
+THUMB_CACHE_CONTROL = "private, max-age=86400"     # 照片縮圖：只存在該瀏覽器，一天內不必重新驗證
+TEMPLATE_CACHE_CONTROL = "private, max-age=3600"   # 模板預覽
+INCOMING_CACHE_CONTROL = "private, no-cache"       # 原始照片：私人快取，使用前以 ETag 確認
+PRIVATE_NO_STORE_PREFIXES = ("/api/admin", "/api/auth")  # 未自訂快取規則的回應一律 no-store
+GZIP_MINIMUM_SIZE = 1024
+GZIP_EXCLUDED_CONTENT_TYPES = (
+    "text/event-stream", "application/zip", "application/gzip", "application/x-gzip",
+    "application/octet-stream", "image/jpeg", "image/png", "image/webp", "image/gif",
+    "image/x-icon", "image/vnd.microsoft.icon", "font/ttf", "font/otf", "font/woff", "font/woff2",
+)
 
 # 後台加密備份
 # 每份備份使用專屬的隨機金鑰，與備份一起下載成 .pbkey 金鑰檔；伺服器不保存金鑰。

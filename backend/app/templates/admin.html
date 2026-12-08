@@ -3528,18 +3528,19 @@
     async function loadBgStatus() {
         try {
             const res = await axios.get(`${API_URL}/api/admin/bg-status`);
-            applyBgUI(res.data.exists, res.data.url);
+            applyBgUI(res.data.exists, res.data.url, res.data.version);
         } catch (_) {}
     }
 
     async function loadFaviconStatus() {
         try {
             const res = await axios.get(`${API_URL}/api/admin/favicon-status`);
-            applyFaviconUI(res.data.exists);
+            applyFaviconUI(res.data.exists, res.data.version);
         } catch (_) {}
     }
 
-    function applyFaviconUI(exists) {
+    // 網址帶檔案版本：同一張圖重新整理時直接用瀏覽器快取，換圖後版本改變才重新下載
+    function applyFaviconUI(exists, version) {
         const preview = document.getElementById('faviconPreview');
         const empty = document.getElementById('faviconEmpty');
         const deleteBtn = document.getElementById('deleteFaviconBtn');
@@ -3547,7 +3548,7 @@
         preview.classList.toggle('hidden', !exists);
         empty.classList.toggle('hidden', exists);
         deleteBtn.classList.toggle('hidden', !exists);
-        if (exists) img.src = `/favicon.ico?v=${Date.now()}`;
+        if (exists) img.src = `/favicon.ico?v=${encodeURIComponent(version || '')}`;
         else img.removeAttribute('src');
     }
 
@@ -3560,7 +3561,7 @@
             await axios.post(`${API_URL}/api/admin/favicon`, formData, {
                 headers: { 'Content-Type': 'multipart/form-data' }
             });
-            applyFaviconUI(true);
+            await loadFaviconStatus();
         } catch (err) {
             showToast(t('err.uploadFail') + (err.response?.data?.detail || ''), 'error');
         } finally {
@@ -3578,7 +3579,7 @@
         }
     }
 
-    function applyBgUI(exists, url) {
+    function applyBgUI(exists, url, version) {
         const preview   = document.getElementById('bgPreview');
         const noBg      = document.getElementById('noBg');
         const deleteBtn = document.getElementById('deleteBgBtn');
@@ -3587,9 +3588,9 @@
             preview.classList.remove('hidden');
             noBg.classList.add('hidden');
             deleteBtn.classList.remove('hidden');
-            const cacheBust = Date.now();
-            const fallbackUrl = url + '?' + cacheBust;
-            const webpUrl = url.replace(/\.jpg$/, '.webp') + '?' + cacheBust;
+            const query = '?v=' + encodeURIComponent(version || '');
+            const fallbackUrl = url + query;
+            const webpUrl = url.replace(/\.jpg$/, '.webp') + query;
             img.onerror = function () {
                 if (WEBP_SUPPORTED && img.src !== new URL(fallbackUrl, location.href).href) {
                     img.src = fallbackUrl;
@@ -3612,10 +3613,10 @@
         const formData = new FormData();
         formData.append('file', file);
         try {
-            const res = await axios.post(`${API_URL}/api/admin/upload-bg`, formData, {
+            await axios.post(`${API_URL}/api/admin/upload-bg`, formData, {
                 headers: { 'Content-Type': 'multipart/form-data' }
             });
-            applyBgUI(true, res.data.url);
+            await loadBgStatus();
         } catch (err) {
             showToast(t('err.uploadFail') + (err.response?.data?.detail || ''), 'error');
         } finally {
