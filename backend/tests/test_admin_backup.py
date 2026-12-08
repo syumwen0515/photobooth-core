@@ -27,7 +27,8 @@ def env(tmp_path):
     )
     key_text = generate_key()
     auth._sessions.clear()
-    with patch.object(main, "_backup_jobs", manager), patch.object(main, "BACKUP_ENCRYPTION_KEY", key_text):
+    with patch.object(main, "_backup_jobs", manager), patch.object(main, "BACKUP_ENCRYPTION_KEY", key_text), \
+            patch.object(main, "BACKUP_KEY_FILE", tmp_path / "missing.pbkey"):
         yield tmp_path, manager, parse_key(key_text)
     auth._sessions.clear()
 

@@ -45,6 +45,7 @@ def env(tmp_path):
     with patch.object(main, "_restore_jobs", restore_manager), \
          patch.object(main, "_backup_jobs", backup_manager), \
          patch.object(main, "BACKUP_ENCRYPTION_KEY", key_text), \
+         patch.object(main, "BACKUP_KEY_FILE", tmp_path / "missing.pbkey"), \
          patch.object(main, "restore_backup", fake_restore), \
          patch.object(main, "_reload_state_after_restore", fake_reload), \
          patch.object(main, "_start_watcher", lambda loop: calls.__setitem__("watcher", calls["watcher"] + 1)):
