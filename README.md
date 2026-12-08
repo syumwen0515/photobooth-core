@@ -50,10 +50,13 @@ photobooth-core/
 │   │       ├── app.html           # 客戶自拍頁面（/app）
 │   │       ├── login.html
 │   │       ├── index.html
-│   │       └── download.html      # 照片取件頁面
+│   │       ├── download.html      # 照片取件頁面
+│   │       └── vendor/            # 本地第三方 JS（/app 產生 QR code 用）
 │   ├── requirements.txt           # 直接依賴範圍
 │   ├── requirements.lock.txt      # 生產依賴鎖版
 │   ├── requirements-dev.lock.txt  # 測試 / CI 依賴鎖版
+│   ├── backup_work/               # 後台備份與還原上傳的暫存目錄（BACKUP_WORK_DIR，不進版控）
+│   ├── .storage-pre-restore-*/    # 還原前保留的舊 storage（手動刪除，不進版控）
 │   └── storage/
 │       ├── incoming/              # 相機照片輸入資料夾
 │       ├── bg/                    # 首頁底圖（bg.jpg + bg.webp）
@@ -143,7 +146,7 @@ ngrok 隧道會自動使用伺服器實際監聽的 port，無須手動填寫。
 - 若經反向代理，依下方來源 IP 說明設定 `TRUSTED_PROXY_IPS`；代理須覆寫用戶端提供的 `X-Forwarded-For`，並停用 Uvicorn proxy headers。
 - 啟動程式使用 `backend/requirements.lock.txt` 鎖定的套件。升級依賴時先更新鎖檔並通過 CI，再部署同一組鎖定版本。
 - 將服務交由 OS service manager / process supervisor 常駐並自動重啟；將 stdout/stderr 收集至受控、有輪替與容量限制的日誌系統。部署監控應輪詢 `/health/live` 和 `/health/ready`，並對非 200 與磁碟空間告警。
-- 定期備份整個 `backend/storage/`，並在正式使用前演練還原；備份含帳號雜湊、LINE/ngrok 憑證及照片，應儲存在 repository 外的受限或加密位置。
+- 定期備份整個 `backend/storage/`（後台「系統 → 加密備份」或 CLI，見下節），並在正式使用前演練還原；完整備份含帳號雜湊、LINE/ngrok 憑證及照片，應儲存在 repository 外的受限或加密位置。加密備份的 `.pbkey` 金鑰檔須與備份檔分開保存。
 - 目前不會自動清除照片；上線前應制定保留期限與人工清理流程，並監控 `storage/` 所在磁碟空間。
 - 在使用客戶自拍或公開 Gallery 前，營運方應提供拍攝目的、公開範圍、保存期限、刪除方式及聯絡窗口的清楚告知；不要假設瀏覽器端防另存能阻止用戶保存已收到的影像。
 - 正式部署前執行回歸測試：`cd backend && ../.venv/bin/python -m pytest -q tests`（開發環境依賴見 `backend/requirements-dev.lock.txt`）。
@@ -208,7 +211,7 @@ python -m app.backup restore /secure/backups/photobooth-2026-12-01.zip
 
 ### 上傳請求限制
 
-HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/底圖為單檔 50 MiB、模板 20 MiB、字型每檔 20 MiB 且每批最多 5 個，客戶合成單張自拍 12 MiB、每個模板最多 12 張。多檔端點另受整體 request body 上限約束；若部署在反向代理後，代理也應設定相同或更小的 request body 限制。磁碟空間低於 `MIN_FREE_STORAGE_BYTES`（預設 100 MiB）時 `/health/ready` 回 503；可依設備容量調整。
+HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/底圖為單檔 50 MiB、模板 20 MiB、字型每檔 20 MiB 且每批最多 5 個，客戶合成單張自拍 12 MiB、每個模板最多 12 張；後台還原上傳的備份檔上限為 `BACKUP_RESTORE_MAX_UPLOAD_BYTES`（預設 50 GiB），金鑰檔 4 KiB。多檔端點另受整體 request body 上限約束；若部署在反向代理後，代理也應設定相同或更小的 request body 限制。磁碟空間低於 `MIN_FREE_STORAGE_BYTES`（預設 100 MiB）時 `/health/ready` 回 503；可依設備容量調整。
 
 ### 掃描探測限制
 
@@ -244,7 +247,8 @@ HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/�
 - [x] 縮圖快取系統（480px WebP，`storage/thumbs/`，新照片預先生成、缺少時按需生成；以 `FileResponse` 串流回傳；刪除/清除照片時同步移除管理端與公開縮圖兩份快取）
 - [x] LINE BOT 整合（Webhook / 輸入取件碼查詢）
 - [x] ngrok 外網穿透（API + 管理 UI）
-- [x] 系統一鍵重置（清除所有照片、設定、取件碼、首頁文字、自訂字型與網站圖示）
+- [x] 系統一鍵重置（僅 `admin`；清除所有照片與縮圖、取件碼、底圖、首頁文字、公告、Gallery／自拍設定與模板、自訂字型、網站圖示、LINE 與 ngrok 設定；帳號不受影響）
+- [x] 後台加密備份（僅 `admin`；每份備份配一把專屬 `.pbkey` 金鑰，伺服器不保存金鑰）與上傳還原（維護模式、完整解密驗證、保留還原前資料），詳見[備份與還原](#備份與還原)
 - [x] 管理後台「開啟資料夾」快速開啟 incoming 目錄（跨平台；僅本機存取可用，ngrok 等遠端連線自動隱藏按鈕並由後端 403 雙重封鎖）
 - [x] 管理後台重組為 5 個分類 Tab（照片 / 活動 / 首頁 / 連線 / 系統）
 - [x] 管理後台深/淺色模式切換（CSS variables + `data-theme`，偏好存 `localStorage`）
@@ -294,13 +298,33 @@ HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/�
 ### 系統
 | 方法 | 端點 | 說明 |
 |------|------|------|
-| GET | `/api` | 健康檢查 |
+| GET | `/api` | 服務狀態與版本 |
+| GET | `/health/live` | 存活檢查（還原維護模式期間仍回 200）|
+| GET | `/health/ready` | 就緒檢查：storage 可寫、剩餘空間 ≥ `MIN_FREE_STORAGE_BYTES`、Watchdog 與背景工作；任一失敗回 503 |
 | GET | `/` | 首頁 |
 | GET | `/favicon.ico` | 公開網站圖示；尚未上傳時回傳 204 |
 | GET | `/admin` | 管理後台（需登入）|
 | GET | `/login` | 登入頁面 |
-| POST | `/api/admin/reset` | 系統一鍵重置 |
+| POST | `/api/admin/reset` | 系統一鍵重置（僅最高管理者 `admin`）|
 | GET | `/api/admin/diagnostics` | 效能診斷（僅最高管理者 `admin`）|
+
+### 備份與還原（僅最高管理者 `admin`）
+所有端點皆需 `admin` 的 Session，狀態變更另需 CSRF token 與 Origin 驗證；建立備份、確認還原及刪除還原前資料須在 body 重新輸入密碼。
+
+| 方法 | 端點 | 說明 |
+|------|------|------|
+| GET | `/api/admin/backup/status` | 目前使用者最近一次備份工作與下載期限 |
+| POST | `/api/admin/backup` | 建立加密備份（`password`、`include_sensitive`）；同時只能有一個在建立中 |
+| GET | `/api/admin/backup/{job_id}` | 查詢備份進度 |
+| GET | `/api/admin/backup/{job_id}/key` | 下載這份備份專屬的 `.pbkey` 金鑰檔（逾時前可重複下載）|
+| GET | `/api/admin/backup/{job_id}/download` | 下載 `.pbbak` 備份檔（一次性，下載後刪除）|
+| GET | `/api/admin/restore/status` | 待還原備份、維護模式與上次還原結果（維護模式期間仍可存取）|
+| POST | `/api/admin/restore/upload` | 以 raw body 串流上傳 `.pbbak`（檔名放在 `X-Backup-Filename`；上限 `BACKUP_RESTORE_MAX_UPLOAD_BYTES`）|
+| DELETE | `/api/admin/restore/upload` | 取消待還原的備份 |
+| POST | `/api/admin/restore/{id}/key` | 送出 `.pbkey` 內容（`content`）並開始背景解密驗證；配錯時保留上傳檔可重試 |
+| POST | `/api/admin/restore/{id}/confirm` | 重新輸入密碼後進入維護模式還原 |
+| GET | `/api/admin/restore/previous` | 列出 `.storage-pre-restore-*` 保留資料 |
+| POST | `/api/admin/restore/previous/{name}/delete` | 重新輸入密碼後永久刪除一份還原前資料 |
 
 ### 身份驗證
 | 方法 | 端點 | 說明 |
@@ -443,7 +467,7 @@ LINE 交付沿用現有流程：客戶在 LINE 輸入取件碼取得 `/download/
 | `PB_INITIAL_ADMIN_PASSWORD` | 空（隨機產生） | 首次建立 `admin` 帳號的初始密碼，至少 12 字元；未設定時產生隨機密碼並輸出於日誌 |
 | `CORS_ORIGINS` | 空（不允許跨來源） | 逗號分隔的允許來源，例如 `https://example.ngrok.io` |
 | `PUBLIC_BASE_URL` | 空 | 固定公開網址；正式模式必須設定 HTTPS 網址 |
-| `NGROK_AUTHTOKEN` | — | ngrok Auth Token（優先序高於後台儲存的 Token）|
+| `NGROK_AUTHTOKEN` | — | ngrok Auth Token（優先序高於後台儲存的 Token；亦接受舊名 `NGROK_AUTH_TOKEN`）|
 | `NGROK_DOMAIN` | — | ngrok 自訂網域（需付費方案；優先序高於後台儲存的網域，留空則使用免費網域）|
 | `LINE_CHANNEL_SECRET` | — | LINE Channel Secret（**優先序高於後台儲存的設定**，建議生產部署使用）|
 | `LINE_CHANNEL_ACCESS_TOKEN` | — | LINE Channel Access Token（同上，兩個都設定才生效）|
@@ -452,8 +476,12 @@ LINE 交付沿用現有流程：客戶在 LINE 輸入取件碼取得 `/download/
 | `LOGIN_RATE_LIMIT` | `10` | 每個 IP 每分鐘最多幾次登入嘗試（可調高，建議不低於 5）|
 | `SELFIE_RATE_LIMIT` | `6` | 客戶自拍合成端點每個 IP 每分鐘最多幾次 |
 | `BACKUP_RESTORE_MAX_UPLOAD_BYTES` | `53687091200`（50 GiB） | 後台上傳還原的備份檔大小上限 |
-| `BACKUP_WORK_DIR` | `backend/backup_work` | 後台建立備份時的暫存目錄，必須在 storage 之外，且需有足夠空間容納一份完整備份 |
+| `BACKUP_WORK_DIR` | `backend/backup_work` | 後台建立備份與還原上傳（`restore/` 子目錄）的暫存目錄，必須在 storage 之外；啟動時會清空。需有足夠空間容納一份完整備份，還原約需備份大小的三倍 |
+| `MIN_FREE_STORAGE_BYTES` | `104857600`（100 MiB） | storage 磁碟剩餘空間低於此值時 `/health/ready` 回 503 |
+| `WEB_CONCURRENCY` | `1` | 僅供 `PRODUCTION_MODE` 檢查；不是 1 時拒絕啟動（本服務只支援單一 worker）|
 | `TRUSTED_PROXY_IPS` | 空（不信任） | 逗號分隔的可信代理 IP，設定後才信任 `X-Forwarded-For`；例如 `127.0.0.1,::1`（放在 nginx 後方時使用）|
+
+掃描探測相關的 `SCAN_*` 變數見[掃描探測限制](#掃描探測限制)。
 
 > **安全建議**：生產展場部署時，建議透過環境變數注入所有敏感 Token（`NGROK_AUTHTOKEN`、`LINE_CHANNEL_SECRET`、`LINE_CHANNEL_ACCESS_TOKEN`），避免憑證以明文形式落盤於 `storage/` 目錄。
 
@@ -506,7 +534,7 @@ LINE 交付沿用現有流程：客戶在 LINE 輸入取件碼取得 `/download/
 
 ---
 
-**版本**: 0.6.0 | **更新**: 2026-12-07（後台改為 5 個分頁並移除 Tailwind CDN、圖片載入加速、文件同步；前次 2026-11-13：模板透明槽位偵測、客戶自拍合成 `/app`、左右對稱版型、後台誤判槽位刪除；前次：2026-11-11 帳號權限：admin 為最高管理者、改密碼僅限本人、改自己密碼後自動跳轉登入、後台 401 自動導向登入；前次：Linux 繁中浮水印字型；前次：Linux 啟動、初始化管理員密碼、Gallery 停用端點封鎖、帳號 session 撤銷與回歸測試）| **狀態**: 上線前驗證中
+**版本**: 0.6.0 | **更新**: 2026-12-08（後台加密備份改為每份備份配一把專屬金鑰、後台上傳還原、文件與程式碼同步；前次 2026-12-07：後台改為 5 個分頁並移除 Tailwind CDN、圖片載入加速、文件同步；前次 2026-11-13：模板透明槽位偵測、客戶自拍合成 `/app`、左右對稱版型、後台誤判槽位刪除；前次：2026-11-11 帳號權限：admin 為最高管理者、改密碼僅限本人、改自己密碼後自動跳轉登入、後台 401 自動導向登入；前次：Linux 繁中浮水印字型；前次：Linux 啟動、初始化管理員密碼、Gallery 停用端點封鎖、帳號 session 撤銷與回歸測試）| **狀態**: 上線前驗證中
 
 ## 開發狀態與規劃
 

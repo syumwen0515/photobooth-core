@@ -46,7 +46,7 @@ _KEY_ID_INFO = b"photobooth-backup v1 key id"
 
 
 class BackupKeyError(ValueError):
-    """金鑰未設定、格式錯誤，或與備份檔不符。"""
+    """缺少金鑰、金鑰（檔）格式錯誤，或與備份檔不是同一組。"""
 
 
 class BackupIntegrityError(ValueError):
