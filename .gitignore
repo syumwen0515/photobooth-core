@@ -34,5 +34,5 @@ Thumbs.db
 .DS_Store
 *.pbkey
 
-# 系統日誌檔（LOG_DIR，後台「維護 → 系統日誌」）
+# 系統日誌檔與隨機初次 admin 密碼檔（LOG_DIR）
 backend/logs/

@@ -89,7 +89,7 @@ del /f /q "backend\storage\incoming\*.png"     2>nul
 del /f /q "backend\storage\thumbs\*"           2>nul
 del /f /q "backend\storage\fonts\*"            2>nul
 powershell -NoProfile -Command "[IO.File]::WriteAllText([IO.Path]::GetFullPath('backend\storage\photo_codes.json'), '{}')"
-echo   Done. Set PB_INITIAL_ADMIN_PASSWORD before first launch, or save the one-time password from the server log.
+echo   Done. Set PB_INITIAL_ADMIN_PASSWORD before first launch, or read the one-time password from backend\logs\initial-admin-password.txt.
 
 :setup_done
 echo.

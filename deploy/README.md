@@ -111,7 +111,7 @@ SECURE_COOKIES=true
 PUBLIC_BASE_URL=https://photo.example.com
 WEB_CONCURRENCY=1
 
-# 首次啟動用的 admin 密碼（至少 12 字元）；不設則隨機產生並寫進日誌。登入改密碼後可刪掉這行
+# 首次啟動用的 admin 密碼（至少 12 字元）；不設則隨機產生並存進 backend/logs/initial-admin-password.txt（0600）。登入改密碼後可刪掉這行
 PB_INITIAL_ADMIN_PASSWORD=請換成一組長密碼
 
 # 只有在確認代理會「覆寫」X-Forwarded-For 後才設定，見第 3 節
@@ -146,13 +146,17 @@ curl -s http://127.0.0.1:8000/health/live    # {"status":"live"}
 curl -s http://127.0.0.1:8000/health/ready   # 全部檢查通過才是 200
 ```
 
-沒設 `PB_INITIAL_ADMIN_PASSWORD` 時，隨機密碼印在日誌：
+沒設 `PB_INITIAL_ADMIN_PASSWORD` 時，隨機密碼**不會寫進任何日誌**（journald、`backend/logs/photobooth.log`、後台「系統日誌」都看不到），只存進權限 `0600` 的檔案，只有服務帳號讀得到：
 
 ```bash
-sudo journalctl -u photobooth | grep '初次啟動管理員密碼'
+sudo cat /opt/photobooth-core/backend/logs/initial-admin-password.txt
 ```
 
-這行也可能出現在 `backend/logs/photobooth.log`（後台「系統日誌」看得到）。第一次登入後台（帳號 `admin`）後**立刻改密碼**；有設 `PB_INITIAL_ADMIN_PASSWORD` 的話，改完就把那行從環境變數檔刪掉。
+日誌裡只會有一行「已產生初次啟動管理員密碼，存放於 …」告訴你檔案位置（可用 `PB_INITIAL_ADMIN_PASSWORD_FILE` 改路徑）。這個檔案放在服務帳號可寫的 `logs/`（`LOG_DIR`）裡，不在 `storage` 內、不會進備份，後台「系統日誌」也不會列出它；`PB_INITIAL_ADMIN_PASSWORD_FILE` 若改到別處，該目錄必須讓服務帳號可寫。萬一檔案寫不進去（例如目錄沒有寫入權限），密碼改為只印到主控台，用 `sudo journalctl -u photobooth | grep '初次啟動管理員密碼'` 找；這種情況 journald 會留著這行，改完密碼後可用 `sudo journalctl --rotate && sudo journalctl --vacuum-time=1s` 清掉舊紀錄（會清掉所有服務的舊日誌）。
+
+第一次登入後台（帳號 `admin`）後**立刻改密碼**；改完密碼檔會自動刪除（服務重啟時若發現檔內密碼已失效也會刪除）。有設 `PB_INITIAL_ADMIN_PASSWORD` 的話，改完就把那行從環境變數檔刪掉。
+
+> 從舊版升級：舊版會把隨機密碼寫進日誌。後台「系統日誌」檢視與下載時已自動遮蔽那一行，但舊的日誌檔本身仍有原文；admin 改過密碼後那組密碼就已失效，想清乾淨可執行 `sudo sed -i 's/\(管理員密碼（請立即保存）：\).*/\1***/' /opt/photobooth-core/backend/logs/photobooth.log*`。
 
 伺服器沒有桌面也能先登入後台：在**你自己的電腦**開 SSH 通道，再用瀏覽器開 `http://localhost:8000/admin`（建議 Chrome 或 Firefox，`Secure` Cookie 在 `http://localhost` 上才會被接受）：
 
@@ -273,7 +277,7 @@ curl -s -o /dev/null -w '%{http_code}\n' https://photo.example.com/health/live
 
 | 類別 | 變數 | 在哪裡改 | 生效 |
 |---|---|---|---|
-| 只能用環境變數 | `PRODUCTION_MODE`、`SECURE_COOKIES`、`PUBLIC_BASE_URL`、`WEB_CONCURRENCY`、`TRUSTED_PROXY_IPS`、`PB_INITIAL_ADMIN_PASSWORD`（只在建立 admin 時用） | 環境變數檔 | 重啟服務 |
+| 只能用環境變數 | `PRODUCTION_MODE`、`SECURE_COOKIES`、`PUBLIC_BASE_URL`、`WEB_CONCURRENCY`、`TRUSTED_PROXY_IPS`、`PB_INITIAL_ADMIN_PASSWORD`（只在建立 admin 時用）、`PB_INITIAL_ADMIN_PASSWORD_FILE` | 環境變數檔 | 重啟服務 |
 | 只能用環境變數（路徑與上限） | `LOG_DIR`、`LOG_FILE_ENABLED`、`LOG_FILE_MAX_BYTES`、`LOG_FILE_BACKUP_COUNT`、`BACKUP_WORK_DIR`、`BACKUP_RESTORE_MAX_UPLOAD_BYTES`；埠號改 unit 的 `--port` | 環境變數檔／unit | 重啟服務 |
 | 正式環境保持預設 | `ENABLE_API_DOCS=false`、`RELOAD_ADMIN_HTML=false` | — | — |
 | 憑證（兩邊都可，環境變數優先） | `NGROK_AUTHTOKEN`、`NGROK_DOMAIN`、`LINE_CHANNEL_SECRET`、`LINE_CHANNEL_ACCESS_TOKEN` | 建議環境變數檔；或後台「外網穿透」「LINE BOT」 | 重啟／下次啟動隧道 |
