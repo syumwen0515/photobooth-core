@@ -1172,6 +1172,8 @@
                         <div id="backupProgress" class="hidden space-y-1">
                             <div class="progress-track"><div id="backupProgressFill" class="progress-fill"></div></div>
                             <p id="backupProgressText" class="text-xs text-wa-blue font-light"></p>
+                            <p class="text-xs text-wa-blue font-light" data-i18n="backup.runningHint">備份建立期間若執行會改動資料的操作（上傳、刪除、儲存設定、重置等），系統會先提醒；確認後會停止這份備份。</p>
+                            <button id="backupCancelBtn" class="btn-secondary" data-i18n="backup.cancel">取消備份</button>
                         </div>
                         <div id="backupReady" class="hidden space-y-2">
                             <p id="backupReadyText" class="text-xs text-wa-gray font-light"></p>
@@ -1206,6 +1208,7 @@
                         <div id="restoreLastResult" class="hidden rounded-lg px-4 py-3 text-xs font-light space-y-1"></div>
 
                         <div id="restoreUploadForm" class="space-y-3">
+                            <p id="restoreWindowHint" class="text-xs text-wa-blue font-light"></p>
                             <label class="block text-xs text-wa-blue font-light" for="restoreFile" data-i18n="restore.backupFileLabel">備份檔（.pbbak）</label>
                             <input type="file" id="restoreFile" accept=".pbbak" class="wa-input">
                             <label class="block text-xs text-wa-blue font-light" for="restoreKeyFile" data-i18n="restore.keyFileLabel">同一組的金鑰檔（.pbkey）</label>
@@ -1216,6 +1219,7 @@
                             <div class="rounded-lg px-4 py-3 space-y-1 reset-warning-box">
                                 <p id="restoreKeyRetryText" class="text-xs font-medium text-red-500"></p>
                                 <p id="restoreKeyRetryError" class="text-xs text-red-400 font-light"></p>
+                                <p id="restoreKeyDeadline" class="text-xs text-red-400 font-light"></p>
                             </div>
                             <input type="file" id="restoreRetryKeyFile" accept=".pbkey,application/json" class="wa-input">
                             <div class="flex items-center gap-3">
@@ -1529,6 +1533,13 @@
             'backup.started':      '下載已開始',
             'backup.failed':       '建立備份失敗：',
             'backup.expired':      '備份已下載或逾時，請重新建立',
+            'backup.cancel':       '取消備份',
+            'backup.cancelled':    '備份已取消',
+            'backup.runningHint':  '備份建立期間若執行會改動資料的操作（上傳、刪除、儲存設定、重置等），系統會先提醒；確認後會停止這份備份。',
+            'backup.interruptConfirm': '備份正在建立中。繼續執行這個操作會停止並刪除這份備份，確定要繼續嗎？',
+            'restore.windowHint':  '開始上傳後，需在 {minutes} 分鐘內上傳完備份檔並送出同一組的金鑰檔，逾時會刪除已上傳的檔案，需要重新上傳。',
+            'restore.keyDeadline': '請在 {time} 前送出金鑰檔，逾時會刪除已上傳的備份。',
+            'restore.expired':     '上次上傳的備份（{file}）超過時限未完成，已於 {time} 刪除。',
             'reset.title':         '系統重置',
             'reset.desc':          '恢復出廠狀態',
             'reset.warning':       '重置將清除以下所有資料：',
@@ -1769,6 +1780,13 @@
             'backup.started':      'Download started',
             'backup.failed':       'Backup failed: ',
             'backup.expired':      'Backup already downloaded or expired. Please create a new one.',
+            'backup.cancel':       'Cancel Backup',
+            'backup.cancelled':    'Backup cancelled',
+            'backup.runningHint':  'While the backup is being created, any action that changes data (uploads, deletions, saving settings, reset, …) asks first; confirming stops this backup.',
+            'backup.interruptConfirm': 'A backup is being created. Continuing will stop and delete this backup. Continue?',
+            'restore.windowHint':  'Once the upload starts, the backup file and its matching key file must both be sent within {minutes} minutes; otherwise the upload is deleted and must be started again.',
+            'restore.keyDeadline': 'Send the key file before {time}, or the uploaded backup will be deleted.',
+            'restore.expired':     'The last upload ({file}) was not completed in time and was deleted at {time}.',
             'reset.title':         'System Reset',
             'reset.desc':          'Restore factory defaults',
             'reset.warning':       'Reset will clear all of the following:',
@@ -3205,6 +3223,33 @@
         return Promise.reject(err);
     });
 
+    // 備份建立中執行會改動資料的操作：伺服器回 409 + backup_running，確認後帶標頭重送（伺服器會先停止備份）
+    let _backupInterruptPrompt = null;
+    axios.interceptors.response.use(r => r, async err => {
+        const config = err.config;
+        if (err.response?.status !== 409 || !config || config._backupConfirmed) return Promise.reject(err);
+        let data = err.response.data;
+        if (data instanceof Blob) {
+            try { data = JSON.parse(await data.text()); } catch (_) { data = null; }
+        }
+        if (!data?.backup_running) return Promise.reject(err);
+        // 同時有多個請求（例如並行上傳）時只詢問一次
+        if (!_backupInterruptPrompt) {
+            _backupInterruptPrompt = confirmAction(t('backup.interruptConfirm'))
+                .finally(() => setTimeout(() => { _backupInterruptPrompt = null; }, 0));
+        }
+        if (!await _backupInterruptPrompt) return Promise.reject(err);
+        config._backupConfirmed = true;
+        if (config.headers && typeof config.headers.set === 'function') {
+            config.headers.set('X-Backup-Cancel-Confirm', '1');
+        } else {
+            config.headers = { ...(config.headers || {}), 'X-Backup-Cancel-Confirm': '1' };
+        }
+        const response = await axios.request(config);
+        loadBackupStatus();
+        return response;
+    });
+
     async function loadAccounts() {
         try {
             const res = await axios.get(`${API_URL}/api/admin/accounts`);
@@ -3527,6 +3572,26 @@
                 .replace('{minutes}', String(_backupTtlMinutes));
         } else if (job.state === 'failed') {
             showToast(t('backup.failed') + (job.error || ''), 'error');
+        } else if (job.state === 'cancelled') {
+            if (_backupLastRunning === job.id) showToast(t('backup.cancelled'));
+            _backupLastRunning = null;
+        }
+    }
+
+    async function cancelBackup() {
+        const jobId = _backupLastRunning;
+        if (!jobId) return;
+        const btn = document.getElementById('backupCancelBtn');
+        btn.disabled = true;
+        try {
+            const res = await axios.delete(`${BACKUP_API}/${encodeURIComponent(jobId)}`);
+            clearTimeout(_backupPollTimer);
+            renderBackupJob(res.data.job);
+        } catch (err) {
+            showToast(t('backup.failed') + (err.response?.data?.detail || ''), 'error');
+            loadBackupStatus();
+        } finally {
+            btn.disabled = false;
         }
     }
 
@@ -3549,7 +3614,8 @@
         try {
             const res = await axios.get(`${BACKUP_API}/status`);
             _backupTtlMinutes = Math.round((res.data.download_ttl_seconds || 1800) / 60);
-            renderBackupJob(res.data.job && res.data.job.state !== 'failed' ? res.data.job : null);
+            const job = res.data.job;
+            renderBackupJob(job && !['failed', 'cancelled'].includes(job.state) ? job : null);
         } catch (_) {}
     }
 
@@ -3629,6 +3695,7 @@
     let _restorePollTimer = null;
     let _restorePendingId = null;
     let _restoreRunning = false;
+    let _restoreWindowMinutes = 60;
 
     function _fmtTime(seconds) {
         return seconds ? new Date(seconds * 1000).toLocaleString() : '';
@@ -3686,6 +3753,8 @@
             _restorePendingId = pending.id;
             document.getElementById('restoreKeyRetryText').textContent = _fill('restore.awaitingKey', { v: pending.filename });
             document.getElementById('restoreKeyRetryError').textContent = pending.error || '';
+            document.getElementById('restoreKeyDeadline').textContent =
+                pending.deadline ? _fill('restore.keyDeadline', { time: _fmtTime(pending.deadline) }) : '';
         } else if (pending.state === 'verifying' || pending.state === 'uploading') {
             form.classList.add('hidden');
             _setRestoreProgress(t('restore.verifying'), 100);
@@ -3742,6 +3811,12 @@
             }
             renderRestoreResult(data.last_result);
             renderRestorePending(data.pending);
+            _restoreWindowMinutes = Math.round((data.window_seconds || 3600) / 60);
+            const hint = [_fill('restore.windowHint', { minutes: _restoreWindowMinutes })];
+            if (data.last_expired && !data.pending) {
+                hint.push(_fill('restore.expired', { file: data.last_expired.filename, time: _fmtTime(data.last_expired.at) }));
+            }
+            document.getElementById('restoreWindowHint').textContent = hint.join(' ');
         } catch (err) {
             // 還原完成後所有 session 失效：401 攔截器會導向登入頁
             if (_restoreRunning && err.response?.status !== 401) _scheduleRestorePoll();
@@ -4032,6 +4107,7 @@
         bindLoadingAction('addAccountBtn', 'accounts.add', addAccount);
         document.getElementById('resetBtn').addEventListener('click', resetSystem);
         document.getElementById('backupCreateBtn').addEventListener('click', createBackup);
+        document.getElementById('backupCancelBtn').addEventListener('click', cancelBackup);
         document.getElementById('backupKeyDownloadBtn').addEventListener('click', downloadBackupKey);
         document.getElementById('restoreRetryKeyBtn').addEventListener('click', retryRestoreKey);
         document.getElementById('restoreRetryCancelBtn').addEventListener('click', cancelRestore);

@@ -184,3 +184,61 @@ def test_failed_backup_reports_error_and_cleans_up(env):
     assert job.state == "failed"
     assert "磁碟空間不足" in job.error
     assert not job.path.parent.exists()
+
+
+def test_cancel_endpoint_stops_running_backup(env):
+    tmp_path, manager = env
+    client, headers = _client()
+    job = manager.prepare("admin", False)
+    assert client.delete(f"{ROUTE}/{job.id}", headers=headers).status_code == 200
+    assert job.state == "cancelled" and job.key == b""
+    assert not manager.is_running()
+    assert client.delete(f"{ROUTE}/{job.id}", headers=headers).status_code == 404
+    # 背景執行緒在下一個讀取區塊停止，不留下檔案
+    manager.run(job)
+    assert job.state == "cancelled"
+    assert not job.path.parent.exists()
+    assert client.get(f"{ROUTE}/{job.id}/key").status_code == 404
+
+
+def test_cancel_requires_super_admin(env):
+    _, manager = env
+    job = manager.prepare("admin", False)
+    client, headers = _client("staff")
+    assert client.delete(f"{ROUTE}/{job.id}", headers=headers).status_code == 403
+    assert job.state == "running"
+
+
+def test_storage_changes_during_backup_warn_then_cancel(env):
+    _, manager = env
+    client, headers = _client()
+    job = manager.prepare("admin", False)
+    body = {"main_title": "a", "subtitle": "b", "middle_text": "c", "font": "Noto Sans JP"}
+    with patch.object(main, "_save_index_text") as save:
+        response = client.post("/api/admin/index-text", json=body, headers=headers)
+        assert response.status_code == 409
+        assert response.json()["backup_running"] is True
+        assert job.state == "running" and not save.called
+        response = client.post(
+            "/api/admin/index-text", json=body,
+            headers={**headers, main.BACKUP_CANCEL_CONFIRM_HEADER: "1"},
+        )
+        assert response.status_code == 200
+        assert save.called
+    assert job.state == "cancelled"
+
+
+def test_backup_guard_ignores_exempt_and_unauthenticated_requests(env):
+    _, manager = env
+    job = manager.prepare("admin", False)
+    anonymous = TestClient(main.app)
+    csrf = anonymous.get("/api/auth/csrf").json()["token"]
+    response = anonymous.post(
+        "/api/admin/reset", headers={"X-CSRF-Token": csrf, main.BACKUP_CANCEL_CONFIRM_HEADER: "1"},
+    )
+    assert response.status_code == 401
+    assert job.state == "running"
+    client, headers = _client()
+    # 備份自己的端點不受影響（查詢、下載金鑰等）
+    assert client.get(f"{ROUTE}/{job.id}").status_code == 200
+    assert job.state == "running"

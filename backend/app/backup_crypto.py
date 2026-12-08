@@ -53,10 +53,6 @@ class BackupIntegrityError(ValueError):
     """備份檔已損毀、被截斷或被修改。"""
 
 
-def generate_key() -> str:
-    return base64.urlsafe_b64encode(os.urandom(KEY_BYTES)).decode("ascii")
-
-
 def new_backup_key() -> bytes:
     """每份備份專屬的隨機金鑰。"""
     return os.urandom(KEY_BYTES)
