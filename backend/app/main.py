@@ -30,6 +30,7 @@ from fastapi.responses import HTMLResponse, FileResponse, RedirectResponse, Resp
 from starlette.background import BackgroundTask
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.middleware.gzip import GZipMiddleware
 from starlette.routing import Match, Mount
 from PIL import Image, ImageOps, ImageDraw, ImageFont
 from markdown_it import MarkdownIt
@@ -84,6 +85,8 @@ from app.config import (
     SCAN_LOG_PATH_MAX_LENGTH, SCAN_LOG_KEY_BYTES,
     SCAN_LOG_DIGEST_BYTES, SCAN_IGNORED_404_PREFIXES,
     THUMB_MAX_CONCURRENCY, THUMB_SIZE, WS_SEND_TIMEOUT, GALLERY_LIST_TTL, STATIC_CACHE_CONTROL, BG_CACHE_CONTROL,
+    THUMB_CACHE_CONTROL, TEMPLATE_CACHE_CONTROL, INCOMING_CACHE_CONTROL, PRIVATE_NO_STORE_PREFIXES,
+    GZIP_MINIMUM_SIZE, GZIP_EXCLUDED_CONTENT_TYPES,
     PERF_SAMPLE_INTERVAL, PERF_HISTORY_SIZE,
     TEMPLATES_DIR, TEMPLATES_META_FILE, SELFIE_CONFIG_FILE, SELFIE_CONFIG_DEFAULTS,
     API_CUSTOMER_PREFIX, SELFIE_PAGE_ROUTE, TEMPLATE_ID_PREFIX,
@@ -1234,7 +1237,27 @@ async def add_security_headers(request: Request, call_next):
         response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
     return response
 
-app.mount(STATIC_INCOMING_ROUTE, StaticFiles(directory=str(INCOMING_DIR)), name="incoming_photos")
+@app.middleware("http")
+async def private_no_store(request: Request, call_next):
+    """後台頁面與管理/登入 API 含個資與一次性 nonce：沒有自訂快取規則的回應一律 no-store。"""
+    response = await call_next(request)
+    path = request.url.path
+    if "cache-control" not in response.headers and (
+        path in ADMIN_PAGE_ROUTES
+        or any(path == prefix or path.startswith(prefix + "/") for prefix in PRIVATE_NO_STORE_PREFIXES)
+    ):
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+# 最外層：壓縮 HTML / JSON 等文字回應（admin.html 約 260 KB）；圖片、備份等已壓縮內容略過
+app.add_middleware(
+    GZipMiddleware,
+    minimum_size=GZIP_MINIMUM_SIZE,
+    exclude_content_types=GZIP_EXCLUDED_CONTENT_TYPES,
+)
+
+
 class _CachedStaticFiles(StaticFiles):
     def __init__(self, *args, cache_control: str = STATIC_CACHE_CONTROL, **kwargs):
         super().__init__(*args, **kwargs)
@@ -1242,10 +1265,17 @@ class _CachedStaticFiles(StaticFiles):
 
     async def get_response(self, path, scope):
         resp = await super().get_response(path, scope)
-        if resp.status_code == 200:
+        if resp.status_code in (200, 304):
             resp.headers["Cache-Control"] = self.cache_control
         return resp
 
+
+# 原始照片只給已登入的管理員：只能存在該瀏覽器的私人快取，每次使用前以 ETag 確認（未變更回 304）
+app.mount(
+    STATIC_INCOMING_ROUTE,
+    _CachedStaticFiles(directory=str(INCOMING_DIR), cache_control=INCOMING_CACHE_CONTROL),
+    name="incoming_photos",
+)
 
 app.mount(STATIC_BG_ROUTE, _CachedStaticFiles(directory=str(BG_DIR), cache_control=BG_CACHE_CONTROL), name="bg")
 app.mount(STATIC_FONTS_ROUTE, _CachedStaticFiles(directory=str(FONTS_DIR)), name="fonts")
@@ -1366,17 +1396,22 @@ def _get_html(name: str) -> str:
 # ==================== 頁面路由 ====================
 
 @app.get(FAVICON_ROUTE, response_class=Response, status_code=204, include_in_schema=False)
-async def get_favicon() -> Response:
-    loop = asyncio.get_running_loop()
+async def get_favicon(request: Request) -> Response:
+    if not FAVICON_FILE.is_file():
+        return Response(status_code=204, headers={"Cache-Control": "no-cache"})
     try:
-        content = await loop.run_in_executor(None, FAVICON_FILE.read_bytes)
+        return _cached_file_response(FAVICON_FILE, request, FAVICON_MEDIA_TYPE, "no-cache", vary=None)
     except FileNotFoundError:
         return Response(status_code=204, headers={"Cache-Control": "no-cache"})
-    return Response(
-        content=content,
-        media_type=FAVICON_MEDIA_TYPE,
-        headers={"Cache-Control": "no-cache"},
-    )
+
+
+def _file_version(path: Path) -> Optional[str]:
+    """檔案版本（修改時間 + 大小）：網址只在檔案換掉時改變，平常可直接用瀏覽器快取。"""
+    try:
+        st = path.stat()
+    except FileNotFoundError:
+        return None
+    return f"{st.st_mtime_ns:x}-{st.st_size:x}"
 
 
 @app.get("/", response_class=HTMLResponse, tags=["Pages"])
@@ -1558,6 +1593,9 @@ async def logout(response: Response, pb_session: Optional[str] = Cookie(default=
         auth.destroy_session(pb_session)
         await manager.disconnect_session(pb_session)
     response.delete_cookie(key=SESSION_COOKIE_NAME)
+    # 共用電腦上登出後，瀏覽器快取裡的照片縮圖也一併清掉（僅 HTTPS / localhost 生效）
+    response.headers["Clear-Site-Data"] = '"cache"'
+    response.headers["Cache-Control"] = "no-store"
     return {"message": "已登出"}
 
 
@@ -1667,9 +1705,10 @@ async def delete_favicon(pb_session: Optional[str] = Cookie(default=None)) -> Di
 
 
 @app.get(ADMIN_FAVICON_STATUS_ROUTE, tags=["Favicon"])
-async def get_favicon_status(pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, bool]:
+async def get_favicon_status(pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, Any]:
     _require_auth(pb_session)
-    return {"exists": FAVICON_FILE.is_file()}
+    version = _file_version(FAVICON_FILE)
+    return {"exists": version is not None, "version": version}
 
 
 def _process_bg_image(content: bytes) -> tuple[int, int]:
@@ -1717,7 +1756,12 @@ async def delete_bg(pb_session: Optional[str] = Cookie(default=None)) -> Dict[st
 async def get_bg_status(pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, Any]:
     _require_auth(pb_session)
     bg_path = BG_DIR / "bg.jpg"
-    return {"exists": bg_path.exists(), "url": f"{STATIC_BG_ROUTE}/bg.jpg" if bg_path.exists() else None}
+    version = _file_version(bg_path)
+    return {
+        "exists": version is not None,
+        "url": f"{STATIC_BG_ROUTE}/bg.jpg" if version else None,
+        "version": version,
+    }
 
 
 # ==================== 首頁文字 API ====================
@@ -2157,7 +2201,7 @@ async def get_gallery_list() -> Dict[str, Any]:
 
 
 @app.get("/api/gallery/thumb/{filename}", tags=["Public"], summary="公開照片縮圖（含浮水印）")
-async def get_gallery_thumb_public(filename: str, request: Request = None) -> FileResponse:
+async def get_gallery_thumb_public(filename: str, request: Request = None) -> Response:
     if not _load_gallery_config().get("enabled", True):
         raise HTTPException(status_code=404, detail="公開照片集未啟用")
     if not validate_filename_safety(filename):
@@ -2183,10 +2227,11 @@ async def get_gallery_thumb_public(filename: str, request: Request = None) -> Fi
         except Exception as e:
             logger.error(f"公開縮圖生成失敗 {filename}: {e}")
             raise HTTPException(status_code=500, detail="縮圖生成失敗")
-    return FileResponse(
-        str(thumb_path),
-        media_type=WEBP_MEDIA_TYPE if fmt == WEBP_FORMAT else JPEG_MEDIA_TYPE,
-        headers={"Cache-Control": "private, max-age=86400", "Vary": "Accept"},
+    return _cached_file_response(
+        thumb_path,
+        request,
+        WEBP_MEDIA_TYPE if fmt == WEBP_FORMAT else JPEG_MEDIA_TYPE,
+        THUMB_CACHE_CONTROL,
     )
 
 
@@ -2329,6 +2374,39 @@ async def list_incoming(pb_session: Optional[str] = Cookie(default=None)) -> Dic
         raise HTTPException(status_code=500, detail=f"無法取得照片列表: {e}")
 
 
+def _etag_matches(request: Optional[Request], etag: str) -> bool:
+    if request is None or not etag:
+        return False
+    header = request.headers.get("if-none-match", "")
+    if not header:
+        return False
+    if header.strip() == "*":
+        return True
+    candidates = {tag.strip().removeprefix("W/") for tag in header.split(",")}
+    return etag in candidates
+
+
+def _cached_file_response(
+    path: Path,
+    request: Optional[Request],
+    media_type: str,
+    cache_control: str,
+    vary: Optional[str] = "Accept",
+) -> Response:
+    """回傳檔案；若瀏覽器帶的 If-None-Match 與目前 ETag 相同則回 304，不再傳整張圖。"""
+    headers = {"Cache-Control": cache_control}
+    if vary:
+        headers["Vary"] = vary
+    response = FileResponse(str(path), media_type=media_type, headers=headers, stat_result=path.stat())
+    etag = response.headers.get("etag", "")
+    if _etag_matches(request, etag):
+        not_modified = {"ETag": etag, **headers}
+        if "last-modified" in response.headers:
+            not_modified["Last-Modified"] = response.headers["last-modified"]
+        return Response(status_code=304, headers=not_modified)
+    return response
+
+
 _thumb_semaphore = asyncio.Semaphore(THUMB_MAX_CONCURRENCY)
 _thumb_inflight: Dict[Path, "asyncio.Future[None]"] = {}
 
@@ -2416,9 +2494,9 @@ def _generate_template_webp(src_path: Path, webp_path: Path) -> None:
     webp_path.write_bytes(buf.getvalue())
 
 
-async def _template_image_response(template_id: str, accept: str) -> FileResponse:
+async def _template_image_response(template_id: str, request: Request) -> Response:
     template_path = _template_path(template_id)
-    headers = {"Vary": "Accept", "Cache-Control": "private, max-age=3600"}
+    accept = request.headers.get("accept", "")
     if WEBP_MEDIA_TYPE in accept:
         webp_path = _template_webp_path(template_id)
         try:
@@ -2426,8 +2504,8 @@ async def _template_image_response(template_id: str, accept: str) -> FileRespons
         except Exception as e:
             logger.error(f"模板 WebP 預覽生成失敗 {template_id}: {e}")
             raise HTTPException(status_code=500, detail="模板預覽生成失敗")
-        return FileResponse(str(webp_path), media_type=WEBP_MEDIA_TYPE, headers=headers)
-    return FileResponse(str(template_path), media_type=PNG_MEDIA_TYPE, headers=headers)
+        return _cached_file_response(webp_path, request, WEBP_MEDIA_TYPE, TEMPLATE_CACHE_CONTROL)
+    return _cached_file_response(template_path, request, PNG_MEDIA_TYPE, TEMPLATE_CACHE_CONTROL)
 
 
 @functools.lru_cache(maxsize=1)
@@ -2520,7 +2598,7 @@ async def get_incoming_thumb(
     filename: str,
     request: Request,
     pb_session: Optional[str] = Cookie(default=None),
-) -> FileResponse:
+) -> Response:
     _require_auth(pb_session)
     if not validate_filename_safety(filename):
         raise HTTPException(status_code=400, detail="無效的檔案名稱")
@@ -2542,10 +2620,11 @@ async def get_incoming_thumb(
             logger.error(f"縮圖生成失敗 {filename}: {e}")
             raise HTTPException(status_code=500, detail="縮圖生成失敗")
 
-    return FileResponse(
-        str(thumb_path),
-        media_type=WEBP_MEDIA_TYPE if fmt == WEBP_FORMAT else JPEG_MEDIA_TYPE,
-        headers={"Cache-Control": "private, max-age=86400", "Vary": "Accept"},
+    return _cached_file_response(
+        thumb_path,
+        request,
+        WEBP_MEDIA_TYPE if fmt == WEBP_FORMAT else JPEG_MEDIA_TYPE,
+        THUMB_CACHE_CONTROL,
     )
 
 
@@ -2806,7 +2885,7 @@ async def serve_photo(code: str, request: Request, dl: int = 0) -> FileResponse:
 
 
 @app.get("/api/photo/{code}/thumb", tags=["Photo Pickup"])
-async def serve_photo_thumb(code: str, request: Request) -> FileResponse:
+async def serve_photo_thumb(code: str, request: Request) -> Response:
     """取件預覽縮圖（480px，無浮水印）：依 Accept header 回傳 WebP 或 JPEG，相容 iOS 13 等不支援 WebP 的瀏覽器。"""
     if not _check_code_rate_limit(_get_client_ip(request)):
         raise HTTPException(status_code=429, detail="請求過於頻繁，請稍後再試")
@@ -2838,11 +2917,7 @@ async def serve_photo_thumb(code: str, request: Request) -> FileResponse:
         except Exception as e:
             logger.error(f"取件縮圖生成失敗 {filename}: {e}")
             raise HTTPException(status_code=500, detail="縮圖生成失敗")
-    return FileResponse(
-        str(thumb_path),
-        media_type=media_type,
-        headers={"Cache-Control": "private, max-age=86400", "Vary": "Accept"},
-    )
+    return _cached_file_response(thumb_path, request, media_type, THUMB_CACHE_CONTROL)
 
 
 # ==================== 系統重置 API ====================
@@ -2958,10 +3033,10 @@ async def get_template_image_admin(
     template_id: str,
     request: Request,
     pb_session: Optional[str] = Cookie(default=None),
-) -> FileResponse:
+) -> Response:
     _require_auth(pb_session)
     _get_template_or_404(template_id)
-    return await _template_image_response(template_id, request.headers.get("accept", ""))
+    return await _template_image_response(template_id, request)
 
 
 @app.get(f"{API_CUSTOMER_PREFIX}/templates", tags=["Selfie"], summary="客戶端：可用模板列表")
@@ -2974,13 +3049,13 @@ async def customer_list_templates(request: Request) -> Dict[str, Any]:
 
 
 @app.get(f"{API_CUSTOMER_PREFIX}/templates/{{template_id}}/image", tags=["Selfie"])
-async def customer_template_image(template_id: str, request: Request) -> FileResponse:
+async def customer_template_image(template_id: str, request: Request) -> Response:
     if not _check_code_rate_limit(_get_client_ip(request)):
         raise HTTPException(status_code=429, detail="請求過於頻繁，請稍後再試")
     if not _load_selfie_config()["enabled"]:
         raise HTTPException(status_code=403, detail="自拍活動尚未開放")
     _get_template_or_404(template_id)
-    return await _template_image_response(template_id, request.headers.get("accept", ""))
+    return await _template_image_response(template_id, request)
 
 
 def _composite_job(template_id: str, groups: List[List[Dict[str, int]]], raw_photos: List[bytes]) -> str:

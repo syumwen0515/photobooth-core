@@ -37,7 +37,8 @@ def test_favicon_is_served_after_upload_and_returns_204_after_removal(admin_clie
         headers=headers,
     )
     assert uploaded.status_code == 200
-    assert client.get("/api/admin/favicon-status").json() == {"exists": True}
+    first_status = client.get("/api/admin/favicon-status").json()
+    assert first_status["exists"] is True and first_status["version"]
 
     replacement = _icon_bytes((200, 100, 150, 255))
     replaced = client.post(
@@ -52,10 +53,14 @@ def test_favicon_is_served_after_upload_and_returns_204_after_removal(admin_clie
     assert response.content == replacement
     assert response.headers["content-type"] == "image/x-icon"
     assert response.headers["cache-control"] == "no-cache"
+    assert client.get("/api/admin/favicon-status").json()["version"] != first_status["version"]
+    revalidated = client.get("/favicon.ico", headers={"If-None-Match": response.headers["etag"]})
+    assert revalidated.status_code == 304
+    assert revalidated.content == b""
 
     removed = client.delete("/api/admin/favicon", headers=headers)
     assert removed.status_code == 200
-    assert client.get("/api/admin/favicon-status").json() == {"exists": False}
+    assert client.get("/api/admin/favicon-status").json() == {"exists": False, "version": None}
     assert client.get("/favicon.ico").status_code == 204
 
 
