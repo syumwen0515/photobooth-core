@@ -45,24 +45,29 @@ class WatcherFileStabilityTests(unittest.TestCase):
             photo.write_bytes(b"first")
 
             async def write_remaining_data():
-                await asyncio.sleep(0.025)
+                await asyncio.sleep(0.075)
                 photo.write_bytes(b"first-and-final")
 
             async def exercise():
                 writer = asyncio.create_task(write_remaining_data())
-                started = time.monotonic()
+                # perf_counter：Windows 上 monotonic 解析度約 15.6 ms，量不準短間隔
+                started = time.perf_counter()
                 stable = await watcher._wait_for_stable_file(photo)
-                elapsed = time.monotonic() - started
+                elapsed = time.perf_counter() - started
+                writer_finished_first = writer.done()
                 await writer
-                return stable, elapsed
+                return stable, elapsed, writer_finished_first
 
-            with patch.object(watcher, "WATCHER_STABILITY_INTERVAL", 0.01), \
+            # 間隔遠大於 Windows 計時器解析度；寫入落在第一、二次檢查之間
+            with patch.object(watcher, "WATCHER_STABILITY_INTERVAL", 0.05), \
                  patch.object(watcher, "WATCHER_STABILITY_CHECKS", 2), \
-                 patch.object(watcher, "WATCHER_STABILITY_TIMEOUT", 0.5):
-                stable, elapsed = asyncio.run(exercise())
+                 patch.object(watcher, "WATCHER_STABILITY_TIMEOUT", 2.0):
+                stable, elapsed, writer_finished_first = asyncio.run(exercise())
 
         self.assertTrue(stable)
-        self.assertGreaterEqual(elapsed, 0.04)
+        self.assertTrue(writer_finished_first)
+        # 至少要在寫入後再連續兩次大小不變（3 次檢查）
+        self.assertGreaterEqual(elapsed, 0.12)
 
     def test_missing_file_is_not_reported_as_stable(self):
         with tempfile.TemporaryDirectory() as temp_dir:
