@@ -156,6 +156,10 @@ class BackupJobManager:
             job.finished_at = time.time()
             logger.exception("✗ 建立備份失敗")
 
+    def is_running(self) -> bool:
+        with self._lock:
+            return any(job.state == STATE_RUNNING for job in self._jobs.values())
+
     # ── 查詢與下載 ───────────────────────────────────────────
     def latest_for(self, owner: str) -> Optional[BackupJob]:
         self.expire()

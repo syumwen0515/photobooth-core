@@ -1,0 +1,168 @@
+"""後台「上傳加密備份並還原」的狀態管理（單一程序、記憶體狀態）。
+
+流程：上傳（串流寫到 storage 之外）→ 背景完整解密驗證並產生摘要 → 管理員確認 →
+由 main.py 進入維護模式執行還原。同一時間只保留一份待還原的備份。
+"""
+from __future__ import annotations
+
+import logging
+import secrets
+import threading
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Dict, Optional
+
+from app import backup
+
+logger = logging.getLogger(__name__)
+
+STATE_UPLOADING = "uploading"
+STATE_VERIFYING = "verifying"
+STATE_VERIFIED = "verified"
+STATE_INVALID = "invalid"
+STATE_RESTORING = "restoring"
+
+_BUSY_STATES = (STATE_UPLOADING, STATE_VERIFYING, STATE_RESTORING)
+
+
+class RestoreBusyError(RuntimeError):
+    pass
+
+
+@dataclass
+class PendingRestore:
+    id: str
+    owner: str
+    path: Path
+    filename: str
+    state: str = STATE_UPLOADING
+    created_at: float = field(default_factory=time.time)
+    uploaded_bytes: int = 0
+    finished_at: Optional[float] = None
+    info: Optional[Dict[str, Any]] = None
+    error: Optional[str] = None
+
+    def public(self) -> Dict[str, Any]:
+        return {
+            "id": self.id,
+            "state": self.state,
+            "filename": self.filename,
+            "uploaded_bytes": self.uploaded_bytes,
+            "created_at": self.created_at,
+            "info": self.info,
+            "error": self.error,
+        }
+
+
+class RestoreManager:
+    def __init__(self, work_dir: Path, ttl_seconds: float):
+        self.upload_dir = Path(work_dir).resolve() / "restore"
+        self.work_dir = Path(work_dir).resolve()
+        self.ttl_seconds = ttl_seconds
+        self._lock = threading.Lock()
+        self._pending: Optional[PendingRestore] = None
+        self.last_result: Optional[Dict[str, Any]] = None
+
+    # ── 上傳 ─────────────────────────────────────────────────
+    def begin_upload(self, owner: str, filename: str) -> PendingRestore:
+        with self._lock:
+            if self._pending and self._pending.state in _BUSY_STATES:
+                raise RestoreBusyError("已有備份正在上傳、驗證或還原中")
+            self._discard_locked()
+            self.upload_dir.mkdir(parents=True, exist_ok=True)
+            pending_id = secrets.token_urlsafe(16)
+            safe_name = "".join(ch for ch in filename if ch.isalnum() or ch in "-_.")[:120] or "backup.pbbak"
+            self._pending = PendingRestore(
+                id=pending_id, owner=owner, filename=safe_name,
+                path=self.upload_dir / f"{pending_id}.pbbak",
+            )
+            return self._pending
+
+    def fail(self, pending: PendingRestore, message: str) -> None:
+        with self._lock:
+            pending.state = STATE_INVALID
+            pending.error = message
+            pending.finished_at = time.time()
+        pending.path.unlink(missing_ok=True)
+
+    def verify(self, pending: PendingRestore, encryption_key: bytes) -> None:
+        """在背景執行緒完整解密與驗證；成功後 state=verified 並附上摘要。"""
+        pending.state = STATE_VERIFYING
+        try:
+            info = backup.inspect_backup(pending.path, encryption_key, self.upload_dir)
+        except Exception as exc:  # noqa: BLE001 — 錯誤需回報給後台
+            message = str(exc) if isinstance(exc, (ValueError, OSError)) else "備份驗證失敗"
+            logger.warning("✗ 上傳的備份驗證失敗: %s", message)
+            self.fail(pending, message)
+            return
+        with self._lock:
+            if self._pending is not pending:
+                pending.path.unlink(missing_ok=True)
+                return
+            pending.info = info
+            pending.state = STATE_VERIFIED
+            pending.finished_at = time.time()
+        logger.info("✓ 上傳的備份已驗證（%d 個檔案）", info["file_count"])
+
+    # ── 查詢、取消、確認 ─────────────────────────────────────
+    def pending_for(self, owner: str) -> Optional[PendingRestore]:
+        self.expire()
+        with self._lock:
+            pending = self._pending
+        if pending is None or pending.owner != owner:
+            return None
+        return pending
+
+    def is_busy(self) -> bool:
+        with self._lock:
+            return bool(self._pending and self._pending.state in _BUSY_STATES)
+
+    def discard(self, owner: str) -> bool:
+        with self._lock:
+            pending = self._pending
+            if pending is None or pending.owner != owner:
+                return False
+            if pending.state in _BUSY_STATES:
+                raise RestoreBusyError("備份正在上傳、驗證或還原中，無法取消")
+            self._discard_locked()
+            return True
+
+    def claim(self, pending_id: str, owner: str) -> Optional[PendingRestore]:
+        self.expire()
+        with self._lock:
+            pending = self._pending
+            if (
+                pending is None
+                or pending.id != pending_id
+                or pending.owner != owner
+                or pending.state != STATE_VERIFIED
+                or not pending.path.is_file()
+            ):
+                return None
+            pending.state = STATE_RESTORING
+            return pending
+
+    def finish(self, pending: PendingRestore, result: Dict[str, Any]) -> None:
+        with self._lock:
+            self.last_result = result
+            if self._pending is pending:
+                self._pending = None
+        pending.path.unlink(missing_ok=True)
+
+    def expire(self) -> None:
+        now = time.time()
+        with self._lock:
+            pending = self._pending
+            if (
+                pending is not None
+                and pending.state in (STATE_VERIFIED, STATE_INVALID)
+                and pending.finished_at
+                and now - pending.finished_at > self.ttl_seconds
+            ):
+                self._discard_locked()
+
+    def _discard_locked(self) -> None:
+        if self._pending is not None:
+            self._pending.path.unlink(missing_ok=True)
+        self._pending = None

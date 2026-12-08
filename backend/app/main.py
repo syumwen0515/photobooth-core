@@ -18,7 +18,7 @@ import threading
 import time
 import tempfile
 from collections import defaultdict, deque
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional, Dict, Any, List
@@ -41,6 +41,8 @@ from app.ngrok_manager import start_tunnel, stop_tunnel, normalize_domain, get_t
 from app import auth, line_bot
 from app.backup_crypto import BackupKeyError, parse_key as parse_backup_key
 from app.backup_jobs import BackupBusyError, BackupJobManager
+from app.backup import delete_pre_restore_dir, list_pre_restore_dirs, restore_backup
+from app.restore_jobs import STATE_VERIFYING, RestoreBusyError, RestoreManager
 from app.services import composite_service, template_service
 from app.persistence import atomic_write_bytes, atomic_write_json
 from app.request_limits import RequestBodyLimitMiddleware
@@ -91,6 +93,10 @@ from app.config import (
     BACKUP_ENCRYPTION_KEY, BACKUP_WORK_DIR, BACKUP_FILE_EXTENSION, BACKUP_FILENAME_PREFIX,
     BACKUP_DOWNLOAD_TTL_SECONDS, BACKUP_FREE_SPACE_MARGIN_BYTES, API_ADMIN_BACKUP_ROUTE,
     BACKUP_PASSWORD_MAX_LENGTH, BACKUP_MEDIA_TYPE,
+    API_ADMIN_RESTORE_ROUTE, API_ADMIN_RESTORE_UPLOAD_ROUTE, API_ADMIN_RESTORE_STATUS_ROUTE,
+    BACKUP_RESTORE_MAX_UPLOAD_BYTES, BACKUP_RESTORE_UPLOAD_TTL_SECONDS, BACKUP_RESTORE_DRAIN_SECONDS,
+    BACKUP_RESTORE_RETRY_AFTER_SECONDS, BACKUP_RESTORE_FILENAME_HEADER, BACKUP_UPLOAD_WRITE_CHUNK_BYTES,
+    HEALTH_LIVE_ROUTE, MAINTENANCE_PAGE_HTML, WS_CLOSE_SERVICE_RESTART, WS_CLOSE_TRY_AGAIN_LATER,
 )
 
 logging.basicConfig(level=getattr(logging, LOG_LEVEL), format=LOG_FORMAT)
@@ -124,6 +130,13 @@ _backup_jobs = BackupJobManager(
     filename_prefix=BACKUP_FILENAME_PREFIX,
     extension=BACKUP_FILE_EXTENSION,
 )
+
+
+_restore_jobs = RestoreManager(BACKUP_WORK_DIR, BACKUP_RESTORE_UPLOAD_TTL_SECONDS)
+# 還原期間的維護模式：除還原狀態與存活檢查外，所有 HTTP 請求回傳 503
+_maintenance_active = False
+_inflight_requests = 0
+_restore_task: Optional["asyncio.Task[None]"] = None
 
 
 def _backup_key_status() -> tuple[Optional[bytes], Optional[str]]:
@@ -759,13 +772,17 @@ class ConnectionManager:
             if token == session_token
         ])
 
-    async def _close_connections(self, connections: List[WebSocket]) -> None:
+    async def _close_connections(self, connections: List[WebSocket], code: int = 1008) -> None:
         for connection in connections:
             self.disconnect(connection)
             try:
-                await connection.close(code=1008)
+                await connection.close(code=code)
             except Exception as exc:
                 logger.debug("WebSocket close failed during session revocation: %s", exc)
+
+    async def disconnect_all(self) -> None:
+        # 1012 Service Restart：前端會稍後重連，不視為登出
+        await self._close_connections(list(self.active_connections), code=WS_CLOSE_SERVICE_RESTART)
 
     async def broadcast(self, message: Dict[str, Any]) -> None:
         connections = list(self.active_connections)
@@ -883,6 +900,20 @@ def _validate_production_config() -> None:
         raise RuntimeError(f"正式環境的備份金鑰設定錯誤：{key_error}")
 
 
+def _start_watcher(loop: asyncio.AbstractEventLoop) -> None:
+    app.state.observer = start_watcher(
+        INCOMING_DIR, manager, loop, code_assigner=_assign_code, on_ready=_schedule_prewarm,
+    )
+
+
+def _stop_watcher_sync() -> None:
+    observer = getattr(app.state, "observer", None)
+    app.state.observer = None
+    if observer:
+        observer.stop()
+        observer.join()
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     _validate_production_config()
@@ -900,18 +931,15 @@ async def lifespan(app: FastAPI):
     if line_cfg:
         _init_line_bot(line_cfg)
     loop = asyncio.get_running_loop()
-    app.state.observer = start_watcher(
-        INCOMING_DIR, manager, loop, code_assigner=_assign_code, on_ready=_schedule_prewarm,
-    )
+    _start_watcher(loop)
     app.state.cleanup_task = loop.create_task(_session_cleanup_task())
     app.state.perf_task = loop.create_task(_perf_sampler_task())
     logger.info("✓ 拍貼機服務啟動完成")
     yield
     app.state.cleanup_task.cancel()
     app.state.perf_task.cancel()
-    if hasattr(app.state, "observer") and app.state.observer:
-        app.state.observer.stop()
-        app.state.observer.join()
+    if getattr(app.state, "observer", None):
+        _stop_watcher_sync()
         logger.info("🛑 資料夾監聽服務已安全關閉")
     if ngrok_is_active():
         stop_tunnel()
@@ -939,6 +967,7 @@ app.add_middleware(
         ("POST", f"{API_ADMIN_PREFIX}/fonts"): MAX_FONT_BATCH_REQUEST_BYTES,
         ("POST", f"{API_ADMIN_PREFIX}/templates"): MAX_TEMPLATE_REQUEST_BYTES,
         ("POST", f"{API_CUSTOMER_PREFIX}/composite"): MAX_COMPOSITE_REQUEST_BYTES,
+        ("POST", API_ADMIN_RESTORE_UPLOAD_ROUTE): BACKUP_RESTORE_MAX_UPLOAD_BYTES,
     },
 )
 
@@ -949,6 +978,32 @@ app.add_middleware(
     allow_methods=CORS_ALLOW_METHODS,
     allow_headers=CORS_ALLOW_HEADERS,
 )
+
+
+@app.middleware("http")
+async def restore_maintenance_gate(request: Request, call_next):
+    """還原備份期間擋下其他請求，並記錄進行中的請求數供還原前等待。"""
+    global _inflight_requests
+    path = request.url.path
+    if path in (API_ADMIN_RESTORE_STATUS_ROUTE, HEALTH_LIVE_ROUTE):
+        return await call_next(request)
+    if _maintenance_active:
+        if request.method == "GET" and not path.startswith("/api/"):
+            return HTMLResponse(
+                MAINTENANCE_PAGE_HTML,
+                status_code=503,
+                headers={"Retry-After": str(BACKUP_RESTORE_RETRY_AFTER_SECONDS)},
+            )
+        return JSONResponse(
+            {"detail": "系統正在還原備份，請稍後再試", "maintenance": True},
+            status_code=503,
+            headers={"Retry-After": str(BACKUP_RESTORE_RETRY_AFTER_SECONDS)},
+        )
+    _inflight_requests += 1
+    try:
+        return await call_next(request)
+    finally:
+        _inflight_requests -= 1
 
 
 @app.middleware("http")
@@ -1096,6 +1151,10 @@ class BackupCreateRequest(BaseModel):
     include_sensitive: bool = False
 
 
+class PasswordConfirmRequest(BaseModel):
+    password: str = Field(min_length=1, max_length=BACKUP_PASSWORD_MAX_LENGTH)
+
+
 class SelfieSettingsRequest(BaseModel):
     enabled: bool
 
@@ -1213,6 +1272,9 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
     if not _admin_ip_allowed(websocket) or not _origin_allowed(websocket):
         await websocket.close(code=1008)
         return
+    if _maintenance_active:
+        await websocket.close(code=WS_CLOSE_TRY_AGAIN_LATER)
+        return
     pb_session = websocket.cookies.get(SESSION_COOKIE_NAME)
     username = auth.validate_session(pb_session, touch=False)
     if not username:
@@ -1249,7 +1311,7 @@ async def read_root() -> Dict[str, Any]:
     }
 
 
-@app.get("/health/live", tags=["System"], include_in_schema=False)
+@app.get(HEALTH_LIVE_ROUTE, tags=["System"], include_in_schema=False)
 async def health_live() -> Dict[str, str]:
     return {"status": "live"}
 
@@ -1593,6 +1655,8 @@ async def create_admin_backup(
     # 下載備份等同取得所有照片與設定：再次確認密碼（PBKDF2 不可在事件迴圈內執行）
     if not await loop.run_in_executor(None, auth.verify_credentials, username, body.password):
         raise HTTPException(status_code=403, detail="密碼錯誤")
+    if _restore_jobs.is_busy():
+        raise HTTPException(status_code=409, detail="正在上傳或還原備份，請稍後再建立")
     try:
         job = _backup_jobs.prepare(username, body.include_sensitive)
     except BackupBusyError as exc:
@@ -1627,6 +1691,231 @@ async def download_admin_backup(job_id: str, pb_session: Optional[str] = Cookie(
         headers={"Cache-Control": "no-store"},
         background=BackgroundTask(_backup_jobs.discard_file, job),
     )
+
+
+# ==================== 還原 API ====================
+
+async def _confirm_password(username: str, password: str) -> None:
+    if auth.is_account_locked(username):
+        raise HTTPException(status_code=429, detail="密碼錯誤次數過多，請稍後再試")
+    loop = asyncio.get_running_loop()
+    if not await loop.run_in_executor(None, auth.verify_credentials, username, password):
+        raise HTTPException(status_code=403, detail="密碼錯誤")
+
+
+def _ensure_storage_dirs() -> None:
+    for directory in (INCOMING_DIR, BG_DIR, THUMB_DIR, FONTS_DIR, TEMPLATES_DIR):
+        directory.mkdir(parents=True, exist_ok=True)
+
+
+def _reload_state_after_restore() -> List[str]:
+    """storage 被替換後，重新載入所有記憶體快取與設定；回傳非致命警告。"""
+    global _gallery_config_cache, _announcement_config_cache, _selfie_config_cache, _templates_cache
+    warnings: List[str] = []
+    _ensure_storage_dirs()
+    _gallery_config_cache = None
+    _announcement_config_cache = None
+    _selfie_config_cache = None
+    _templates_cache = None
+    _gallery_list_cache.clear()
+    _photo_codes.clear()
+    _code_to_file.clear()
+    try:
+        _load_photo_codes()
+        _assign_codes_for_existing_incoming()
+    except RuntimeError as exc:
+        warnings.append(str(exc))
+    try:
+        _sync_wm_font_cache()
+    except Exception as exc:  # noqa: BLE001
+        warnings.append(f"浮水印快取同步失敗: {exc}")
+    try:
+        auth.init(ACCOUNTS_FILE)
+    except Exception as exc:  # noqa: BLE001
+        warnings.append(f"帳號資料載入失敗: {exc}")
+    # 帳號可能已改變：所有人重新登入
+    auth._sessions.clear()
+    auth._failed_logins.clear()
+    line_bot.reset()
+    line_cfg = _load_line_config()
+    if line_cfg:
+        try:
+            _init_line_bot(line_cfg)
+        except Exception as exc:  # noqa: BLE001
+            warnings.append(f"LINE BOT 初始化失敗: {exc}")
+    return warnings
+
+
+async def _run_restore(pending, encryption_key: bytes, username: str) -> None:
+    global _maintenance_active
+    loop = asyncio.get_running_loop()
+    result: Dict[str, Any] = {
+        "state": "failed",
+        "filename": pending.filename,
+        "by": username,
+        "started_at": time.time(),
+        "previous": None,
+        "warnings": [],
+        "error": None,
+    }
+    _maintenance_active = True
+    logger.warning(f"⚠ {username} 開始還原備份，進入維護模式")
+    try:
+        await manager.disconnect_all()
+        deadline = time.monotonic() + BACKUP_RESTORE_DRAIN_SECONDS
+        while _inflight_requests > 0 and time.monotonic() < deadline:
+            await asyncio.sleep(0.1)
+        await loop.run_in_executor(None, _stop_watcher_sync)
+        pending_thumbs = [future for future in _thumb_inflight.values() if not future.done()]
+        if pending_thumbs:
+            await asyncio.wait(pending_thumbs, timeout=BACKUP_RESTORE_DRAIN_SECONDS)
+        previous = await loop.run_in_executor(None, functools.partial(
+            restore_backup, pending.path, STORAGE_DIR,
+            encryption_key=encryption_key, require_encrypted=True,
+        ))
+        result["warnings"] = _reload_state_after_restore()
+        result["previous"] = previous.name if previous else None
+        result["state"] = "done"
+        logger.warning(f"✓ 備份還原完成，原資料保留於 {result['previous']}")
+    except asyncio.CancelledError:
+        result["error"] = "還原被中斷（服務正在關閉）"
+        raise
+    except Exception as exc:  # noqa: BLE001 — 失敗時 storage 維持原狀，錯誤回報後台
+        result["error"] = str(exc) if isinstance(exc, (ValueError, OSError)) else "還原失敗"
+        logger.exception("✗ 備份還原失敗，storage 維持原狀")
+    finally:
+        result["finished_at"] = time.time()
+        try:
+            _ensure_storage_dirs()
+            _start_watcher(loop)
+        except Exception:  # noqa: BLE001
+            logger.exception("✗ 還原後無法重新啟動資料夾監聽")
+            result["warnings"].append("資料夾監聽無法重新啟動，請重新啟動服務")
+        _restore_jobs.finish(pending, result)
+        _maintenance_active = False
+
+
+@app.get(API_ADMIN_RESTORE_STATUS_ROUTE, tags=["Backup"], summary="還原狀態（僅最高管理者）")
+async def get_restore_status(pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, Any]:
+    username = _require_super_admin(pb_session, "僅 admin 可還原備份")
+    key, key_error = _backup_key_status()
+    pending = _restore_jobs.pending_for(username)
+    return {
+        "key_configured": key is not None,
+        "key_error": key_error,
+        "max_upload_bytes": BACKUP_RESTORE_MAX_UPLOAD_BYTES,
+        "maintenance": _maintenance_active,
+        "pending": pending.public() if pending else None,
+        "last_result": _restore_jobs.last_result,
+    }
+
+
+async def _stream_request_to_file(request: Request, destination: Path) -> int:
+    loop = asyncio.get_running_loop()
+    handle = await loop.run_in_executor(None, functools.partial(destination.open, "xb"))
+    size = 0
+    buffer = bytearray()
+    try:
+        async for chunk in request.stream():
+            size += len(chunk)
+            if size > BACKUP_RESTORE_MAX_UPLOAD_BYTES:
+                raise HTTPException(status_code=413, detail="備份檔超過上傳大小限制")
+            buffer += chunk
+            if len(buffer) >= BACKUP_UPLOAD_WRITE_CHUNK_BYTES:
+                await loop.run_in_executor(None, handle.write, bytes(buffer))
+                buffer.clear()
+        if buffer:
+            await loop.run_in_executor(None, handle.write, bytes(buffer))
+    finally:
+        await loop.run_in_executor(None, handle.close)
+    return size
+
+
+@app.post(API_ADMIN_RESTORE_UPLOAD_ROUTE, tags=["Backup"], summary="上傳加密備份並驗證（僅最高管理者）")
+async def upload_restore_backup(request: Request, pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, Any]:
+    username = _require_super_admin(pb_session, "僅 admin 可還原備份")
+    key, key_error = _backup_key_status()
+    if key is None:
+        raise HTTPException(status_code=400, detail=key_error or "伺服器尚未設定 BACKUP_ENCRYPTION_KEY，無法驗證加密備份")
+    if _backup_jobs.is_running():
+        raise HTTPException(status_code=409, detail="備份建立中，請稍後再上傳")
+    declared = request.headers.get("content-length")
+    if declared and declared.isdigit():
+        usage = await asyncio.get_running_loop().run_in_executor(None, shutil.disk_usage, BACKUP_WORK_DIR.parent)
+        if usage.free < int(declared) + BACKUP_FREE_SPACE_MARGIN_BYTES:
+            raise HTTPException(status_code=400, detail="磁碟空間不足，無法上傳備份")
+    filename = unquote(request.headers.get(BACKUP_RESTORE_FILENAME_HEADER, "")) or "backup.pbbak"
+    try:
+        pending = _restore_jobs.begin_upload(username, filename)
+    except RestoreBusyError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    try:
+        size = await _stream_request_to_file(request, pending.path)
+    except BaseException as exc:
+        _restore_jobs.fail(pending, "上傳未完成")
+        if isinstance(exc, HTTPException):
+            raise
+        if isinstance(exc, OSError):
+            raise HTTPException(status_code=500, detail=f"無法儲存上傳的備份: {exc}")
+        raise
+    if size == 0:
+        _restore_jobs.fail(pending, "上傳的檔案是空的")
+        raise HTTPException(status_code=400, detail="上傳的檔案是空的")
+    pending.uploaded_bytes = size
+    pending.state = STATE_VERIFYING
+    asyncio.get_running_loop().run_in_executor(None, _restore_jobs.verify, pending, key)
+    logger.info(f"✓ {username} 上傳備份 {pending.filename}（{size} bytes），開始驗證")
+    return {"pending": pending.public()}
+
+
+@app.delete(API_ADMIN_RESTORE_UPLOAD_ROUTE, tags=["Backup"], summary="取消待還原的備份")
+async def cancel_restore_upload(pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, Any]:
+    username = _require_super_admin(pb_session, "僅 admin 可還原備份")
+    try:
+        removed = _restore_jobs.discard(username)
+    except RestoreBusyError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    return {"removed": removed}
+
+
+@app.post(f"{API_ADMIN_RESTORE_ROUTE}/{{pending_id}}/confirm", tags=["Backup"], summary="確認還原（進入維護模式）")
+async def confirm_restore(
+    pending_id: str, body: PasswordConfirmRequest, pb_session: Optional[str] = Cookie(default=None),
+) -> Dict[str, Any]:
+    global _restore_task
+    username = _require_super_admin(pb_session, "僅 admin 可還原備份")
+    key, key_error = _backup_key_status()
+    if key is None:
+        raise HTTPException(status_code=400, detail=key_error or "伺服器尚未設定 BACKUP_ENCRYPTION_KEY")
+    await _confirm_password(username, body.password)
+    if _backup_jobs.is_running() or _maintenance_active:
+        raise HTTPException(status_code=409, detail="備份建立或還原進行中，請稍後再試")
+    pending = _restore_jobs.claim(pending_id, username)
+    if pending is None:
+        raise HTTPException(status_code=404, detail="找不到已驗證的備份，請重新上傳")
+    _restore_task = asyncio.create_task(_run_restore(pending, key, username))
+    return {"state": "restoring"}
+
+
+@app.get(f"{API_ADMIN_RESTORE_ROUTE}/previous", tags=["Backup"], summary="列出還原前保留的資料")
+async def list_previous_storage(pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, Any]:
+    _require_super_admin(pb_session, "僅 admin 可管理還原前資料")
+    entries = await asyncio.get_running_loop().run_in_executor(None, list_pre_restore_dirs, STORAGE_DIR)
+    return {"entries": entries}
+
+
+@app.post(f"{API_ADMIN_RESTORE_ROUTE}/previous/{{name}}/delete", tags=["Backup"], summary="永久刪除還原前保留的資料")
+async def delete_previous_storage(
+    name: str, body: PasswordConfirmRequest, pb_session: Optional[str] = Cookie(default=None),
+) -> Dict[str, str]:
+    username = _require_super_admin(pb_session, "僅 admin 可管理還原前資料")
+    await _confirm_password(username, body.password)
+    try:
+        await asyncio.get_running_loop().run_in_executor(None, delete_pre_restore_dir, name, STORAGE_DIR)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    logger.warning(f"⚠ {username} 永久刪除還原前資料 {name}")
+    return {"message": "已刪除"}
 
 
 # ==================== 公開照片集 API ====================
