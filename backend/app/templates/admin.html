@@ -1175,6 +1175,7 @@
                 <div class="px-5 pb-5 space-y-3 border-t border-wa-light">
                     <p class="text-xs text-wa-blue font-light pt-4" data-i18n="access.intro">每行一項，空白代表不限制。儲存前會確認你目前的連線仍然可以進入後台。萬一被擋在外面：用 SSH 登入伺服器執行 python -m app.settings_cli reset-access，幾秒內會清除白名單與信任網址；或用 SSH 通道（ssh -L）從本機開啟後台。有設定環境變數的項目以環境變數為準，這裡只能查看。</p>
                     <p id="accessClientIp" class="access-ip text-wa-gray font-light"></p>
+                    <p id="accessProxyWarning" class="access-ip text-sm font-light hidden" style="color:#b45309"></p>
                     <div id="accessSettingsList"></div>
                     <div>
                         <label class="block text-xs text-wa-blue font-light mb-1" for="accessPassword" data-i18n="access.password">確認目前密碼（變更後台存取限制時需要）</label>
@@ -1604,6 +1605,7 @@
             'access.password':     '確認目前密碼（變更後台存取限制時需要）',
             'access.needPassword': '變更後台存取限制需要輸入目前的密碼',
             'access.clientIp':     '你目前的連線 IP：{0}',
+            'access.proxyIgnored': '⚠ 這個連線經本機的 ngrok 或反向代理轉送，但伺服器沒有信任它的 X-Forwarded-For，所有訪客都會被當成 127.0.0.1（共用速率限制，一個掃描機器人就會擋住全部人；IP 白名單也無法使用）。請在環境變數檔設定 TRUSTED_PROXY_IPS=127.0.0.1,::1 並重啟服務。',
             'access.clientLocal':  '你目前的連線 IP：{0}（在伺服器本機或經 SSH 通道直接連線，白名單不會擋住這個連線）',
             'access.group.admin':  '後台存取',
             'access.group.scan':   '掃描偵測路徑',
@@ -1928,6 +1930,7 @@
             'access.password':     'Confirm current password (needed for access restrictions)',
             'access.needPassword': 'Enter your current password to change access restrictions',
             'access.clientIp':     'Your current IP: {0}',
+            'access.proxyIgnored': '⚠ This connection came through a local ngrok or reverse proxy, but the server does not trust its X-Forwarded-For, so every visitor is seen as 127.0.0.1 (shared rate limits, one scanner blocks everyone, IP allowlist unusable). Set TRUSTED_PROXY_IPS=127.0.0.1,::1 in the environment file and restart the service.',
             'access.clientLocal':  'Your current IP: {0} (direct local or SSH-tunnel connection, never blocked by the allowlist)',
             'access.group.admin':  'Admin access',
             'access.group.scan':   'Scan detection paths',
@@ -4205,6 +4208,9 @@
     function renderAccessSettings(data) {
         const ipKey = data.direct_local ? 'access.clientLocal' : 'access.clientIp';
         document.getElementById('accessClientIp').textContent = t(ipKey, data.client_ip || '-');
+        const proxyWarning = document.getElementById('accessProxyWarning');
+        proxyWarning.textContent = data.forwarded_ip_ignored ? t('access.proxyIgnored') : '';
+        proxyWarning.classList.toggle('hidden', !data.forwarded_ip_ignored);
         const list = document.getElementById('accessSettingsList');
         list.innerHTML = '';
         const ids = [];

@@ -207,7 +207,18 @@ def _trusted_proxy_networks(entries: Tuple[str, ...]) -> Tuple[Any, ...]:
     return tuple(networks)
 
 
+def _is_loopback(host: str) -> bool:
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
 def _is_trusted_proxy(host: str) -> bool:
+    # 後台啟動的 ngrok 從本機 loopback 轉送，並且一定會在 X-Forwarded-For 最後「附加」客人真實 IP
+    # （ngrok 官方文件），所以隧道啟動期間自動信任 loopback，不必另外設定 TRUSTED_PROXY_IPS。
+    if ngrok_is_active() and _is_loopback(host):
+        return True
     if not TRUSTED_PROXY_IPS:
         return False
     if host in TRUSTED_PROXY_IPS:
@@ -262,12 +273,35 @@ def _is_direct_local_request(request: Request | WebSocket) -> bool:
     ngrok 與反向代理同樣從本機連進來，但一定會加上轉送標頭，因此不算本機直接開啟。
     """
     client_host = request.client.host if request.client else ""
-    try:
-        if not ipaddress.ip_address(client_host).is_loopback:
-            return False
-    except ValueError:
+    if not _is_loopback(client_host):
         return False
     return not any(header in request.headers for header in DIRECT_LOCAL_PROXY_HEADERS)
+
+
+def _forwarded_ip_ignored(request: Request | WebSocket) -> bool:
+    """請求經本機的代理或通道（例如另外執行的 ngrok）轉送，但 loopback 不在可信代理內，
+    所以客人的真實 IP 被忽略、所有人都會被當成 127.0.0.1。"""
+    client_host = request.client.host if request.client else ""
+    return (
+        _is_loopback(client_host)
+        and "x-forwarded-for" in request.headers
+        and not _is_trusted_proxy(client_host)
+    )
+
+
+_forwarded_ip_warning_logged = False
+
+
+def _warn_if_forwarded_ip_ignored(request: Request | WebSocket) -> None:
+    global _forwarded_ip_warning_logged
+    if _forwarded_ip_warning_logged or not _forwarded_ip_ignored(request):
+        return
+    _forwarded_ip_warning_logged = True
+    logger.warning(
+        "收到經本機代理或 ngrok 轉送的請求，但 TRUSTED_PROXY_IPS 未包含 loopback，"
+        "所有訪客都會被當成 127.0.0.1（共用速率限制與掃描封鎖）。"
+        "若 ngrok 或反向代理跑在同一台機器，請設定 TRUSTED_PROXY_IPS=127.0.0.1,::1"
+    )
 
 
 def _ip_in_networks(ip: str, networks: Tuple[Any, ...]) -> bool:
@@ -1260,6 +1294,7 @@ async def protect_static_incoming(request: Request, call_next):
 
 @app.middleware("http")
 async def detect_scan_probes(request: Request, call_next):
+    _warn_if_forwarded_ip_ignored(request)
     ip = _rate_limit_key(_get_client_ip(request))
     now = time.monotonic()
     if _scan_is_blocked(ip, now):
@@ -3253,6 +3288,7 @@ async def get_system_settings(request: Request, pb_session: Optional[str] = Cook
         "settings": _runtime_settings.describe(),
         "client_ip": _get_client_ip(request),
         "direct_local": _is_direct_local_request(request),
+        "forwarded_ip_ignored": _forwarded_ip_ignored(request),
     }
 
 
@@ -3280,6 +3316,7 @@ async def update_system_settings(
         "settings": _runtime_settings.describe(),
         "client_ip": _get_client_ip(request),
         "direct_local": _is_direct_local_request(request),
+        "forwarded_ip_ignored": _forwarded_ip_ignored(request),
         "changed": sorted(changed),
     }
 
