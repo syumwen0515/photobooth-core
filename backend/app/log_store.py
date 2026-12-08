@@ -1,0 +1,281 @@
+"""
+後台「維護 → 系統日誌」的日誌檔寫入與讀取。
+
+服務原本只把日誌輸出到 stderr（systemd 下進 journald、Windows 下在主控台視窗），
+後台無法讀取；這裡另外寫一份輪替日誌檔，並提供篩選、分頁與匯出。
+
+- 寫入時即遮蔽密碼、Token、Cookie、取件碼與已知憑證值，日誌檔本身不含這些資料；
+  讀取時再遮蔽一次，涵蓋寫入後才設定的憑證。
+- 多行訊息（例如 traceback）的後續行一律縮排，讓「行首是 [時間] 等級:」只會是新紀錄的開頭，
+  避免訊息內容偽造出另一筆紀錄。
+- IP 位址可在讀取時選擇遮蔽（預設遮蔽，方便把下載的日誌交給他人排查）。
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import logging
+import re
+import threading
+import time
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
+from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
+
+LEVEL_ORDER = {"DEBUG": 10, "INFO": 20, "WARNING": 30, "ERROR": 40, "CRITICAL": 50}
+REDACTED = "***"
+CONTINUATION_INDENT = "    "
+MIN_SECRET_LENGTH = 6
+SECRETS_CACHE_SECONDS = 30.0  # 每筆日誌都會遮蔽，已知憑證值不必每次重讀設定檔
+
+_RECORD_HEAD = re.compile(
+    r"^\[(?P<ts>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3})\] (?P<level>DEBUG|INFO|WARNING|ERROR|CRITICAL): "
+)
+_KEY_VALUE = re.compile(
+    r"(?i)(?P<key>\b(?:password|passwd|pwd|secret|token|auth_?token|access_?token|refresh_?token|"
+    r"channel_secret|channel_access_token|api_?key|csrf_?token|x-csrf-token|pb_session|session_?id|"
+    r"cookie|authorization)\b[\"']?\s*[:=]\s*[\"']?)(?P<value>(?:bearer\s+|basic\s+)?[^\s\"'&,;}]+)"
+)
+_BEARER = re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}")
+_IPV4 = re.compile(r"(?<![\w.])(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?![\w.])")
+_IPV6 = re.compile(r"(?<![\w:])(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}(?![\w:])")
+
+
+class Redactor:
+    def __init__(self, code_path_prefixes: Sequence[str] = (),
+                 secrets_provider: Optional[Callable[[], Iterable[str]]] = None):
+        self._code_paths = (
+            re.compile("(" + "|".join(re.escape(p) for p in code_path_prefixes) + r")([^/\s?\"'#]+)")
+            if code_path_prefixes else None
+        )
+        self._secrets_provider = secrets_provider
+        self._secrets_cache: List[str] = []
+        self._secrets_loaded_at: Optional[float] = None
+        self._secrets_lock = threading.Lock()
+
+    def invalidate_secrets(self) -> None:
+        """憑證變更（例如後台儲存 LINE／ngrok 設定）後呼叫，下一筆日誌就會遮蔽新值。"""
+        with self._secrets_lock:
+            self._secrets_loaded_at = None
+
+    def _known_secrets(self) -> List[str]:
+        if self._secrets_provider is None:
+            return []
+        now = time.monotonic()
+        with self._secrets_lock:
+            if self._secrets_loaded_at is not None and now - self._secrets_loaded_at < SECRETS_CACHE_SECONDS:
+                return self._secrets_cache
+            try:
+                values = {str(v) for v in self._secrets_provider() if v}
+            except Exception:
+                values = set()
+            # 長的先換，避免短值先換掉長值的一部分
+            self._secrets_cache = sorted(
+                (v for v in values if len(v) >= MIN_SECRET_LENGTH), key=len, reverse=True,
+            )
+            self._secrets_loaded_at = now
+            return self._secrets_cache
+
+    def redact(self, text: str) -> str:
+        for secret in self._known_secrets():
+            text = text.replace(secret, REDACTED)
+        text = _BEARER.sub(lambda m: f"{m.group(1)} {REDACTED}", text)
+        text = _KEY_VALUE.sub(
+            lambda m: m.group("key") + (REDACTED if m.group("value") != REDACTED else m.group("value")), text,
+        )
+        if self._code_paths is not None:
+            text = self._code_paths.sub(lambda m: m.group(1) + REDACTED, text)
+        return text
+
+
+def mask_ips(text: str) -> str:
+    def v4(m: re.Match) -> str:
+        parts = m.groups()
+        if any(int(p) > 255 for p in parts):
+            return m.group(0)
+        return f"{parts[0]}.{parts[1]}.x.x"
+
+    def v6(m: re.Match) -> str:
+        raw = m.group(0)
+        try:
+            addr = ipaddress.IPv6Address(raw)
+        except ValueError:
+            return raw
+        if addr.is_loopback:
+            return raw
+        groups = addr.exploded.split(":")
+        return f"{groups[0].lstrip('0') or '0'}:{groups[1].lstrip('0') or '0'}:x:x::"
+
+    return _IPV6.sub(v6, _IPV4.sub(v4, text))
+
+
+class _FileFormatter(logging.Formatter):
+    def __init__(self, fmt: str, redactor: Redactor):
+        super().__init__(fmt)
+        self._redactor = redactor
+
+    def format(self, record: logging.LogRecord) -> str:
+        text = super().format(record)
+        try:
+            text = self._redactor.redact(text)
+        except Exception:
+            pass
+        lines = text.splitlines() or [""]
+        return "\n".join([lines[0]] + [CONTINUATION_INDENT + line for line in lines[1:]])
+
+
+class _SkipAccessPaths(logging.Filter):
+    """不把指定路徑的 uvicorn 存取紀錄寫進日誌檔（例如後台每 5 秒讀取日誌本身，避免洗版）。"""
+
+    def __init__(self, paths: Sequence[str]):
+        super().__init__()
+        self._paths = tuple(paths)
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.name != "uvicorn.access" or not self._paths:
+            return True
+        args = record.args if isinstance(record.args, tuple) else ()
+        if len(args) >= 3 and isinstance(args[2], str):
+            path = args[2].split("?", 1)[0]
+            return path not in self._paths
+        return True
+
+
+class LogStore:
+    def __init__(self, directory: Path, filename: str, max_bytes: int, backup_count: int,
+                 log_format: str, redactor: Redactor, skip_access_paths: Sequence[str] = ()):
+        self.directory = Path(directory)
+        self.path = self.directory / filename
+        self.max_bytes = max_bytes
+        self.backup_count = backup_count
+        self.redactor = redactor
+        self._log_format = log_format
+        self._skip_access_paths = tuple(skip_access_paths)
+        self._handler: Optional[RotatingFileHandler] = None
+        self._lock = threading.Lock()
+        self.error: Optional[str] = None
+
+    @property
+    def enabled(self) -> bool:
+        return self._handler is not None
+
+    def install(self, loggers: Sequence[logging.Logger]) -> bool:
+        """建立日誌檔 handler 並掛到指定 logger；失敗時記錄原因、服務照常運作。"""
+        with self._lock:
+            if self._handler is not None:
+                return True
+            try:
+                self.directory.mkdir(parents=True, exist_ok=True)
+                handler = RotatingFileHandler(
+                    self.path, maxBytes=self.max_bytes, backupCount=self.backup_count, encoding="utf-8",
+                )
+            except OSError as exc:
+                self.error = f"無法寫入日誌目錄 {self.directory}：{exc}"
+                return False
+            handler.setFormatter(_FileFormatter(self._log_format, self.redactor))
+            handler.addFilter(_SkipAccessPaths(self._skip_access_paths))
+            for target in loggers:
+                target.addHandler(handler)
+            self._handler = handler
+            self._loggers = list(loggers)
+            self.error = None
+            return True
+
+    def uninstall(self) -> None:
+        with self._lock:
+            if self._handler is None:
+                return
+            for target in getattr(self, "_loggers", []):
+                target.removeHandler(self._handler)
+            self._handler.close()
+            self._handler = None
+
+    def files(self) -> List[Path]:
+        """由舊到新排列的日誌檔（photobooth.log.N … photobooth.log）。"""
+        result = []
+        for index in range(self.backup_count, 0, -1):
+            candidate = self.path.with_name(f"{self.path.name}.{index}")
+            if candidate.is_file():
+                result.append(candidate)
+        if self.path.is_file():
+            result.append(self.path)
+        return result
+
+    def total_bytes(self) -> int:
+        total = 0
+        for path in self.files():
+            try:
+                total += path.stat().st_size
+            except OSError:
+                pass
+        return total
+
+    def _records(self) -> List[Tuple[str, str, str]]:
+        if self._handler is not None:
+            try:
+                self._handler.flush()
+            except Exception:
+                pass
+        records: List[Tuple[str, str, str]] = []
+        for path in self.files():
+            try:
+                content = path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue  # 讀取當下剛好被輪替
+            for line in content.splitlines():
+                match = _RECORD_HEAD.match(line)
+                if match:
+                    records.append((match.group("ts"), match.group("level"), line))
+                elif records:
+                    ts, level, text = records[-1]
+                    records[-1] = (ts, level, text + "\n" + line)
+                elif line.strip():
+                    records.append(("", "INFO", line))  # 檔案開頭殘留的續行
+        return records
+
+    def _filtered(self, min_level: str, query: str, hide_ips: bool) -> List[Tuple[str, str, str]]:
+        threshold = LEVEL_ORDER.get(min_level.upper(), 0)
+        needle = query.strip().lower()
+        result = []
+        for ts, level, text in self._records():
+            if LEVEL_ORDER.get(level, 0) < threshold:
+                continue
+            text = self.redactor.redact(text)
+            if hide_ips:
+                text = mask_ips(text)
+            if needle and needle not in text.lower():
+                continue
+            result.append((ts, level, text))
+        return result
+
+    def read(self, *, min_level: str = "DEBUG", query: str = "", hide_ips: bool = True,
+             limit: int = 200, before: Optional[str] = None, before_keep: int = 0) -> Dict[str, object]:
+        """回傳最新（或游標之前）的 limit 筆，順序由舊到新。
+
+        游標是目前畫面最舊一筆的時間戳 before，加上同一時間戳中比它更早、尚未顯示的筆數 before_keep。
+        新紀錄只會加在最後面，所以持續寫入時「載入更早」也不會重複或漏掉。
+        """
+        records = self._filtered(min_level, query, hide_ips)
+        if before is not None:
+            first = next((i for i, r in enumerate(records) if r[0] >= before), len(records))
+            if first < len(records) and records[first][0] == before:
+                first += max(before_keep, 0)
+            records = records[:first]
+        start = max(len(records) - limit, 0) if limit > 0 else len(records)
+        page = records[start:]
+        cursor = None
+        if page and start > 0:
+            oldest = page[0][0]
+            first_same = start
+            while first_same > 0 and records[first_same - 1][0] == oldest:
+                first_same -= 1
+            cursor = {"before": oldest, "before_keep": start - first_same}
+        return {
+            "entries": [{"ts": ts, "level": level, "text": text} for ts, level, text in page],
+            "has_more": start > 0,
+            "cursor": cursor,
+        }
+
+    def export(self, *, min_level: str = "DEBUG", query: str = "", hide_ips: bool = True) -> str:
+        records = self._filtered(min_level, query, hide_ips)
+        return "".join(text + "\n" for _, _, text in records)

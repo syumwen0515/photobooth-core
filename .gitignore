@@ -32,3 +32,6 @@ env/
 Thumbs.db
 .DS_Store
 *.pbkey
+
+# 系統日誌檔（LOG_DIR，後台「維護 → 系統日誌」）
+backend/logs/
