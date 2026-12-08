@@ -55,7 +55,10 @@ CORS_ALLOW_METHODS = ["GET", "POST", "PUT", "DELETE", "OPTIONS"]
 CORS_ALLOW_HEADERS = ["Content-Type", "Cookie", "X-Requested-With", "X-CSRF-Token"]
 
 # 日誌設定
-LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO")
+LOG_LEVEL_CHOICES = ("DEBUG", "INFO", "WARNING", "ERROR")
+LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").strip().upper() or "INFO"
+if LOG_LEVEL not in LOG_LEVEL_CHOICES:
+    raise ValueError(f"LOG_LEVEL must be one of {', '.join(LOG_LEVEL_CHOICES)}")
 LOG_FORMAT = "[%(asctime)s] %(levelname)s: %(message)s"
 
 # API 設定
@@ -343,6 +346,31 @@ BACKUP_RESTORE_FILENAME_HEADER = "X-Backup-Filename"
 BACKUP_UPLOAD_WRITE_CHUNK_BYTES = 4 * 1024 * 1024
 if BACKUP_RESTORE_WINDOW_SECONDS <= 0:
     raise ValueError("BACKUP_RESTORE_WINDOW_SECONDS must be positive")
+
+# 後台「系統參數」：可在管理頁即時調整的設定（僅 admin）。
+# 優先序：有設定對應環境變數時以環境變數為準，後台顯示為唯讀；否則使用 SYSTEM_SETTINGS_FILE，最後才是預設值。
+# 上下限只約束後台輸入（環境變數沿用上方既有檢查）；ui_scale 是後台顯示單位換算（例如位元組 → MB）。
+SYSTEM_SETTINGS_FILE = STORAGE_DIR / "system_settings.json"
+API_ADMIN_SYSTEM_SETTINGS_ROUTE = f"{API_ADMIN_PREFIX}/system-settings"
+SYSTEM_SETTING_SPECS = (
+    {"key": "login_rate_limit", "env": "LOGIN_RATE_LIMIT", "kind": "int",
+     "default": LOGIN_RATE_LIMIT, "min": 5, "max": 100, "ui_scale": 1},
+    {"key": "selfie_rate_limit", "env": "SELFIE_RATE_LIMIT", "kind": "int",
+     "default": SELFIE_RATE_LIMIT, "min": 1, "max": 120, "ui_scale": 1},
+    {"key": "scan_detect_window_seconds", "env": "SCAN_DETECT_WINDOW_SECONDS", "kind": "int",
+     "default": SCAN_DETECT_WINDOW_SECONDS, "min": 10, "max": 3600, "ui_scale": 1},
+    {"key": "scan_block_threshold", "env": "SCAN_BLOCK_THRESHOLD", "kind": "int",
+     "default": SCAN_BLOCK_THRESHOLD, "min": 2, "max": 100, "ui_scale": 1},
+    {"key": "scan_block_duration_seconds", "env": "SCAN_BLOCK_DURATION_SECONDS", "kind": "int",
+     "default": SCAN_BLOCK_DURATION_SECONDS, "min": 30, "max": 24 * 60 * 60, "ui_scale": 1},
+    {"key": "min_free_storage_bytes", "env": "MIN_FREE_STORAGE_BYTES", "kind": "int",
+     "default": MIN_FREE_STORAGE_BYTES, "min": 0, "max": 1024 ** 4, "ui_scale": 1024 * 1024},
+    {"key": "backup_restore_window_seconds", "env": "BACKUP_RESTORE_WINDOW_SECONDS", "kind": "int",
+     "default": BACKUP_RESTORE_WINDOW_SECONDS, "min": 5 * 60, "max": 24 * 60 * 60, "ui_scale": 60},
+    {"key": "log_level", "env": "LOG_LEVEL", "kind": "choice",
+     "default": LOG_LEVEL, "choices": LOG_LEVEL_CHOICES},
+)
+
 HEALTH_LIVE_ROUTE = "/health/live"
 WS_CLOSE_SERVICE_RESTART = 1012
 WS_CLOSE_TRY_AGAIN_LATER = 1013

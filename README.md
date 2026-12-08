@@ -146,7 +146,7 @@ ngrok 隧道會自動使用伺服器實際監聽的 port，無須手動填寫。
 - 若經反向代理，依下方來源 IP 說明設定 `TRUSTED_PROXY_IPS`；代理須覆寫用戶端提供的 `X-Forwarded-For`，並停用 Uvicorn proxy headers。
 - 啟動程式使用 `backend/requirements.lock.txt` 鎖定的套件。升級依賴時先更新鎖檔並通過 CI，再部署同一組鎖定版本。
 - 將服務交由 OS service manager / process supervisor 常駐並自動重啟；將 stdout/stderr 收集至受控、有輪替與容量限制的日誌系統。部署監控應輪詢 `/health/live` 和 `/health/ready`，並對非 200 與磁碟空間告警。
-- 定期備份整個 `backend/storage/`（後台「系統 → 加密備份」或 CLI，見下節），並在正式使用前演練還原；完整備份含帳號雜湊、LINE/ngrok 憑證及照片，應儲存在 repository 外的受限或加密位置。加密備份的 `.pbkey` 金鑰檔須與備份檔分開保存。
+- 定期備份整個 `backend/storage/`（後台「維護 → 加密備份」或 CLI，見下節），並在正式使用前演練還原；完整備份含帳號雜湊、LINE/ngrok 憑證及照片，應儲存在 repository 外的受限或加密位置。加密備份的 `.pbkey` 金鑰檔須與備份檔分開保存。
 - 目前不會自動清除照片；上線前應制定保留期限與人工清理流程，並監控 `storage/` 所在磁碟空間。
 - 在使用客戶自拍或公開 Gallery 前，營運方應提供拍攝目的、公開範圍、保存期限、刪除方式及聯絡窗口的清楚告知；不要假設瀏覽器端防另存能阻止用戶保存已收到的影像。
 - 正式部署前執行回歸測試：`cd backend && ../.venv/bin/python -m pytest -q tests`（開發環境依賴見 `backend/requirements-dev.lock.txt`）。
@@ -172,7 +172,7 @@ python -m app.backup restore /secure/backups/photobooth-2026-12-01.zip
 
 #### 後台建立並下載加密備份
 
-最高管理者（`admin`）可在後台「系統 → 加密備份」重新輸入密碼後建立備份。服務不需停止，也不需要事先設定任何金鑰。
+最高管理者（`admin`）可在後台「維護 → 加密備份」重新輸入密碼後建立備份。服務不需停止，也不需要事先設定任何金鑰。
 
 1. 每份備份都會產生一把**新的專屬金鑰**。完成後畫面出現兩個按鈕：**① 下載金鑰檔**（`.pbkey`）與 **② 下載備份檔**（`.pbbak`），兩者檔名開頭相同。
 2. 伺服器**不保存金鑰**：金鑰只在記憶體中，30 分鐘逾時或建立下一份備份時即清除。
@@ -195,7 +195,7 @@ python -m app.backup restore /secure/backups/photobooth-2026-12-01.zip
 
 #### 後台上傳還原
 
-最高管理者可在後台「系統 → 還原備份」選擇 `.pbbak` 與同一組的 `.pbkey`，服務不需停止：
+最高管理者可在後台「維護 → 還原備份」選擇 `.pbbak` 與同一組的 `.pbkey`，服務不需停止：
 
 1. **上傳**：瀏覽器把檔案串流到伺服器的 `BACKUP_WORK_DIR/restore/`（在 storage 之外），上限 `BACKUP_RESTORE_MAX_UPLOAD_BYTES`（預設 50 GiB）。只接受加密備份，未加密的 ZIP 會被拒絕。接著送出金鑰檔（只保存在記憶體）。
    **時限**：從開始上傳起，必須在 `BACKUP_RESTORE_WINDOW_SECONDS`（預設 60 分鐘）內上傳完備份檔**並**送出同一組的金鑰檔；上傳途中逾時會中止（408），等待金鑰時逾時則由每分鐘執行的背景工作刪除上傳檔，不必等管理員開啟後台。逾時後需重新上傳兩個檔案。
@@ -224,9 +224,9 @@ HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/�
 
 | 環境變數 | 預設 | 說明 |
 |---|---:|---|
-| `SCAN_DETECT_WINDOW_SECONDS` | `60` | 滑動視窗秒數，必須大於 0 |
-| `SCAN_BLOCK_THRESHOLD` | `5` | 視窗內達此次數即封鎖，必須大於 0 |
-| `SCAN_BLOCK_DURATION_SECONDS` | `300` | 封鎖秒數，必須大於 0 |
+| `SCAN_DETECT_WINDOW_SECONDS` | `60` | 滑動視窗秒數，必須大於 0（後台可調） |
+| `SCAN_BLOCK_THRESHOLD` | `5` | 視窗內達此次數即封鎖，必須大於 0（後台可調） |
+| `SCAN_BLOCK_DURATION_SECONDS` | `300` | 封鎖秒數，必須大於 0（後台可調） |
 | `SCAN_SENSITIVE_PATHS` | 見 `backend/app/config.py` | 逗號分隔的敏感路徑；一般項目同時比對自身與子路徑，結尾 `*` 則比對字首。設定為空只停用直接清單比對，不影響巢狀後綴或未匹配路由的 404 計數 |
 | `SCAN_NESTED_SENSITIVE_SUFFIXES` | `/.env,/.git/config,/.git/head` | 巢狀敏感路徑結尾，逗號分隔；設定為空可停用此比對，不影響其他偵測 |
 
@@ -477,18 +477,20 @@ LINE 交付沿用現有流程：客戶在 LINE 輸入取件碼取得 `/download/
 | `NGROK_DOMAIN` | — | ngrok 自訂網域（需付費方案；優先序高於後台儲存的網域，留空則使用免費網域）|
 | `LINE_CHANNEL_SECRET` | — | LINE Channel Secret（**優先序高於後台儲存的設定**，建議生產部署使用）|
 | `LINE_CHANNEL_ACCESS_TOKEN` | — | LINE Channel Access Token（同上，兩個都設定才生效）|
-| `LOG_LEVEL` | `INFO` | 日誌等級：`DEBUG` / `INFO` / `WARNING` / `ERROR` |
+| `LOG_LEVEL` | `INFO` | 日誌等級：`DEBUG` / `INFO` / `WARNING` / `ERROR`（後台可調） |
 | `RELOAD_ADMIN_HTML` | `false` | 設為 `true` 停用 HTML 快取（開發用）|
-| `LOGIN_RATE_LIMIT` | `10` | 每個 IP 每分鐘最多幾次登入嘗試（可調高，建議不低於 5）|
-| `SELFIE_RATE_LIMIT` | `6` | 客戶自拍合成端點每個 IP 每分鐘最多幾次 |
-| `BACKUP_RESTORE_WINDOW_SECONDS` | `3600`（60 分鐘） | 後台還原從開始上傳起，上傳完備份檔並送出金鑰檔的時限；網路慢或備份很大時調高 |
+| `LOGIN_RATE_LIMIT` | `10` | 每個 IP 每分鐘最多幾次登入嘗試（可調高，建議不低於 5）（後台可調） |
+| `SELFIE_RATE_LIMIT` | `6` | 客戶自拍合成端點每個 IP 每分鐘最多幾次（後台可調） |
+| `BACKUP_RESTORE_WINDOW_SECONDS` | `3600`（60 分鐘） | 後台還原從開始上傳起，上傳完備份檔並送出金鑰檔的時限；網路慢或備份很大時調高（後台可調） |
 | `BACKUP_RESTORE_MAX_UPLOAD_BYTES` | `53687091200`（50 GiB） | 後台上傳還原的備份檔大小上限 |
 | `BACKUP_WORK_DIR` | `backend/backup_work` | 後台建立備份與還原上傳（`restore/` 子目錄）的暫存目錄，必須在 storage 之外；啟動時會清空。需有足夠空間容納一份完整備份，還原約需備份大小的三倍 |
-| `MIN_FREE_STORAGE_BYTES` | `104857600`（100 MiB） | storage 磁碟剩餘空間低於此值時 `/health/ready` 回 503 |
+| `MIN_FREE_STORAGE_BYTES` | `104857600`（100 MiB） | storage 磁碟剩餘空間低於此值時 `/health/ready` 回 503（後台可調） |
 | `WEB_CONCURRENCY` | `1` | 僅供 `PRODUCTION_MODE` 檢查；不是 1 時拒絕啟動（本服務只支援單一 worker）|
 | `TRUSTED_PROXY_IPS` | 空（不信任） | 逗號分隔的可信代理 IP，設定後才信任 `X-Forwarded-For`；例如 `127.0.0.1,::1`（放在 nginx 後方時使用）|
 
 掃描探測相關的 `SCAN_*` 變數見[掃描探測限制](#掃描探測限制)。
+
+標示「後台可調」的變數也可以在後台「安全 → 系統參數」由 `admin` 調整，儲存後立即生效、不需重新啟動，設定存於 `storage/system_settings.json`（會隨備份一起備份與還原，系統重置會恢復預設）。**有設定環境變數時以環境變數為準**，後台顯示為唯讀；後台輸入另有上下限（例如登入速率限制至少 5 次／分鐘）。
 
 > **安全建議**：生產展場部署時，建議透過環境變數注入所有敏感 Token（`NGROK_AUTHTOKEN`、`LINE_CHANNEL_SECRET`、`LINE_CHANNEL_ACCESS_TOKEN`），避免憑證以明文形式落盤於 `storage/` 目錄。
 
@@ -541,7 +543,7 @@ LINE 交付沿用現有流程：客戶在 LINE 輸入取件碼取得 `/download/
 
 ---
 
-**版本**: 0.6.0 | **更新**: 2026-12-08（後台加密備份改為每份備份配一把專屬金鑰、後台上傳還原、文件與程式碼同步；前次 2026-12-07：後台改為 5 個分頁並移除 Tailwind CDN、圖片載入加速、文件同步；前次 2026-11-13：模板透明槽位偵測、客戶自拍合成 `/app`、左右對稱版型、後台誤判槽位刪除；前次：2026-11-11 帳號權限：admin 為最高管理者、改密碼僅限本人、改自己密碼後自動跳轉登入、後台 401 自動導向登入；前次：Linux 繁中浮水印字型；前次：Linux 啟動、初始化管理員密碼、Gallery 停用端點封鎖、帳號 session 撤銷與回歸測試）| **狀態**: 上線前驗證中
+**版本**: 0.6.0 | **更新**: 2026-12-08（後台「系統參數」可即時調整速率限制、掃描封鎖、磁碟警戒、還原時限與日誌等級；後台加密備份改為每份備份配一把專屬金鑰、後台上傳還原、文件與程式碼同步；前次 2026-12-07：後台改為 5 個分頁並移除 Tailwind CDN、圖片載入加速、文件同步；前次 2026-11-13：模板透明槽位偵測、客戶自拍合成 `/app`、左右對稱版型、後台誤判槽位刪除；前次：2026-11-11 帳號權限：admin 為最高管理者、改密碼僅限本人、改自己密碼後自動跳轉登入、後台 401 自動導向登入；前次：Linux 繁中浮水印字型；前次：Linux 啟動、初始化管理員密碼、Gallery 停用端點封鎖、帳號 session 撤銷與回歸測試）| **狀態**: 上線前驗證中
 
 ## 開發狀態與規劃
 

@@ -22,9 +22,11 @@ class ScanDetectionTests(unittest.TestCase):
         main._scan_blocked_until.clear()
         self.clock = 1000.0
         self.patches = [
-            patch.object(main, "SCAN_BLOCK_THRESHOLD", 3),
-            patch.object(main, "SCAN_DETECT_WINDOW_SECONDS", 60),
-            patch.object(main, "SCAN_BLOCK_DURATION_SECONDS", 300),
+            patch.dict(main._runtime_settings._values, {
+                "scan_block_threshold": 3,
+                "scan_detect_window_seconds": 60,
+                "scan_block_duration_seconds": 300,
+            }),
             patch.object(main, "TRUSTED_PROXY_IPS", set()),
             patch.object(main, "_code_request_log", defaultdict(list)),
             patch.object(main, "time", SimpleNamespace(

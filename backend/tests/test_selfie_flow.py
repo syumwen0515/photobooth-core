@@ -169,7 +169,7 @@ class SelfieFlowTests(unittest.TestCase):
         )
         self.assertEqual(garbage.status_code, 400)
 
-        with patch.object(main, "SELFIE_RATE_LIMIT", 1):
+        with patch.dict(main._runtime_settings._values, {"selfie_rate_limit": 1}):
             self.assertEqual(submit().status_code, 429)
 
     def test_selfie_page_allows_camera_only_on_app_route(self):
