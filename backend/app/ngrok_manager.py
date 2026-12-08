@@ -26,6 +26,24 @@ def normalize_domain(raw: Optional[str]) -> Optional[str]:
     return value
 
 
+def domain_option_candidates(domain: str, pyngrok_config) -> list:
+    """依 pyngrok 使用的 ngrok 本機 API 決定自訂網域欄位的嘗試順序。
+
+    - pyngrok >= 8 預設 config_version="3"，走 /api/endpoints，欄位是 ``url``；
+      若先送 ``domain``，agent 會在日誌記一筆
+      "field domain not found in type config.Endpoint" 警告（無害但會誤導）。
+    - 舊版 pyngrok（無 config_version 或為 "2"）走 /api/tunnels，欄位是 ``domain``，
+      更舊的 agent 則是 ``hostname``。
+    第一個候選即為正確欄位，其餘只在 agent 回報欄位不認得時才退而求其次。
+    """
+    url_opts = {"url": f"https://{domain}"}
+    domain_opts = {"domain": domain}
+    hostname_opts = {"hostname": domain}
+    if str(getattr(pyngrok_config, "config_version", "2")) == "3":
+        return [url_opts, domain_opts, hostname_opts]
+    return [domain_opts, hostname_opts, url_opts]
+
+
 def start_tunnel(port: int = 8000, auth_token: Optional[str] = None, domain: Optional[str] = None) -> str:
     """啟動 ngrok HTTP 隧道，回傳公開 URL。已啟動則直接回傳現有 URL。"""
     global _tunnel
@@ -44,9 +62,8 @@ def start_tunnel(port: int = 8000, auth_token: Optional[str] = None, domain: Opt
 
     try:
         if domain:
-            # 不同版本 ngrok agent 的網域欄位不同：domain（v3 tunnels）/ url（新版 endpoints）/ hostname（v2）
             last_error = None
-            for opts in ({"domain": domain}, {"url": f"https://{domain}"}, {"hostname": domain}):
+            for opts in domain_option_candidates(domain, conf.get_default()):
                 try:
                     _tunnel = ngrok.connect(port, "http", **opts)
                     break
