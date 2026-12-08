@@ -148,7 +148,7 @@ def test_websocket_closes_when_admin_revokes_user(tmp_path, operation):
             if operation == "password":
                 response = admin.put(
                     "/api/admin/accounts/staff/password",
-                    json={"new_password": "updated-password-123"}, headers=headers,
+                    json={"new_password": "updated-password-123", "current_password": "admin-password-123"}, headers=headers,
                 )
             else:
                 response = admin.delete("/api/admin/accounts/staff", headers=headers)

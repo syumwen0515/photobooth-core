@@ -251,6 +251,10 @@ LOGIN_RATE_WINDOW: int = 60  # 秒
 # 取件碼端點速率限制（IP 維度，防止枚舉取件碼）
 CODE_RATE_LIMIT = 30   # 每個 IP 每分鐘最多 N 次
 CODE_RATE_WINDOW = 60  # 秒
+# LINE Bot 每位使用者查詢取件碼的次數上限（LINE 通道不經過網頁端的 IP 速率限制）
+LINE_CODE_RATE_LIMIT = 10
+LINE_CODE_RATE_WINDOW = 60  # 秒
+LINE_RATE_TRACKED_USERS_MAX = 10_000
 
 # 敏感路徑及未匹配路由的掃描偵測；路徑以逗號分隔，結尾 * 表示字首。
 SCAN_DETECT_WINDOW_SECONDS = int(os.getenv("SCAN_DETECT_WINDOW_SECONDS", "60"))

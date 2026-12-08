@@ -1204,7 +1204,7 @@
                 <div class="px-5 pb-5 space-y-3 border-t border-wa-light">
                     <div class="pt-4 space-y-3">
                         <div id="accountsList" class="space-y-2"></div>
-                        <div class="space-y-3 pt-2">
+                        <div id="addAccountSection" class="space-y-3 pt-2 hidden">
                             <p class="text-xs text-wa-blue font-light" data-i18n="accounts.addTitle">新增管理員帳號</p>
                             <div class="grid grid-cols-2 gap-3">
                                 <div>
@@ -1453,6 +1453,10 @@
         <h3 class="text-base font-light text-wa-gray modal-title-ls" data-i18n="pw.title">變更密碼</h3>
         <p id="pwModalUser" class="text-xs text-wa-blue font-light"></p>
         <div class="space-y-3">
+            <div>
+                <label class="block text-xs text-wa-blue font-light mb-1" data-i18n="pw.current">你自己目前的密碼</label>
+                <input type="password" id="pwCurrentInput" class="wa-input" autocomplete="current-password">
+            </div>
             <div>
                 <label class="block text-xs text-wa-blue font-light mb-1" data-i18n="pw.new">新密碼</label>
                 <input type="password" id="pwInput" class="wa-input" data-i18n-placeholder="pw.newPlaceholder">
@@ -1763,6 +1767,7 @@
             'reset.note':          '帳號資料不受影響。此操作無法復原。',
             'reset.btn':           '執行重置',
             'pw.title':            '變更密碼',
+            'pw.current':          '你自己目前的密碼',
             'pw.new':              '新密碼',
             'pw.newPlaceholder':   '至少 12 個字元',
             'pw.confirm':          '確認新密碼',
@@ -1776,6 +1781,7 @@
             'btn.cancel':          '取消',
             'btn.continue':        '繼續',
             'confirm.title':       '請確認',
+            'confirm.passwordLabel': '請輸入你的密碼以確認',
             'unsaved.confirm':     '目前有尚未儲存的變更。放棄變更並切換分頁？',
             'status.notset':       '未設定',
             'status.configured':   '已設定',
@@ -1797,6 +1803,7 @@
             'err.fillFields':      '請填寫帳號與密碼',
             'err.fillLine':        '請填寫 Channel Secret 與 Access Token',
             'err.pwEmpty':         '請輸入新密碼',
+            'err.currentPwEmpty':  '請輸入你自己目前的密碼',
             'err.pwShort':         '密碼至少需要 12 個字元',
             'err.pwMismatch':      '兩次輸入的密碼不一致',
             'err.delFail':         '刪除失敗: ',
@@ -2084,6 +2091,7 @@
             'reset.note':          'Account data is not affected. This action cannot be undone.',
             'reset.btn':           'Execute Reset',
             'pw.title':            'Change Password',
+            'pw.current':          'Your current password',
             'pw.new':              'New Password',
             'pw.newPlaceholder':   'At least 12 characters',
             'pw.confirm':          'Confirm Password',
@@ -2097,6 +2105,7 @@
             'btn.cancel':          'Cancel',
             'btn.continue':        'Continue',
             'confirm.title':       'Please confirm',
+            'confirm.passwordLabel': 'Enter your password to confirm',
             'unsaved.confirm':     'You have unsaved changes. Discard them and switch sections?',
             'status.notset':       'Not configured',
             'status.configured':   'Configured',
@@ -2118,6 +2127,7 @@
             'err.fillFields':      'Please enter username and password',
             'err.fillLine':        'Please enter Channel Secret and Access Token',
             'err.pwEmpty':         'Please enter a new password',
+            'err.currentPwEmpty':  'Please enter your current password',
             'err.pwShort':         'Password must be at least 12 characters',
             'err.pwMismatch':      'Passwords do not match',
             'err.delFail':         'Delete failed: ',
@@ -2157,20 +2167,33 @@
 
     let _confirmResolver = null;
     let _confirmReturnFocus = null;
-    function confirmAction(message) {
+    let _confirmNeedsPassword = false;
+
+    // requirePassword: true 時多顯示密碼欄，確認後回傳輸入的密碼（取消回傳 false）
+    function confirmAction(message, { requirePassword = false } = {}) {
         if (_confirmResolver) return Promise.resolve(false);
         return new Promise(resolve => {
             const modal = document.getElementById('confirmModal');
+            const pwWrap = document.getElementById('confirmPassword');
             _confirmReturnFocus = document.activeElement;
             _confirmResolver = resolve;
+            _confirmNeedsPassword = requirePassword;
+            pwWrap.value = '';
+            document.getElementById('confirmPasswordWrap').classList.toggle('hidden', !requirePassword);
             document.getElementById('confirmMessage').textContent = message;
             modal.classList.remove('hidden');
-            document.getElementById('confirmAcceptBtn').focus();
+            (requirePassword ? pwWrap : document.getElementById('confirmAcceptBtn')).focus();
         });
     }
 
     function settleConfirmation(accepted) {
         if (!_confirmResolver) return;
+        if (accepted && _confirmNeedsPassword) {
+            const input = document.getElementById('confirmPassword');
+            if (!input.value) { input.focus(); return; }
+            accepted = input.value;
+            input.value = '';
+        }
         const resolve = _confirmResolver;
         _confirmResolver = null;
         document.getElementById('confirmModal').classList.add('hidden');
@@ -2186,8 +2209,14 @@
             settleConfirmation(false);
             return;
         }
+        if (event.key === 'Enter' && _confirmNeedsPassword && event.target.id === 'confirmPassword') {
+            event.preventDefault();
+            settleConfirmation(true);
+            return;
+        }
         if (event.key !== 'Tab') return;
         const buttons = [
+            ...(_confirmNeedsPassword ? [document.getElementById('confirmPassword')] : []),
             document.getElementById('confirmCancelBtn'),
             document.getElementById('confirmAcceptBtn'),
         ];
@@ -3069,9 +3098,10 @@
     }
 
     async function clearIncoming() {
-        if (!await confirmAction(t('confirm.clearAll'))) return;
+        const password = await confirmAction(t('confirm.clearAll'), { requirePassword: true });
+        if (!password) return;
         try {
-            await axios.delete(`${API_URL}/api/admin/incoming`);
+            await axios.delete(`${API_URL}/api/admin/incoming`, { data: { password } });
             loadIncoming();
             showToast(t('msg.saved'));
         } catch (err) {
@@ -3702,6 +3732,8 @@
     function renderAccounts(accounts, current, superAdmin) {
         const isSuper = current === superAdmin;
         const el = document.getElementById('accountsList');
+        // 只有 admin 能新增帳號（伺服器端同樣限制）
+        document.getElementById('addAccountSection').classList.toggle('hidden', !isSuper);
         el.innerHTML = '';
         if (!accounts.length) return;
         accounts.forEach(u => {
@@ -3766,13 +3798,14 @@
     function changePassword(username) {
         _pwTarget = username;
         document.getElementById('pwModalUser').textContent = t('pw.userLabel') + username;
+        document.getElementById('pwCurrentInput').value = '';
         document.getElementById('pwInput').value = '';
         document.getElementById('pwConfirmInput').value = '';
         document.getElementById('pwModalErr').classList.add('hidden');
         const modal = document.getElementById('pwModal');
         modal.classList.remove('hidden');
         modal.classList.add('flex');
-        document.getElementById('pwInput').focus();
+        document.getElementById('pwCurrentInput').focus();
     }
 
     function closePwModal() {
@@ -3785,17 +3818,19 @@
     async function submitChangePassword() {
         const target = _pwTarget;
         if (!target) return;
+        const current = document.getElementById('pwCurrentInput').value;
         const pw      = document.getElementById('pwInput').value;
         const confirm = document.getElementById('pwConfirmInput').value;
         const errEl   = document.getElementById('pwModalErr');
         errEl.classList.add('hidden');
 
+        if (!current) { errEl.textContent = t('err.currentPwEmpty'); errEl.classList.remove('hidden'); return; }
         if (!pw) { errEl.textContent = t('err.pwEmpty'); errEl.classList.remove('hidden'); return; }
         if (pw.length < 12) { errEl.textContent = t('err.pwShort'); errEl.classList.remove('hidden'); return; }
         if (pw !== confirm) { errEl.textContent = t('err.pwMismatch'); errEl.classList.remove('hidden'); return; }
 
         try {
-            await axios.put(`${API_URL}/api/admin/accounts/${encodeURIComponent(target)}/password`, { new_password: pw });
+            await axios.put(`${API_URL}/api/admin/accounts/${encodeURIComponent(target)}/password`, { new_password: pw, current_password: current });
             closePwModal();
             if (target === _currentUser) {
                 window.location.href = '/login';
@@ -4673,13 +4708,14 @@
     // System Reset
     // ═══════════════════════════════════════════════
     async function resetSystem() {
-        if (!await confirmAction(t('confirm.reset'))) return;
+        const password = await confirmAction(t('confirm.reset'), { requirePassword: true });
+        if (!password) return;
         const btn = document.getElementById('resetBtn');
         const resultEl = document.getElementById('resetResult');
         btn.disabled = true;
         btn.textContent = t('loading');
         try {
-            const res = await axios.post(`${API_URL}/api/admin/reset`);
+            const res = await axios.post(`${API_URL}/api/admin/reset`, { password });
             const details = res.data.details;
             resultEl.replaceChildren(...Object.entries(details).map(([key, value]) => {
                 const row = document.createElement('div');
@@ -4843,6 +4879,10 @@
     <div class="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="confirmTitle" aria-describedby="confirmMessage" tabindex="-1">
         <h2 id="confirmTitle" class="text-base font-medium text-wa-gray mb-3" data-i18n="confirm.title">請確認</h2>
         <p id="confirmMessage" class="text-sm text-wa-gray mb-5"></p>
+        <div id="confirmPasswordWrap" class="hidden mb-5">
+            <label for="confirmPassword" class="block text-xs text-wa-blue font-light mb-1" data-i18n="confirm.passwordLabel">請輸入你的密碼以確認</label>
+            <input type="password" id="confirmPassword" class="wa-input w-full" autocomplete="current-password">
+        </div>
         <div class="flex justify-end gap-2">
             <button id="confirmCancelBtn" type="button" class="btn-secondary" data-i18n="btn.cancel">取消</button>
             <button id="confirmAcceptBtn" type="button" class="btn-primary" data-i18n="btn.continue">繼續</button>
