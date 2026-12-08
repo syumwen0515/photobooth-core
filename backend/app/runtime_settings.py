@@ -85,6 +85,7 @@ class RuntimeSettings:
         self._lock = threading.Lock()
         self._values: Dict[str, Any] = {}
         self._stored: Dict[str, Any] = {}
+        self._file_signature: Optional[tuple] = None
         self.load()
 
     # ── 查詢 ────────────────────────────────────────────────
@@ -158,8 +159,23 @@ class RuntimeSettings:
         return value.strip().upper()
 
     # ── 載入與儲存 ──────────────────────────────────────────
+    def _signature(self) -> Optional[tuple]:
+        try:
+            stat = self._path.stat()
+        except FileNotFoundError:
+            return None
+        return (stat.st_mtime_ns, stat.st_size, stat.st_ino)
+
+    def reload_if_changed(self) -> bool:
+        """設定檔被外部修改（例如在伺服器上執行 python -m app.settings_cli）時重新載入；回傳是否重新載入。"""
+        if self._signature() == self._file_signature:
+            return False
+        self.load()
+        return True
+
     def load(self) -> None:
         """從設定檔重新載入（啟動時與備份還原後呼叫）。"""
+        signature = self._signature()
         stored: Dict[str, Any] = {}
         raw: Any = {}
         if self._path.exists():
@@ -178,6 +194,7 @@ class RuntimeSettings:
         with self._lock:
             self._stored = stored
             self._values = self._effective(stored)
+            self._file_signature = signature
 
     def _effective(self, stored: Mapping[str, Any]) -> Dict[str, Any]:
         values = {}
@@ -215,6 +232,7 @@ class RuntimeSettings:
                 check(new_values)
             if stored != self._stored:
                 atomic_write_json(self._path, stored)
+                self._file_signature = self._signature()
             changed = {
                 key: (self._values[key], new_values[key])
                 for key in self._specs if self._values[key] != new_values[key]
@@ -227,5 +245,6 @@ class RuntimeSettings:
         """系統重置：刪除設定檔並恢復預設值（環境變數仍優先）。"""
         with self._lock:
             self._path.unlink(missing_ok=True)
+            self._file_signature = None
             self._stored = {}
             self._values = self._effective({})

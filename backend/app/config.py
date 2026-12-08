@@ -381,6 +381,9 @@ SYSTEM_SETTING_SPECS = (
     {"key": "scan_nested_sensitive_suffixes", "env": "SCAN_NESTED_SENSITIVE_SUFFIXES", "kind": "list",
      "item": "scan_suffix", "default": SCAN_NESTED_SENSITIVE_SUFFIXES, "max_items": 50},
 )
+SYSTEM_SETTINGS_RELOAD_INTERVAL_SECONDS = 5   # 偵測設定檔被外部修改（settings_cli）的間隔
+# 後台存取相關設定：設錯被擋在後台外時，可在伺服器上以 python -m app.settings_cli reset-access 清除
+SYSTEM_ACCESS_SETTING_KEYS = ("admin_allowed_networks", "csrf_trusted_origins", "cors_origins")
 # 這些標頭代表請求經過反向代理或通道（含 ngrok）；有任何一個就不算「在伺服器本機直接開啟」
 DIRECT_LOCAL_PROXY_HEADERS = ("x-forwarded-for", "forwarded", "x-real-ip", "x-forwarded-host")
 

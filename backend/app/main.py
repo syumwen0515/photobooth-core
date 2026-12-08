@@ -96,6 +96,7 @@ from app.config import (
     BACKUP_PASSWORD_MAX_LENGTH, BACKUP_MEDIA_TYPE,
     BACKUP_CANCEL_CONFIRM_HEADER, BACKUP_GUARD_EXEMPT_PREFIXES, BACKUP_HOUSEKEEPING_INTERVAL_SECONDS,
     SYSTEM_SETTINGS_FILE, SYSTEM_SETTING_SPECS, API_ADMIN_SYSTEM_SETTINGS_ROUTE, DIRECT_LOCAL_PROXY_HEADERS,
+    SYSTEM_SETTINGS_RELOAD_INTERVAL_SECONDS,
     BACKUP_KEY_FILE_EXTENSION, BACKUP_KEY_MEDIA_TYPE, BACKUP_KEY_FILE_MAX_BYTES,
     API_ADMIN_RESTORE_ROUTE, API_ADMIN_RESTORE_UPLOAD_ROUTE, API_ADMIN_RESTORE_STATUS_ROUTE,
     BACKUP_RESTORE_MAX_UPLOAD_BYTES, BACKUP_RESTORE_UPLOAD_TTL_SECONDS, BACKUP_RESTORE_DRAIN_SECONDS,
@@ -892,6 +893,18 @@ async def _backup_housekeeping_task() -> None:
             logger.exception("✗ 備份暫存檔清除失敗")
 
 
+async def _system_settings_watch_task() -> None:
+    """設定檔被外部修改時（例如透過 SSH 執行 python -m app.settings_cli）自動套用，不需重新啟動。"""
+    while True:
+        await asyncio.sleep(SYSTEM_SETTINGS_RELOAD_INTERVAL_SECONDS)
+        try:
+            if _runtime_settings.reload_if_changed():
+                _apply_runtime_settings()
+                logger.warning("系統參數設定檔已在伺服器上被修改，已重新載入")
+        except Exception:  # noqa: BLE001 — 讀取失敗不可讓背景工作停止
+            logger.exception("✗ 系統參數設定檔重新載入失敗")
+
+
 def _process_rss_mb() -> Optional[float]:
     try:
         import psutil
@@ -984,11 +997,13 @@ async def lifespan(app: FastAPI):
     app.state.cleanup_task = loop.create_task(_session_cleanup_task())
     app.state.perf_task = loop.create_task(_perf_sampler_task())
     app.state.backup_housekeeping_task = loop.create_task(_backup_housekeeping_task())
+    app.state.settings_watch_task = loop.create_task(_system_settings_watch_task())
     logger.info("✓ 拍貼機服務啟動完成")
     yield
     app.state.cleanup_task.cancel()
     app.state.perf_task.cancel()
     app.state.backup_housekeeping_task.cancel()
+    app.state.settings_watch_task.cancel()
     if getattr(app.state, "observer", None):
         _stop_watcher_sync()
         logger.info("🛑 資料夾監聽服務已安全關閉")

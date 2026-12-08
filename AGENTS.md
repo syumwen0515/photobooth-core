@@ -98,6 +98,7 @@ backend/app/
 ├── restore_jobs.py  ← 後台上傳、驗證待還原備份的狀態管理（還原流程本身在 main.py）
 ├── persistence.py   ← JSON 原子寫入
 ├── runtime_settings.py ← 後台「系統參數」：可即時調整的設定（環境變數優先、驗證上下限）
+├── settings_cli.py  ← 伺服器上查看／重設系統參數（被擋在後台外時 reset-access）
 ├── request_limits.py ← HTTP request body 限制
 ├── line_bot.py      ← LINE Webhook handler（stateless，透過 init() 注入依賴）
 ├── watcher.py       ← Watchdog 監聽 incoming/，廣播 WebSocket 事件
@@ -175,7 +176,7 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 
 | 日期 | 決策 | 原因 |
 |------|------|------|
-| 2026-12-08 | 後台「安全 → 存取與來源限制」：`ADMIN_ALLOWED_NETWORKS`、`CSRF_TRUSTED_ORIGINS`、`CORS_ORIGINS`、`SCAN_SENSITIVE_PATHS`、`SCAN_NESTED_SENSITIVE_SUFFIXES` 改為可在後台即時調整（B 組，沿用系統參數機制的清單型設定） | 使用者要求。防鎖死：`_system_settings_guard()` 在寫入前檢查目前連線的 IP 仍在白名單內、目前 Origin 仍被信任、掃描清單不會擋到現有路由（路徑參數以 x 代入取樣）；白名單、信任來源與 CORS 變更需重新輸入密碼（`password=True`）。救援通道：`_is_direct_local_request()`（TCP 來源 loopback 且無 `DIRECT_LOCAL_PROXY_HEADERS` 任一轉送標頭）一律通過白名單；ngrok 與反向代理從本機連入但必帶 `X-Forwarded-For`，因此不適用。CORS 以 `RuntimeCORSMiddleware.is_allowed_origin()` 讀即時設定，後台不接受 `*`。清單型環境變數只要存在（含空字串）即鎖定 |
+| 2026-12-08 | 後台「安全 → 存取與來源限制」：`ADMIN_ALLOWED_NETWORKS`、`CSRF_TRUSTED_ORIGINS`、`CORS_ORIGINS`、`SCAN_SENSITIVE_PATHS`、`SCAN_NESTED_SENSITIVE_SUFFIXES` 改為可在後台即時調整（B 組，沿用系統參數機制的清單型設定） | 使用者要求。防鎖死：`_system_settings_guard()` 在寫入前檢查目前連線的 IP 仍在白名單內、目前 Origin 仍被信任、掃描清單不會擋到現有路由（路徑參數以 x 代入取樣）；白名單、信任來源與 CORS 變更需重新輸入密碼（`password=True`）。救援通道（使用者部署在無桌面的 Linux 伺服器，只靠本機瀏覽器不夠）：① `python -m app.settings_cli reset-access` 經 SSH 清除白名單／信任網址／CORS，執行中的服務由 `_system_settings_watch_task` 每 5 秒比對設定檔 mtime/size/inode 自動重新載入；② SSH 通道連到服務埠時屬 `_is_direct_local_request()`（TCP 來源 loopback 且無 `DIRECT_LOCAL_PROXY_HEADERS` 任一轉送標頭），一律通過白名單；ngrok 與反向代理從本機連入但必帶 `X-Forwarded-For`，因此不適用。CORS 以 `RuntimeCORSMiddleware.is_allowed_origin()` 讀即時設定，後台不接受 `*`。清單型環境變數只要存在（含空字串）即鎖定 |
 | 2026-12-08 | 後台「系統」分頁拆成「安全」（帳號管理、系統參數，之後的 IP 白名單）與「維護」（系統效能、加密備份、還原備份、系統重置），共 6 個分頁 | 使用者選擇：系統分頁卡片過多、太長；按「誰能進入、怎麼防護」與「資料維護」分開。維護分頁沿用 `tab-system` id，舊網址 `#system` 仍開啟維護分頁，另加 `#maintenance` 別名 |
 | 2026-12-08 | 後台「安全 → 系統參數」：登入／自拍速率限制、掃描偵測三項、磁碟空間警戒值、還原上傳時限、日誌等級改為可在後台即時調整（僅 admin） | 使用者希望不用改環境變數重啟即可調整。規格集中在 `config.py::SYSTEM_SETTING_SPECS`（環境變數名、預設、上下限、後台顯示單位），`runtime_settings.RuntimeSettings` 負責載入、嚴格驗證（拒絕字串數字與布林）、原子寫入 `storage/system_settings.json`；`main._setting(key)` 讀取即時值，`_apply_runtime_settings()` 同步日誌等級與 `RestoreManager.window_seconds`。**優先序：環境變數 > 設定檔 > 預設**，有環境變數時後台唯讀（與 LINE／ngrok 一致，方便部署端強制鎖定）。登入速率限制下限 5，避免把自己鎖在外面。設定檔非敏感，隨一般備份備份；還原後於 `_reload_state_after_restore()` 重新載入，系統重置恢復預設。變更以 WARNING 記錄操作者與新舊值。IP 白名單等會影響能否進入後台的設定（B 組）之後可沿用同一機制，但需加上「儲存前確認目前連線仍在名單內、本機一律可進入」的保護 |
 | 2026-12-08 | 備份可取消且建立中受保護；還原上傳加上時限 | 使用者要求：建立中顯示進度並可取消（`DELETE /api/admin/backup/{id}`、`BackupJobManager.cancel_running()`，進度回呼拋出例外中止並刪檔）；建立中其他會改動資料的管理端狀態變更由 `backup_running_guard` middleware 回 409 警告，前端 axios 攔截器以 `confirmAction` 詢問一次，確認後帶 `X-Backup-Cancel-Confirm: 1` 重送，伺服器先取消備份再執行；不影響備份的路徑列在 `BACKUP_GUARD_EXEMPT_PREFIXES`；未登入請求不檢查也不能取消。客戶自拍與 Watchdog 不擋，仍沿用單次讀取雜湊的一致性保證。還原從開始上傳起須在 `BACKUP_RESTORE_WINDOW_SECONDS` 內上傳完備份並送出金鑰，串流中逾時回 408，等待金鑰逾時由每分鐘的 `_backup_housekeeping_task` 刪除（不再只在開啟後台時才清） |

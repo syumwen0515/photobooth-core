@@ -1161,7 +1161,7 @@
             </button>
             <div class="acc-body" id="acc-access-settings">
                 <div class="px-5 pb-5 space-y-3 border-t border-wa-light">
-                    <p class="text-xs text-wa-blue font-light pt-4" data-i18n="access.intro">每行一項，空白代表不限制。儲存前會確認你目前的連線仍然可以進入後台；設錯時，在伺服器本機直接開啟後台一律可以進入修正。有設定環境變數的項目以環境變數為準，這裡只能查看。</p>
+                    <p class="text-xs text-wa-blue font-light pt-4" data-i18n="access.intro">每行一項，空白代表不限制。儲存前會確認你目前的連線仍然可以進入後台。萬一被擋在外面：用 SSH 登入伺服器執行 python -m app.settings_cli reset-access，幾秒內會清除白名單與信任網址；或用 SSH 通道（ssh -L）從本機開啟後台。有設定環境變數的項目以環境變數為準，這裡只能查看。</p>
                     <p id="accessClientIp" class="access-ip text-wa-gray font-light"></p>
                     <div id="accessSettingsList"></div>
                     <div>
@@ -1540,11 +1540,11 @@
             'photos.delete':       '刪除',
             'access.title':        '存取與來源限制',
             'access.desc':         'IP 白名單、信任來源與掃描路徑（立即生效）',
-            'access.intro':        '每行一項，空白代表不限制。儲存前會確認你目前的連線仍然可以進入後台；設錯時，在伺服器本機直接開啟後台一律可以進入修正。有設定環境變數的項目以環境變數為準，這裡只能查看。',
+            'access.intro':        '每行一項，空白代表不限制。儲存前會確認你目前的連線仍然可以進入後台。萬一被擋在外面：用 SSH 登入伺服器執行 python -m app.settings_cli reset-access，幾秒內會清除白名單與信任網址；或用 SSH 通道（ssh -L）從本機開啟後台。有設定環境變數的項目以環境變數為準，這裡只能查看。',
             'access.password':     '確認目前密碼（變更後台存取限制時需要）',
             'access.needPassword': '變更後台存取限制需要輸入目前的密碼',
             'access.clientIp':     '你目前的連線 IP：{0}',
-            'access.clientLocal':  '你目前的連線 IP：{0}（在伺服器本機直接開啟，白名單不會擋住這個連線）',
+            'access.clientLocal':  '你目前的連線 IP：{0}（在伺服器本機或經 SSH 通道直接連線，白名單不會擋住這個連線）',
             'access.group.admin':  '後台存取',
             'access.group.scan':   '掃描偵測路徑',
             'access.resetOne':     '恢復預設',
@@ -1844,11 +1844,11 @@
             'photos.delete':       'Delete',
             'access.title':        'Access & Origins',
             'access.desc':         'IP allowlist, trusted origins and scan paths (applied immediately)',
-            'access.intro':        'One entry per line; empty means no restriction. Before saving, the server checks that your current connection can still reach the admin page. If something goes wrong, opening the admin page directly on the server always works. Items set by an environment variable are read-only here.',
+            'access.intro':        'One entry per line; empty means no restriction. Before saving, the server checks that your current connection can still reach the admin page. If you get locked out, SSH into the server and run python -m app.settings_cli reset-access (applied within seconds), or open the admin page through an SSH tunnel (ssh -L). Items set by an environment variable are read-only here.',
             'access.password':     'Confirm current password (needed for access restrictions)',
             'access.needPassword': 'Enter your current password to change access restrictions',
             'access.clientIp':     'Your current IP: {0}',
-            'access.clientLocal':  'Your current IP: {0} (opened directly on the server, never blocked by the allowlist)',
+            'access.clientLocal':  'Your current IP: {0} (direct local or SSH-tunnel connection, never blocked by the allowlist)',
             'access.group.admin':  'Admin access',
             'access.group.scan':   'Scan detection paths',
             'access.resetOne':     'Restore default',

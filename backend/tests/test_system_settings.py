@@ -299,3 +299,46 @@ class AccessSettingsApiTests(unittest.TestCase):
         self.assertEqual(ok.status_code, 200, ok.text)
         self.assertTrue(main._is_sensitive_scan_path("/wp-admin/setup.php"))
         self.assertFalse(main._is_sensitive_scan_path("/phpinfo.php"))
+
+
+class RecoveryTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.path = Path(self.temp_dir.name) / "system_settings.json"
+
+    def tearDown(self):
+        self.temp_dir.cleanup()
+
+    def test_running_server_picks_up_external_file_changes(self):
+        server = RuntimeSettings(SYSTEM_SETTING_SPECS, self.path, environ={})
+        server.update({"admin_allowed_networks": ["203.0.113.0/24"], "login_rate_limit": 20})
+        self.assertFalse(server.reload_if_changed())
+        # 另一個程序（settings_cli）修改設定檔
+        other = RuntimeSettings(SYSTEM_SETTING_SPECS, self.path, environ={})
+        other.update({"admin_allowed_networks": None})
+        self.assertTrue(server.reload_if_changed())
+        self.assertEqual(server.get("admin_allowed_networks"), [])
+        self.assertEqual(server.get("login_rate_limit"), 20)
+
+    def test_cli_reset_access_clears_only_access_settings(self):
+        from app import settings_cli
+
+        RuntimeSettings(SYSTEM_SETTING_SPECS, self.path, environ={}).update({
+            "admin_allowed_networks": ["203.0.113.0/24"],
+            "csrf_trusted_origins": ["https://admin.example.com"],
+            "login_rate_limit": 20,
+        })
+        factory = lambda: RuntimeSettings(SYSTEM_SETTING_SPECS, self.path, environ={})  # noqa: E731
+        with patch.object(settings_cli, "_settings", factory):
+            self.assertEqual(settings_cli.main(["reset-access"]), 0)
+            self.assertEqual(settings_cli.main(["reset", "nope"]), 2)
+        stored = json.loads(self.path.read_text())
+        self.assertEqual(stored, {"login_rate_limit": 20})
+
+    def test_cli_reports_env_locked_settings(self):
+        from app import settings_cli
+
+        factory = lambda: RuntimeSettings(  # noqa: E731
+            SYSTEM_SETTING_SPECS, self.path, environ={"ADMIN_ALLOWED_NETWORKS": "10.0.0.0/8"})
+        with patch.object(settings_cli, "_settings", factory):
+            self.assertEqual(settings_cli.main(["reset", "admin_allowed_networks"]), 1)
