@@ -28,7 +28,7 @@
 
 | 層次 | 技術 |
 |------|------|
-| Runtime | Python 3.14（Linux 系統 Python；Windows 可使用內嵌 Python）|
+| Runtime | Python 3.12 以上（CI 測試 3.12 與 3.14；Linux 系統 Python，Windows 可使用內嵌 Python）|
 | Web 框架 | FastAPI + Uvicorn |
 | 即時通訊 | WebSocket（FastAPI 原生）|
 | 檔案監聽 | Watchdog |
@@ -261,7 +261,7 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 - **不得**在 WebSocket endpoint 跳過 Session 驗證
 - **不得**在 HTML 模板中直接插入未驗證的用戶輸入（使用 `.strip().upper()` 過濾後的取件碼除外，且只有在查表成功後才插入）
 - **不得**在 `main.py` 中定義新的魔法數字或字串常數 — 必須加到 `config.py`
-- **不得**讓後台備份端點略過 `SUPER_ADMIN_USERNAME` 檢查、密碼再確認或既有 Session／CSRF／Origin 保護；**不得**將備份金鑰寫入 `storage/`、備份檔、磁碟或日誌（伺服器只在記憶體保留，逾時清除）、讓多份備份共用同一把金鑰、在伺服器保留明文備份、或在工作目錄位於 storage 內時建立備份；後台下載的備份必須經 `EncryptingWriter` 加密
+- **不得**讓後台備份端點略過 `SUPER_ADMIN_USERNAME` 檢查、密碼再確認或既有 Session／CSRF／Origin 保護；**不得**在後台流程將備份金鑰寫入 `storage/`、備份檔、伺服器磁碟或日誌（伺服器只在記憶體保留，逾時清除；只有 CLI `--encrypt` 會依使用者指定把 `.pbkey` 寫到 storage 外，且拒絕覆蓋）、讓多份備份共用同一把金鑰、在伺服器保留明文備份、或在工作目錄位於 storage 內時建立備份；後台下載的備份必須經 `EncryptingWriter` 加密
 - **不得**讓後台還原接受未加密 ZIP、在未提供同一組金鑰檔前驗證或還原、略過完整解密驗證或密碼再確認、在維護模式外替換 storage、或在還原後保留舊 Session；**不得**自動刪除 `.storage-pre-restore-*`；新增任何記憶體快取或從 storage 載入的狀態時，必須同步加入 `_reload_state_after_restore()`
 - **不得**讓網站圖示上傳繞過管理端 Session／CSRF／Origin 保護或 ICO 格式與大小驗證；`/favicon.ico` 僅在 `storage/favicon.ico` 存在時公開回傳，否則回傳 204
 - **不得**在公開 Gallery 端點改回 `<img src="...">` 渲染 — 必須維持 Canvas + blob URL 模式
