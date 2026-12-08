@@ -1,5 +1,11 @@
 import io
+import os
+import subprocess
+import sys
+import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
 from PIL import Image, ImageDraw
 
@@ -94,3 +100,63 @@ class EdgeFilterTests(unittest.TestCase):
         img.save(buf, format="PNG")
         slots = template_service.detect_transparent_slots(buf.getvalue())
         self.assertEqual(len(slots), 1)
+
+
+def _jpeg_bytes(size, color=(128, 128, 128), quality=85) -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", size, color).save(buf, format="JPEG", quality=quality)
+    return buf.getvalue()
+
+
+class DecodeForSlotTests(unittest.TestCase):
+    def test_cover_shrinks_but_still_covers_slot(self):
+        photo = composite_service.decode_photo(_jpeg_bytes((4000, 1000)), cover=(200, 200))
+        self.assertGreaterEqual(photo.width, 200)
+        self.assertGreaterEqual(photo.height, 200)
+        self.assertLessEqual(photo.height, 260)  # 縮小解碼後只比目標略大，不是原尺寸
+
+    def test_cover_never_upscales_small_photo(self):
+        photo = composite_service.decode_photo(_jpeg_bytes((300, 200)), cover=(1200, 1600))
+        self.assertEqual(photo.size, (300, 200))
+
+    def test_png_over_full_decode_limit_is_rejected(self):
+        buf = io.BytesIO()
+        Image.new("RGB", (100, 100)).save(buf, format="PNG")
+        with patch.object(composite_service, "COMPOSITE_MAX_FULL_DECODE_PIXELS", 5_000):
+            with self.assertRaises(ValueError):
+                composite_service.decode_photo(buf.getvalue(), cover=(50, 50))
+
+    def test_photo_pixels_reads_header_only(self):
+        self.assertEqual(composite_service.photo_pixels(_jpeg_bytes((64, 32))), 2048)
+        with self.assertRaises(ValueError):
+            composite_service.photo_pixels(b"garbage")
+
+
+_PEAK_RSS_SCRIPT = r"""
+import sys
+from pathlib import Path
+from app.services import composite_service
+data = Path(sys.argv[1]).read_bytes()
+photos = [composite_service.decode_photo(data, cover=(1200, 1600)) for _ in range(4)]
+# VmHWM 是這個行程的記憶體峰值；ru_maxrss 在 Linux 會沿用 fork 前父行程的值，不能用
+status = Path("/proc/self/status").read_text()
+print(int(next(line.split()[1] for line in status.splitlines() if line.startswith("VmHWM:"))) // 1024)
+"""
+
+
+@unittest.skipUnless(sys.platform.startswith("linux"), "需要 Linux 的 /proc/self/status")
+class DecodeMemoryTests(unittest.TestCase):
+    def test_four_50mp_photos_stay_far_below_full_decode_memory(self):
+        # 4 張 5,000 萬像素照片完整解碼約需 600 MB 以上；縮小解碼應只需要一小部分
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "big.jpg"
+            path.write_bytes(_jpeg_bytes((7000, 7100), quality=10))
+            backend_dir = Path(__file__).resolve().parents[1]
+            env = {**os.environ, "PYTHONPATH": str(backend_dir)}
+            out = subprocess.run(
+                [sys.executable, "-c", _PEAK_RSS_SCRIPT, str(path)],
+                capture_output=True, text=True, timeout=120, cwd=backend_dir, env=env, check=True,
+            ).stdout
+        peak_mb = int(out.strip().splitlines()[-1])
+        self.assertLess(peak_mb, 250, f"peak RSS {peak_mb} MB")
+

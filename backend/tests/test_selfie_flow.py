@@ -172,6 +172,63 @@ class SelfieFlowTests(unittest.TestCase):
         with patch.dict(main._runtime_settings._values, {"selfie_rate_limit": 1}):
             self.assertEqual(submit().status_code, 429)
 
+    def _raw_composite(self, client_ip="198.51.100.7"):
+        """直接呼叫 ASGI app，記錄路由是否讀取了上傳內容（TestClient 會先把 body 全部送完）。"""
+        import asyncio
+
+        state = {"body_read": False}
+        messages = []
+        scope = {
+            "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST",
+            "scheme": "http", "path": f"{main.API_CUSTOMER_PREFIX}/composite",
+            "raw_path": f"{main.API_CUSTOMER_PREFIX}/composite".encode(), "root_path": "",
+            "query_string": b"", "client": (client_ip, 50000), "server": ("testserver", 80),
+            "headers": [(b"host", b"testserver"), (b"content-type", b"multipart/form-data; boundary=x"),
+                        (b"content-length", b"1000")],
+        }
+
+        async def receive():
+            state["body_read"] = True
+            return {"type": "http.request", "body": b"x" * 1000, "more_body": False}
+
+        async def send(message):
+            messages.append(message)
+
+        asyncio.run(main.app(scope, receive, send))
+        status = next(m["status"] for m in messages if m["type"] == "http.response.start")
+        return status, state["body_read"]
+
+    def test_disabled_selfie_is_rejected_before_reading_upload(self):
+        status, body_read = self._raw_composite()
+        self.assertEqual(status, 403)
+        self.assertFalse(body_read)
+
+    def test_rate_limited_selfie_is_rejected_before_reading_upload(self):
+        self.client.post(f"{main.API_ADMIN_PREFIX}/selfie-settings", json={"enabled": True})
+        with patch.dict(main._runtime_settings._values, {"selfie_rate_limit": 1}):
+            main._selfie_request_log["198.51.100.8"] = [__import__("time").monotonic()]
+            status, body_read = self._raw_composite("198.51.100.8")
+        self.assertEqual(status, 429)
+        self.assertFalse(body_read)
+
+    def test_low_disk_space_stops_selfie_before_reading_upload(self):
+        self.client.post(f"{main.API_ADMIN_PREFIX}/selfie-settings", json={"enabled": True})
+        with patch.object(main.shutil, "disk_usage", return_value=main.shutil._ntuple_diskusage(1, 1, 0)):
+            status, body_read = self._raw_composite()
+        self.assertEqual(status, 503)
+        self.assertFalse(body_read)
+
+    def test_request_pixel_total_is_limited(self):
+        tpl = self._upload_template()
+        self.client.post(f"{main.API_ADMIN_PREFIX}/selfie-settings", json={"enabled": True})
+        with patch.object(main, "COMPOSITE_MAX_REQUEST_PIXELS", 1000):
+            res = self.client.post(
+                f"{main.API_CUSTOMER_PREFIX}/composite",
+                data={"template_id": tpl["id"]},
+                files=[("files", ("a.jpg", _jpeg(), "image/jpeg"))],
+            )
+        self.assertEqual(res.status_code, 400)
+
     def test_selfie_page_allows_camera_only_on_app_route(self):
         app_res = self.client.get(main.SELFIE_PAGE_ROUTE)
         self.assertIn("camera=(self)", app_res.headers["Permissions-Policy"])

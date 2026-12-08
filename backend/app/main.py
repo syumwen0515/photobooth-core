@@ -91,7 +91,7 @@ from app.config import (
     TEMPLATES_DIR, TEMPLATES_META_FILE, SELFIE_CONFIG_FILE, SELFIE_CONFIG_DEFAULTS,
     API_CUSTOMER_PREFIX, SELFIE_PAGE_ROUTE, TEMPLATE_ID_PREFIX,
     TEMPLATE_MAX_BYTES, TEMPLATE_MAX_SLOTS,
-    COMPOSITE_MAX_UPLOAD_BYTES, COMPOSITE_MAX_CONCURRENCY,
+    COMPOSITE_MAX_UPLOAD_BYTES, COMPOSITE_MAX_CONCURRENCY, COMPOSITE_MAX_REQUEST_PIXELS, COMPOSITE_SLOT_OVERSAMPLE,
     SELFIE_RATE_WINDOW,
     WEBP_FORMAT, WEBP_MEDIA_TYPE, WEBP_EXTENSION, WEBP_METHOD,
     JPEG_FORMAT, JPEG_MEDIA_TYPE, JPEG_EXTENSION, PNG_MEDIA_TYPE, THUMB_JPEG_QUALITY,
@@ -1167,6 +1167,31 @@ async def protect_admin_requests(request: Request, call_next):
     return await call_next(request)
 
 
+_COMPOSITE_ROUTE = f"{API_CUSTOMER_PREFIX}/composite"
+
+
+@app.middleware("http")
+async def gate_customer_composite(request: Request, call_next):
+    """自拍合成的開放、速率與磁碟空間檢查必須在讀取上傳內容之前完成。
+
+    FastAPI 會先把整個 multipart（最多約 145 MB）收進暫存檔才執行路由函式，
+    放在路由裡檢查時，關閉自拍或超過速率限制的請求仍會先佔用頻寬與磁碟。
+    """
+    if request.method == "POST" and request.url.path == _COMPOSITE_ROUTE:
+        if not _load_selfie_config()["enabled"]:
+            return JSONResponse({"detail": "自拍活動尚未開放"}, status_code=403)
+        if not _check_selfie_rate_limit(_get_client_ip(request)):
+            return JSONResponse({"detail": "請求過於頻繁，請稍後再試"}, status_code=429)
+        try:
+            free = shutil.disk_usage(INCOMING_DIR).free
+        except OSError:
+            free = 0
+        if free < _setting("min_free_storage_bytes"):
+            logger.warning("儲存空間不足，暫停受理自拍合成（剩餘 %s bytes）", free)
+            return JSONResponse({"detail": "系統儲存空間不足，請通知現場人員"}, status_code=503)
+    return await call_next(request)
+
+
 @app.middleware("http")
 async def protect_static_incoming(request: Request, call_next):
     """封鎖未授權的原始照片直接存取（繞過取件碼機制的後門）。
@@ -2181,7 +2206,7 @@ def _scan_incoming_names() -> List[str]:
 @app.get("/api/gallery", tags=["Public"], summary="公開照片集列表")
 async def get_gallery_list() -> Dict[str, Any]:
     gallery_cfg = _load_gallery_config()
-    enabled = gallery_cfg.get("enabled", True)
+    enabled = gallery_cfg.get("enabled", False)
     wm_text = gallery_cfg.get("watermark_text") or GALLERY_CONFIG_DEFAULTS["watermark_text"]
     wm_version = _wm_version(wm_text)
     if not enabled:
@@ -2202,7 +2227,7 @@ async def get_gallery_list() -> Dict[str, Any]:
 
 @app.get("/api/gallery/thumb/{filename}", tags=["Public"], summary="公開照片縮圖（含浮水印）")
 async def get_gallery_thumb_public(filename: str, request: Request = None) -> Response:
-    if not _load_gallery_config().get("enabled", True):
+    if not _load_gallery_config().get("enabled", False):
         raise HTTPException(status_code=404, detail="公開照片集未啟用")
     if not validate_filename_safety(filename):
         raise HTTPException(status_code=400, detail="無效的檔案名稱")
@@ -2442,7 +2467,7 @@ async def _prewarm_thumbs(filename: str) -> None:
             thumb_path = THUMB_DIR / f"{filename}.thumb{WEBP_EXTENSION}"
             await _ensure_thumb(thumb_path, _generate_thumbnail, src_path, thumb_path, WEBP_FORMAT)
             gallery_cfg = _load_gallery_config()
-            if gallery_cfg.get("enabled", True):
+            if gallery_cfg.get("enabled", False):
                 wm_text = gallery_cfg.get("watermark_text") or GALLERY_CONFIG_DEFAULTS["watermark_text"]
                 pub_path = _pub_thumb_path(filename, WEBP_FORMAT)
                 await _ensure_thumb(
@@ -3060,10 +3085,17 @@ async def customer_template_image(template_id: str, request: Request) -> Respons
 
 def _composite_job(template_id: str, groups: List[List[Dict[str, int]]], raw_photos: List[bytes]) -> str:
     """同步合成並寫入 incoming/，回傳檔名；供 run_in_executor 呼叫。"""
+    if sum(composite_service.photo_pixels(data) for data in raw_photos) > COMPOSITE_MAX_REQUEST_PIXELS:
+        raise ValueError("照片像素總和過大")
     template = template_service.open_template(_template_path(template_id).read_bytes())
     photos = {}
     for group, data in zip(groups, raw_photos):
-        photo = composite_service.decode_photo(data)
+        # 一次只解碼一張，而且解碼時就縮到槽位大小（的 COMPOSITE_SLOT_OVERSAMPLE 倍），不保留原尺寸影像
+        cover = (
+            max(slot["width"] for slot in group) * COMPOSITE_SLOT_OVERSAMPLE,
+            max(slot["height"] for slot in group) * COMPOSITE_SLOT_OVERSAMPLE,
+        )
+        photo = composite_service.decode_photo(data, cover=cover)
         for slot in group:
             photos[slot["slot_id"]] = photo
     slots = [slot for group in groups for slot in group]
@@ -3082,12 +3114,11 @@ def _composite_job(template_id: str, groups: List[List[Dict[str, int]]], raw_pho
 
 @app.post(f"{API_CUSTOMER_PREFIX}/composite", tags=["Selfie"], summary="客戶端：自拍合成")
 async def customer_composite(
-    request: Request,
     template_id: str = Form(...),
     files: List[UploadFile] = File(...),
 ) -> Dict[str, Any]:
-    if not _check_selfie_rate_limit(_get_client_ip(request)):
-        raise HTTPException(status_code=429, detail="請求過於頻繁，請稍後再試")
+    # 開放狀態、速率限制與磁碟空間已在 gate_customer_composite 於讀取上傳前檢查；
+    # 這裡再確認一次開關，避免上傳途中管理員剛好關閉自拍
     if not _load_selfie_config()["enabled"]:
         raise HTTPException(status_code=403, detail="自拍活動尚未開放")
     tpl = _get_template_or_404(template_id)
