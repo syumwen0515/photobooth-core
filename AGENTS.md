@@ -94,6 +94,7 @@ backend/app/
 ├── backup.py        ← 備份／驗證／還原 CLI（可加密，自動辨識加密檔）
 ├── backup_crypto.py ← 備份串流認證加密（AES-256-GCM 分段 STREAM 構造）
 ├── backup_jobs.py   ← 後台建立／一次性下載加密備份的工作管理
+├── backup_keys.py   ← 備份金鑰來源（環境變數優先，其次 .pbkey 金鑰檔）與金鑰檔格式
 ├── restore_jobs.py  ← 後台上傳、驗證待還原備份的狀態管理（還原流程本身在 main.py）
 ├── persistence.py   ← JSON 原子寫入
 ├── request_limits.py ← HTTP request body 限制
@@ -173,6 +174,7 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 
 | 日期 | 決策 | 原因 |
 |------|------|------|
+| 2026-12-08 | 後台「加密備份」可產生／匯入／再次下載 `.pbkey` 金鑰檔，不必用命令列 | 使用者希望金鑰在網頁產生，並以下載金鑰檔取代在畫面顯示金鑰。金鑰存於 `BACKUP_KEY_FILE`（storage 外、0600，位於 storage 內時視為錯誤），以 hard link／exclusive create 寫入確保不覆蓋；已有金鑰（含損毀的金鑰檔）時拒絕產生與匯入，避免舊備份失效。`BACKUP_ENCRYPTION_KEY` 仍優先，此時只能匯出。所有操作需 admin、密碼再確認與 CSRF。金鑰檔為 JSON（format/version/key/key_id），匯入時檢查 key_id 一致 |
 | 2026-12-08 | 後台「系統 → 還原備份」：上傳 `.pbbak` → 背景完整解密驗證並顯示摘要 → 重新輸入密碼確認 → 維護模式還原 | 上傳以 raw body 串流寫到 storage 外（`BACKUP_RESTORE_MAX_UPLOAD_BYTES` 由 `RequestBodyLimitMiddleware` 與端點雙重限制），只接受加密備份；確認後 `restore_maintenance_gate` 讓其他 HTTP 請求回 503（還原狀態與 `/health/live` 例外），WebSocket 以 1012 關閉、等待進行中請求（最多 15 秒）、停止 Watchdog、等縮圖工作，再以 `restore_backup(require_encrypted=True)` 替換；成功後 `_reload_state_after_restore()` 重載所有記憶體快取、帳號與 LINE，清除所有 Session；失敗時 storage 不變、Session 保留。整個目錄改名失敗（Windows 檔案鎖）時重試後逐項搬移並可復原。解壓時超出清單大小立即中止。還原前資料不自動刪除，後台以密碼確認後手動刪除。ngrok 隧道不重啟 |
 | 2026-12-08 | 後台「系統 → 加密備份」：admin 重新輸入密碼後建立 `.pbbak` 加密備份並一次性下載；可選是否含高敏感資料（預設不含） | 使用者希望不用指令即可下載備份，且任何解開、修改或重新壓縮後的檔案都無法還原。採 AES-256-GCM 分段加密（HKDF 每檔獨立金鑰、計數器 nonce、header 與 final 旗標作為 AAD，防截斷／重排），金鑰只在 `BACKUP_ENCRYPTION_KEY` 環境變數；ZIP 直接串流進加密器，明文不落盤；工作目錄在 storage 外，下載一次即刪除、30 分鐘逾時清除。未暫停 Watchdog：JSON 皆為原子寫入，每檔單次讀取同時雜湊，跨檔案新增照片可由啟動時補發取件碼處理。不含敏感資料的備份還原時沿用目前的帳號與憑證 |
 | 2026-12-07 | 管理後台改為 5 個分頁（照片／活動／首頁／連線／系統），移除 Tailwind CDN 改用頁內 CSS；視覺維持原本的和風樣式 | 長期疊加使後台凌亂，按使用情境重新分組；曾試過較柔和／現代化的改版，使用者偏好原本風格而還原。舊分頁名稱由 `TAB_ALIASES` 相容 |
@@ -259,7 +261,7 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 - **不得**在 WebSocket endpoint 跳過 Session 驗證
 - **不得**在 HTML 模板中直接插入未驗證的用戶輸入（使用 `.strip().upper()` 過濾後的取件碼除外，且只有在查表成功後才插入）
 - **不得**在 `main.py` 中定義新的魔法數字或字串常數 — 必須加到 `config.py`
-- **不得**讓後台備份端點略過 `SUPER_ADMIN_USERNAME` 檢查、密碼再確認或既有 Session／CSRF／Origin 保護；**不得**將備份金鑰寫入 `storage/` 或備份檔、在伺服器保留明文備份、或在工作目錄位於 storage 內時建立備份；後台下載的備份必須經 `EncryptingWriter` 加密
+- **不得**讓後台備份端點略過 `SUPER_ADMIN_USERNAME` 檢查、密碼再確認或既有 Session／CSRF／Origin 保護；**不得**將備份金鑰寫入 `storage/` 或備份檔、讓網頁覆蓋或更換既有金鑰、讓金鑰相關端點略過密碼再確認、在伺服器保留明文備份、或在工作目錄位於 storage 內時建立備份；後台下載的備份必須經 `EncryptingWriter` 加密
 - **不得**讓後台還原接受未加密 ZIP、略過完整解密驗證或密碼再確認、在維護模式外替換 storage、或在還原後保留舊 Session；**不得**自動刪除 `.storage-pre-restore-*`；新增任何記憶體快取或從 storage 載入的狀態時，必須同步加入 `_reload_state_after_restore()`
 - **不得**讓網站圖示上傳繞過管理端 Session／CSRF／Origin 保護或 ICO 格式與大小驗證；`/favicon.ico` 僅在 `storage/favicon.ico` 存在時公開回傳，否則回傳 204
 - **不得**在公開 Gallery 端點改回 `<img src="...">` 渲染 — 必須維持 Canvas + blob URL 模式

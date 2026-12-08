@@ -1152,10 +1152,30 @@
                 <div class="px-5 pb-5 space-y-4 border-t border-wa-light">
                     <div class="pt-4 space-y-3">
                         <p class="text-xs text-wa-blue font-light" data-i18n="backup.intro">備份包含所有照片、取件碼、模板、字型與網站設定（不含縮圖快取）。檔案以伺服器金鑰加密（AES-256-GCM），只能由持有同一把金鑰的伺服器還原；檔案被修改、解壓縮後重新壓縮都會無法還原。</p>
-                        <div id="backupKeyMissing" class="hidden rounded-lg px-4 py-3 space-y-1 reset-warning-box">
-                            <p class="text-xs font-medium text-red-500" data-i18n="backup.keyMissing">伺服器尚未設定 BACKUP_ENCRYPTION_KEY，無法建立加密備份。</p>
-                            <p class="text-xs text-red-400 font-light" data-i18n="backup.keyMissingHint">在伺服器執行 python -m app.backup keygen 產生金鑰，設定為環境變數後重新啟動服務。</p>
-                            <p id="backupKeyError" class="text-xs text-red-400 font-light"></p>
+                        <div id="backupKeySection" class="rounded-lg border border-wa-light px-4 py-3 space-y-3">
+                            <div>
+                                <span class="text-sm font-light text-wa-gray" data-i18n="backupKey.title">備份金鑰</span>
+                                <span id="backupKeyStatus" class="block text-xs text-wa-blue font-light mt-0.5"></span>
+                            </div>
+                            <div id="backupKeyMissing" class="hidden rounded-lg px-4 py-3 space-y-1 reset-warning-box">
+                                <p class="text-xs font-medium text-red-500" data-i18n="backup.keyMissing">伺服器尚未設定備份金鑰，無法建立或還原加密備份。</p>
+                                <p class="text-xs text-red-400 font-light" data-i18n="backup.keyMissingHint">第一次使用請按「產生金鑰並下載金鑰檔」；搬到新伺服器時，請匯入原本下載保存的金鑰檔。</p>
+                                <p id="backupKeyError" class="text-xs text-red-400 font-light"></p>
+                            </div>
+                            <div>
+                                <label class="block text-xs text-wa-blue font-light mb-1" for="backupKeyPassword" data-i18n="backup.password">確認目前密碼</label>
+                                <input type="password" id="backupKeyPassword" class="wa-input" autocomplete="current-password">
+                            </div>
+                            <div id="backupKeySetup" class="hidden space-y-3">
+                                <button id="backupKeyGenerateBtn" class="btn-primary" data-i18n="backupKey.generate">產生金鑰並下載金鑰檔</button>
+                                <div class="space-y-2">
+                                    <label class="block text-xs text-wa-blue font-light" for="backupKeyFile" data-i18n="backupKey.importLabel">或匯入既有的金鑰檔（.pbkey）</label>
+                                    <input type="file" id="backupKeyFile" accept=".pbkey,application/json" class="wa-input">
+                                    <button id="backupKeyImportBtn" class="btn-secondary" data-i18n="backupKey.import">匯入金鑰檔</button>
+                                </div>
+                            </div>
+                            <button id="backupKeyExportBtn" class="hidden btn-secondary" data-i18n="backupKey.export">再次下載金鑰檔</button>
+                            <p class="text-xs text-red-400 font-light" data-i18n="backup.keyWarning">金鑰檔請與備份檔分開保存：遺失金鑰就無法還原任何備份；搬到新伺服器時，先在新伺服器匯入同一份金鑰檔再還原。</p>
                         </div>
                         <div id="backupForm" class="space-y-3">
                             <div class="flex items-center justify-between">
@@ -1182,7 +1202,6 @@
                             <p id="backupReadyText" class="text-xs text-wa-gray font-light"></p>
                             <button id="backupDownloadBtn" class="btn-secondary" data-i18n="backup.download">下載備份檔</button>
                         </div>
-                        <p class="text-xs text-red-400 font-light" data-i18n="backup.keyWarning">請另外妥善保存伺服器金鑰：遺失金鑰就無法還原任何備份；搬到新伺服器時也必須設定同一把金鑰。</p>
                     </div>
                 </div>
             </div>
@@ -1206,7 +1225,7 @@
                     <div class="pt-4 space-y-3">
                         <p class="text-xs text-wa-blue font-light" data-i18n="restore.intro">只接受本系統建立的 .pbbak 加密備份。上傳後會先完整解密驗證，確認內容後才會還原。還原會取代目前所有照片與設定，期間網站暫停服務，完成後所有人都需要重新登入。目前的資料會保留在伺服器上，可在下方手動刪除。</p>
                         <div id="restoreKeyMissing" class="hidden rounded-lg px-4 py-3 reset-warning-box">
-                            <p class="text-xs font-medium text-red-500" data-i18n="restore.keyMissing">伺服器尚未設定 BACKUP_ENCRYPTION_KEY，無法驗證加密備份。</p>
+                            <p class="text-xs font-medium text-red-500" data-i18n="restore.keyMissing">伺服器尚未設定備份金鑰，請先在「加密備份」匯入建立備份時使用的金鑰檔。</p>
                         </div>
                         <div id="restoreLastResult" class="hidden rounded-lg px-4 py-3 text-xs font-light space-y-1"></div>
 
@@ -1470,7 +1489,7 @@
             'restore.title':       '還原備份',
             'restore.desc':        '上傳加密備份並還原整個系統',
             'restore.intro':       '只接受本系統建立的 .pbbak 加密備份。上傳後會先完整解密驗證，確認內容後才會還原。還原會取代目前所有照片與設定，期間網站暫停服務，完成後所有人都需要重新登入。目前的資料會保留在伺服器上，可在下方手動刪除。',
-            'restore.keyMissing':  '伺服器尚未設定 BACKUP_ENCRYPTION_KEY，無法驗證加密備份。',
+            'restore.keyMissing':  '伺服器尚未設定備份金鑰，請先在「加密備份」匯入建立備份時使用的金鑰檔。',
             'restore.upload':      '上傳並驗證',
             'restore.chooseFile':  '請先選擇 .pbbak 備份檔',
             'restore.uploading':   '上傳中',
@@ -1502,14 +1521,28 @@
             'backup.title':        '加密備份',
             'backup.desc':         '下載整個系統的加密備份',
             'backup.intro':        '備份包含所有照片、取件碼、模板、字型與網站設定（不含縮圖快取）。檔案以伺服器金鑰加密（AES-256-GCM），只能由持有同一把金鑰的伺服器還原；檔案被修改、解壓縮後重新壓縮都會無法還原。',
-            'backup.keyMissing':   '伺服器尚未設定 BACKUP_ENCRYPTION_KEY，無法建立加密備份。',
-            'backup.keyMissingHint': '在伺服器執行 python -m app.backup keygen 產生金鑰，設定為環境變數後重新啟動服務。',
+            'backup.keyMissing':   '伺服器尚未設定備份金鑰，無法建立或還原加密備份。',
+            'backup.keyMissingHint': '第一次使用請按「產生金鑰並下載金鑰檔」；搬到新伺服器時，請匯入原本下載保存的金鑰檔。',
             'backup.includeSensitive': '包含高敏感資料',
             'backup.includeSensitiveHint': '帳號密碼雜湊、LINE 憑證、ngrok token 與網域設定。不包含時，還原會沿用伺服器目前的帳號與憑證。',
             'backup.password':     '確認目前密碼',
             'backup.create':       '建立並下載備份',
             'backup.download':     '下載備份檔',
-            'backup.keyWarning':   '請另外妥善保存伺服器金鑰：遺失金鑰就無法還原任何備份；搬到新伺服器時也必須設定同一把金鑰。',
+            'backup.keyWarning':   '金鑰檔請與備份檔分開保存：遺失金鑰就無法還原任何備份；搬到新伺服器時，先在新伺服器匯入同一份金鑰檔再還原。',
+            'backupKey.title':     '備份金鑰',
+            'backupKey.generate':  '產生金鑰並下載金鑰檔',
+            'backupKey.importLabel': '或匯入既有的金鑰檔（.pbkey）',
+            'backupKey.import':    '匯入金鑰檔',
+            'backupKey.export':    '再次下載金鑰檔',
+            'backupKey.statusFile': '已設定（金鑰編號 {id}，後台金鑰檔，建立於 {time}）',
+            'backupKey.statusEnv': '已設定（金鑰編號 {id}，來自環境變數 BACKUP_ENCRYPTION_KEY）',
+            'backupKey.statusMissing': '尚未設定',
+            'backupKey.needFile':  '請選擇金鑰檔',
+            'backupKey.generated': '金鑰已產生，金鑰檔開始下載，請妥善保存',
+            'backupKey.imported':  '金鑰檔已匯入',
+            'backupKey.downloaded': '金鑰檔開始下載',
+            'backupKey.generateConfirm': '產生後，之後所有備份都要用這把金鑰才能還原，且無法從網頁更換。確定要產生嗎？',
+            'backupKey.failed':    '金鑰操作失敗：',
             'backup.needPassword': '請輸入目前的密碼',
             'backup.running':      '正在建立備份…',
             'backup.ready':        '備份已建立（{size}），{minutes} 分鐘內可下載一次，下載後伺服器上的檔案會刪除。',
@@ -1706,7 +1739,7 @@
             'restore.title':       'Restore Backup',
             'restore.desc':        'Upload an encrypted backup and restore the whole system',
             'restore.intro':       'Only .pbbak encrypted backups created by this system are accepted. The upload is fully decrypted and verified first, and nothing is restored until you confirm. Restoring replaces all current photos and settings, the site pauses during the restore, and everyone must sign in again afterwards. Current data is kept on the server and can be deleted manually below.',
-            'restore.keyMissing':  'BACKUP_ENCRYPTION_KEY is not set on the server, so encrypted backups cannot be verified.',
+            'restore.keyMissing':  'No backup key is set on this server. Import the key file used to create the backup under Encrypted Backup first.',
             'restore.upload':      'Upload & Verify',
             'restore.chooseFile':  'Please choose a .pbbak backup file first',
             'restore.uploading':   'Uploading',
@@ -1738,14 +1771,28 @@
             'backup.title':        'Encrypted Backup',
             'backup.desc':         'Download an encrypted backup of the whole system',
             'backup.intro':        'Includes all photos, pickup codes, templates, fonts and site settings (thumbnail cache excluded). The file is encrypted with the server key (AES-256-GCM) and can only be restored by a server holding the same key; any modification, or unzipping and re-zipping, makes it unrestorable.',
-            'backup.keyMissing':   'BACKUP_ENCRYPTION_KEY is not set on the server, so encrypted backups are unavailable.',
-            'backup.keyMissingHint': 'Run python -m app.backup keygen on the server, set the key as an environment variable, then restart the service.',
+            'backup.keyMissing':   'No backup key is set on this server, so encrypted backups cannot be created or restored.',
+            'backup.keyMissingHint': 'On first use, click "Generate key and download key file". When moving to a new server, import the key file you saved earlier.',
             'backup.includeSensitive': 'Include high-sensitivity data',
             'backup.includeSensitiveHint': 'Account password hashes, LINE credentials, ngrok token and domain. When excluded, restore keeps the server\'s current accounts and credentials.',
             'backup.password':     'Confirm current password',
             'backup.create':       'Create & Download Backup',
             'backup.download':     'Download backup file',
-            'backup.keyWarning':   'Keep the server key safe separately: without it no backup can be restored, and a new server must use the same key.',
+            'backup.keyWarning':   'Store the key file apart from your backups: without it no backup can be restored. On a new server, import the same key file before restoring.',
+            'backupKey.title':     'Backup Key',
+            'backupKey.generate':  'Generate key and download key file',
+            'backupKey.importLabel': 'Or import an existing key file (.pbkey)',
+            'backupKey.import':    'Import key file',
+            'backupKey.export':    'Download key file again',
+            'backupKey.statusFile': 'Set (key ID {id}, server key file, created {time})',
+            'backupKey.statusEnv': 'Set (key ID {id}, from environment variable BACKUP_ENCRYPTION_KEY)',
+            'backupKey.statusMissing': 'Not set',
+            'backupKey.needFile':  'Choose a key file',
+            'backupKey.generated': 'Key generated. The key file is downloading; keep it safe.',
+            'backupKey.imported':  'Key file imported',
+            'backupKey.downloaded': 'Key file download started',
+            'backupKey.generateConfirm': 'All future backups will need this key to restore, and it cannot be changed from the web page. Generate it now?',
+            'backupKey.failed':    'Key operation failed: ',
             'backup.needPassword': 'Please enter your current password',
             'backup.running':      'Creating backup…',
             'backup.ready':        'Backup ready ({size}). It can be downloaded once within {minutes} minutes and is deleted from the server afterwards.',
@@ -3535,11 +3582,115 @@
             const res = await axios.get(`${BACKUP_API}/status`);
             _backupTtlMinutes = Math.round((res.data.download_ttl_seconds || 1800) / 60);
             const missing = !res.data.key_configured;
-            document.getElementById('backupKeyMissing').classList.toggle('hidden', !missing);
-            document.getElementById('backupKeyError').textContent = res.data.key_error || '';
+            renderBackupKey(res.data.key || {configured: !missing, error: res.data.key_error});
             document.getElementById('backupForm').classList.toggle('hidden', missing);
             renderBackupJob(res.data.job && res.data.job.state !== 'failed' ? res.data.job : null);
         } catch (_) {}
+    }
+
+    const BACKUP_KEY_API = `${API_URL}/api/admin/backup-key`;
+
+    function renderBackupKey(key) {
+        const configured = !!key.configured;
+        // 金鑰檔有錯時也不允許從網頁覆蓋，只顯示錯誤
+        const blocked = configured || !!key.error;
+        document.getElementById('backupKeyMissing').classList.toggle('hidden', configured);
+        document.getElementById('backupKeyError').textContent = key.error || '';
+        document.getElementById('backupKeySetup').classList.toggle('hidden', blocked);
+        document.getElementById('backupKeyExportBtn').classList.toggle('hidden', !configured);
+        const id = (key.key_id || '').slice(0, 8);
+        let status = t('backupKey.statusMissing');
+        if (configured && key.source === 'env') status = _fill('backupKey.statusEnv', {id});
+        else if (configured) status = _fill('backupKey.statusFile', {
+            id, time: key.created_at ? new Date(key.created_at).toLocaleString() : '-',
+        });
+        document.getElementById('backupKeyStatus').textContent = status;
+    }
+
+    async function _errorDetail(err) {
+        const data = err.response?.data;
+        if (data instanceof Blob) {
+            try { return JSON.parse(await data.text()).detail || ''; } catch (_) { return ''; }
+        }
+        return data?.detail || '';
+    }
+
+    function _takeKeyPassword() {
+        const el = document.getElementById('backupKeyPassword');
+        if (!el.value) {
+            showToast(t('backup.needPassword'), 'error');
+            return null;
+        }
+        const value = el.value;
+        el.value = '';
+        return value;
+    }
+
+    function _saveKeyFile(res) {
+        const match = /filename="([^"]+)"/.exec(res.headers['content-disposition'] || '');
+        const url = URL.createObjectURL(res.data);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = match ? match[1] : 'photobooth-backup-key.pbkey';
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    async function _keyAction(btn, run) {
+        btn.disabled = true;
+        try {
+            await run();
+        } catch (err) {
+            showToast(t('backupKey.failed') + await _errorDetail(err), 'error');
+        } finally {
+            btn.disabled = false;
+            loadBackupStatus();
+            loadRestoreStatus();
+        }
+    }
+
+    async function generateBackupKey() {
+        if (!document.getElementById('backupKeyPassword').value) {
+            showToast(t('backup.needPassword'), 'error');
+            return;
+        }
+        if (!await confirmAction(t('backupKey.generateConfirm'))) return;
+        const password = _takeKeyPassword();
+        if (password === null) return;
+        await _keyAction(document.getElementById('backupKeyGenerateBtn'), async () => {
+            const res = await axios.post(`${BACKUP_KEY_API}/generate`, {password}, {responseType: 'blob'});
+            _saveKeyFile(res);
+            showToast(t('backupKey.generated'));
+        });
+    }
+
+    async function exportBackupKey() {
+        const password = _takeKeyPassword();
+        if (password === null) return;
+        await _keyAction(document.getElementById('backupKeyExportBtn'), async () => {
+            const res = await axios.post(`${BACKUP_KEY_API}/export`, {password}, {responseType: 'blob'});
+            _saveKeyFile(res);
+            showToast(t('backupKey.downloaded'));
+        });
+    }
+
+    async function importBackupKey() {
+        const fileEl = document.getElementById('backupKeyFile');
+        const file = fileEl.files[0];
+        if (!file) {
+            showToast(t('backupKey.needFile'), 'error');
+            return;
+        }
+        const password = _takeKeyPassword();
+        if (password === null) return;
+        await _keyAction(document.getElementById('backupKeyImportBtn'), async () => {
+            const content = await file.slice(0, 4096).text();  // 伺服器上限 4096，超過一定不是有效金鑰檔
+            await axios.post(`${BACKUP_KEY_API}/import`, {password, content});
+            fileEl.value = '';
+            showToast(t('backupKey.imported'));
+        });
     }
 
     async function createBackup() {
@@ -3945,6 +4096,9 @@
         bindLoadingAction('addAccountBtn', 'accounts.add', addAccount);
         document.getElementById('resetBtn').addEventListener('click', resetSystem);
         document.getElementById('backupCreateBtn').addEventListener('click', createBackup);
+        document.getElementById('backupKeyGenerateBtn').addEventListener('click', generateBackupKey);
+        document.getElementById('backupKeyExportBtn').addEventListener('click', exportBackupKey);
+        document.getElementById('backupKeyImportBtn').addEventListener('click', importBackupKey);
         document.getElementById('restoreUploadBtn').addEventListener('click', uploadRestoreBackup);
         document.getElementById('restoreConfirmBtn').addEventListener('click', confirmRestore);
         document.getElementById('restoreCancelBtn').addEventListener('click', cancelRestore);

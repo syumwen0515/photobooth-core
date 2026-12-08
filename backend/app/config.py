@@ -303,6 +303,13 @@ BG_CACHE_CONTROL = "no-cache"   # 底圖：瀏覽器可快取，使用前以 ETa
 BACKUP_ENCRYPTION_KEY = os.getenv("BACKUP_ENCRYPTION_KEY", "").strip()
 # 建立備份時的暫存目錄（必須在 storage 之外）；預設為 backend/backup_work
 BACKUP_WORK_DIR = Path(os.getenv("BACKUP_WORK_DIR", str(BASE_DIR / "backup_work"))).resolve()
+# 由後台產生或匯入的金鑰檔（storage 之外，不會進入備份）；環境變數優先
+BACKUP_KEY_FILE = Path(os.getenv("BACKUP_KEY_FILE", str(BASE_DIR / "backup-key.pbkey"))).resolve()
+BACKUP_KEY_FILE_EXTENSION = ".pbkey"
+BACKUP_KEY_MEDIA_TYPE = "application/json"
+BACKUP_KEY_DOWNLOAD_NAME = "photobooth-backup-key"
+BACKUP_KEY_FILE_MAX_BYTES = 4096
+API_ADMIN_BACKUP_KEY_ROUTE = f"{API_ADMIN_PREFIX}/backup-key"
 BACKUP_FILE_EXTENSION = ".pbbak"
 BACKUP_FILENAME_PREFIX = "photobooth-backup"
 BACKUP_DOWNLOAD_TTL_SECONDS = 30 * 60   # 建好的備份檔保留多久等待下載

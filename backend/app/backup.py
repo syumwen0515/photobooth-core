@@ -21,7 +21,7 @@ from app.backup_crypto import (
     is_encrypted_file,
     parse_key,
 )
-from app.config import BACKUP_ENCRYPTION_KEY, BACKUP_SENSITIVE_FILES, STORAGE_DIR
+from app.config import BACKUP_ENCRYPTION_KEY, BACKUP_KEY_FILE, BACKUP_SENSITIVE_FILES, STORAGE_DIR
 
 _MANIFEST_PATH = ".photobooth-backup/manifest.json"
 _FORMAT_VERSION = 1
@@ -456,11 +456,15 @@ def _restore_archive(archive_path: Path, storage_dir: Path) -> Path | None:
 
 
 def load_configured_key(required: bool = False) -> Optional[bytes]:
-    if not BACKUP_ENCRYPTION_KEY:
-        if required:
-            raise BackupKeyError("尚未設定 BACKUP_ENCRYPTION_KEY")
-        return None
-    return parse_key(BACKUP_ENCRYPTION_KEY)
+    """CLI 使用的金鑰：環境變數 BACKUP_ENCRYPTION_KEY 優先，其次是後台產生的金鑰檔。"""
+    from app.backup_keys import resolve_key
+
+    status = resolve_key(BACKUP_ENCRYPTION_KEY, BACKUP_KEY_FILE)
+    if status.error:
+        raise BackupKeyError(status.error)
+    if status.key is None and required:
+        raise BackupKeyError("尚未設定備份金鑰（BACKUP_ENCRYPTION_KEY 或後台產生的金鑰檔）")
+    return status.key
 
 
 def main() -> int:
@@ -485,6 +489,7 @@ def main() -> int:
         if args.command == "keygen":
             print(generate_key())
             print("請將上面這把金鑰設定為環境變數 BACKUP_ENCRYPTION_KEY，並另外安全保存。", file=sys.stderr)
+            print("也可以改在後台「系統 → 加密備份」產生並下載金鑰檔。", file=sys.stderr)
             print("遺失金鑰就無法還原任何加密備份；搬到新伺服器時也必須設定同一把金鑰。", file=sys.stderr)
         elif args.command == "create":
             key = load_configured_key(required=True) if args.encrypt else None
