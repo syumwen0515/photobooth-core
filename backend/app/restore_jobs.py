@@ -1,7 +1,8 @@
 """後台「上傳加密備份並還原」的狀態管理（單一程序、記憶體狀態）。
 
-流程：上傳（串流寫到 storage 之外）→ 背景完整解密驗證並產生摘要 → 管理員確認 →
-由 main.py 進入維護模式執行還原。同一時間只保留一份待還原的備份。
+流程：上傳備份（串流寫到 storage 之外）→ 提供同一組的 .pbkey 金鑰檔 → 背景完整解密驗證並產生摘要 →
+管理員確認 → 由 main.py 進入維護模式執行還原。同一時間只保留一份待還原的備份。
+金鑰只保存在記憶體，配錯金鑰時保留已上傳的備份，可改用正確的金鑰檔重試。
 """
 from __future__ import annotations
 
@@ -14,10 +15,12 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 from app import backup
+from app.backup_crypto import BackupKeyError
 
 logger = logging.getLogger(__name__)
 
 STATE_UPLOADING = "uploading"
+STATE_AWAITING_KEY = "awaiting_key"
 STATE_VERIFYING = "verifying"
 STATE_VERIFIED = "verified"
 STATE_INVALID = "invalid"
@@ -42,6 +45,7 @@ class PendingRestore:
     finished_at: Optional[float] = None
     info: Optional[Dict[str, Any]] = None
     error: Optional[str] = None
+    key: Optional[bytes] = field(default=None, repr=False)
 
     def public(self) -> Dict[str, Any]:
         return {
@@ -82,15 +86,44 @@ class RestoreManager:
     def fail(self, pending: PendingRestore, message: str) -> None:
         with self._lock:
             pending.state = STATE_INVALID
+            pending.key = None
             pending.error = message
             pending.finished_at = time.time()
         pending.path.unlink(missing_ok=True)
+
+    def mark_uploaded(self, pending: PendingRestore, size: int) -> None:
+        with self._lock:
+            pending.uploaded_bytes = size
+            pending.state = STATE_AWAITING_KEY
+            pending.finished_at = time.time()
+
+    def start_verify(self, pending_id: str, owner: str) -> Optional[PendingRestore]:
+        """備份已上傳、等待金鑰時才可開始驗證。"""
+        self.expire()
+        with self._lock:
+            pending = self._pending
+            if (
+                pending is None or pending.id != pending_id or pending.owner != owner
+                or pending.state != STATE_AWAITING_KEY or not pending.path.is_file()
+            ):
+                return None
+            pending.state = STATE_VERIFYING
+            pending.error = None
+            return pending
 
     def verify(self, pending: PendingRestore, encryption_key: bytes) -> None:
         """在背景執行緒完整解密與驗證；成功後 state=verified 並附上摘要。"""
         pending.state = STATE_VERIFYING
         try:
             info = backup.inspect_backup(pending.path, encryption_key, self.upload_dir)
+        except BackupKeyError as exc:
+            # 金鑰與備份不是同一組：保留已上傳的備份，讓管理員改選金鑰檔
+            logger.warning("✗ 金鑰檔與上傳的備份不符: %s", exc)
+            with self._lock:
+                pending.state = STATE_AWAITING_KEY
+                pending.error = str(exc)
+                pending.finished_at = time.time()
+            return
         except Exception as exc:  # noqa: BLE001 — 錯誤需回報給後台
             message = str(exc) if isinstance(exc, (ValueError, OSError)) else "備份驗證失敗"
             logger.warning("✗ 上傳的備份驗證失敗: %s", message)
@@ -101,6 +134,7 @@ class RestoreManager:
                 pending.path.unlink(missing_ok=True)
                 return
             pending.info = info
+            pending.key = encryption_key
             pending.state = STATE_VERIFIED
             pending.finished_at = time.time()
         logger.info("✓ 上傳的備份已驗證（%d 個檔案）", info["file_count"])
@@ -148,6 +182,7 @@ class RestoreManager:
             self.last_result = result
             if self._pending is pending:
                 self._pending = None
+        pending.key = None
         pending.path.unlink(missing_ok=True)
 
     def expire(self) -> None:
@@ -156,7 +191,7 @@ class RestoreManager:
             pending = self._pending
             if (
                 pending is not None
-                and pending.state in (STATE_VERIFIED, STATE_INVALID)
+                and pending.state in (STATE_AWAITING_KEY, STATE_VERIFIED, STATE_INVALID)
                 and pending.finished_at
                 and now - pending.finished_at > self.ttl_seconds
             ):
@@ -164,5 +199,6 @@ class RestoreManager:
 
     def _discard_locked(self) -> None:
         if self._pending is not None:
+            self._pending.key = None
             self._pending.path.unlink(missing_ok=True)
         self._pending = None

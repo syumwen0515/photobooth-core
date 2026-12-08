@@ -5,7 +5,6 @@ import os
 import secrets
 import shutil
 import stat
-import sys
 import tempfile
 import time
 import zipfile
@@ -17,11 +16,10 @@ from app.backup_crypto import (
     BackupKeyError,
     EncryptingWriter,
     decrypt_file,
-    generate_key,
     is_encrypted_file,
-    parse_key,
+    new_backup_key,
 )
-from app.config import BACKUP_ENCRYPTION_KEY, BACKUP_KEY_FILE, BACKUP_SENSITIVE_FILES, STORAGE_DIR
+from app.config import BACKUP_KEY_FILE_EXTENSION, BACKUP_SENSITIVE_FILES, STORAGE_DIR
 
 _MANIFEST_PATH = ".photobooth-backup/manifest.json"
 _FORMAT_VERSION = 1
@@ -237,7 +235,7 @@ def restore_backup(
             raise ValueError("只接受由後台或 --encrypt 建立的加密備份（.pbbak）")
         return _restore_archive(archive_path, storage_dir)
     if encryption_key is None:
-        raise BackupKeyError("這是加密備份，需要設定 BACKUP_ENCRYPTION_KEY 才能還原")
+        raise BackupKeyError("這是加密備份，需要提供建立備份時一起產生的金鑰檔")
 
     storage_dir.parent.mkdir(parents=True, exist_ok=True)
     encrypted_size = archive_path.stat().st_size
@@ -455,16 +453,18 @@ def _restore_archive(archive_path: Path, storage_dir: Path) -> Path | None:
             shutil.rmtree(temporary_dir)
 
 
-def load_configured_key(required: bool = False) -> Optional[bytes]:
-    """CLI 使用的金鑰：環境變數 BACKUP_ENCRYPTION_KEY 優先，其次是後台產生的金鑰檔。"""
-    from app.backup_keys import resolve_key
+def load_key_file(path: Path) -> bytes:
+    from app.backup_keys import parse_key_file
 
-    status = resolve_key(BACKUP_ENCRYPTION_KEY, BACKUP_KEY_FILE)
-    if status.error:
-        raise BackupKeyError(status.error)
-    if status.key is None and required:
-        raise BackupKeyError("尚未設定備份金鑰（BACKUP_ENCRYPTION_KEY 或後台產生的金鑰檔）")
-    return status.key
+    try:
+        content = Path(path).read_bytes()
+    except OSError as exc:
+        raise BackupKeyError(f"無法讀取金鑰檔: {exc}") from exc
+    return parse_key_file(content)[0]
+
+
+def default_key_path(destination: Path) -> Path:
+    return Path(destination).with_suffix(BACKUP_KEY_FILE_EXTENSION)
 
 
 def main() -> int:
@@ -474,7 +474,11 @@ def main() -> int:
     create_parser.add_argument("destination", type=Path, help="備份輸出路徑（必須在 storage 外）")
     create_parser.add_argument(
         "--encrypt", action="store_true",
-        help="以 BACKUP_ENCRYPTION_KEY 加密（AES-256-GCM），任何修改都會使還原失敗",
+        help="以這份備份專屬的新金鑰加密（AES-256-GCM），金鑰另存為 .pbkey 金鑰檔",
+    )
+    create_parser.add_argument(
+        "--key-out", type=Path, default=None,
+        help="金鑰檔輸出路徑（預設為備份檔同名的 .pbkey）；請與備份檔分開保存",
     )
     create_parser.add_argument(
         "--exclude-sensitive", action="store_true",
@@ -482,23 +486,36 @@ def main() -> int:
     )
     restore_parser = subparsers.add_parser("restore", help="還原備份（自動辨識加密備份）")
     restore_parser.add_argument("archive", type=Path, help="備份 ZIP 或 .pbbak 加密備份")
-    subparsers.add_parser("keygen", help="產生新的 BACKUP_ENCRYPTION_KEY")
+    restore_parser.add_argument("--key", type=Path, default=None, help="加密備份的 .pbkey 金鑰檔")
     args = parser.parse_args()
 
     try:
-        if args.command == "keygen":
-            print(generate_key())
-            print("請將上面這把金鑰設定為環境變數 BACKUP_ENCRYPTION_KEY，並另外安全保存。", file=sys.stderr)
-            print("也可以改在後台「系統 → 加密備份」產生並下載金鑰檔。", file=sys.stderr)
-            print("遺失金鑰就無法還原任何加密備份；搬到新伺服器時也必須設定同一把金鑰。", file=sys.stderr)
-        elif args.command == "create":
-            key = load_configured_key(required=True) if args.encrypt else None
-            result = create_backup(
-                args.destination, encryption_key=key, include_sensitive=not args.exclude_sensitive,
-            )
-            print(f"備份完成: {result}")
+        if args.command == "create":
+            if args.encrypt:
+                from app.backup_keys import build_key_file, save_new_key_file
+
+                key = new_backup_key()
+                key_path = (args.key_out or default_key_path(args.destination)).resolve()
+                if key_path == Path(args.destination).resolve():
+                    raise ValueError("金鑰檔不可與備份檔同一路徑")
+                # 先寫金鑰檔（拒絕覆蓋），避免產生無法還原的備份
+                save_new_key_file(key_path, build_key_file(key, backup_file=Path(args.destination).name))
+                try:
+                    result = create_backup(
+                        args.destination, STORAGE_DIR, encryption_key=key,
+                        include_sensitive=not args.exclude_sensitive,
+                    )
+                except BaseException:
+                    key_path.unlink(missing_ok=True)
+                    raise
+                print(f"備份完成: {result}")
+                print(f"金鑰檔: {key_path}（請與備份檔分開保存，遺失就無法還原這份備份）")
+            else:
+                result = create_backup(args.destination, STORAGE_DIR, include_sensitive=not args.exclude_sensitive)
+                print(f"備份完成: {result}")
         else:
-            previous = restore_backup(args.archive, encryption_key=load_configured_key())
+            key = load_key_file(args.key) if args.key else None
+            previous = restore_backup(args.archive, STORAGE_DIR, encryption_key=key)
             print("還原完成。")
             if previous:
                 print(f"原 storage 已保留於: {previous}")

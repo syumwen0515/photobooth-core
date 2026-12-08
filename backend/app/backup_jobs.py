@@ -1,7 +1,9 @@
 """後台「建立並下載加密備份」的工作管理（單一程序、記憶體狀態）。
 
 - 同一時間只允許一個備份在建立中；開始新的備份會刪除先前尚未下載的檔案。
-- 備份檔建立在 storage 之外的工作目錄，下載一次後即刪除，逾時未下載也會刪除。
+- 每份備份產生專屬的隨機金鑰（只存在記憶體），與備份一起下載成 .pbkey 金鑰檔；伺服器不保存。
+- 備份檔建立在 storage 之外的工作目錄，下載一次後即刪除；金鑰檔在工作逾時前可重複下載，
+  逾時後備份檔與金鑰一併清除。
 - 明文不落盤：ZIP 直接串流進 AES-256-GCM 加密器。
 """
 from __future__ import annotations
@@ -17,6 +19,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 from app import backup
+from app.backup_crypto import new_backup_key
 
 logger = logging.getLogger(__name__)
 
@@ -35,7 +38,9 @@ class BackupJob:
     owner: str
     include_sensitive: bool
     filename: str
+    key_filename: str
     path: Path
+    key: bytes = field(default_factory=new_backup_key, repr=False)
     state: str = STATE_RUNNING
     created_at: float = field(default_factory=time.time)
     finished_at: Optional[float] = None
@@ -43,6 +48,7 @@ class BackupJob:
     bytes_total: int = 0
     size: int = 0
     error: Optional[str] = None
+    backup_downloaded: bool = False
 
     def public(self) -> Dict[str, Any]:
         return {
@@ -50,6 +56,8 @@ class BackupJob:
             "state": self.state,
             "include_sensitive": self.include_sensitive,
             "filename": self.filename,
+            "key_filename": self.key_filename,
+            "backup_downloaded": self.backup_downloaded,
             "created_at": self.created_at,
             "finished_at": self.finished_at,
             "bytes_done": self.bytes_done,
@@ -69,6 +77,7 @@ class BackupJobManager:
         free_space_margin: int,
         filename_prefix: str,
         extension: str,
+        key_extension: str = ".pbkey",
     ):
         self.work_dir = Path(work_dir).resolve()
         self.storage_dir = Path(storage_dir).resolve()
@@ -76,6 +85,7 @@ class BackupJobManager:
         self.free_space_margin = free_space_margin
         self.filename_prefix = filename_prefix
         self.extension = extension
+        self.key_extension = key_extension
         self._lock = threading.Lock()
         self._jobs: Dict[str, BackupJob] = {}
 
@@ -109,19 +119,21 @@ class BackupJobManager:
                 self._discard_locked(job)
             stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
             suffix = "full" if include_sensitive else "no-credentials"
-            filename = f"{self.filename_prefix}-{stamp}-{suffix}{self.extension}"
+            stem = f"{self.filename_prefix}-{stamp}-{suffix}"
+            filename = f"{stem}{self.extension}"
             job_id = secrets.token_urlsafe(16)
             job = BackupJob(
                 id=job_id,
                 owner=owner,
                 include_sensitive=include_sensitive,
                 filename=filename,
+                key_filename=f"{stem}{self.key_extension}",
                 path=self.work_dir / job_id / filename,
             )
             self._jobs[job_id] = job
             return job
 
-    def run(self, job: BackupJob, encryption_key: bytes) -> None:
+    def run(self, job: BackupJob) -> None:
         def on_progress(done: int, total: int) -> None:
             job.bytes_done = done
             job.bytes_total = total
@@ -136,7 +148,7 @@ class BackupJobManager:
             backup.create_backup(
                 job.path,
                 self.storage_dir,
-                encryption_key=encryption_key,
+                encryption_key=job.key,
                 include_sensitive=job.include_sensitive,
                 progress=on_progress,
             )
@@ -151,6 +163,7 @@ class BackupJobManager:
             logger.info("✓ 已建立加密備份 %s（%d bytes）", job.filename, job.size)
         except Exception as exc:  # noqa: BLE001 — 錯誤需回報給後台
             shutil.rmtree(job.path.parent, ignore_errors=True)
+            job.key = b""
             job.error = str(exc) if isinstance(exc, (ValueError, OSError)) else "建立備份失敗"
             job.state = STATE_FAILED
             job.finished_at = time.time()
@@ -176,13 +189,25 @@ class BackupJobManager:
         return job
 
     def claim_download(self, job_id: str, owner: str) -> Optional[BackupJob]:
-        """取出可下載的工作並從清單移除（一次性下載連結）。"""
+        """取得可下載的備份檔並標記為已下載（一次性下載連結）；金鑰檔仍可在逾時前下載。"""
         self.expire()
         with self._lock:
             job = self._jobs.get(job_id)
-            if job is None or job.owner != owner or job.state != STATE_READY or not job.path.is_file():
+            if (
+                job is None or job.owner != owner or job.state != STATE_READY
+                or job.backup_downloaded or not job.path.is_file()
+            ):
                 return None
-            del self._jobs[job_id]
+            job.backup_downloaded = True
+            return job
+
+    def key_for(self, job_id: str, owner: str) -> Optional[BackupJob]:
+        """取得已完成工作的金鑰（可重複下載，直到工作逾時或被新備份取代）。"""
+        self.expire()
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None or job.owner != owner or job.state != STATE_READY:
+                return None
             return job
 
     def discard_file(self, job: BackupJob) -> None:
@@ -200,6 +225,7 @@ class BackupJobManager:
 
     def _discard_locked(self, job: BackupJob) -> None:
         self._jobs.pop(job.id, None)
+        job.key = b""
         shutil.rmtree(job.path.parent, ignore_errors=True)
 
 

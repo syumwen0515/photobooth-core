@@ -8,8 +8,9 @@ from fastapi.testclient import TestClient
 
 from app import auth, main
 from app.backup import create_backup
-from app.backup_crypto import generate_key, parse_key
+from app.backup_crypto import new_backup_key
 from app.backup_jobs import BackupJobManager
+from app.backup_keys import build_key_file
 from app.restore_jobs import RestoreManager
 
 ROUTE = main.API_ADMIN_RESTORE_ROUTE
@@ -22,8 +23,9 @@ def env(tmp_path):
     storage = tmp_path / "storage"
     (storage / "incoming").mkdir(parents=True)
     (storage / "incoming" / "a.jpg").write_bytes(b"jpeg")
-    key_text = generate_key()
-    key = parse_key(key_text)
+    global _key_content
+    key = new_backup_key()
+    _key_content = build_key_file(key).decode()
     backup_file = create_backup(tmp_path / "b.pbbak", storage, encryption_key=key, include_sensitive=False)
     restore_manager = RestoreManager(tmp_path / "work", ttl_seconds=60)
     backup_manager = BackupJobManager(
@@ -44,8 +46,6 @@ def env(tmp_path):
     auth._sessions.clear()
     with patch.object(main, "_restore_jobs", restore_manager), \
          patch.object(main, "_backup_jobs", backup_manager), \
-         patch.object(main, "BACKUP_ENCRYPTION_KEY", key_text), \
-         patch.object(main, "BACKUP_KEY_FILE", tmp_path / "missing.pbkey"), \
          patch.object(main, "restore_backup", fake_restore), \
          patch.object(main, "_reload_state_after_restore", fake_reload), \
          patch.object(main, "_start_watcher", lambda loop: calls.__setitem__("watcher", calls["watcher"] + 1)):
@@ -87,6 +87,22 @@ def _upload(client, headers, data, name="b.pbbak"):
     })
 
 
+_key_content = ""
+
+
+def _send_key(client, headers, pending_id, content=None):
+    return client.post(f"{ROUTE}/{pending_id}/key", json={"content": content or _key_content}, headers=headers)
+
+
+def _upload_and_key(client, headers, data, content=None):
+    response = _upload(client, headers, data)
+    assert response.status_code == 200, response.text
+    pending = response.json()["pending"]
+    assert pending["state"] == "awaiting_key"
+    assert _send_key(client, headers, pending["id"], content).status_code == 200
+    return pending
+
+
 def _wait_pending(client, wanted):
     for _ in range(200):
         pending = client.get(STATUS).json()["pending"]
@@ -99,8 +115,7 @@ def _wait_pending(client, wanted):
 def test_upload_verifies_and_restore_runs_in_maintenance_mode(env):
     backup_file, manager, calls = env
     client, headers = _client()
-    response = _upload(client, headers, backup_file.read_bytes())
-    assert response.status_code == 200
+    _upload_and_key(client, headers, backup_file.read_bytes())
     pending = _wait_pending(client, {"verified"})
     assert pending["info"]["photo_count"] == 1
     assert pending["info"]["includes_sensitive"] is False
@@ -132,7 +147,7 @@ def test_tampered_upload_is_rejected_before_confirm(env):
     client, headers = _client()
     data = bytearray(backup_file.read_bytes())
     data[len(data) // 2] ^= 0x40
-    assert _upload(client, headers, bytes(data)).status_code == 200
+    _upload_and_key(client, headers, bytes(data))
     pending = _wait_pending(client, {"invalid"})
     assert "驗證失敗" in pending["error"] or "修改" in pending["error"]
     with patch.object(auth, "verify_credentials", return_value=True):
@@ -145,7 +160,7 @@ def test_plain_zip_upload_is_rejected(env, tmp_path):
     backup_file, manager, calls = env
     client, headers = _client()
     plain = create_backup(tmp_path / "plain.zip", tmp_path / "storage")
-    _upload(client, headers, plain.read_bytes())
+    _upload_and_key(client, headers, plain.read_bytes())
     pending = _wait_pending(client, {"invalid"})
     assert "加密備份" in pending["error"]
 
@@ -155,8 +170,10 @@ def test_restore_routes_require_super_admin_and_csrf(env):
     staff, staff_headers = _client("staff")
     assert staff.get(STATUS).status_code == 403
     assert _upload(staff, staff_headers, b"x").status_code == 403
+    assert _send_key(staff, staff_headers, "x").status_code == 403
     admin, _ = _client()
     assert admin.post(UPLOAD, content=b"x").status_code == 403  # 缺 CSRF
+    assert admin.post(f"{ROUTE}/x/key", json={"content": _key_content}).status_code == 403
 
 
 def test_upload_size_limit(env):
@@ -171,7 +188,7 @@ def test_upload_size_limit(env):
 def test_cancel_removes_pending_upload(env):
     backup_file, manager, _ = env
     client, headers = _client()
-    _upload(client, headers, backup_file.read_bytes())
+    _upload_and_key(client, headers, backup_file.read_bytes())
     _wait_pending(client, {"verified"})
     assert client.delete(UPLOAD, headers=headers).json() == {"removed": True}
     assert client.get(STATUS).json()["pending"] is None
@@ -196,7 +213,7 @@ def test_maintenance_gate_blocks_requests_but_allows_status(env):
 def test_failed_restore_keeps_sessions_and_reports_error(env):
     backup_file, manager, calls = env
     client, headers = _client()
-    _upload(client, headers, backup_file.read_bytes())
+    _upload_and_key(client, headers, backup_file.read_bytes())
     pending = _wait_pending(client, {"verified"})
 
     def broken_restore(*args, **kwargs):
@@ -213,3 +230,32 @@ def test_failed_restore_keeps_sessions_and_reports_error(env):
     assert "磁碟空間不足" in manager.last_result["error"]
     assert calls["reload"] == 0 and calls["watcher"] == 1
     assert client.get(STATUS).status_code == 200
+
+
+def test_wrong_key_keeps_upload_and_allows_retry(env):
+    backup_file, manager, calls = env
+    client, headers = _client()
+    other_key = build_key_file(new_backup_key()).decode()
+    pending = _upload_and_key(client, headers, backup_file.read_bytes(), other_key)
+    pending = _wait_pending(client, {"awaiting_key"})
+    assert "不是同一組" in pending["error"]
+    assert any(manager.upload_dir.glob("*.pbbak"))
+    with patch.object(auth, "verify_credentials", return_value=True):
+        assert client.post(f"{ROUTE}/{pending['id']}/confirm", json={"password": "pw"}, headers=headers).status_code == 404
+    # 格式錯誤的金鑰檔直接拒絕，狀態不變
+    assert _send_key(client, headers, pending["id"], "garbage").status_code == 400
+    assert _send_key(client, headers, pending["id"]).status_code == 200
+    pending = _wait_pending(client, {"verified"})
+    assert pending["error"] is None
+    assert calls["restore"] == []
+
+
+def test_key_is_required_before_verify(env):
+    backup_file, manager, _ = env
+    client, headers = _client()
+    pending = _upload(client, headers, backup_file.read_bytes()).json()["pending"]
+    assert pending["state"] == "awaiting_key" and pending["info"] is None
+    with patch.object(auth, "verify_credentials", return_value=True):
+        assert client.post(f"{ROUTE}/{pending['id']}/confirm", json={"password": "pw"}, headers=headers).status_code == 404
+    assert _send_key(client, headers, "unknown-id").status_code == 404
+    assert "key" not in client.get(STATUS).json()["pending"]

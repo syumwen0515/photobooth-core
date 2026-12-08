@@ -11,6 +11,9 @@
 - header 本身是每一段的 AAD，改動格式欄位也會解密失敗。
 
 任何一個位元被修改、檔案被截斷或重新壓縮，都會在解密時被拒絕。
+
+master_key 是「每份備份專屬」的隨機金鑰，與備份一起下載成 .pbkey 金鑰檔；
+key_id 讓配錯的金鑰檔在讀取 header 時就被拒絕。
 """
 from __future__ import annotations
 
@@ -54,10 +57,15 @@ def generate_key() -> str:
     return base64.urlsafe_b64encode(os.urandom(KEY_BYTES)).decode("ascii")
 
 
+def new_backup_key() -> bytes:
+    """每份備份專屬的隨機金鑰。"""
+    return os.urandom(KEY_BYTES)
+
+
 def parse_key(value: str) -> bytes:
     text = (value or "").strip()
     if not text:
-        raise BackupKeyError("尚未設定 BACKUP_ENCRYPTION_KEY")
+        raise BackupKeyError("缺少備份金鑰")
     padded = text + "=" * (-len(text) % 4)
     try:
         if "-" in text or "_" in text:
@@ -65,9 +73,9 @@ def parse_key(value: str) -> bytes:
         else:
             key = base64.b64decode(padded, validate=True)
     except (binascii.Error, ValueError) as exc:
-        raise BackupKeyError("BACKUP_ENCRYPTION_KEY 不是有效的 base64") from exc
+        raise BackupKeyError("備份金鑰不是有效的 base64") from exc
     if len(key) != KEY_BYTES:
-        raise BackupKeyError("BACKUP_ENCRYPTION_KEY 必須是 32 bytes（base64 編碼後 44 個字元）")
+        raise BackupKeyError("備份金鑰必須是 32 bytes（base64 編碼後 44 個字元）")
     return key
 
 
@@ -167,7 +175,7 @@ def _read_header(source: BinaryIO, master_key: bytes) -> tuple[bytes, int, AESGC
     if not 0 < chunk_size <= MAX_CHUNK_SIZE:
         raise BackupIntegrityError("加密備份標頭已損毀")
     if not hmac.compare_digest(file_key_id, key_id(master_key)):
-        raise BackupKeyError("備份檔不是用目前的 BACKUP_ENCRYPTION_KEY 建立的")
+        raise BackupKeyError("金鑰檔與備份檔不是同一組，請選擇建立這份備份時一起下載的金鑰檔")
     return header, chunk_size, _file_cipher(master_key, salt)
 
 

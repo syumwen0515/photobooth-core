@@ -37,7 +37,7 @@ photobooth-core/
 │   │   ├── backup.py              # storage 備份 / 驗證 / 還原 CLI
 │   │   ├── backup_crypto.py       # 備份串流加密（AES-256-GCM 分段）
 │   │   ├── backup_jobs.py         # 後台建立／下載加密備份的工作管理
-│   │   ├── backup_keys.py         # 備份金鑰來源與 .pbkey 金鑰檔
+│   │   ├── backup_keys.py         # 每份備份專屬的 .pbkey 金鑰檔格式
 │   │   ├── restore_jobs.py        # 後台上傳／驗證待還原備份的狀態管理
 │   │   ├── persistence.py         # JSON 原子寫入
 │   │   ├── request_limits.py      # HTTP body 大小限制
@@ -169,32 +169,31 @@ python -m app.backup restore /secure/backups/photobooth-2026-12-01.zip
 
 #### 後台建立並下載加密備份
 
-最高管理者（`admin`）可在後台「系統 → 加密備份」重新輸入密碼後建立備份，瀏覽器會直接下載 `.pbbak` 檔。服務不需停止。
+最高管理者（`admin`）可在後台「系統 → 加密備份」重新輸入密碼後建立備份。服務不需停止，也不需要事先設定任何金鑰。
 
-1. 第一次使用時，在同一張卡片的「備份金鑰」輸入密碼並按 **產生金鑰並下載金鑰檔**（**只做一次**）。伺服器把金鑰存在 `BACKUP_KEY_FILE`（預設 `backend/backup-key.pbkey`，位於 storage 之外、權限 0600、不會進入任何備份），瀏覽器同時下載一份 `.pbkey` 金鑰檔。之後可隨時用密碼 **再次下載金鑰檔**。
-2. 搬到新伺服器時，先在新伺服器的同一處 **匯入金鑰檔**，再到「還原備份」上傳 `.pbbak`。
-3. 已有金鑰的伺服器不能從網頁產生或匯入新金鑰（避免舊備份全部無法還原）。真的要換金鑰，需在伺服器上手動移走金鑰檔。
-
-也可以改用環境變數：`python -m app.backup keygen` 產生 base64 金鑰後設定 `BACKUP_ENCRYPTION_KEY`。環境變數優先於金鑰檔；此時網頁只能下載（匯出）金鑰檔，不能產生或匯入。
+1. 每份備份都會產生一把**新的專屬金鑰**。完成後畫面出現兩個按鈕：**① 下載金鑰檔**（`.pbkey`）與 **② 下載備份檔**（`.pbbak`），兩者檔名開頭相同。
+2. 伺服器**不保存金鑰**：金鑰只在記憶體中，30 分鐘逾時或建立下一份備份時即清除。
+3. 還原時兩個檔案缺一不可，而且必須是同一組；拿別份備份的金鑰檔會被拒絕。
 
 - 備份以 AES-256-GCM 分段加密（每個檔案以 HKDF 衍生獨立金鑰，分段序號與「最後一段」標記都納入驗證）。檔案的任何位元被修改、被截斷、或解開後重新壓縮，還原時都會被拒絕。ZIP 直接串流進加密器，伺服器上不會留下明文備份。
 - 可選擇是否包含**高敏感資料**（`accounts.json` 帳號密碼雜湊、`line_config.json`、`ngrok_config.json`），預設不包含。不包含時，還原會沿用伺服器目前的帳號與憑證。
-- 備份檔建立在 `BACKUP_WORK_DIR`（預設 `backend/backup_work/`，必須在 storage 之外），下載連結只能使用一次，下載後或 30 分鐘未下載即刪除；同時只能有一個備份在建立中。
+- 備份檔建立在 `BACKUP_WORK_DIR`（預設 `backend/backup_work/`，必須在 storage 之外），備份檔只能下載一次，下載後或 30 分鐘未下載即刪除；金鑰檔在 30 分鐘內可重複下載。同時只能有一個備份在建立中。
 - 備份期間照片仍可寫入：每個檔案以單次讀取同時寫入與計算 SHA-256，各檔案內容一致；備份途中新增的照片可能不在備份內。
-- **金鑰遺失就無法還原任何加密備份**；搬到新伺服器時必須匯入同一份金鑰檔（或設定同一把環境變數金鑰）。請將金鑰檔與備份分開保存（例如密碼管理器）；拿到金鑰檔與備份檔的人就能解開備份。
-- 命令列也可建立或還原加密備份；還原會自動辨識加密檔（後台還原見下節）：
+- **金鑰檔遺失就無法還原那份備份**。請將金鑰檔與備份檔分開保存（例如金鑰放密碼管理器、備份放雲端硬碟）；兩個檔案在一起，拿到的人就能解開備份。一把金鑰外流只影響它那一份備份。
+- 先前版本以伺服器金鑰建立的備份，用當時下載的金鑰檔即可還原（格式相同）。
+- 命令列也可建立或還原加密備份；`--encrypt` 會把專屬金鑰寫成 `.pbkey`（預設與備份同名、同資料夾，請之後移到別處；已存在時拒絕覆蓋）。還原會自動辨識加密檔（後台還原見下節）：
 
   ```bash
-  python -m app.backup create /secure/backups/photobooth.pbbak --encrypt [--exclude-sensitive]
-  python -m app.backup restore /secure/backups/photobooth.pbbak
+  python -m app.backup create /secure/backups/photobooth.pbbak --encrypt [--exclude-sensitive] [--key-out /other/place/photobooth.pbkey]
+  python -m app.backup restore /secure/backups/photobooth.pbbak --key /other/place/photobooth.pbkey
   ```
 
 #### 後台上傳還原
 
-最高管理者可在後台「系統 → 還原備份」上傳 `.pbbak`，服務不需停止：
+最高管理者可在後台「系統 → 還原備份」選擇 `.pbbak` 與同一組的 `.pbkey`，服務不需停止：
 
-1. **上傳**：瀏覽器把檔案串流到伺服器的 `BACKUP_WORK_DIR/restore/`（在 storage 之外），上限 `BACKUP_RESTORE_MAX_UPLOAD_BYTES`（預設 50 GiB）。只接受加密備份，未加密的 ZIP 會被拒絕。
-2. **驗證**：伺服器完整解密並檢查清單，顯示建立時間、照片數、大小、是否含帳號與憑證。被修改、截斷、重新壓縮或用其他金鑰建立的檔案在這一步就會被拒絕，storage 不會被動到。
+1. **上傳**：瀏覽器把檔案串流到伺服器的 `BACKUP_WORK_DIR/restore/`（在 storage 之外），上限 `BACKUP_RESTORE_MAX_UPLOAD_BYTES`（預設 50 GiB）。只接受加密備份，未加密的 ZIP 會被拒絕。接著送出金鑰檔（只保存在記憶體）。
+2. **驗證**：伺服器完整解密並檢查清單，顯示建立時間、照片數、大小、是否含帳號與憑證。被修改、截斷、重新壓縮的檔案在這一步就會被拒絕，storage 不會被動到。金鑰檔與備份不是同一組時，已上傳的備份會保留，可改選正確的金鑰檔重試。
 3. **確認**：重新輸入密碼後開始還原。網站進入維護模式（其他請求回 503，頁面顯示維護中並自動重新整理），中斷 WebSocket、等待進行中的請求、停止 Watchdog，再完整解密、逐檔驗證 SHA-256 後替換 storage。
 4. **完成**：重新載入取件碼、Gallery／公告／自拍／模板快取、浮水印快取、帳號與 LINE 設定，重新啟動 Watchdog，所有人需重新登入。失敗時 storage 維持原狀。
 
@@ -452,8 +451,6 @@ LINE 交付沿用現有流程：客戶在 LINE 輸入取件碼取得 `/download/
 | `RELOAD_ADMIN_HTML` | `false` | 設為 `true` 停用 HTML 快取（開發用）|
 | `LOGIN_RATE_LIMIT` | `10` | 每個 IP 每分鐘最多幾次登入嘗試（可調高，建議不低於 5）|
 | `SELFIE_RATE_LIMIT` | `6` | 客戶自拍合成端點每個 IP 每分鐘最多幾次 |
-| `BACKUP_ENCRYPTION_KEY` | 空（改用金鑰檔） | 加密備份金鑰，32 bytes 的 base64（`python -m app.backup keygen` 產生），優先於金鑰檔；正式模式下格式錯誤會拒絕啟動。遺失即無法還原備份 |
-| `BACKUP_KEY_FILE` | `backend/backup-key.pbkey` | 後台產生或匯入的金鑰檔位置，不可位於 storage 內 |
 | `BACKUP_RESTORE_MAX_UPLOAD_BYTES` | `53687091200`（50 GiB） | 後台上傳還原的備份檔大小上限 |
 | `BACKUP_WORK_DIR` | `backend/backup_work` | 後台建立備份時的暫存目錄，必須在 storage 之外，且需有足夠空間容納一份完整備份 |
 | `TRUSTED_PROXY_IPS` | 空（不信任） | 逗號分隔的可信代理 IP，設定後才信任 `X-Forwarded-For`；例如 `127.0.0.1,::1`（放在 nginx 後方時使用）|
