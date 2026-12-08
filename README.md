@@ -181,7 +181,9 @@ python -m app.backup restore /secure/backups/photobooth-2026-12-01.zip
 - 備份以 AES-256-GCM 分段加密（每個檔案以 HKDF 衍生獨立金鑰，分段序號與「最後一段」標記都納入驗證）。檔案的任何位元被修改、被截斷、或解開後重新壓縮，還原時都會被拒絕。ZIP 直接串流進加密器，伺服器上不會留下明文備份。
 - 可選擇是否包含**高敏感資料**（`accounts.json` 帳號密碼雜湊、`line_config.json`、`ngrok_config.json`），預設不包含。不包含時，還原會沿用伺服器目前的帳號與憑證。
 - 備份檔建立在 `BACKUP_WORK_DIR`（預設 `backend/backup_work/`，必須在 storage 之外），備份檔只能下載一次，下載後或 30 分鐘未下載即刪除；金鑰檔在 30 分鐘內可重複下載。同時只能有一個備份在建立中。
-- 備份期間照片仍可寫入：每個檔案以單次讀取同時寫入與計算 SHA-256，各檔案內容一致；備份途中新增的照片可能不在備份內。
+- 建立中會顯示進度條，可按「取消備份」停止；取消後檔案與金鑰立即清除。
+- 建立期間若在後台執行會改動資料的操作（上傳／刪除照片、儲存設定、重置、改密碼、還原上傳等），伺服器會先回 409 並在畫面上提醒；按確認後會**先停止這份備份**再執行該操作。查詢狀態、ngrok 啟停、開啟資料夾與刪除還原前資料不受影響。
+- 客人的自拍合成與相機放入的照片不會被擋下：每個檔案以單次讀取同時寫入與計算 SHA-256，各檔案內容一致；備份途中新增的照片可能不在備份內。
 - **金鑰檔遺失就無法還原那份備份**。請將金鑰檔與備份檔分開保存（例如金鑰放密碼管理器、備份放雲端硬碟）；兩個檔案在一起，拿到的人就能解開備份。一把金鑰外流只影響它那一份備份。
 - 先前版本以伺服器金鑰建立的備份，用當時下載的金鑰檔即可還原（格式相同）。
 - 命令列也可建立或還原加密備份；`--encrypt` 會把專屬金鑰寫成 `.pbkey`（預設與備份同名、同資料夾，請之後移到別處；已存在時拒絕覆蓋）。還原會自動辨識加密檔（後台還原見下節）：
@@ -196,6 +198,7 @@ python -m app.backup restore /secure/backups/photobooth-2026-12-01.zip
 最高管理者可在後台「系統 → 還原備份」選擇 `.pbbak` 與同一組的 `.pbkey`，服務不需停止：
 
 1. **上傳**：瀏覽器把檔案串流到伺服器的 `BACKUP_WORK_DIR/restore/`（在 storage 之外），上限 `BACKUP_RESTORE_MAX_UPLOAD_BYTES`（預設 50 GiB）。只接受加密備份，未加密的 ZIP 會被拒絕。接著送出金鑰檔（只保存在記憶體）。
+   **時限**：從開始上傳起，必須在 `BACKUP_RESTORE_WINDOW_SECONDS`（預設 60 分鐘）內上傳完備份檔**並**送出同一組的金鑰檔；上傳途中逾時會中止（408），等待金鑰時逾時則由每分鐘執行的背景工作刪除上傳檔，不必等管理員開啟後台。逾時後需重新上傳兩個檔案。
 2. **驗證**：伺服器完整解密並檢查清單，顯示建立時間、照片數、大小、是否含帳號與憑證。被修改、截斷、重新壓縮的檔案在這一步就會被拒絕，storage 不會被動到。金鑰檔與備份不是同一組時，已上傳的備份會保留，可改選正確的金鑰檔重試。
 3. **確認**：重新輸入密碼後開始還原。網站進入維護模式（其他請求回 503，頁面顯示維護中並自動重新整理），中斷 WebSocket、等待進行中的請求、停止 Watchdog，再完整解密、逐檔驗證 SHA-256 後替換 storage。
 4. **完成**：重新載入取件碼、Gallery／公告／自拍／模板快取、浮水印快取、帳號與 LINE 設定，重新啟動 Watchdog，所有人需重新登入。失敗時 storage 維持原狀。
@@ -311,17 +314,20 @@ HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/�
 ### 備份與還原（僅最高管理者 `admin`）
 所有端點皆需 `admin` 的 Session，狀態變更另需 CSRF token 與 Origin 驗證；建立備份、確認還原及刪除還原前資料須在 body 重新輸入密碼。
 
+備份建立中，其他會改動資料的管理端 POST／PUT／PATCH／DELETE 會回 `409`（`{"backup_running": true}`）；帶 `X-Backup-Cancel-Confirm: 1` 重送即表示確認，伺服器會先取消備份再執行。未登入的請求不受此影響（照常回 401）。
+
 | 方法 | 端點 | 說明 |
 |------|------|------|
 | GET | `/api/admin/backup/status` | 目前使用者最近一次備份工作與下載期限 |
 | POST | `/api/admin/backup` | 建立加密備份（`password`、`include_sensitive`）；同時只能有一個在建立中 |
 | GET | `/api/admin/backup/{job_id}` | 查詢備份進度 |
+| DELETE | `/api/admin/backup/{job_id}` | 取消建立中的備份 |
 | GET | `/api/admin/backup/{job_id}/key` | 下載這份備份專屬的 `.pbkey` 金鑰檔（逾時前可重複下載）|
 | GET | `/api/admin/backup/{job_id}/download` | 下載 `.pbbak` 備份檔（一次性，下載後刪除）|
 | GET | `/api/admin/restore/status` | 待還原備份、維護模式與上次還原結果（維護模式期間仍可存取）|
-| POST | `/api/admin/restore/upload` | 以 raw body 串流上傳 `.pbbak`（檔名放在 `X-Backup-Filename`；上限 `BACKUP_RESTORE_MAX_UPLOAD_BYTES`）|
+| POST | `/api/admin/restore/upload` | 以 raw body 串流上傳 `.pbbak`（檔名放在 `X-Backup-Filename`；上限 `BACKUP_RESTORE_MAX_UPLOAD_BYTES`；開始計算上傳時限）|
 | DELETE | `/api/admin/restore/upload` | 取消待還原的備份 |
-| POST | `/api/admin/restore/{id}/key` | 送出 `.pbkey` 內容（`content`）並開始背景解密驗證；配錯時保留上傳檔可重試 |
+| POST | `/api/admin/restore/{id}/key` | 送出 `.pbkey` 內容（`content`）並開始背景解密驗證；須在上傳時限內，配錯時保留上傳檔可在時限內重試 |
 | POST | `/api/admin/restore/{id}/confirm` | 重新輸入密碼後進入維護模式還原 |
 | GET | `/api/admin/restore/previous` | 列出 `.storage-pre-restore-*` 保留資料 |
 | POST | `/api/admin/restore/previous/{name}/delete` | 重新輸入密碼後永久刪除一份還原前資料 |
@@ -475,6 +481,7 @@ LINE 交付沿用現有流程：客戶在 LINE 輸入取件碼取得 `/download/
 | `RELOAD_ADMIN_HTML` | `false` | 設為 `true` 停用 HTML 快取（開發用）|
 | `LOGIN_RATE_LIMIT` | `10` | 每個 IP 每分鐘最多幾次登入嘗試（可調高，建議不低於 5）|
 | `SELFIE_RATE_LIMIT` | `6` | 客戶自拍合成端點每個 IP 每分鐘最多幾次 |
+| `BACKUP_RESTORE_WINDOW_SECONDS` | `3600`（60 分鐘） | 後台還原從開始上傳起，上傳完備份檔並送出金鑰檔的時限；網路慢或備份很大時調高 |
 | `BACKUP_RESTORE_MAX_UPLOAD_BYTES` | `53687091200`（50 GiB） | 後台上傳還原的備份檔大小上限 |
 | `BACKUP_WORK_DIR` | `backend/backup_work` | 後台建立備份與還原上傳（`restore/` 子目錄）的暫存目錄，必須在 storage 之外；啟動時會清空。需有足夠空間容納一份完整備份，還原約需備份大小的三倍 |
 | `MIN_FREE_STORAGE_BYTES` | `104857600`（100 MiB） | storage 磁碟剩餘空間低於此值時 `/health/ready` 回 503 |

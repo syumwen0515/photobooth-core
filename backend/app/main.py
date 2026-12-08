@@ -43,7 +43,7 @@ from app.backup_crypto import BackupKeyError
 from app.backup_keys import build_key_file, parse_key_file
 from app.backup_jobs import BackupBusyError, BackupJobManager
 from app.backup import delete_pre_restore_dir, list_pre_restore_dirs, restore_backup
-from app.restore_jobs import RestoreBusyError, RestoreManager
+from app.restore_jobs import RestoreBusyError, RestoreManager, RestoreWindowExpiredError
 from app.services import composite_service, template_service
 from app.persistence import atomic_write_bytes, atomic_write_json
 from app.request_limits import RequestBodyLimitMiddleware
@@ -78,7 +78,7 @@ from app.config import (
     GALLERY_CONFIG_FILE, GALLERY_CONFIG_DEFAULTS,
     ANNOUNCEMENT_CONFIG_FILE, ANNOUNCEMENT_CONFIG_DEFAULTS, MAX_ANNOUNCEMENT_TEXT_LENGTH,
     WM_FONT_CANDIDATES, WM_FONT_MARKER_NAME,
-    LOGIN_RATE_LIMIT, LOGIN_RATE_WINDOW, TRUSTED_PROXY_IPS,
+    LOGIN_RATE_LIMIT, LOGIN_RATE_WINDOW, CODE_RATE_LIMIT, CODE_RATE_WINDOW, TRUSTED_PROXY_IPS,
     SCAN_DETECT_WINDOW_SECONDS, SCAN_BLOCK_THRESHOLD, SCAN_BLOCK_DURATION_SECONDS,
     SCAN_SENSITIVE_PATHS, SCAN_LOG_PATH_MAX_LENGTH, SCAN_LOG_KEY_BYTES,
     SCAN_LOG_DIGEST_BYTES, SCAN_IGNORED_404_PREFIXES, SCAN_NESTED_SENSITIVE_SUFFIXES,
@@ -94,6 +94,8 @@ from app.config import (
     BACKUP_WORK_DIR, BACKUP_FILE_EXTENSION, BACKUP_FILENAME_PREFIX,
     BACKUP_DOWNLOAD_TTL_SECONDS, BACKUP_FREE_SPACE_MARGIN_BYTES, API_ADMIN_BACKUP_ROUTE,
     BACKUP_PASSWORD_MAX_LENGTH, BACKUP_MEDIA_TYPE,
+    BACKUP_CANCEL_CONFIRM_HEADER, BACKUP_GUARD_EXEMPT_PREFIXES, BACKUP_HOUSEKEEPING_INTERVAL_SECONDS,
+    BACKUP_RESTORE_WINDOW_SECONDS,
     BACKUP_KEY_FILE_EXTENSION, BACKUP_KEY_MEDIA_TYPE, BACKUP_KEY_FILE_MAX_BYTES,
     API_ADMIN_RESTORE_ROUTE, API_ADMIN_RESTORE_UPLOAD_ROUTE, API_ADMIN_RESTORE_STATUS_ROUTE,
     BACKUP_RESTORE_MAX_UPLOAD_BYTES, BACKUP_RESTORE_UPLOAD_TTL_SECONDS, BACKUP_RESTORE_DRAIN_SECONDS,
@@ -107,8 +109,6 @@ logger = logging.getLogger(__name__)
 
 # ── IP 速率限制（防止暴力枚舉取件碼）───────────────────────────
 _code_request_log: Dict[str, List[float]] = defaultdict(list)
-_CODE_RATE_LIMIT = 30   # 每個 IP 每分鐘最多 30 次
-_CODE_RATE_WINDOW = 60  # 秒
 
 # ── IP 速率限制（防止分散式暴力破解登入）────────────────────────
 _login_request_log: Dict[str, List[float]] = defaultdict(list)
@@ -135,7 +135,9 @@ _backup_jobs = BackupJobManager(
 )
 
 
-_restore_jobs = RestoreManager(BACKUP_WORK_DIR, BACKUP_RESTORE_UPLOAD_TTL_SECONDS)
+_restore_jobs = RestoreManager(
+    BACKUP_WORK_DIR, BACKUP_RESTORE_UPLOAD_TTL_SECONDS, window_seconds=BACKUP_RESTORE_WINDOW_SECONDS,
+)
 # 還原期間的維護模式：除還原狀態與存活檢查外，所有 HTTP 請求回傳 503
 _maintenance_active = False
 _inflight_requests = 0
@@ -304,11 +306,11 @@ def _check_selfie_rate_limit(ip: str) -> bool:
 
 def _check_code_rate_limit(ip: str) -> bool:
     now = time.monotonic()
-    cutoff = now - _CODE_RATE_WINDOW
+    cutoff = now - CODE_RATE_WINDOW
     log = _code_request_log[ip]
     # 清理舊紀錄
     _code_request_log[ip] = [t for t in log if t > cutoff]
-    if len(_code_request_log[ip]) >= _CODE_RATE_LIMIT:
+    if len(_code_request_log[ip]) >= CODE_RATE_LIMIT:
         return False
     _code_request_log[ip].append(now)
     return True
@@ -810,7 +812,7 @@ async def _session_cleanup_task() -> None:
         if removed:
             logger.info(f"✓ 已清理 {removed} 個過期 session")
         now = time.monotonic()
-        cutoff = now - _CODE_RATE_WINDOW
+        cutoff = now - CODE_RATE_WINDOW
         stale_ips = [ip for ip, log in _code_request_log.items() if not any(t > cutoff for t in log)]
         for ip in stale_ips:
             del _code_request_log[ip]
@@ -831,6 +833,17 @@ async def _session_cleanup_task() -> None:
 
 
 _perf_history: "deque[Dict[str, Any]]" = deque(maxlen=PERF_HISTORY_SIZE)
+
+
+async def _backup_housekeeping_task() -> None:
+    """定期刪除逾時未下載的備份與逾時未完成的待還原備份（不必等管理員開啟後台）。"""
+    while True:
+        await asyncio.sleep(BACKUP_HOUSEKEEPING_INTERVAL_SECONDS)
+        try:
+            _backup_jobs.expire()
+            _restore_jobs.expire()
+        except Exception:  # noqa: BLE001 — 清除失敗不可讓背景工作停止
+            logger.exception("✗ 備份暫存檔清除失敗")
 
 
 def _process_rss_mb() -> Optional[float]:
@@ -924,10 +937,12 @@ async def lifespan(app: FastAPI):
     _start_watcher(loop)
     app.state.cleanup_task = loop.create_task(_session_cleanup_task())
     app.state.perf_task = loop.create_task(_perf_sampler_task())
+    app.state.backup_housekeeping_task = loop.create_task(_backup_housekeeping_task())
     logger.info("✓ 拍貼機服務啟動完成")
     yield
     app.state.cleanup_task.cancel()
     app.state.perf_task.cancel()
+    app.state.backup_housekeeping_task.cancel()
     if getattr(app.state, "observer", None):
         _stop_watcher_sync()
         logger.info("🛑 資料夾監聽服務已安全關閉")
@@ -968,6 +983,33 @@ app.add_middleware(
     allow_methods=CORS_ALLOW_METHODS,
     allow_headers=CORS_ALLOW_HEADERS,
 )
+
+
+def _backup_guard_applies(request: Request) -> bool:
+    path = request.url.path
+    return (
+        request.method in ("POST", "PUT", "PATCH", "DELETE")
+        and path.startswith(API_ADMIN_PREFIX + "/")
+        and not any(path.startswith(prefix) for prefix in BACKUP_GUARD_EXEMPT_PREFIXES)
+    )
+
+
+@app.middleware("http")
+async def backup_running_guard(request: Request, call_next):
+    """備份建立中時，會改動 storage 的管理操作先回 409 警告；管理員確認後取消備份再執行。"""
+    if _backup_guard_applies(request) and _backup_jobs.is_running():
+        username = auth.validate_session(request.cookies.get(SESSION_COOKIE_NAME), touch=False)
+        if username:  # 未登入的請求交給路由回 401，不透露也不能取消備份
+            if request.headers.get(BACKUP_CANCEL_CONFIRM_HEADER) == "1":
+                job = _backup_jobs.cancel_running()
+                if job:
+                    logger.warning(f"⚠ {username} 確認執行 {request.method} {request.url.path}，已取消建立中的備份")
+            else:
+                return JSONResponse(
+                    {"detail": "備份正在建立中，執行此操作會停止備份", "backup_running": True},
+                    status_code=409,
+                )
+    return await call_next(request)
 
 
 @app.middleware("http")
@@ -1665,6 +1707,16 @@ async def get_admin_backup_job(job_id: str, pb_session: Optional[str] = Cookie(d
     return {"job": job.public()}
 
 
+@app.delete(f"{API_ADMIN_BACKUP_ROUTE}/{{job_id}}", tags=["Backup"], summary="取消建立中的備份")
+async def cancel_admin_backup(job_id: str, pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, Any]:
+    username = _require_super_admin(pb_session, "僅 admin 可建立備份")
+    job = _backup_jobs.get(job_id, username)
+    if job is None or _backup_jobs.cancel_running(job_id) is None:
+        raise HTTPException(status_code=404, detail="找不到建立中的備份")
+    logger.info(f"✓ {username} 取消建立中的備份 {job.filename}")
+    return {"job": job.public()}
+
+
 @app.get(f"{API_ADMIN_BACKUP_ROUTE}/{{job_id}}/download", tags=["Backup"], summary="下載加密備份（一次性）")
 async def download_admin_backup(job_id: str, pb_session: Optional[str] = Cookie(default=None)) -> FileResponse:
     username = _require_super_admin(pb_session, "僅 admin 可下載備份")
@@ -1809,19 +1861,23 @@ async def get_restore_status(pb_session: Optional[str] = Cookie(default=None)) -
     pending = _restore_jobs.pending_for(username)
     return {
         "max_upload_bytes": BACKUP_RESTORE_MAX_UPLOAD_BYTES,
+        "window_seconds": BACKUP_RESTORE_WINDOW_SECONDS,
+        "last_expired": _restore_jobs.last_expired,
         "maintenance": _maintenance_active,
         "pending": pending.public() if pending else None,
         "last_result": _restore_jobs.last_result,
     }
 
 
-async def _stream_request_to_file(request: Request, destination: Path) -> int:
+async def _stream_request_to_file(request: Request, pending) -> int:
+    destination = pending.path
     loop = asyncio.get_running_loop()
     handle = await loop.run_in_executor(None, functools.partial(destination.open, "xb"))
     size = 0
     buffer = bytearray()
     try:
         async for chunk in request.stream():
+            _restore_jobs.check_window(pending)
             size += len(chunk)
             if size > BACKUP_RESTORE_MAX_UPLOAD_BYTES:
                 raise HTTPException(status_code=413, detail="備份檔超過上傳大小限制")
@@ -1852,9 +1908,13 @@ async def upload_restore_backup(request: Request, pb_session: Optional[str] = Co
     except RestoreBusyError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
     try:
-        size = await _stream_request_to_file(request, pending.path)
+        size = await _stream_request_to_file(request, pending)
+        if size:
+            _restore_jobs.mark_uploaded(pending, size)
     except BaseException as exc:
         _restore_jobs.fail(pending, "上傳未完成")
+        if isinstance(exc, RestoreWindowExpiredError):
+            raise HTTPException(status_code=408, detail=str(exc))
         if isinstance(exc, HTTPException):
             raise
         if isinstance(exc, OSError):
@@ -1863,7 +1923,6 @@ async def upload_restore_backup(request: Request, pb_session: Optional[str] = Co
     if size == 0:
         _restore_jobs.fail(pending, "上傳的檔案是空的")
         raise HTTPException(status_code=400, detail="上傳的檔案是空的")
-    _restore_jobs.mark_uploaded(pending, size)
     logger.info(f"✓ {username} 上傳備份 {pending.filename}（{size} bytes），等待金鑰檔")
     return {"pending": pending.public()}
 
@@ -1879,7 +1938,8 @@ async def verify_restore_with_key(
         raise HTTPException(status_code=400, detail=str(exc))
     pending = _restore_jobs.start_verify(pending_id, username)
     if pending is None:
-        raise HTTPException(status_code=404, detail="找不到等待金鑰的備份，請重新上傳")
+        _restore_jobs.expire()
+        raise HTTPException(status_code=404, detail="找不到等待金鑰的備份（可能已超過上傳時限），請重新上傳")
     asyncio.get_running_loop().run_in_executor(None, _restore_jobs.verify, pending, key)
     logger.info(f"✓ {username} 提供金鑰檔，開始驗證 {pending.filename}")
     return {"pending": pending.public()}

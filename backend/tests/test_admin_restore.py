@@ -259,3 +259,49 @@ def test_key_is_required_before_verify(env):
         assert client.post(f"{ROUTE}/{pending['id']}/confirm", json={"password": "pw"}, headers=headers).status_code == 404
     assert _send_key(client, headers, "unknown-id").status_code == 404
     assert "key" not in client.get(STATUS).json()["pending"]
+
+
+def test_key_must_arrive_within_upload_window(env):
+    backup_file, manager, _ = env
+    client, headers = _client()
+    pending = _upload(client, headers, backup_file.read_bytes()).json()["pending"]
+    assert pending["deadline"] > pending["created_at"]
+    manager._pending.deadline = time.time() - 1
+    response = _send_key(client, headers, pending["id"])
+    assert response.status_code == 404
+    assert "時限" in response.json()["detail"]
+    assert not any(manager.upload_dir.glob("*.pbbak"))
+    status = client.get(STATUS).json()
+    assert status["pending"] is None
+    assert status["last_expired"]["filename"] == "b.pbbak"
+
+
+def test_background_expiry_removes_awaiting_upload(env):
+    backup_file, manager, _ = env
+    client, headers = _client()
+    _upload(client, headers, backup_file.read_bytes())
+    assert any(manager.upload_dir.glob("*.pbbak"))
+    manager._pending.deadline = time.time() - 1
+    assert manager.expire() is True  # 背景清除工作呼叫的同一個方法，不需開啟後台
+    assert not any(manager.upload_dir.glob("*.pbbak"))
+
+
+def test_upload_exceeding_window_is_aborted(env):
+    backup_file, manager, _ = env
+    client, headers = _client()
+    manager.window_seconds = -1
+    response = _upload(client, headers, backup_file.read_bytes())
+    assert response.status_code == 408
+    assert not any(manager.upload_dir.glob("*.pbbak"))
+
+
+def test_restore_upload_during_backup_warns_then_cancels_backup(env):
+    backup_file, _, _ = env
+    client, headers = _client()
+    job = main._backup_jobs.prepare("admin", False)
+    response = _upload(client, headers, backup_file.read_bytes())
+    assert response.status_code == 409 and response.json()["backup_running"] is True
+    assert job.state == "running"
+    response = _upload(client, {**headers, main.BACKUP_CANCEL_CONFIRM_HEADER: "1"}, backup_file.read_bytes())
+    assert response.status_code == 200
+    assert job.state == "cancelled"

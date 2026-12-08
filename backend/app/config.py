@@ -219,6 +219,10 @@ ENABLE_API_DOCS: bool = os.getenv("ENABLE_API_DOCS", "false").lower() == "true"
 LOGIN_RATE_LIMIT: int = int(os.getenv("LOGIN_RATE_LIMIT", "10"))   # 每個 IP 每分鐘最多 N 次
 LOGIN_RATE_WINDOW: int = 60  # 秒
 
+# 取件碼端點速率限制（IP 維度，防止枚舉取件碼）
+CODE_RATE_LIMIT = 30   # 每個 IP 每分鐘最多 N 次
+CODE_RATE_WINDOW = 60  # 秒
+
 # 敏感路徑及未匹配路由的掃描偵測；路徑以逗號分隔，結尾 * 表示字首。
 SCAN_DETECT_WINDOW_SECONDS = int(os.getenv("SCAN_DETECT_WINDOW_SECONDS", "60"))
 SCAN_BLOCK_THRESHOLD = int(os.getenv("SCAN_BLOCK_THRESHOLD", "5"))
@@ -313,17 +317,32 @@ BACKUP_SENSITIVE_FILES = ("accounts.json", "line_config.json", "ngrok_config.jso
 API_ADMIN_BACKUP_ROUTE = f"{API_ADMIN_PREFIX}/backup"
 BACKUP_PASSWORD_MAX_LENGTH = 256
 BACKUP_MEDIA_TYPE = "application/octet-stream"
+# 備份建立中執行會改動 storage 的管理操作時：先回 409 警告，帶此標頭確認後取消備份再執行
+BACKUP_CANCEL_CONFIRM_HEADER = "X-Backup-Cancel-Confirm"
+# 不影響備份內容、建立中仍可直接執行的管理端狀態變更（字首比對）
+BACKUP_GUARD_EXEMPT_PREFIXES = (
+    API_ADMIN_BACKUP_ROUTE,
+    f"{API_ADMIN_PREFIX}/restore/previous/",
+    f"{API_ADMIN_PREFIX}/ngrok/start",
+    f"{API_ADMIN_PREFIX}/ngrok/stop",
+    f"{API_ADMIN_PREFIX}/open-incoming-folder",
+)
+BACKUP_HOUSEKEEPING_INTERVAL_SECONDS = 60   # 逾時備份與待還原檔的背景清除間隔
 
 # 後台上傳還原
 API_ADMIN_RESTORE_ROUTE = f"{API_ADMIN_PREFIX}/restore"
 API_ADMIN_RESTORE_UPLOAD_ROUTE = f"{API_ADMIN_RESTORE_ROUTE}/upload"
 API_ADMIN_RESTORE_STATUS_ROUTE = f"{API_ADMIN_RESTORE_ROUTE}/status"
 BACKUP_RESTORE_MAX_UPLOAD_BYTES = int(os.getenv("BACKUP_RESTORE_MAX_UPLOAD_BYTES", str(50 * 1024 ** 3)))
-BACKUP_RESTORE_UPLOAD_TTL_SECONDS = 30 * 60      # 已上傳、尚未確認的備份保留時間
+# 從開始上傳備份檔起算，必須在此時限內上傳完備份檔並送出金鑰檔，逾時即刪除上傳檔
+BACKUP_RESTORE_WINDOW_SECONDS = int(os.getenv("BACKUP_RESTORE_WINDOW_SECONDS", str(60 * 60)))
+BACKUP_RESTORE_UPLOAD_TTL_SECONDS = 30 * 60      # 驗證完成（或失敗）後等待確認的保留時間
 BACKUP_RESTORE_DRAIN_SECONDS = 15                # 維護模式等待進行中請求結束的上限
 BACKUP_RESTORE_RETRY_AFTER_SECONDS = 60
 BACKUP_RESTORE_FILENAME_HEADER = "X-Backup-Filename"
 BACKUP_UPLOAD_WRITE_CHUNK_BYTES = 4 * 1024 * 1024
+if BACKUP_RESTORE_WINDOW_SECONDS <= 0:
+    raise ValueError("BACKUP_RESTORE_WINDOW_SECONDS must be positive")
 HEALTH_LIVE_ROUTE = "/health/live"
 WS_CLOSE_SERVICE_RESTART = 1012
 WS_CLOSE_TRY_AGAIN_LATER = 1013
