@@ -1,3 +1,4 @@
+import base64
 import io
 import json
 import shutil
@@ -13,7 +14,7 @@ from app.backup_crypto import (
     BackupKeyError,
     EncryptingWriter,
     decrypt_stream,
-    generate_key,
+    new_backup_key,
     parse_key,
 )
 
@@ -33,7 +34,7 @@ def _decrypt(blob: bytes, key: bytes) -> bytes:
 
 class StreamEncryptionTests(unittest.TestCase):
     def setUp(self):
-        self.key = parse_key(generate_key())
+        self.key = new_backup_key()
 
     def test_round_trip_for_various_sizes(self):
         for size in (0, 1, 15, 16, 17, 32, 33, 100):
@@ -72,10 +73,11 @@ class StreamEncryptionTests(unittest.TestCase):
     def test_wrong_key_is_reported(self):
         blob = _encrypt(b"secret", self.key, 16)
         with self.assertRaisesRegex(BackupKeyError, "不是同一組"):
-            _decrypt(blob, parse_key(generate_key()))
+            _decrypt(blob, new_backup_key())
 
     def test_parse_key_validates_length_and_format(self):
-        self.assertEqual(len(parse_key(generate_key())), 32)
+        key = new_backup_key()
+        self.assertEqual(parse_key(base64.urlsafe_b64encode(key).decode("ascii")), key)
         with self.assertRaises(BackupKeyError):
             parse_key("")
         with self.assertRaises(BackupKeyError):
@@ -96,7 +98,7 @@ class EncryptedBackupTests(unittest.TestCase):
         (self.storage / "line_config.json").write_text('{"token": "line"}', encoding="utf-8")
         (self.storage / "ngrok_config.json").write_text('{"token": "ngrok"}', encoding="utf-8")
         (self.storage / "index_text.json").write_text("{}", encoding="utf-8")
-        self.key = parse_key(generate_key())
+        self.key = new_backup_key()
 
     def tearDown(self):
         self.tmp.cleanup()

@@ -14,7 +14,7 @@ from app.backup import (
     list_pre_restore_dirs,
     restore_backup,
 )
-from app.backup_crypto import BackupIntegrityError, generate_key, parse_key
+from app.backup_crypto import BackupIntegrityError, new_backup_key
 
 
 @pytest.fixture
@@ -29,7 +29,7 @@ def storage(tmp_path):
 
 @pytest.fixture
 def key():
-    return parse_key(generate_key())
+    return new_backup_key()
 
 
 def test_inspect_reports_summary_without_touching_storage(tmp_path, storage, key):

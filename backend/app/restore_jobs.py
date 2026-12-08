@@ -3,6 +3,7 @@
 流程：上傳備份（串流寫到 storage 之外）→ 提供同一組的 .pbkey 金鑰檔 → 背景完整解密驗證並產生摘要 →
 管理員確認 → 由 main.py 進入維護模式執行還原。同一時間只保留一份待還原的備份。
 金鑰只保存在記憶體，配錯金鑰時保留已上傳的備份，可改用正確的金鑰檔重試。
+從開始上傳起有時限（window_seconds）：時限內必須上傳完備份檔並送出金鑰檔，否則上傳檔會被刪除。
 """
 from __future__ import annotations
 
@@ -33,6 +34,10 @@ class RestoreBusyError(RuntimeError):
     pass
 
 
+class RestoreWindowExpiredError(RuntimeError):
+    pass
+
+
 @dataclass
 class PendingRestore:
     id: str
@@ -41,6 +46,7 @@ class PendingRestore:
     filename: str
     state: str = STATE_UPLOADING
     created_at: float = field(default_factory=time.time)
+    deadline: float = 0.0
     uploaded_bytes: int = 0
     finished_at: Optional[float] = None
     info: Optional[Dict[str, Any]] = None
@@ -54,18 +60,21 @@ class PendingRestore:
             "filename": self.filename,
             "uploaded_bytes": self.uploaded_bytes,
             "created_at": self.created_at,
+            "deadline": self.deadline,
             "info": self.info,
             "error": self.error,
         }
 
 
 class RestoreManager:
-    def __init__(self, work_dir: Path, ttl_seconds: float):
+    def __init__(self, work_dir: Path, ttl_seconds: float, window_seconds: float = 60 * 60):
         self.upload_dir = Path(work_dir).resolve() / "restore"
         self.work_dir = Path(work_dir).resolve()
         self.ttl_seconds = ttl_seconds
+        self.window_seconds = window_seconds
         self._lock = threading.Lock()
         self._pending: Optional[PendingRestore] = None
+        self.last_expired: Optional[Dict[str, Any]] = None
         self.last_result: Optional[Dict[str, Any]] = None
 
     # ── 上傳 ─────────────────────────────────────────────────
@@ -76,10 +85,12 @@ class RestoreManager:
             self._discard_locked()
             self.upload_dir.mkdir(parents=True, exist_ok=True)
             pending_id = secrets.token_urlsafe(16)
+            now = time.time()
             safe_name = "".join(ch for ch in filename if ch.isalnum() or ch in "-_.")[:120] or "backup.pbbak"
             self._pending = PendingRestore(
                 id=pending_id, owner=owner, filename=safe_name,
                 path=self.upload_dir / f"{pending_id}.pbbak",
+                created_at=now, deadline=now + self.window_seconds,
             )
             return self._pending
 
@@ -91,7 +102,13 @@ class RestoreManager:
             pending.finished_at = time.time()
         pending.path.unlink(missing_ok=True)
 
+    def check_window(self, pending: PendingRestore) -> None:
+        """上傳中定期呼叫；超過時限時拋出 RestoreWindowExpiredError。"""
+        if time.time() > pending.deadline:
+            raise RestoreWindowExpiredError("超過上傳時限，請重新上傳備份檔與金鑰檔")
+
     def mark_uploaded(self, pending: PendingRestore, size: int) -> None:
+        self.check_window(pending)
         with self._lock:
             pending.uploaded_bytes = size
             pending.state = STATE_AWAITING_KEY
@@ -105,6 +122,7 @@ class RestoreManager:
             if (
                 pending is None or pending.id != pending_id or pending.owner != owner
                 or pending.state != STATE_AWAITING_KEY or not pending.path.is_file()
+                or time.time() > pending.deadline
             ):
                 return None
             pending.state = STATE_VERIFYING
@@ -185,17 +203,31 @@ class RestoreManager:
         pending.key = None
         pending.path.unlink(missing_ok=True)
 
-    def expire(self) -> None:
+    def expire(self) -> bool:
+        """刪除逾時的待還原備份；回傳是否刪除。
+
+        - 等待金鑰：超過上傳時限（deadline）即刪除。
+        - 驗證完成或失敗：超過 ttl_seconds 未確認即刪除。
+        - 上傳中：由串流上傳自行檢查時限並中止（避免刪除仍開啟中的檔案）。
+        """
         now = time.time()
         with self._lock:
             pending = self._pending
-            if (
-                pending is not None
-                and pending.state in (STATE_AWAITING_KEY, STATE_VERIFIED, STATE_INVALID)
+            if pending is None:
+                return False
+            window_expired = pending.state == STATE_AWAITING_KEY and now > pending.deadline
+            ttl_expired = (
+                pending.state in (STATE_AWAITING_KEY, STATE_VERIFIED, STATE_INVALID)
                 and pending.finished_at
                 and now - pending.finished_at > self.ttl_seconds
-            ):
+            )
+            if window_expired or ttl_expired:
+                if window_expired:
+                    self.last_expired = {"filename": pending.filename, "at": now}
+                    logger.info("✓ 待還原備份 %s 超過上傳時限，已刪除", pending.filename)
                 self._discard_locked()
+                return True
+        return False
 
     def _discard_locked(self) -> None:
         if self._pending is not None:

@@ -1,6 +1,7 @@
 """後台「建立並下載加密備份」的工作管理（單一程序、記憶體狀態）。
 
 - 同一時間只允許一個備份在建立中；開始新的備份會刪除先前尚未下載的檔案。
+- 建立中的備份可以取消（管理員按取消，或確認要執行會影響備份的其他操作時）；取消後檔案與金鑰立即清除。
 - 每份備份產生專屬的隨機金鑰（只存在記憶體），與備份一起下載成 .pbkey 金鑰檔；伺服器不保存。
 - 備份檔建立在 storage 之外的工作目錄，下載一次後即刪除；金鑰檔在工作逾時前可重複下載，
   逾時後備份檔與金鑰一併清除。
@@ -26,9 +27,14 @@ logger = logging.getLogger(__name__)
 STATE_RUNNING = "running"
 STATE_READY = "ready"
 STATE_FAILED = "failed"
+STATE_CANCELLED = "cancelled"
 
 
 class BackupBusyError(RuntimeError):
+    pass
+
+
+class BackupCancelledError(RuntimeError):
     pass
 
 
@@ -135,6 +141,8 @@ class BackupJobManager:
 
     def run(self, job: BackupJob) -> None:
         def on_progress(done: int, total: int) -> None:
+            if job.state == STATE_CANCELLED:
+                raise BackupCancelledError()
             job.bytes_done = done
             job.bytes_total = total
 
@@ -153,9 +161,10 @@ class BackupJobManager:
                 progress=on_progress,
             )
             with self._lock:
-                if self._jobs.get(job.id) is not job:
+                if self._jobs.get(job.id) is not job or job.state != STATE_RUNNING:
                     # 建立期間被取消或清除
                     shutil.rmtree(job.path.parent, ignore_errors=True)
+                    job.key = b""
                     return
                 job.size = job.path.stat().st_size
                 job.state = STATE_READY
@@ -164,10 +173,28 @@ class BackupJobManager:
         except Exception as exc:  # noqa: BLE001 — 錯誤需回報給後台
             shutil.rmtree(job.path.parent, ignore_errors=True)
             job.key = b""
+            if job.state == STATE_CANCELLED:
+                logger.info("✓ 已取消建立中的備份 %s", job.filename)
+                return
             job.error = str(exc) if isinstance(exc, (ValueError, OSError)) else "建立備份失敗"
             job.state = STATE_FAILED
             job.finished_at = time.time()
             logger.exception("✗ 建立備份失敗")
+
+    def cancel_running(self, job_id: Optional[str] = None) -> Optional[BackupJob]:
+        """取消建立中的備份（指定 job_id 時只取消該份）；回傳被取消的工作。
+
+        狀態立即改為 cancelled（is_running() 隨即為 False），背景執行緒在下一個讀取區塊停止並刪除檔案。
+        """
+        with self._lock:
+            for job in self._jobs.values():
+                if job.state == STATE_RUNNING and (job_id is None or job.id == job_id):
+                    job.state = STATE_CANCELLED
+                    job.error = "備份已取消"
+                    job.finished_at = time.time()
+                    job.key = b""
+                    return job
+        return None
 
     def is_running(self) -> bool:
         with self._lock:
