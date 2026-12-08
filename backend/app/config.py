@@ -110,6 +110,11 @@ SESSION_MAX_TTL_HOURS = 24
 SESSION_COOKIE_MAX_AGE_SECONDS = SESSION_MAX_TTL_HOURS * 3600
 INITIAL_ADMIN_PASSWORD = os.getenv("PB_INITIAL_ADMIN_PASSWORD", "").strip()
 INITIAL_ADMIN_PASSWORD_MIN_LENGTH = 12
+# 未設 PB_INITIAL_ADMIN_PASSWORD 時，隨機產生的初次密碼只寫進這個檔案（權限 0600），不寫進日誌。
+# 放在 storage 外，不會進入備份；admin 改密碼後自動刪除。
+INITIAL_ADMIN_PASSWORD_FILE = Path(
+    os.getenv("PB_INITIAL_ADMIN_PASSWORD_FILE", str(BASE_DIR / "initial-admin-password.txt"))
+).resolve()
 ACCOUNT_PASSWORD_MIN_LENGTH = 12
 
 # ngrok 設定（無法取得實際監聽 port 時的備援值）

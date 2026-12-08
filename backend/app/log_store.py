@@ -36,6 +36,9 @@ _KEY_VALUE = re.compile(
     r"channel_secret|channel_access_token|api_?key|csrf_?token|x-csrf-token|pb_session|session_?id|"
     r"cookie|authorization)\b[\"']?\s*[:=]\s*[\"']?)(?P<value>(?:bearer\s+|basic\s+)?[^\s\"'&,;}]+)"
 )
+# 舊版會把隨機產生的初次 admin 密碼寫進日誌（「初次啟動管理員密碼（請立即保存）：xxx」），
+# 讀取舊日誌檔時一併遮蔽
+_LEGACY_INITIAL_PASSWORD = re.compile(r"(管理員密碼（[^）\n]*）[：:]\s*)(\S+)")
 _BEARER = re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}")
 _IPV4 = re.compile(r"(?<![\w.])(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?![\w.])")
 _IPV6 = re.compile(r"(?<![\w:])(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}(?![\w:])")
@@ -79,6 +82,7 @@ class Redactor:
     def redact(self, text: str) -> str:
         for secret in self._known_secrets():
             text = text.replace(secret, REDACTED)
+        text = _LEGACY_INITIAL_PASSWORD.sub(lambda m: m.group(1) + REDACTED, text)
         text = _BEARER.sub(lambda m: f"{m.group(1)} {REDACTED}", text)
         text = _KEY_VALUE.sub(
             lambda m: m.group("key") + (REDACTED if m.group("value") != REDACTED else m.group("value")), text,

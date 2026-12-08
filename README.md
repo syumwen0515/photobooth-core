@@ -110,7 +110,7 @@ chmod +x start.sh
 first_run_setup.bat
 ```
 生產與開發 lock 已加入跨平台標記；部署前仍須在目標 Windows 環境驗證安裝與服務。
-首次啟動會產生隨機管理員密碼並輸出於伺服器日誌；也可在啟動前設定至少 12 字元的 `PB_INITIAL_ADMIN_PASSWORD`。完成後執行 `start.bat` 啟動伺服器。
+首次啟動會產生隨機管理員密碼，存放於 `backend\initial-admin-password.txt`（不寫進日誌，改密碼後自動刪除）；也可在啟動前設定至少 12 字元的 `PB_INITIAL_ADMIN_PASSWORD`。完成後執行 `start.bat` 啟動伺服器。
 
 ### 手動安裝 / 開發模式
 ```bash
@@ -137,7 +137,7 @@ ngrok 隧道會自動使用伺服器實際監聽的 port，無須手動填寫。
 
 ### 訪問應用
 - **公開首頁**: http://localhost:8000
-- **管理後台**: http://localhost:8000/admin（帳號 `admin`；初始密碼會輸出於首次啟動日誌，或由 `PB_INITIAL_ADMIN_PASSWORD` 指定）
+- **管理後台**: http://localhost:8000/admin（帳號 `admin`；初始密碼存放於 `backend/initial-admin-password.txt`，或由 `PB_INITIAL_ADMIN_PASSWORD` 指定）
 - **存活檢查**: http://localhost:8000/health/live
 - **就緒檢查**: http://localhost:8000/health/ready（storage、磁碟空間、Watchdog 與背景工作皆正常才回 200）
 - **API 文件**: 預設關閉，需設定 `ENABLE_API_DOCS=true` 後訪問 `/api/docs`
@@ -498,7 +498,8 @@ LINE 交付沿用現有流程：客戶在 LINE 輸入取件碼取得 `/download/
 | `CSRF_TRUSTED_ORIGINS` | 空 | 額外允許的精確 HTTP(S) Origin，逗號分隔、不含路徑；公開網址與正在使用的 ngrok 網址亦受信任（後台可調） |
 | `ENABLE_API_DOCS` | `false` | 設為 `true` 開放 `/api/docs`、`/api/redoc`、`/api/openapi.json` |
 | `PORT` | `8000` | 伺服器監聽埠；`start.sh` / `start.bat` 與 ngrok 預設埠共用 |
-| `PB_INITIAL_ADMIN_PASSWORD` | 空（隨機產生） | 首次建立 `admin` 帳號的初始密碼，至少 12 字元；未設定時產生隨機密碼並輸出於日誌 |
+| `PB_INITIAL_ADMIN_PASSWORD` | 空（隨機產生） | 首次建立 `admin` 帳號的初始密碼，至少 12 字元；未設定時產生隨機密碼並寫入 `PB_INITIAL_ADMIN_PASSWORD_FILE`（不寫進日誌） |
+| `PB_INITIAL_ADMIN_PASSWORD_FILE` | `backend/initial-admin-password.txt` | 隨機初始密碼的存放檔（權限 0600，不在 storage 內、不進備份）；admin 改密碼後自動刪除 |
 | `CORS_ORIGINS` | 空（不允許跨來源） | 逗號分隔的允許來源，例如 `https://example.ngrok.io`（後台可調） |
 | `PUBLIC_BASE_URL` | 空 | 固定公開網址；正式模式必須設定 HTTPS 網址 |
 | `NGROK_AUTHTOKEN` | — | ngrok Auth Token（優先序高於後台儲存的 Token；亦接受舊名 `NGROK_AUTH_TOKEN`）|
