@@ -38,6 +38,8 @@ jobs:
       - name: start-service.ps1 refuses to start without python\
         shell: powershell
         run: |
+          # 預期子程序會寫 stderr 並失敗；Actions 預設 ErrorActionPreference=Stop 會把它當成終止錯誤
+          $ErrorActionPreference = 'Continue'
           powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File deploy\start-service.ps1 *> missing.log
           if ($LASTEXITCODE -eq 0) { throw 'start-service.ps1 should fail when python\python.exe is missing' }
           if (-not (Select-String -Path missing.log -Pattern 'first_run_setup.bat' -Quiet)) { Get-Content missing.log; throw 'missing first_run_setup.bat hint' }
