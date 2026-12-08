@@ -175,7 +175,8 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 
 | 日期 | 決策 | 原因 |
 |------|------|------|
-| 2026-12-08 | 後台「系統 → 系統參數」：登入／自拍速率限制、掃描偵測三項、磁碟空間警戒值、還原上傳時限、日誌等級改為可在後台即時調整（僅 admin） | 使用者希望不用改環境變數重啟即可調整。規格集中在 `config.py::SYSTEM_SETTING_SPECS`（環境變數名、預設、上下限、後台顯示單位），`runtime_settings.RuntimeSettings` 負責載入、嚴格驗證（拒絕字串數字與布林）、原子寫入 `storage/system_settings.json`；`main._setting(key)` 讀取即時值，`_apply_runtime_settings()` 同步日誌等級與 `RestoreManager.window_seconds`。**優先序：環境變數 > 設定檔 > 預設**，有環境變數時後台唯讀（與 LINE／ngrok 一致，方便部署端強制鎖定）。登入速率限制下限 5，避免把自己鎖在外面。設定檔非敏感，隨一般備份備份；還原後於 `_reload_state_after_restore()` 重新載入，系統重置恢復預設。變更以 WARNING 記錄操作者與新舊值。IP 白名單等會影響能否進入後台的設定（B 組）之後可沿用同一機制，但需加上「儲存前確認目前連線仍在名單內、本機一律可進入」的保護 |
+| 2026-12-08 | 後台「系統」分頁拆成「安全」（帳號管理、系統參數，之後的 IP 白名單）與「維護」（系統效能、加密備份、還原備份、系統重置），共 6 個分頁 | 使用者選擇：系統分頁卡片過多、太長；按「誰能進入、怎麼防護」與「資料維護」分開。維護分頁沿用 `tab-system` id，舊網址 `#system` 仍開啟維護分頁，另加 `#maintenance` 別名 |
+| 2026-12-08 | 後台「安全 → 系統參數」：登入／自拍速率限制、掃描偵測三項、磁碟空間警戒值、還原上傳時限、日誌等級改為可在後台即時調整（僅 admin） | 使用者希望不用改環境變數重啟即可調整。規格集中在 `config.py::SYSTEM_SETTING_SPECS`（環境變數名、預設、上下限、後台顯示單位），`runtime_settings.RuntimeSettings` 負責載入、嚴格驗證（拒絕字串數字與布林）、原子寫入 `storage/system_settings.json`；`main._setting(key)` 讀取即時值，`_apply_runtime_settings()` 同步日誌等級與 `RestoreManager.window_seconds`。**優先序：環境變數 > 設定檔 > 預設**，有環境變數時後台唯讀（與 LINE／ngrok 一致，方便部署端強制鎖定）。登入速率限制下限 5，避免把自己鎖在外面。設定檔非敏感，隨一般備份備份；還原後於 `_reload_state_after_restore()` 重新載入，系統重置恢復預設。變更以 WARNING 記錄操作者與新舊值。IP 白名單等會影響能否進入後台的設定（B 組）之後可沿用同一機制，但需加上「儲存前確認目前連線仍在名單內、本機一律可進入」的保護 |
 | 2026-12-08 | 備份可取消且建立中受保護；還原上傳加上時限 | 使用者要求：建立中顯示進度並可取消（`DELETE /api/admin/backup/{id}`、`BackupJobManager.cancel_running()`，進度回呼拋出例外中止並刪檔）；建立中其他會改動資料的管理端狀態變更由 `backup_running_guard` middleware 回 409 警告，前端 axios 攔截器以 `confirmAction` 詢問一次，確認後帶 `X-Backup-Cancel-Confirm: 1` 重送，伺服器先取消備份再執行；不影響備份的路徑列在 `BACKUP_GUARD_EXEMPT_PREFIXES`；未登入請求不檢查也不能取消。客戶自拍與 Watchdog 不擋，仍沿用單次讀取雜湊的一致性保證。還原從開始上傳起須在 `BACKUP_RESTORE_WINDOW_SECONDS` 內上傳完備份並送出金鑰，串流中逾時回 408，等待金鑰逾時由每分鐘的 `_backup_housekeeping_task` 刪除（不再只在開啟後台時才清） |
 | 2026-12-08 | 改為「一份備份配一把金鑰」：每次建立備份產生新的隨機金鑰，與 `.pbbak` 一起下載成同名 `.pbkey`；還原需同時上傳同一組的兩個檔案；移除伺服器端金鑰（`BACKUP_ENCRYPTION_KEY`、`BACKUP_KEY_FILE` 與後台金鑰管理） | 使用者希望一把金鑰外流只影響一份備份，且伺服器不長期保存金鑰。分析確認原設計 nonce 不會重複（每檔隨機 salt 經 HKDF 衍生獨立金鑰、檔內計數器），也遠低於 GCM 使用量上限，故不改用 GCM-SIV、格式不變（舊備份配當時的金鑰檔仍可還原）。金鑰只存在記憶體：建立後 30 分鐘內可重複下載金鑰檔、備份檔只能下載一次；還原時金鑰隨上傳的備份保存在記憶體，配錯時保留上傳檔讓管理員重選金鑰 |
 | 2026-12-08 | 後台「系統 → 還原備份」：上傳 `.pbbak` → 背景完整解密驗證並顯示摘要 → 重新輸入密碼確認 → 維護模式還原 | 上傳以 raw body 串流寫到 storage 外（`BACKUP_RESTORE_MAX_UPLOAD_BYTES` 由 `RequestBodyLimitMiddleware` 與端點雙重限制），只接受加密備份；確認後 `restore_maintenance_gate` 讓其他 HTTP 請求回 503（還原狀態與 `/health/live` 例外），WebSocket 以 1012 關閉、等待進行中請求（最多 15 秒）、停止 Watchdog、等縮圖工作，再以 `restore_backup(require_encrypted=True)` 替換；成功後 `_reload_state_after_restore()` 重載所有記憶體快取、帳號與 LINE，清除所有 Session；失敗時 storage 不變、Session 保留。整個目錄改名失敗（Windows 檔案鎖）時重試後逐項搬移並可復原。解壓時超出清單大小立即中止。還原前資料不自動刪除，後台以密碼確認後手動刪除。ngrok 隧道不重啟 |
@@ -483,7 +484,7 @@ html = _apply_nonce(_get_html("download.html"), request.state.csp_nonce).replace
 #### 驗收標準
 
 - 瀏覽器 Console 無任何 CSP 違規訊息（`Content Security Policy` 開頭的錯誤）
-- 所有頁面功能正常：admin 5 個分頁（照片／活動／首頁／連線／系統）、上傳、Gallery、WebSocket 推播
+- 所有頁面功能正常：admin 6 個分頁（照片／活動／首頁／連線／安全／維護）、上傳、Gallery、WebSocket 推播
 - `curl -I http://localhost:8000/` 的 `Content-Security-Policy` 響應標頭：`script-src` **不含** `unsafe-inline`；`style-src` **含** `nonce-*`，**不含** `unsafe-inline`
 - `curl -I http://localhost:8000/admin` 的 `Content-Security-Policy` 響應標頭：`script-src` 與 `style-src` 均含 `nonce-*`，且均**不含** `unsafe-inline`
 

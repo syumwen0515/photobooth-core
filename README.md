@@ -146,7 +146,7 @@ ngrok 隧道會自動使用伺服器實際監聽的 port，無須手動填寫。
 - 若經反向代理，依下方來源 IP 說明設定 `TRUSTED_PROXY_IPS`；代理須覆寫用戶端提供的 `X-Forwarded-For`，並停用 Uvicorn proxy headers。
 - 啟動程式使用 `backend/requirements.lock.txt` 鎖定的套件。升級依賴時先更新鎖檔並通過 CI，再部署同一組鎖定版本。
 - 將服務交由 OS service manager / process supervisor 常駐並自動重啟；將 stdout/stderr 收集至受控、有輪替與容量限制的日誌系統。部署監控應輪詢 `/health/live` 和 `/health/ready`，並對非 200 與磁碟空間告警。
-- 定期備份整個 `backend/storage/`（後台「系統 → 加密備份」或 CLI，見下節），並在正式使用前演練還原；完整備份含帳號雜湊、LINE/ngrok 憑證及照片，應儲存在 repository 外的受限或加密位置。加密備份的 `.pbkey` 金鑰檔須與備份檔分開保存。
+- 定期備份整個 `backend/storage/`（後台「維護 → 加密備份」或 CLI，見下節），並在正式使用前演練還原；完整備份含帳號雜湊、LINE/ngrok 憑證及照片，應儲存在 repository 外的受限或加密位置。加密備份的 `.pbkey` 金鑰檔須與備份檔分開保存。
 - 目前不會自動清除照片；上線前應制定保留期限與人工清理流程，並監控 `storage/` 所在磁碟空間。
 - 在使用客戶自拍或公開 Gallery 前，營運方應提供拍攝目的、公開範圍、保存期限、刪除方式及聯絡窗口的清楚告知；不要假設瀏覽器端防另存能阻止用戶保存已收到的影像。
 - 正式部署前執行回歸測試：`cd backend && ../.venv/bin/python -m pytest -q tests`（開發環境依賴見 `backend/requirements-dev.lock.txt`）。
@@ -172,7 +172,7 @@ python -m app.backup restore /secure/backups/photobooth-2026-12-01.zip
 
 #### 後台建立並下載加密備份
 
-最高管理者（`admin`）可在後台「系統 → 加密備份」重新輸入密碼後建立備份。服務不需停止，也不需要事先設定任何金鑰。
+最高管理者（`admin`）可在後台「維護 → 加密備份」重新輸入密碼後建立備份。服務不需停止，也不需要事先設定任何金鑰。
 
 1. 每份備份都會產生一把**新的專屬金鑰**。完成後畫面出現兩個按鈕：**① 下載金鑰檔**（`.pbkey`）與 **② 下載備份檔**（`.pbbak`），兩者檔名開頭相同。
 2. 伺服器**不保存金鑰**：金鑰只在記憶體中，30 分鐘逾時或建立下一份備份時即清除。
@@ -195,7 +195,7 @@ python -m app.backup restore /secure/backups/photobooth-2026-12-01.zip
 
 #### 後台上傳還原
 
-最高管理者可在後台「系統 → 還原備份」選擇 `.pbbak` 與同一組的 `.pbkey`，服務不需停止：
+最高管理者可在後台「維護 → 還原備份」選擇 `.pbbak` 與同一組的 `.pbkey`，服務不需停止：
 
 1. **上傳**：瀏覽器把檔案串流到伺服器的 `BACKUP_WORK_DIR/restore/`（在 storage 之外），上限 `BACKUP_RESTORE_MAX_UPLOAD_BYTES`（預設 50 GiB）。只接受加密備份，未加密的 ZIP 會被拒絕。接著送出金鑰檔（只保存在記憶體）。
    **時限**：從開始上傳起，必須在 `BACKUP_RESTORE_WINDOW_SECONDS`（預設 60 分鐘）內上傳完備份檔**並**送出同一組的金鑰檔；上傳途中逾時會中止（408），等待金鑰時逾時則由每分鐘執行的背景工作刪除上傳檔，不必等管理員開啟後台。逾時後需重新上傳兩個檔案。
@@ -490,7 +490,7 @@ LINE 交付沿用現有流程：客戶在 LINE 輸入取件碼取得 `/download/
 
 掃描探測相關的 `SCAN_*` 變數見[掃描探測限制](#掃描探測限制)。
 
-標示「後台可調」的變數也可以在後台「系統 → 系統參數」由 `admin` 調整，儲存後立即生效、不需重新啟動，設定存於 `storage/system_settings.json`（會隨備份一起備份與還原，系統重置會恢復預設）。**有設定環境變數時以環境變數為準**，後台顯示為唯讀；後台輸入另有上下限（例如登入速率限制至少 5 次／分鐘）。
+標示「後台可調」的變數也可以在後台「安全 → 系統參數」由 `admin` 調整，儲存後立即生效、不需重新啟動，設定存於 `storage/system_settings.json`（會隨備份一起備份與還原，系統重置會恢復預設）。**有設定環境變數時以環境變數為準**，後台顯示為唯讀；後台輸入另有上下限（例如登入速率限制至少 5 次／分鐘）。
 
 > **安全建議**：生產展場部署時，建議透過環境變數注入所有敏感 Token（`NGROK_AUTHTOKEN`、`LINE_CHANNEL_SECRET`、`LINE_CHANNEL_ACCESS_TOKEN`），避免憑證以明文形式落盤於 `storage/` 目錄。
 

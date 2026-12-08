@@ -670,7 +670,8 @@
         <button class="tab-btn" data-tab="activities" data-i18n="tab.activities">活動</button>
         <button class="tab-btn" data-tab="home" data-i18n="tab.home">首頁</button>
         <button class="tab-btn" data-tab="connections" data-i18n="tab.connections">連線</button>
-        <button class="tab-btn" data-tab="system" data-i18n="tab.system">系統</button>
+        <button class="tab-btn" data-tab="security" data-i18n="tab.security">安全</button>
+        <button class="tab-btn" data-tab="system" data-i18n="tab.system">維護</button>
     </nav>
 
     <!-- ════════════════════════════════════════════════════ -->
@@ -1085,6 +1086,10 @@
     <!-- ════════════════════════════════════════════════════ -->
     <!-- Tab: 系統                                           -->
     <!-- ════════════════════════════════════════════════════ -->
+    <!-- 安全：帳號與系統參數（卡片由 organizeDashboard() 搬入） -->
+    <div id="tab-security" class="tab-panel anim d4 space-y-3"></div>
+
+    <!-- 維護（分頁 id 沿用 system，舊網址 #system 仍可用）：效能、備份、還原、重置 -->
     <div id="tab-system" class="tab-panel anim d4 space-y-3">
 
         <!-- ▸ 系統效能（僅 admin 可見） -->
@@ -1408,7 +1413,8 @@
             'tab.activities':      '活動',
             'tab.home':            '首頁',
             'tab.connections':     '連線',
-            'tab.system':          '系統',
+            'tab.security':        '安全',
+            'tab.system':          '維護',
             'bg.title':            '首頁底圖',
             'bg.desc':             '首頁背景圖片管理',
             'bg.current':          '目前底圖',
@@ -1690,7 +1696,8 @@
             'tab.activities':      'Activity',
             'tab.home':            'Homepage',
             'tab.connections':     'Connections',
-            'tab.system':          'System',
+            'tab.security':        'Security',
+            'tab.system':          'Maintenance',
             'bg.title':            'Homepage BG',
             'bg.desc':             'Background image management',
             'bg.current':          'Current background',
@@ -2178,7 +2185,7 @@
     // ═══════════════════════════════════════════════
     const tabBtns   = document.querySelectorAll('.tab-btn');
     const tabPanels = document.querySelectorAll('.tab-panel');
-    const TAB_ALIASES = { appearance: 'home', services: 'connections' };
+    const TAB_ALIASES = { appearance: 'home', services: 'connections', maintenance: 'system' };
 
     function organizeDashboard() {
         const cardGroups = {
@@ -2186,7 +2193,8 @@
             activities: ['selfieCard'],
             connections: ['ngrokCard', 'lineCard'],
             photos: ['incomingCard'],
-            system: ['perfCard', 'systemSettingsCard', 'accountsCard', 'backupCard', 'restoreCard', 'resetCard'],
+            security: ['accountsCard', 'systemSettingsCard'],
+            system: ['perfCard', 'backupCard', 'restoreCard', 'resetCard'],
         };
         Object.entries(cardGroups).forEach(([tabId, cardIds]) => {
             const panel = document.getElementById(`tab-${tabId}`);
@@ -2196,7 +2204,7 @@
             });
         });
 
-        ['photos', 'activities', 'home', 'connections', 'system'].forEach(tabId => {
+        ['photos', 'activities', 'home', 'connections', 'security', 'system'].forEach(tabId => {
             const panel = document.getElementById(`tab-${tabId}`);
             panel.parentElement.appendChild(panel);
         });
@@ -2231,7 +2239,7 @@
     function restoreTabFromHash() {
         const hash = location.hash.slice(1);
         const tabId = TAB_ALIASES[hash] || hash;
-        if (['photos', 'activities', 'home', 'connections', 'system'].includes(tabId)) switchTab(tabId);
+        if (['photos', 'activities', 'home', 'connections', 'security', 'system'].includes(tabId)) switchTab(tabId);
     }
 
     // ═══════════════════════════════════════════════
