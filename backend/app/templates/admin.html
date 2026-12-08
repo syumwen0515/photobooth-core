@@ -488,6 +488,18 @@
         .access-textarea:disabled { opacity: 0.6; cursor: not-allowed; }
         .access-reset { font-size: 0.7rem; color: var(--wa-blue, #b8c5d6); text-decoration: underline; text-underline-offset: 2px; background: none; border: none; padding: 0; cursor: pointer; margin-left: 8px; }
         .access-ip { font-size: 0.8rem; }
+        .logs-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.9rem; }
+        .logs-toolbar .wa-select { width: auto; min-width: 8.5rem; }
+        .logs-query { flex: 1 1 12rem; width: auto; min-width: 10rem; }
+        .logs-check { display: inline-flex; align-items: center; gap: 0.35rem; cursor: pointer; white-space: nowrap; }
+        #logsRefreshBtn, #logsDownloadBtn { font-size: 0.75rem; padding: 6px 16px; }
+        .logs-viewer { max-height: 28rem; overflow: auto; border: 1px solid var(--border); border-radius: 0.5rem; background: var(--bg-input); padding: 0.5rem 0; }
+        .logs-entry { margin: 0; padding: 0.15rem 0.75rem; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.72rem; line-height: 1.45; white-space: pre-wrap; word-break: break-all; color: var(--text-main); border-left: 3px solid transparent; }
+        .logs-entry.lv-DEBUG { opacity: 0.65; }
+        .logs-entry.lv-WARNING { border-left-color: #e0b354; background: rgba(224,179,84,0.08); }
+        .logs-entry.lv-ERROR, .logs-entry.lv-CRITICAL { border-left-color: #f87171; background: rgba(248,113,113,0.08); }
+        .logs-more { display: block; margin: 0 auto 0.4rem; font-size: 0.72rem; color: var(--wa-blue, #b8c5d6); background: none; border: none; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+        .logs-empty { text-align: center; font-size: 0.75rem; color: var(--wa-blue, #b8c5d6); padding: 1.5rem 0; }
         #saveAnnouncementBtn { font-size: 0.75rem; padding: 6px 16px; }
         #announcementContent { min-height: 150px; resize: vertical; white-space: pre-wrap; }
         #openFolderBtn,
@@ -1337,6 +1349,50 @@
             </div>
         </div>
 
+        <!-- ▸ 系統日誌（僅 admin 可見） -->
+        <div id="logsCard" class="wa-card hidden">
+            <button class="acc-trigger w-full flex items-center justify-between px-5 py-4 transition-colors"
+                    data-acc="logs">
+                <div class="flex items-center gap-3">
+                    <span class="text-base font-light text-wa-gray" data-i18n="logs.title">系統日誌</span>
+                    <span class="text-xs text-wa-blue font-light" data-i18n="logs.desc">檢視與下載伺服器日誌</span>
+                </div>
+            </button>
+            <div class="acc-body" id="acc-logs">
+                <div class="px-5 pb-5 space-y-3 border-t border-wa-light">
+                    <p class="text-xs text-wa-blue font-light pt-4" data-i18n="logs.intro">密碼、Token、Cookie、LINE／ngrok 憑證與網址中的取件碼一律以 *** 遮蔽。記錄的詳細程度由「安全 → 系統參數」的日誌等級決定。</p>
+                    <div class="logs-toolbar">
+                        <select id="logsLevel" class="wa-select" aria-label="level">
+                            <option value="DEBUG" data-i18n="logs.levelAll">全部等級</option>
+                            <option value="INFO">INFO+</option>
+                            <option value="WARNING">WARNING+</option>
+                            <option value="ERROR">ERROR+</option>
+                        </select>
+                        <input type="search" id="logsQuery" class="wa-input logs-query" maxlength="100" data-i18n-placeholder="logs.search" placeholder="搜尋文字">
+                        <label class="logs-check text-xs text-wa-gray font-light">
+                            <input type="checkbox" id="logsHideIps" checked>
+                            <span data-i18n="logs.hideIps">遮蔽 IP</span>
+                        </label>
+                        <label class="logs-check text-xs text-wa-gray font-light">
+                            <input type="checkbox" id="logsAutoRefresh">
+                            <span data-i18n="logs.autoRefresh">每 5 秒更新</span>
+                        </label>
+                    </div>
+                    <div class="flex flex-wrap items-center gap-3">
+                        <button id="logsRefreshBtn" class="btn-secondary" data-i18n="logs.refresh">重新整理</button>
+                        <button id="logsDownloadBtn" class="btn-secondary" data-i18n="logs.download">下載日誌</button>
+                        <span id="logsInfo" class="text-xs text-wa-blue font-light"></span>
+                    </div>
+                    <div id="logsViewer" class="logs-viewer" role="log" aria-live="off" tabindex="0">
+                        <button id="logsMoreBtn" class="logs-more hidden" data-i18n="logs.more">載入更早的紀錄</button>
+                        <div id="logsEntries"></div>
+                        <p id="logsEmpty" class="logs-empty hidden" data-i18n="logs.empty">沒有符合條件的紀錄</p>
+                    </div>
+                    <p class="text-xs text-wa-blue font-light" data-i18n="logs.hint">下載內容套用目前的等級、搜尋與遮蔽 IP 條件。日誌檔放在 storage 以外，不會被備份或系統重置清除，超過上限會自動輪替刪除最舊的部分。</p>
+                </div>
+            </div>
+        </div>
+
         <!-- ▸ 系統重置 -->
         <div id="resetCard" class="mt-6 reset-card hidden">
             <button class="acc-trigger w-full flex items-center justify-between px-5 py-4 transition-colors"
@@ -1650,6 +1706,23 @@
             'restore.previousConfirm': '確定要永久刪除這份還原前資料嗎？其中的照片將無法復原。',
             'restore.previousDeleted': '已刪除',
             'restore.failedAction': '操作失敗：',
+            'logs.title':          '系統日誌',
+            'logs.desc':           '檢視與下載伺服器日誌',
+            'logs.intro':          '密碼、Token、Cookie、LINE／ngrok 憑證與網址中的取件碼一律以 *** 遮蔽。記錄的詳細程度由「安全 → 系統參數」的日誌等級決定。',
+            'logs.levelAll':       '全部等級',
+            'logs.search':         '搜尋文字',
+            'logs.hideIps':        '遮蔽 IP',
+            'logs.autoRefresh':    '每 5 秒更新',
+            'logs.refresh':        '重新整理',
+            'logs.download':       '下載日誌',
+            'logs.more':           '載入更早的紀錄',
+            'logs.empty':          '沒有符合條件的紀錄',
+            'logs.hint':           '下載內容套用目前的等級、搜尋與遮蔽 IP 條件。日誌檔放在 storage 以外，不會被備份或系統重置清除，超過上限會自動輪替刪除最舊的部分。',
+            'logs.info':           '日誌檔 {0} / {1}，目前記錄等級 {2}',
+            'logs.disabled':       '日誌檔未啟用：{0}',
+            'logs.disabledEnv':    '日誌檔已由 LOG_FILE_ENABLED 關閉，請改用 journalctl 或主控台查看',
+            'logs.loadFail':       '讀取日誌失敗：',
+            'logs.downloadFail':   '下載日誌失敗：',
             'backup.title':        '加密備份',
             'backup.desc':         '下載整個系統的加密備份',
             'backup.intro':        '備份包含所有照片、取件碼、模板、字型與網站設定（不含縮圖快取）。每份備份都用一把新產生的專屬金鑰加密（AES-256-GCM），伺服器不保存金鑰；只有同一組的備份檔與金鑰檔才能還原，檔案被修改、解壓縮後重新壓縮都會無法還原。',
@@ -1954,6 +2027,23 @@
             'restore.previousConfirm': 'Permanently delete this pre-restore data? Its photos cannot be recovered.',
             'restore.previousDeleted': 'Deleted',
             'restore.failedAction': 'Action failed: ',
+            'logs.title':          'System Logs',
+            'logs.desc':           'View and download server logs',
+            'logs.intro':          'Passwords, tokens, cookies, LINE/ngrok credentials and pickup codes in URLs are always masked as ***. How much is recorded depends on the log level under Security → System Settings.',
+            'logs.levelAll':       'All levels',
+            'logs.search':         'Search text',
+            'logs.hideIps':        'Mask IPs',
+            'logs.autoRefresh':    'Refresh every 5 s',
+            'logs.refresh':        'Refresh',
+            'logs.download':       'Download logs',
+            'logs.more':           'Load older entries',
+            'logs.empty':          'No matching entries',
+            'logs.hint':           'Downloads use the current level, search and IP masking. Log files live outside storage, so they are not included in backups or cleared by a system reset; the oldest part is rotated out when the size limit is reached.',
+            'logs.info':           'Log files {0} / {1}, current log level {2}',
+            'logs.disabled':       'Log file is not available: {0}',
+            'logs.disabledEnv':    'Log file is turned off by LOG_FILE_ENABLED; use journalctl or the console instead',
+            'logs.loadFail':       'Failed to load logs: ',
+            'logs.downloadFail':   'Failed to download logs: ',
             'backup.title':        'Encrypted Backup',
             'backup.desc':         'Download an encrypted backup of the whole system',
             'backup.intro':        'Includes all photos, pickup codes, templates, fonts and site settings (thumbnail cache excluded). Each backup is encrypted (AES-256-GCM) with a freshly generated key of its own, which the server does not keep; only the matching backup and key file can restore it, and any modification, or unzipping and re-zipping, makes it unrestorable.',
@@ -2272,7 +2362,7 @@
             connections: ['ngrokCard', 'lineCard'],
             photos: ['incomingCard'],
             security: ['accountsCard', 'systemSettingsCard', 'accessSettingsCard'],
-            system: ['perfCard', 'backupCard', 'restoreCard', 'resetCard'],
+            system: ['perfCard', 'backupCard', 'restoreCard', 'logsCard', 'resetCard'],
         };
         Object.entries(cardGroups).forEach(([tabId, cardIds]) => {
             const panel = document.getElementById(`tab-${tabId}`);
@@ -2288,7 +2378,7 @@
         });
 
         ['backgroundCard', 'customFontsCard', 'indexTextCard', 'galleryCard', 'selfieCard',
-            'ngrokCard', 'lineCard', 'perfCard', 'systemSettingsCard', 'accessSettingsCard', 'accountsCard', 'backupCard', 'restoreCard'].forEach(cardId => {
+            'ngrokCard', 'lineCard', 'perfCard', 'systemSettingsCard', 'accessSettingsCard', 'accountsCard', 'backupCard', 'restoreCard', 'logsCard'].forEach(cardId => {
             const card = document.getElementById(cardId);
             const trigger = card?.querySelector('.acc-trigger');
             const body = card?.querySelector('.acc-body');
@@ -2310,6 +2400,10 @@
         tabPanels.forEach(p => p.classList.toggle('active', p.id === `tab-${tabId}`));
         history.replaceState(null, '', `#${tabId}`);
         if (typeof updatePerfPolling === 'function') updatePerfPolling();
+        if (typeof updateLogsPolling === 'function') {
+            if (tabId === 'system' && _logsIsSuperAdmin) loadLogs();
+            updateLogsPolling();
+        }
     }
 
     tabBtns.forEach(btn => btn.addEventListener('click', () => switchTab(btn.dataset.tab)));
@@ -2430,6 +2524,122 @@
         }
     }
     document.addEventListener('visibilitychange', updatePerfPolling);
+
+    // ═══════════════════════════════════════════════
+    // 系統日誌（僅 admin）
+    // ═══════════════════════════════════════════════
+    const LOGS_API = `${API_URL}/api/admin/logs`;
+    let _logsIsSuperAdmin = false;
+    let _logsTimer = null;
+    let _logsCursor = null;
+    let _logsSeq = 0;
+    let _logsQueryTimer = null;
+
+    function _logsParams() {
+        return {
+            level: document.getElementById('logsLevel').value,
+            q: document.getElementById('logsQuery').value.trim(),
+            hide_ips: document.getElementById('logsHideIps').checked,
+        };
+    }
+
+    function _formatBytes(n) {
+        if (n >= 1024 * 1024) return (n / 1024 / 1024).toFixed(1) + ' MB';
+        if (n >= 1024) return Math.round(n / 1024) + ' KB';
+        return n + ' B';
+    }
+
+    function _renderLogEntry(entry) {
+        const el = document.createElement('pre');
+        el.className = `logs-entry lv-${entry.level}`;
+        el.textContent = entry.text;
+        return el;
+    }
+
+    async function loadLogs(older = false) {
+        if (!_logsIsSuperAdmin) return;
+        if (older && !_logsCursor) return;
+        const seq = ++_logsSeq;  // 條件改變時較早送出的請求結果直接丟棄
+        const viewer = document.getElementById('logsViewer');
+        const list = document.getElementById('logsEntries');
+        const params = _logsParams();
+        if (older) Object.assign(params, _logsCursor);
+        try {
+            const res = await axios.get(LOGS_API, {params});
+            if (seq !== _logsSeq) return;
+            const data = res.data;
+            const frag = document.createDocumentFragment();
+            data.entries.forEach(entry => frag.appendChild(_renderLogEntry(entry)));
+            if (older) {
+                const prevHeight = viewer.scrollHeight;
+                list.prepend(frag);
+                viewer.scrollTop += viewer.scrollHeight - prevHeight;
+            } else {
+                list.replaceChildren(frag);
+                viewer.scrollTop = viewer.scrollHeight;
+            }
+            _logsCursor = data.cursor;
+            document.getElementById('logsMoreBtn').classList.toggle('hidden', !data.has_more);
+            document.getElementById('logsEmpty').classList.toggle('hidden', list.childElementCount > 0);
+            const info = document.getElementById('logsInfo');
+            if (data.enabled) {
+                info.textContent = t('logs.info', _formatBytes(data.size_bytes), _formatBytes(data.max_bytes), data.log_level);
+            } else {
+                info.textContent = data.error ? t('logs.disabled', data.error) : t('logs.disabledEnv');
+            }
+        } catch (err) {
+            if (seq === _logsSeq && err.response?.status !== 403) {
+                showToast(t('logs.loadFail') + (err.response?.data?.detail || ''), 'error');
+            }
+        }
+    }
+
+    function _logsAtBottom() {
+        const viewer = document.getElementById('logsViewer');
+        return viewer.scrollHeight - viewer.scrollTop - viewer.clientHeight < 24;
+    }
+
+    function updateLogsPolling() {
+        const active = _logsIsSuperAdmin
+            && document.getElementById('logsAutoRefresh').checked
+            && document.getElementById('tab-system').classList.contains('active')
+            && !document.hidden;
+        if (active && !_logsTimer) {
+            // 使用者往上捲動閱讀舊紀錄時不自動更新，避免畫面跳動
+            _logsTimer = setInterval(() => { if (_logsAtBottom()) loadLogs(); }, 5000);
+        } else if (!active && _logsTimer) {
+            clearInterval(_logsTimer);
+            _logsTimer = null;
+        }
+    }
+    document.addEventListener('visibilitychange', updateLogsPolling);
+
+    async function downloadLogs() {
+        const btn = document.getElementById('logsDownloadBtn');
+        btn.disabled = true;
+        try {
+            const res = await axios.get(`${LOGS_API}/download`, {params: _logsParams(), responseType: 'blob'});
+            _saveBlob(res, 'photobooth.log');
+        } catch (err) {
+            showToast(t('logs.downloadFail') + (await _errorDetail(err)), 'error');
+        } finally {
+            btn.disabled = false;
+        }
+    }
+
+    document.getElementById('logsRefreshBtn').addEventListener('click', () => loadLogs());
+    document.getElementById('logsMoreBtn').addEventListener('click', () => loadLogs(true));
+    document.getElementById('logsDownloadBtn').addEventListener('click', downloadLogs);
+    document.getElementById('logsLevel').addEventListener('change', () => loadLogs());
+    document.getElementById('logsHideIps').addEventListener('change', () => loadLogs());
+    document.getElementById('logsAutoRefresh').addEventListener('change', () => {
+        if (document.getElementById('logsAutoRefresh').checked) loadLogs();
+        updateLogsPolling();
+    });
+    document.getElementById('logsQuery').addEventListener('input', () => {
+        clearTimeout(_logsQueryTimer);
+        _logsQueryTimer = setTimeout(() => loadLogs(), 400);
+    });
 
     // ═══════════════════════════════════════════════
     // Auth / Logout
@@ -3453,12 +3663,16 @@
             document.getElementById('systemSettingsCard').classList.toggle('hidden', !isSuperAdmin);
             document.getElementById('accessSettingsCard').classList.toggle('hidden', !isSuperAdmin);
             document.getElementById('restoreCard').classList.toggle('hidden', !isSuperAdmin);
+            document.getElementById('logsCard').classList.toggle('hidden', !isSuperAdmin);
+            _logsIsSuperAdmin = isSuperAdmin;
             if (isSuperAdmin) {
                 loadSystemSettings();
                 loadBackupStatus();
                 loadRestoreStatus();
                 loadPreviousStorage();
+                if (document.getElementById('tab-system').classList.contains('active')) loadLogs();
             }
+            updateLogsPolling();
             renderAccounts(res.data.accounts, res.data.current, res.data.super_admin);
             updatePerfPolling();
         } catch (_) {}

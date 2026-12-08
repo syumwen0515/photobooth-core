@@ -39,6 +39,7 @@ from datetime import datetime
 from app.watcher import start_watcher
 from app.ngrok_manager import start_tunnel, stop_tunnel, normalize_domain, get_tunnel_url, is_active as ngrok_is_active
 from app import auth, line_bot
+from app.log_store import LogStore, Redactor, LEVEL_ORDER as LOG_LEVEL_ORDER
 from app.backup_crypto import BackupKeyError
 from app.backup_keys import build_key_file, parse_key_file
 from app.backup_jobs import BackupBusyError, BackupJobManager
@@ -96,6 +97,9 @@ from app.config import (
     BACKUP_PASSWORD_MAX_LENGTH, BACKUP_MEDIA_TYPE,
     BACKUP_CANCEL_CONFIRM_HEADER, BACKUP_GUARD_EXEMPT_PREFIXES, BACKUP_HOUSEKEEPING_INTERVAL_SECONDS,
     SYSTEM_SETTINGS_FILE, SYSTEM_SETTING_SPECS, API_ADMIN_SYSTEM_SETTINGS_ROUTE, DIRECT_LOCAL_PROXY_HEADERS,
+    LOG_FILE_ENABLED, LOG_DIR, LOG_FILE_NAME, LOG_FILE_MAX_BYTES, LOG_FILE_BACKUP_COUNT, LOG_FILE_EXTRA_LOGGERS,
+    LOG_VIEW_DEFAULT_LIMIT, LOG_VIEW_MAX_LIMIT, LOG_VIEW_QUERY_MAX_LENGTH, LOG_REDACT_CODE_PATH_PREFIXES,
+    API_ADMIN_LOGS_ROUTE, API_ADMIN_LOGS_DOWNLOAD_ROUTE,
     SYSTEM_SETTINGS_RELOAD_INTERVAL_SECONDS,
     BACKUP_KEY_FILE_EXTENSION, BACKUP_KEY_MEDIA_TYPE, BACKUP_KEY_FILE_MAX_BYTES,
     API_ADMIN_RESTORE_ROUTE, API_ADMIN_RESTORE_UPLOAD_ROUTE, API_ADMIN_RESTORE_STATUS_ROUTE,
@@ -106,6 +110,34 @@ from app.config import (
 
 logging.basicConfig(level=getattr(logging, LOG_LEVEL), format=LOG_FORMAT)
 logger = logging.getLogger(__name__)
+
+
+def _log_secret_values() -> List[str]:
+    """日誌中要遮蔽的已知憑證值（環境變數與 storage 中的 LINE／ngrok 設定）。不得在此寫日誌。"""
+    values = [os.getenv(name, "") for name in (
+        "NGROK_AUTHTOKEN", "NGROK_AUTH_TOKEN", "LINE_CHANNEL_SECRET", "LINE_CHANNEL_ACCESS_TOKEN",
+        "PB_INITIAL_ADMIN_PASSWORD",
+    )]
+    for path, keys in ((LINE_CONFIG_FILE, ("channel_secret", "channel_access_token")),
+                       (NGROK_CONFIG_FILE, ("auth_token",))):
+        try:
+            cfg = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(cfg, dict):
+            values.extend(str(cfg.get(key) or "") for key in keys)
+    return [value.strip() for value in values if value and value.strip()]
+
+
+# ── 系統日誌檔（後台「維護 → 系統日誌」檢視與下載；stderr／journald 輸出照舊）──
+_log_redactor = Redactor(LOG_REDACT_CODE_PATH_PREFIXES, _log_secret_values)
+_log_store = LogStore(
+    LOG_DIR, LOG_FILE_NAME, LOG_FILE_MAX_BYTES, LOG_FILE_BACKUP_COUNT, LOG_FORMAT, _log_redactor,
+    skip_access_paths=(API_ADMIN_LOGS_ROUTE,),
+)
+if LOG_FILE_ENABLED:
+    if not _log_store.install([logging.getLogger()] + [logging.getLogger(name) for name in LOG_FILE_EXTRA_LOGGERS]):
+        logger.warning("⚠ %s；後台將無法檢視系統日誌", _log_store.error)
 
 # ── 後台可即時調整的系統參數（環境變數優先，其次 storage/system_settings.json）──
 _runtime_settings = RuntimeSettings(SYSTEM_SETTING_SPECS, SYSTEM_SETTINGS_FILE)
@@ -463,6 +495,7 @@ def _read_ngrok_config() -> Dict[str, Any]:
 
 def _write_ngrok_config(cfg: Dict[str, Any]) -> None:
     atomic_write_json(NGROK_CONFIG_FILE, cfg, indent=None)
+    _log_redactor.invalidate_secrets()
 
 
 def _save_ngrok_token(auth_token: str) -> None:
@@ -517,6 +550,7 @@ def _save_line_config(channel_secret: str, channel_access_token: str) -> None:
         {"channel_secret": channel_secret, "channel_access_token": channel_access_token},
         indent=None,
     )
+    _log_redactor.invalidate_secrets()
 
 
 def _load_fonts_meta() -> List[Dict]:
@@ -1852,6 +1886,7 @@ def _reload_state_after_restore() -> List[str]:
     _announcement_config_cache = None
     _selfie_config_cache = None
     _templates_cache = None
+    _log_redactor.invalidate_secrets()
     _gallery_list_cache.clear()
     try:
         _runtime_settings.load()
@@ -3072,6 +3107,67 @@ async def update_system_settings(
         "direct_local": _is_direct_local_request(request),
         "changed": sorted(changed),
     }
+
+
+# ==================== 系統日誌 API ====================
+
+def _log_view_params(level: str, q: str, hide_ips: bool) -> Tuple[str, str, bool]:
+    level = (level or "DEBUG").strip().upper()
+    if level not in LOG_LEVEL_ORDER:
+        raise HTTPException(status_code=400, detail="未知的日誌等級")
+    q = q or ""
+    if len(q) > LOG_VIEW_QUERY_MAX_LENGTH:
+        raise HTTPException(status_code=400, detail=f"搜尋文字最多 {LOG_VIEW_QUERY_MAX_LENGTH} 字")
+    return level, q, hide_ips
+
+
+def _log_file_info() -> Dict[str, Any]:
+    return {
+        "enabled": _log_store.enabled,
+        "error": _log_store.error,
+        "path": str(_log_store.path),
+        "size_bytes": _log_store.total_bytes(),
+        "max_bytes": LOG_FILE_MAX_BYTES * (LOG_FILE_BACKUP_COUNT + 1),
+        "log_level": _setting("log_level"),
+    }
+
+
+@app.get(API_ADMIN_LOGS_ROUTE, tags=["System"], summary="檢視系統日誌（僅最高管理者）")
+async def get_system_logs(
+    level: str = "DEBUG", q: str = "", hide_ips: bool = True,
+    limit: int = LOG_VIEW_DEFAULT_LIMIT, before: Optional[str] = None, before_keep: int = 0,
+    pb_session: Optional[str] = Cookie(default=None),
+) -> Dict[str, Any]:
+    _require_super_admin(pb_session, "僅 admin 可檢視系統日誌")
+    level, q, hide_ips = _log_view_params(level, q, hide_ips)
+    limit = max(1, min(limit, LOG_VIEW_MAX_LIMIT))
+    loop = asyncio.get_running_loop()
+    result = await loop.run_in_executor(None, functools.partial(
+        _log_store.read, min_level=level, query=q, hide_ips=hide_ips,
+        limit=limit, before=before, before_keep=before_keep,
+    ))
+    info = await loop.run_in_executor(None, _log_file_info)
+    return {**result, **info}
+
+
+@app.get(API_ADMIN_LOGS_DOWNLOAD_ROUTE, tags=["System"], summary="下載系統日誌（僅最高管理者）")
+async def download_system_logs(
+    level: str = "DEBUG", q: str = "", hide_ips: bool = True,
+    pb_session: Optional[str] = Cookie(default=None),
+) -> Response:
+    username = _require_super_admin(pb_session, "僅 admin 可下載系統日誌")
+    level, q, hide_ips = _log_view_params(level, q, hide_ips)
+    loop = asyncio.get_running_loop()
+    content = await loop.run_in_executor(None, functools.partial(
+        _log_store.export, min_level=level, query=q, hide_ips=hide_ips,
+    ))
+    logger.warning("系統日誌已由 %s 下載（等級 ≥ %s，%s IP）", username, level, "遮蔽" if hide_ips else "含")
+    filename = f"photobooth-log-{datetime.now().strftime('%Y%m%d-%H%M%S')}.log"
+    return Response(
+        content=content.encode("utf-8"),
+        media_type="text/plain; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"', "Cache-Control": "no-store"},
+    )
 
 
 @app.post(f"{API_ADMIN_PREFIX}/reset", tags=["System"])

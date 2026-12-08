@@ -30,7 +30,7 @@ WEB_CONCURRENCY=1
 
 ## Linux
 
-`photobooth.service` 是 systemd 範本，部署前替換 `/opt/photobooth-core`、使用者、群組與埠；建立只有服務帳號可讀的 `/etc/photobooth-core/environment`，設定上列變數。確保 storage 目錄可寫，`.venv` 已用 `--require-hashes` 安裝，然後由管理員安裝並啟用 unit。日誌進 journald；由管理員設置 journald 空間與保留上限，監控重啟次數，不將環境檔存入 repository。範本只監聽 loopback；如代理／ngrok 在另一個網路命名空間，需依實際拓撲配置。
+`photobooth.service` 是 systemd 範本，部署前替換 `/opt/photobooth-core`、使用者、群組與埠；建立只有服務帳號可讀的 `/etc/photobooth-core/environment`，設定上列變數。確保 storage 與 `backend/logs/`（或 `LOG_DIR`）目錄可寫，`.venv` 已用 `--require-hashes` 安裝，然後由管理員安裝並啟用 unit。日誌進 journald，同時寫一份輪替日誌檔供後台「維護 → 系統日誌」檢視與下載（總量上限約 12 MiB，見主 README）；由管理員設置 journald 空間與保留上限，監控重啟次數，不將環境檔存入 repository。範本只監聽 loopback；如代理／ngrok 在另一個網路命名空間，需依實際拓撲配置。
 
 ## Windows
 

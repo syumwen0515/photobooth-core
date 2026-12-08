@@ -61,6 +61,25 @@ if LOG_LEVEL not in LOG_LEVEL_CHOICES:
     raise ValueError(f"LOG_LEVEL must be one of {', '.join(LOG_LEVEL_CHOICES)}")
 LOG_FORMAT = "[%(asctime)s] %(levelname)s: %(message)s"
 
+# 後台「維護 → 系統日誌」：除了輸出到終端機／journald，另寫一份輪替日誌檔供後台檢視與下載。
+# 日誌檔放在 storage 外，不會進入備份，也不會被系統重置清除；寫入前先遮蔽 Token、密碼等敏感值。
+LOG_FILE_ENABLED = os.getenv("LOG_FILE_ENABLED", "true").strip().lower() not in ("0", "false", "no", "off")
+LOG_DIR = Path(os.getenv("LOG_DIR", str(BASE_DIR / "logs"))).resolve()
+LOG_FILE_NAME = "photobooth.log"
+LOG_FILE_MAX_BYTES = int(os.getenv("LOG_FILE_MAX_BYTES", str(2 * 1024 * 1024)))
+LOG_FILE_BACKUP_COUNT = int(os.getenv("LOG_FILE_BACKUP_COUNT", "5"))
+if LOG_FILE_MAX_BYTES < 64 * 1024:
+    raise ValueError("LOG_FILE_MAX_BYTES must be at least 65536")
+if not 1 <= LOG_FILE_BACKUP_COUNT <= 20:
+    raise ValueError("LOG_FILE_BACKUP_COUNT must be between 1 and 20")
+# 同時寫入日誌檔的第三方 logger（uvicorn 的 logger 不往 root 傳遞，需個別掛上）
+LOG_FILE_EXTRA_LOGGERS = ("uvicorn", "uvicorn.access")
+LOG_VIEW_DEFAULT_LIMIT = 200
+LOG_VIEW_MAX_LIMIT = 500
+LOG_VIEW_QUERY_MAX_LENGTH = 100
+# 取件碼等同照片的存取憑證，日誌中這些路徑後面的取件碼一律遮蔽
+LOG_REDACT_CODE_PATH_PREFIXES = ("/download/", "/api/photo/")
+
 # API 設定
 API_ADMIN_PREFIX = "/api/admin"
 API_AUTH_PREFIX = "/api/auth"
@@ -352,6 +371,8 @@ if BACKUP_RESTORE_WINDOW_SECONDS <= 0:
 # 上下限只約束後台輸入（環境變數沿用上方既有檢查）；ui_scale 是後台顯示單位換算（例如位元組 → MB）。
 SYSTEM_SETTINGS_FILE = STORAGE_DIR / "system_settings.json"
 API_ADMIN_SYSTEM_SETTINGS_ROUTE = f"{API_ADMIN_PREFIX}/system-settings"
+API_ADMIN_LOGS_ROUTE = f"{API_ADMIN_PREFIX}/logs"
+API_ADMIN_LOGS_DOWNLOAD_ROUTE = f"{API_ADMIN_PREFIX}/logs/download"
 SYSTEM_SETTING_SPECS = (
     {"key": "login_rate_limit", "env": "LOGIN_RATE_LIMIT", "kind": "int",
      "default": LOGIN_RATE_LIMIT, "min": 5, "max": 100, "ui_scale": 1},

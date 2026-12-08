@@ -40,6 +40,7 @@ photobooth-core/
 │   │   ├── backup_keys.py         # 每份備份專屬的 .pbkey 金鑰檔格式
 │   │   ├── restore_jobs.py        # 後台上傳／驗證待還原備份的狀態管理
 │   │   ├── persistence.py         # JSON 原子寫入
+│   │   ├── log_store.py           # 系統日誌檔（遮蔽敏感值、後台檢視／下載）
 │   │   ├── request_limits.py      # HTTP body 大小限制
 │   │   ├── line_bot.py            # LINE Webhook 處理
 │   │   ├── services/
@@ -55,6 +56,7 @@ photobooth-core/
 │   ├── requirements.txt           # 直接依賴範圍
 │   ├── requirements.lock.txt      # 生產依賴鎖版
 │   ├── requirements-dev.lock.txt  # 測試 / CI 依賴鎖版
+│   ├── logs/                      # 系統日誌檔 photobooth.log（LOG_DIR，自動輪替，不進版控、不進備份）
 │   ├── backup_work/               # 後台備份與還原上傳的暫存目錄（BACKUP_WORK_DIR，不進版控）
 │   ├── .storage-pre-restore-*/    # 還原前保留的舊 storage（手動刪除，不進版控）
 │   └── storage/
@@ -208,6 +210,15 @@ python -m app.backup restore /secure/backups/photobooth-2026-12-01.zip
 - Windows 上若 storage 內仍有開啟中的檔案導致整個目錄無法改名，會重試數次後改為逐項搬移；任一項搬移失敗即全部復原。
 - 需要的磁碟空間約為備份大小的三倍（上傳檔、解密暫存、解壓後的資料）。
 
+### 系統日誌
+
+服務的日誌除了照常輸出到終端機（systemd 下進 journald），也會寫一份到 `backend/logs/photobooth.log`（`LOG_DIR`），超過 `LOG_FILE_MAX_BYTES`（預設 2 MiB）自動輪替，保留 `LOG_FILE_BACKUP_COUNT`（預設 5）份舊檔，總量上限約 12 MiB。
+
+- `admin` 可在後台「維護 → 系統日誌」依等級、關鍵字篩選，往回載入更早的紀錄、每 5 秒自動更新，並以目前的條件下載成 `.log` 檔。
+- 寫入日誌檔前就會遮蔽密碼、Token、Cookie、`Authorization`、LINE／ngrok 憑證（環境變數與後台儲存的值）和網址中的取件碼（`/download/…`、`/api/photo/…`）；讀取時會再遮蔽一次。IP 位址預設顯示為 `203.0.x.x`，可取消勾選「遮蔽 IP」查看完整位址。
+- 下載日誌會以 WARNING 記錄是誰下載的；後台讀取日誌本身的請求不寫入日誌檔，避免自動更新洗版。
+- 日誌檔在 storage 以外，不會被備份，也不會被系統重置清除。目錄無法寫入時服務照常啟動，後台會顯示原因；也可用 `LOG_FILE_ENABLED=false` 關閉，只留 journald／主控台輸出。
+
 ### 管理 API 的 CSRF 防護
 
 瀏覽器已自動取得 token。其他 API 客戶端須維持 Cookie，先 `GET /api/auth/csrf`，以回傳的 `token` 作為 `X-CSRF-Token` 發送登入 `POST /api/auth/login`；登入後再取得一次 token，後續管理端 POST／PUT／PATCH／DELETE 和登出皆須攜帶。沒有 Origin 的非瀏覽器客戶端同樣需要 token；有 Origin 時也必須符合允許來源。請勿在 URL 或日誌記錄 token。
@@ -310,6 +321,8 @@ HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/�
 | GET | `/login` | 登入頁面 |
 | POST | `/api/admin/reset` | 系統一鍵重置（僅最高管理者 `admin`）|
 | GET | `/api/admin/diagnostics` | 效能診斷（僅最高管理者 `admin`）|
+| GET | `/api/admin/logs` | 系統日誌（僅 `admin`；`level`、`q`、`hide_ips`、`limit`，往回翻頁用回傳的 `cursor`）|
+| GET | `/api/admin/logs/download` | 下載系統日誌（僅 `admin`；篩選參數同上）|
 
 ### 備份與還原（僅最高管理者 `admin`）
 所有端點皆需 `admin` 的 Session，狀態變更另需 CSRF token 與 Origin 驗證；建立備份、確認還原及刪除還原前資料須在 body 重新輸入密碼。
@@ -478,6 +491,10 @@ LINE 交付沿用現有流程：客戶在 LINE 輸入取件碼取得 `/download/
 | `LINE_CHANNEL_SECRET` | — | LINE Channel Secret（**優先序高於後台儲存的設定**，建議生產部署使用）|
 | `LINE_CHANNEL_ACCESS_TOKEN` | — | LINE Channel Access Token（同上，兩個都設定才生效）|
 | `LOG_LEVEL` | `INFO` | 日誌等級：`DEBUG` / `INFO` / `WARNING` / `ERROR`（後台可調） |
+| `LOG_FILE_ENABLED` | `true` | 是否另寫日誌檔供後台「維護 → 系統日誌」檢視；`false` 時只輸出到終端機／journald |
+| `LOG_DIR` | `backend/logs` | 日誌檔目錄（服務帳號需可寫；放在 storage 以外） |
+| `LOG_FILE_MAX_BYTES` | `2097152`（2 MiB） | 單一日誌檔上限，超過即輪替（至少 64 KiB） |
+| `LOG_FILE_BACKUP_COUNT` | `5` | 保留的舊日誌檔份數（1–20） |
 | `RELOAD_ADMIN_HTML` | `false` | 設為 `true` 停用 HTML 快取（開發用）|
 | `LOGIN_RATE_LIMIT` | `10` | 每個 IP 每分鐘最多幾次登入嘗試（可調高，建議不低於 5）（後台可調） |
 | `SELFIE_RATE_LIMIT` | `6` | 客戶自拍合成端點每個 IP 每分鐘最多幾次（後台可調） |
@@ -543,7 +560,7 @@ cd /path/to/photobooth-core/backend
 1. 確認 WebSocket 連線正常（瀏覽器 DevTools → Network → WS）
 2. 確認 `storage/incoming/` 資料夾有讀寫權限
 3. 確認管理員已登入（WebSocket 現在需要 Session）
-4. 調高日誌等級：`LOG_LEVEL=DEBUG`
+4. 調高日誌等級（後台「安全 → 系統參數」或 `LOG_LEVEL=DEBUG`），再到「維護 → 系統日誌」查看
 
 ### LINE BOT 無法收到訊息
 1. 確認 ngrok 隧道已啟動
