@@ -1891,8 +1891,9 @@ async def _run_restore(pending, encryption_key: bytes, username: str) -> None:
         except Exception:  # noqa: BLE001
             logger.exception("✗ 還原後無法重新啟動資料夾監聽")
             result["warnings"].append("資料夾監聽無法重新啟動，請重新啟動服務")
-        _restore_jobs.finish(pending, result)
+        # 先解除維護模式再公布結果：後台看到「完成」後立即重新整理時不會再碰到維護頁
         _maintenance_active = False
+        _restore_jobs.finish(pending, result)
 
 
 @app.get(API_ADMIN_RESTORE_STATUS_ROUTE, tags=["Backup"], summary="還原狀態（僅最高管理者）")
