@@ -204,4 +204,49 @@ TEMPLATES: List[Dict[str, str]] = [
           status_code: 404
 """,
     },
+    {
+        "id": "block-crawlers",
+        "title": "擋掉搜尋引擎與 AI 爬蟲",
+        "description": "User-Agent 屬於搜尋引擎、AI 訓練或 SEO 爬蟲時回 403。LINE、Facebook、Discord 等聊天軟體的連結預覽與 LINE Webhook 不受影響，一般訪客也照常使用。",
+        "yaml": """on_http_request:
+  - name: 擋掉搜尋引擎與 AI 爬蟲
+    expressions:
+      - >-
+        !req.url.path.startsWith('/api/line/') && (
+        req.user_agent.contains('Googlebot')
+        || req.user_agent.contains('bingbot')
+        || req.user_agent.contains('Baiduspider')
+        || req.user_agent.contains('YandexBot')
+        || req.user_agent.contains('Applebot')
+        || req.user_agent.contains('DuckDuckBot')
+        || req.user_agent.contains('Sogou')
+        || req.user_agent.contains('PetalBot')
+        || req.user_agent.contains('Bytespider')
+        || req.user_agent.contains('GPTBot')
+        || req.user_agent.contains('OAI-SearchBot')
+        || req.user_agent.contains('ChatGPT-User')
+        || req.user_agent.contains('ClaudeBot')
+        || req.user_agent.contains('Claude-Web')
+        || req.user_agent.contains('anthropic-ai')
+        || req.user_agent.contains('PerplexityBot')
+        || req.user_agent.contains('CCBot')
+        || req.user_agent.contains('Amazonbot')
+        || req.user_agent.contains('meta-externalagent')
+        || req.user_agent.contains('cohere-ai')
+        || req.user_agent.contains('Diffbot')
+        || req.user_agent.contains('AhrefsBot')
+        || req.user_agent.contains('SemrushBot')
+        || req.user_agent.contains('MJ12bot')
+        || req.user_agent.contains('DotBot')
+        || req.user_agent.contains('BLEXBot')
+        || req.user_agent.contains('DataForSeoBot')
+        || req.user_agent.contains('SeznamBot')
+        || req.user_agent.contains('serpstatbot')
+        || req.user_agent.contains('Barkrowler'))
+    actions:
+      - type: deny
+        config:
+          status_code: 403
+""",
+    },
 ]
