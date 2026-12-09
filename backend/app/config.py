@@ -194,7 +194,10 @@ INDEX_TEXT_DEFAULTS = {
     "subtitle": "拍貼機",
     "middle_text": "CCIT · PHOTO STUDIO",
     "font": "Noto Sans JP",
+    # 首頁雪花特效：auto = 只在 12/1～1/6（訪客裝置的日期）顯示；on = 一律顯示；off = 關閉
+    "snow_effect": "auto",
 }
+SNOW_EFFECT_MODES = ("auto", "on", "off")
 
 # 靜態字型路由
 STATIC_FONTS_ROUTE = "/static/fonts"

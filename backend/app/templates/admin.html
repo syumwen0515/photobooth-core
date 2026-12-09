@@ -811,7 +811,7 @@
                     data-acc="indextext">
                 <div class="flex items-center gap-3">
                     <span class="text-base font-light text-wa-gray" data-i18n="idxtext.title">首頁文字</span>
-                    <span class="text-xs text-wa-blue font-light" data-i18n="idxtext.desc">主標題、副標題與字體</span>
+                    <span class="text-xs text-wa-blue font-light" data-i18n="idxtext.desc">主標題、副標題、字體與雪花特效</span>
                 </div>
                 <svg class="acc-arrow open w-4 h-4 text-wa-blue" data-acc="indextext"
                      fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
@@ -844,6 +844,14 @@
                                     <option value="Shippori Mincho">Shippori Mincho — 傳統明朝</option>
                                 </optgroup>
                                 <optgroup id="customFontOptgroup" data-i18n-optgroup="idxtext.customFontGroup">自訂字型</optgroup>
+                            </select>
+                        </div>
+                        <div>
+                            <label for="idxSnowEffect" class="block text-xs text-wa-blue font-light mb-1" data-i18n="idxtext.snow">聖誕雪花特效</label>
+                            <select id="idxSnowEffect" class="wa-select">
+                                <option value="auto" data-i18n="idxtext.snowAuto">自動（12/1～1/6 顯示）</option>
+                                <option value="on" data-i18n="idxtext.snowOn">一律開啟</option>
+                                <option value="off" data-i18n="idxtext.snowOff">關閉</option>
                             </select>
                         </div>
                         <div class="flex items-center gap-2">
@@ -1570,12 +1578,16 @@
             'fonts.hint':          '支援 TTF / OTF / WOFF / WOFF2，可一次選取多個檔案；上傳後可在「首頁文字」字體選單中選用。',
             'fonts.empty':         '尚未上傳字型',
             'idxtext.title':       '首頁文字',
-            'idxtext.desc':        '主標題、副標題與字體',
+            'idxtext.desc':        '主標題、副標題、字體與雪花特效',
             'idxtext.main':        '主標題',
             'idxtext.sub':         '副標題',
             'idxtext.middle':      '中段文字',
             'idxtext.font':        '字體',
             'idxtext.customFontGroup': '自訂字型',
+            'idxtext.snow':        '聖誕雪花特效',
+            'idxtext.snowAuto':    '自動（12/1～1/6 顯示）',
+            'idxtext.snowOn':      '一律開啟',
+            'idxtext.snowOff':     '關閉',
             'announcement.title': '系統公告',
             'announcement.desc': '首頁右上角公告浮窗',
             'announcement.content': '公告內容（Markdown）',
@@ -1911,12 +1923,16 @@
             'fonts.hint':          'Supports TTF / OTF / WOFF / WOFF2. Multiple files can be selected at once. Uploaded fonts appear in the font selector.',
             'fonts.empty':         'No fonts uploaded',
             'idxtext.title':       'Homepage Text',
-            'idxtext.desc':        'Title, subtitle & font',
+            'idxtext.desc':        'Title, subtitle, font & snowfall',
             'idxtext.main':        'Main Title',
             'idxtext.sub':         'Subtitle',
             'idxtext.middle':      'Middle Text',
             'idxtext.font':        'Font',
             'idxtext.customFontGroup': 'Custom Fonts',
+            'idxtext.snow':        'Christmas snowfall',
+            'idxtext.snowAuto':    'Auto (Dec 1 – Jan 6)',
+            'idxtext.snowOn':      'Always on',
+            'idxtext.snowOff':     'Off',
             'announcement.title': 'System Announcement',
             'announcement.desc': 'Homepage announcement popup',
             'announcement.content': 'Announcement (Markdown)',
@@ -4133,6 +4149,7 @@
             document.getElementById('idxSubtitle').value   = res.data.subtitle    || '';
             document.getElementById('idxMiddleText').value = res.data.middle_text || '';
             document.getElementById('idxFont').value       = res.data.font        || 'Noto Sans JP';
+            document.getElementById('idxSnowEffect').value = res.data.snow_effect || 'auto';
             saveFormSnapshot('homeText');
         } catch (_) {}
     }
@@ -4144,6 +4161,7 @@
                 subtitle:    document.getElementById('idxSubtitle').value.trim(),
                 middle_text: document.getElementById('idxMiddleText').value.trim(),
                 font:        document.getElementById('idxFont').value,
+                snow_effect: document.getElementById('idxSnowEffect').value,
             });
             saveFormSnapshot('homeText');
             showToast(t('msg.saved'));
@@ -4987,7 +5005,7 @@
         trackFormGroup('ngrok', ['ngrokTokenInput', 'ngrokDomainInput']);
         trackFormGroup('ngrokPolicy', ['ngrokPolicyEditor']);
         trackFormGroup('line', ['lineChannelSecret', 'lineAccessToken']);
-        trackFormGroup('homeText', ['idxMainTitle', 'idxSubtitle', 'idxMiddleText', 'idxFont']);
+        trackFormGroup('homeText', ['idxMainTitle', 'idxSubtitle', 'idxMiddleText', 'idxFont', 'idxSnowEffect']);
         trackFormGroup('announcement', ['announcementEnabled', 'announcementContent']);
         applyTheme(_theme);
         applyLang(_lang);

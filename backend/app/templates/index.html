@@ -268,6 +268,19 @@
             #gallery-section { display: none !important; }
         }
 
+        /* ── Christmas snowfall (see initSnow) ── */
+        #snow-canvas {
+            position: absolute; inset: 0;
+            width: 100%; height: 100%;
+            pointer-events: none;   /* never blocks taps/clicks */
+            z-index: 8;             /* above bg & frame (≤5), below text/button/hints (10) */
+            opacity: 0;
+            transition: opacity 1.5s ease;
+        }
+        #snow-canvas.on { opacity: 1; }
+        .snow-on .hero-footer-text { text-shadow: 0 0 6px rgba(12,12,22,0.85), 0 0 2px rgba(12,12,22,0.9); }
+        @media print { #snow-canvas { display: none !important; } }
+
         /* ── Hero layout ── */
         .hero-frame  { position: absolute; top: 1.75rem; right: 1.75rem; bottom: 1.75rem; left: 1.75rem; pointer-events: none; z-index: 5; }
         .hero-side-l { position: absolute; left: 1.75rem; top: 50%; transform: translateY(-50%); pointer-events: none; z-index: 5; }
@@ -432,6 +445,7 @@
 
         <div id="bg"></div>
         <div id="bg-overlay"></div>
+        <canvas id="snow-canvas" aria-hidden="true"></canvas>
 
         <!-- Frame corner decorations -->
         <div class="hero-frame">
@@ -644,6 +658,7 @@ function applyFont(data) {
 }
 
 fetch('/api/index-text').then(r => r.ok ? r.json() : null).then(data => {
+    initSnow(data && data.snow_effect);
     if (!data) return;
     const mainEl = document.getElementById('idx-main-title');
     const subEl  = document.getElementById('idx-subtitle');
@@ -652,7 +667,227 @@ fetch('/api/index-text').then(r => r.ok ? r.json() : null).then(data => {
     if (data.subtitle    && subEl)  subEl.textContent  = data.subtitle;
     if (data.middle_text && midEl)  midEl.textContent  = data.middle_text;
     applyFont(data);
-}).catch(() => {});
+}).catch(() => { initSnow('auto'); });
+
+/* ── Christmas snowfall ──
+ * 只在首頁 hero 區塊顯示；canvas pointer-events: none 不擋操作。
+ * 後台「首頁文字」可設 auto（12/1～1/6）／on／off。
+ * 離開畫面或分頁隱藏時暫停；prefers-reduced-motion 時只畫靜態積雪。 */
+function snowActiveFor(mode) {
+    if (mode === 'on') return true;
+    if (mode === 'off') return false;
+    var d = new Date();
+    return d.getMonth() === 11 || (d.getMonth() === 0 && d.getDate() <= 6);
+}
+
+function initSnow(mode) {
+    var canvas = document.getElementById('snow-canvas');
+    if (!canvas || !canvas.getContext || canvas.dataset.snow || !snowActiveFor(mode)) return;
+    canvas.dataset.snow = '1';
+    var ctx = canvas.getContext('2d');
+    var hero = document.getElementById('hero-section');
+    var reduceMq = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
+
+    var COL_W = 6;                 /* 積雪高度圖每欄寬度（CSS px） */
+    var FILL_SECONDS = 180;        /* 停留約 3 分鐘積到最高 */
+    var W = 0, H = 0, dpr = 1, maxPile = 0;
+    var flakes = [], pile = new Float32Array(0), caps = new Float32Array(0);
+    var wind = 0, windTarget = 0, windTimer = 0;
+    var depositUnit = 0;
+    var running = false, visible = true, rafId = 0, lastT = 0, smoothT = 0;
+
+    /* 最高積雪：約視窗高 5%，介於 20～44px，只蓋住底部裝飾文字的邊 */
+    function maxPileFor(h) { return Math.round(Math.min(44, Math.max(20, h * 0.05))); }
+    var capSeed = Math.random() * 100;
+    /* 每欄的上限略有不同（0.62～1.0），積滿後仍保留起伏的雪丘，而不是一條平線 */
+    function capAt(i) {
+        var n = 0.5 + 0.25 * Math.sin(i * 0.11 + capSeed) + 0.15 * Math.sin(i * 0.37 + capSeed * 2.3)
+              + 0.1 * Math.sin(i * 0.83 + capSeed * 0.7);
+        return maxPile * (0.62 + 0.38 * Math.max(0, Math.min(1, n)));
+    }
+
+    function makeFlake(randomY) {
+        var r = 0.8 + Math.pow(Math.random(), 2.2) * 2.8;   /* 多數小雪花、少數大雪花 */
+        return {
+            x: Math.random() * W,
+            y: randomY ? Math.random() * H : -6 - Math.random() * 40,
+            r: r,
+            vy: 18 + r * 14 + Math.random() * 12,          /* 越大越快，有前後景深感 */
+            sway: 6 + Math.random() * 18,
+            freq: 0.4 + Math.random() * 1.1,
+            phase: Math.random() * Math.PI * 2,
+            a: 0.45 + Math.min(r / 3.6, 1) * 0.5
+        };
+    }
+
+    function resize() {
+        var rect = hero.getBoundingClientRect();
+        var newW = Math.max(1, Math.round(rect.width));
+        var newH = Math.max(1, Math.round(rect.height));
+        dpr = Math.min(window.devicePixelRatio || 1, 2);
+        canvas.width = Math.round(newW * dpr);
+        canvas.height = Math.round(newH * dpr);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+        /* 重新取樣既有積雪，視窗縮放時不會歸零 */
+        var cols = Math.ceil(newW / COL_W) + 1;
+        var old = pile, next = new Float32Array(cols);
+        maxPile = maxPileFor(newH);
+        for (var i = 0; i < cols; i++) {
+            var v = old.length ? old[Math.min(old.length - 1, Math.floor(i * old.length / cols))] : 0;
+            next[i] = v;
+        }
+        pile = next;
+        caps = new Float32Array(cols);
+        for (var j = 0; j < cols; j++) { caps[j] = capAt(j); next[j] = Math.min(next[j], caps[j]); }
+        W = newW; H = newH;
+
+        var target = Math.round(Math.min(W * H / 7000, W < 640 ? 70 : 140));
+        while (flakes.length < target) flakes.push(makeFlake(true));
+        flakes.length = target;
+        flakes.forEach(function (f) { if (f.x > W) f.x = Math.random() * W; });
+
+        /* 每秒落地數 ≈ Σvy / H；據此換算每片雪花的堆積量，讓積滿時間與螢幕大小無關 */
+        var landingRate = flakes.reduce(function (s, f) { return s + f.vy; }, 0) / H;
+        depositUnit = landingRate > 0 ? maxPile * pile.length / (landingRate * FILL_SECONDS * 4) : 0;
+    }
+
+    function deposit(x, r) {
+        var c = Math.round(x / COL_W);
+        var amount = depositUnit * (r / 1.7);
+        for (var k = -3; k <= 3; k++) {
+            var i = c + k;
+            if (i < 0 || i >= pile.length) continue;
+            var w = 1 - Math.abs(k) / 4;
+            /* 隨機起伏；越接近上限堆得越慢，頂端自然收斂 */
+            var room = Math.max(0, 1 - pile[i] / caps[i]);
+            pile[i] = Math.min(caps[i], pile[i] + amount * w * (0.6 + Math.random() * 0.8) * (0.25 + 0.75 * room));
+        }
+    }
+
+    function relax() {
+        /* 輕度平滑：太陡的地方往兩側滑落，形成自然的雪丘 */
+        for (var i = 1; i < pile.length - 1; i++) {
+            var avg = (pile[i - 1] + pile[i + 1]) * 0.5;
+            if (pile[i] - avg > 3) pile[i] -= (pile[i] - avg) * 0.08;
+        }
+    }
+
+    function pileAt(x) {
+        var i = Math.max(0, Math.min(pile.length - 1, Math.round(x / COL_W)));
+        return pile[i];
+    }
+
+    function drawPile() {
+        if (!pile.length) return;
+        var grad = ctx.createLinearGradient(0, H - maxPile, 0, H);
+        grad.addColorStop(0, 'rgba(250,251,255,0.95)');
+        grad.addColorStop(1, 'rgba(214,224,240,0.92)');
+        ctx.beginPath();
+        ctx.moveTo(0, H);
+        ctx.lineTo(0, H - pile[0]);
+        for (var i = 1; i < pile.length; i++) {
+            var x0 = (i - 1) * COL_W, x1 = i * COL_W;
+            ctx.quadraticCurveTo(x0, H - pile[i - 1], (x0 + x1) / 2, H - (pile[i - 1] + pile[i]) / 2);
+        }
+        ctx.lineTo(W, H - pile[pile.length - 1]);
+        ctx.lineTo(W, H);
+        ctx.closePath();
+        ctx.fillStyle = grad;
+        ctx.shadowColor = 'rgba(220,232,255,0.55)';
+        ctx.shadowBlur = 8;
+        ctx.fill();
+        ctx.shadowBlur = 0;
+    }
+
+    function drawFlakes() {
+        ctx.fillStyle = '#ffffff';
+        for (var i = 0; i < flakes.length; i++) {
+            var f = flakes[i];
+            ctx.globalAlpha = f.a;
+            ctx.beginPath();
+            ctx.arc(f.x, f.y, f.r, 0, Math.PI * 2);
+            ctx.fill();
+        }
+        ctx.globalAlpha = 1;
+    }
+
+    function step(dt) {
+        smoothT += dt;
+        windTimer -= dt;
+        if (windTimer <= 0) {                      /* 風向每幾秒隨機改變 */
+            windTarget = (Math.random() - 0.5) * 36;
+            windTimer = 4 + Math.random() * 6;
+        }
+        wind += (windTarget - wind) * Math.min(1, dt * 0.5);
+        for (var i = 0; i < flakes.length; i++) {
+            var f = flakes[i];
+            f.y += f.vy * dt;
+            f.x += (wind * (0.5 + f.r / 3.6) + Math.cos(smoothT * f.freq + f.phase) * f.sway) * dt;
+            if (f.x < -10) f.x += W + 20; else if (f.x > W + 10) f.x -= W + 20;
+            if (f.y >= H - pileAt(f.x) - f.r * 0.5) {
+                if (f.x >= 0 && f.x <= W) deposit(f.x, f.r);
+                flakes[i] = makeFlake(false);
+            }
+        }
+        relax();
+    }
+
+    function frame(t) {
+        rafId = 0;
+        if (!running) return;
+        var dt = lastT ? Math.min((t - lastT) / 1000, 0.1) : 0.016;  /* 背景回來不暴衝 */
+        lastT = t;
+        step(dt);
+        ctx.clearRect(0, 0, W, H);
+        drawFlakes();
+        drawPile();
+        rafId = requestAnimationFrame(frame);
+    }
+
+    function drawStatic() {
+        /* 減少動態：不飄落，只顯示一層靜態積雪 */
+        for (var i = 0; i < pile.length; i++) {
+            pile[i] = caps[i] * 0.6;
+        }
+        ctx.clearRect(0, 0, W, H);
+        drawPile();
+    }
+
+    function update() {
+        var shouldRun = visible && !document.hidden && !(reduceMq && reduceMq.matches);
+        if (shouldRun && !running) {
+            running = true; lastT = 0;
+            rafId = requestAnimationFrame(frame);
+        } else if (!shouldRun && running) {
+            running = false;
+            if (rafId) cancelAnimationFrame(rafId);
+            rafId = 0;
+        }
+        if (reduceMq && reduceMq.matches) drawStatic();
+    }
+
+    resize();
+    canvas.classList.add('on');
+    document.body.classList.add('snow-on');
+    var resizeTimer = 0;
+    window.addEventListener('resize', function () {
+        clearTimeout(resizeTimer);
+        resizeTimer = setTimeout(function () { resize(); if (!running) update(); }, 150);
+    });
+    document.addEventListener('visibilitychange', update);
+    if (reduceMq) {
+        if (reduceMq.addEventListener) reduceMq.addEventListener('change', update);
+        else if (reduceMq.addListener) reduceMq.addListener(update);
+    }
+    if ('IntersectionObserver' in window) {
+        new IntersectionObserver(function (entries) {
+            visible = entries[0].isIntersecting;
+            update();
+        }, { root: document.getElementById('scroll-root'), threshold: 0.05 }).observe(hero);
+    }
+    update();
+}
 
 /* ── Gallery ── */
 let galleryLoaded = false;
