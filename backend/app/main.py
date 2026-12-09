@@ -38,7 +38,8 @@ from pydantic import BaseModel, Field
 from datetime import datetime
 
 from app.watcher import start_watcher
-from app.ngrok_manager import start_tunnel, stop_tunnel, normalize_domain, get_tunnel_url, is_active as ngrok_is_active
+from app.ngrok_manager import start_tunnel, stop_tunnel, normalize_domain, get_tunnel_url, is_active as ngrok_is_active, update_traffic_policy
+from app import ngrok_policy
 from app import auth, line_bot
 from app.log_store import LogStore, Redactor, LEVEL_ORDER as LOG_LEVEL_ORDER
 from app.backup_crypto import BackupKeyError
@@ -71,6 +72,7 @@ from app.config import (
     SESSION_COOKIE_MAX_AGE_SECONDS,
     LINE_CONFIG_FILE, PHOTO_CODES_FILE, PUBLIC_BASE_URL,
     NGROK_CONFIG_FILE,
+    NGROK_TRAFFIC_POLICY_FILE, NGROK_TRAFFIC_POLICY_MAX_BYTES,
     THUMB_DIR,
     INDEX_TEXT_FILE, INDEX_TEXT_DEFAULTS,
     FONTS_DIR, FONTS_META_FILE,
@@ -2910,6 +2912,90 @@ async def save_ngrok_token(request: NgrokTokenRequest, pb_session: Optional[str]
         raise HTTPException(status_code=500, detail="Token 儲存失敗")
 
 
+class NgrokTrafficPolicyRequest(BaseModel):
+    yaml: str = Field(default="", max_length=NGROK_TRAFFIC_POLICY_MAX_BYTES)
+
+
+class NgrokTrafficPolicySaveRequest(NgrokTrafficPolicyRequest):
+    password: Optional[str] = Field(default=None, max_length=BACKUP_PASSWORD_MAX_LENGTH)
+
+
+def _traffic_policy_summary(policy: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    if not policy:
+        return {"enabled": False, "rules": 0, "actions": []}
+    actions = sorted({
+        str(action.get("type"))
+        for rules in policy.values() for rule in rules for action in rule.get("actions", [])
+    })
+    return {"enabled": True, "rules": sum(len(rules) for rules in policy.values()), "actions": actions}
+
+
+@app.get(f"{API_ADMIN_PREFIX}/ngrok/traffic-policy", tags=["Ngrok"])
+async def get_ngrok_traffic_policy(pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, Any]:
+    _require_super_admin(pb_session, "僅 admin 可檢視 ngrok Traffic Policy")
+    text = ngrok_policy.load_policy_text(NGROK_TRAFFIC_POLICY_FILE)
+    error = None
+    try:
+        summary = _traffic_policy_summary(ngrok_policy.parse_policy(text))
+    except ngrok_policy.PolicyValidationError as e:
+        summary, error = _traffic_policy_summary(None), str(e)
+    return {
+        "yaml": text,
+        "summary": summary,
+        "error": error,
+        "tunnel_active": ngrok_is_active(),
+        "max_bytes": NGROK_TRAFFIC_POLICY_MAX_BYTES,
+        "templates": ngrok_policy.TEMPLATES,
+    }
+
+
+@app.post(f"{API_ADMIN_PREFIX}/ngrok/traffic-policy/validate", tags=["Ngrok"])
+async def validate_ngrok_traffic_policy(request: NgrokTrafficPolicyRequest, pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, Any]:
+    _require_super_admin(pb_session, "僅 admin 可修改 ngrok Traffic Policy")
+    try:
+        policy = ngrok_policy.parse_policy(request.yaml)
+    except ngrok_policy.PolicyValidationError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"valid": True, "summary": _traffic_policy_summary(policy)}
+
+
+@app.put(f"{API_ADMIN_PREFIX}/ngrok/traffic-policy", tags=["Ngrok"])
+async def save_ngrok_traffic_policy(request: NgrokTrafficPolicySaveRequest, pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, Any]:
+    # 規則可能把管理員自己擋在 ngrok 外，比照存取限制需再次輸入密碼
+    username = _require_super_admin(pb_session, "僅 admin 可修改 ngrok Traffic Policy")
+    try:
+        policy = ngrok_policy.parse_policy(request.yaml)
+    except ngrok_policy.PolicyValidationError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    await _confirm_password(username, request.password)
+    try:
+        ngrok_policy.save_policy_text(request.yaml, NGROK_TRAFFIC_POLICY_FILE)
+    except OSError as e:
+        logger.error(f"ngrok Traffic Policy 儲存失敗: {e}")
+        raise HTTPException(status_code=500, detail="Traffic Policy 儲存失敗")
+    summary = _traffic_policy_summary(policy)
+    logger.warning(
+        f"⚠ {username} 更新 ngrok Traffic Policy：{summary['rules']} 條規則"
+        + (f"（{', '.join(summary['actions'])}）" if summary["actions"] else "（已清除）")
+    )
+    applied, apply_error = None, None
+    if ngrok_is_active():
+        loop = asyncio.get_running_loop()
+        try:
+            await loop.run_in_executor(None, update_traffic_policy, policy)
+            applied = True
+        except RuntimeError as e:
+            applied, apply_error = False, str(e)
+            logger.warning(f"⚠ ngrok Traffic Policy 即時更新失敗，下次啟動時套用: {e}")
+    if applied is True:
+        message = "已儲存，並已套用到執行中的 ngrok"
+    elif applied is False:
+        message = "已儲存，但無法即時套用到執行中的 ngrok，請停止後重新啟動 ngrok"
+    else:
+        message = "已儲存，下次啟動 ngrok 時套用"
+    return {"summary": summary, "applied": applied, "apply_error": apply_error, "message": message}
+
+
 @app.post(f"{API_ADMIN_PREFIX}/ngrok/start", tags=["Ngrok"])
 async def start_ngrok(request: NgrokStartRequest, http_request: Request, pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, Any]:
     _require_auth(pb_session)
@@ -2920,11 +3006,21 @@ async def start_ngrok(request: NgrokStartRequest, http_request: Request, pb_sess
     if token is None:
         raise HTTPException(status_code=400, detail="請先設定 ngrok Auth Token，或透過環境變數 NGROK_AUTHTOKEN 注入")
     try:
+        traffic_policy = ngrok_policy.load_policy(NGROK_TRAFFIC_POLICY_FILE)
+    except ngrok_policy.PolicyValidationError as e:
+        # 不在防護規則壞掉時默默以「沒有防護」啟動
+        raise HTTPException(status_code=400, detail=f"ngrok Traffic Policy 有誤，請先修正：{e}")
+    try:
         loop = asyncio.get_running_loop()
         public_url = await loop.run_in_executor(
-            None, functools.partial(start_tunnel, port, token, _load_ngrok_domain())
+            None, functools.partial(start_tunnel, port, token, _load_ngrok_domain(), traffic_policy)
         )
-        return {"active": True, "public_url": public_url, "message": "ngrok 隧道啟動成功"}
+        return {
+            "active": True,
+            "public_url": public_url,
+            "traffic_policy": traffic_policy is not None,
+            "message": "ngrok 隧道啟動成功" + ("（已套用 Traffic Policy）" if traffic_policy else ""),
+        }
     except RuntimeError as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -3399,6 +3495,7 @@ async def reset_system(
             stop_tunnel()
         if NGROK_CONFIG_FILE.exists():
             NGROK_CONFIG_FILE.unlink()
+        ngrok_policy.clear_policy(NGROK_TRAFFIC_POLICY_FILE)
         try:
             from pyngrok import conf as _ngrok_conf
             _ngrok_conf.get_default().auth_token = None

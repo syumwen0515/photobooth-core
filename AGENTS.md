@@ -106,7 +106,8 @@ backend/app/
 ├── services/        ← 同步 CPU 工作（由路由以 run_in_executor 呼叫）
 │   ├── template_service.py   ← 模板 Alpha 透明槽位偵測
 │   └── composite_service.py  ← 照片裁切、貼槽位、模板疊合、JPEG 輸出
-├── ngrok_manager.py ← pyngrok 隧道生命週期
+├── ngrok_manager.py ← pyngrok 隧道生命週期（含 Traffic Policy 即時更新）
+├── ngrok_policy.py  ← 後台編輯的 ngrok Traffic Policy YAML：驗證、儲存、範本
 └── templates/       ← 純靜態 HTML，啟動時載入並快取於記憶體
     ├── app.html     ← 客戶自拍頁（/app）
     ├── index.html   ← 公開首頁（Hero + Gallery 雙區塊 scroll-snap + 系統公告浮窗）
@@ -177,6 +178,7 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 
 | 日期 | 決策 | 原因 |
 |------|------|------|
+| 2026-12-09 | 後台「連線 → ngrok 防護規則」：admin 以 YAML 編輯 ngrok Traffic Policy，啟動 ngrok 時套用、執行中儲存即時更新 | 使用者要求在 ngrok 邊緣加防護（IP 限制、限流、擋掃描）。原始 YAML 存 `storage/ngrok_traffic_policy.yml`（保留註解、進一般備份、重置清除）；`ngrok_policy.parse_policy()` 以 `yaml.safe_load` 解析，只檢查結構（`on_tcp_connect`／`on_http_request`／`on_http_response`、規則 `name`／`expressions`／`actions`、動作 `type`／`config`），拒絕錨點／別名（轉 JSON 會展開）與無法轉 JSON 的值，大小 64 KB、200 條上限；動作細節交給 ngrok，agent 的錯誤原文回傳後台。pyngrok 9 走 agent `/api/endpoints`，`traffic_policy` 以 JSON 物件隨 `connect()` 送出；即時更新用 `PUT /api/endpoints`，agent 會整個取代 endpoint，所以必須帶 name、url、upstream 與建立時的選項（`_tunnel_options`），不帶 `traffic_policy` 即移除。即時更新失敗時檔案仍儲存，提示重新啟動。已儲存的 policy 壞掉時拒絕啟動 ngrok（不默默以無防護上線）。只有 admin 可讀寫（規則可能含管理員 IP），儲存需密碼再確認；救援為 `settings_cli clear-ngrok-policy` + SSH 通道重新啟動 ngrok。`validate` 端點不寫 storage，列入 `BACKUP_GUARD_EXEMPT_PREFIXES` |
 | 2026-12-08 | 正式模式下，本機直接連線（`_is_direct_local_request()`）且網址主機為 `LOOPBACK_HOSTNAMES`（localhost／127.0.0.1／::1）時，`_origin_allowed()` 信任該請求自己的 Origin | 撰寫正式部署指南時發現：`PRODUCTION_MODE=true` 不信任請求自身的網址，經 `ssh -L` 通道開 `http://localhost:8000/admin` 登入會被 Origin 檢查以 403 擋下，文件記載的救援方式在正式環境無效。只限 loopback 主機名稱，避免 DNS rebinding 以任意 Host 借用本機例外；經代理／ngrok 的連線帶轉送標頭，不適用 |
 | 2026-12-08 | 後台「維護 → 系統日誌」：admin 可檢視、篩選、下載伺服器日誌 | 使用者要求（日誌等級已可在後台調整，卻看不到日誌）。原本日誌只到 stderr（systemd 下是 journald，服務帳號讀不到；Windows 在主控台），因此 `log_store.LogStore` 另以 `RotatingFileHandler` 寫 `LOG_DIR/photobooth.log`（預設 `backend/logs`，在 storage 外：不進備份、不被重置清除；2 MiB × 6 份），掛在 root 與 `uvicorn`、`uvicorn.access`（這兩個不往 root 傳遞）。**寫入時**以 `Redactor` 遮蔽 key=value 形式的密碼／Token／Cookie、`Bearer`、已知憑證值（`_log_secret_values()`：環境變數與 LINE／ngrok 設定檔，快取 30 秒，儲存憑證與還原後 `invalidate_secrets()`）與取件碼路徑；讀取時再遮蔽一次。多行訊息後續行縮排，避免偽造紀錄開頭。IP 於讀取時預設遮蔽成 `a.b.x.x`。分頁游標為「最舊一筆時間戳 + 同時間戳中更早的筆數」，持續寫入時翻頁不重複不遺漏。讀取日誌本身的 access log 不寫檔（避免 5 秒自動更新洗版）；下載以 WARNING 記錄操作者。僅 `SUPER_ADMIN_USERNAME` |
 | 2026-12-08 | 後台「安全 → 存取與來源限制」：`ADMIN_ALLOWED_NETWORKS`、`CSRF_TRUSTED_ORIGINS`、`CORS_ORIGINS`、`SCAN_SENSITIVE_PATHS`、`SCAN_NESTED_SENSITIVE_SUFFIXES` 改為可在後台即時調整（B 組，沿用系統參數機制的清單型設定） | 使用者要求。防鎖死：`_system_settings_guard()` 在寫入前檢查目前連線的 IP 仍在白名單內、目前 Origin 仍被信任、掃描清單不會擋到現有路由（路徑參數以 x 代入取樣）；白名單、信任來源與 CORS 變更需重新輸入密碼（`password=True`）。救援通道（使用者部署在無桌面的 Linux 伺服器，只靠本機瀏覽器不夠）：① `python -m app.settings_cli reset-access` 經 SSH 清除白名單／信任網址／CORS，執行中的服務由 `_system_settings_watch_task` 每 5 秒比對設定檔 mtime/size/inode 自動重新載入；② SSH 通道連到服務埠時屬 `_is_direct_local_request()`（TCP 來源 loopback 且無 `DIRECT_LOCAL_PROXY_HEADERS` 任一轉送標頭），一律通過白名單；ngrok 與反向代理從本機連入但必帶 `X-Forwarded-For`，因此不適用。CORS 以 `RuntimeCORSMiddleware.is_allowed_origin()` 讀即時設定，後台不接受 `*`。清單型環境變數只要存在（含空字串）即鎖定 |
@@ -279,6 +281,7 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 - **不得**讓後台備份端點略過 `SUPER_ADMIN_USERNAME` 檢查、密碼再確認或既有 Session／CSRF／Origin 保護；**不得**在後台流程將備份金鑰寫入 `storage/`、備份檔、伺服器磁碟或日誌（伺服器只在記憶體保留，逾時清除；只有 CLI `--encrypt` 會依使用者指定把 `.pbkey` 寫到 storage 外，且拒絕覆蓋）、讓多份備份共用同一把金鑰、在伺服器保留明文備份、或在工作目錄位於 storage 內時建立備份；後台下載的備份必須經 `EncryptingWriter` 加密；新增會改動 storage 的管理端狀態變更路由時，不得加入 `BACKUP_GUARD_EXEMPT_PREFIXES`（建立中的備份必須先警告並取消）
 - **不得**讓後台還原接受未加密 ZIP、在未提供同一組金鑰檔前驗證或還原、略過完整解密驗證或密碼再確認、在維護模式外替換 storage、或在還原後保留舊 Session；**不得**移除還原上傳時限（`BACKUP_RESTORE_WINDOW_SECONDS`）或其背景清除；**不得**自動刪除 `.storage-pre-restore-*`；新增任何記憶體快取或從 storage 載入的狀態時，必須同步加入 `_reload_state_after_restore()`
 - **不得**移除後台存取設定的防鎖死檢查（`_system_settings_guard()`）或密碼再確認；**不得**放寬 `_is_direct_local_request()` 為「TCP 來源是 loopback 即可」——ngrok 與本機反向代理的連線也來自 loopback，必須同時確認沒有轉送標頭；`_origin_allowed()` 對本機連線放行自身 Origin 時，不得移除 `LOOPBACK_HOSTNAMES` 主機名稱限制；後台 CORS 不得接受 `*`
+- **不得**讓 ngrok Traffic Policy 端點略過 `SUPER_ADMIN_USERNAME` 檢查或儲存時的密碼再確認；**不得**改用 `yaml.load`／`unsafe_load` 或允許 YAML 錨點別名；已儲存的 policy 無法解析時**不得**略過它直接啟動 ngrok
 - **不得**讓系統日誌端點略過 `SUPER_ADMIN_USERNAME` 檢查，或移除日誌檔寫入時的 `Redactor` 遮蔽；新增會寫入憑證、Token 或取件碼的日誌時，確認格式能被遮蔽（`key=value` 或已知憑證值），新增憑證來源時加到 `_log_secret_values()`；不得把日誌目錄放進 storage（會進入備份）
 - **不得**讓後台系統參數略過 `SUPER_ADMIN_USERNAME` 檢查、上下限驗證或環境變數優先序；新增可在後台調整的設定時，規格加到 `SYSTEM_SETTING_SPECS`，讀值一律經 `_setting()`，不得在模組層級把值複製成常數（否則無法即時生效）
 - **不得**讓網站圖示上傳繞過管理端 Session／CSRF／Origin 保護或 ICO 格式與大小驗證；`/favicon.ico` 僅在 `storage/favicon.ico` 存在時公開回傳，否則回傳 204

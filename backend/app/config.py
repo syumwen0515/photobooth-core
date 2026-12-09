@@ -128,6 +128,12 @@ PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "")
 
 # ngrok 設定（token 儲存於此，優先序低於環境變數 NGROK_AUTHTOKEN）
 NGROK_CONFIG_FILE = STORAGE_DIR / "ngrok_config.json"
+# ngrok Traffic Policy（後台編輯的原始 YAML，保留註解；啟動隧道時套用）
+NGROK_TRAFFIC_POLICY_FILE = STORAGE_DIR / "ngrok_traffic_policy.yml"
+NGROK_TRAFFIC_POLICY_MAX_BYTES = 64 * 1024
+NGROK_TRAFFIC_POLICY_MAX_RULES = 200
+# ngrok 依連線類型使用的階段；HTTP endpoint 三個都能用
+NGROK_TRAFFIC_POLICY_PHASES = ("on_tcp_connect", "on_http_request", "on_http_response")
 
 THUMB_DIR = STORAGE_DIR / "thumbs"
 FONTS_DIR  = STORAGE_DIR / "fonts"
@@ -376,6 +382,7 @@ BACKUP_GUARD_EXEMPT_PREFIXES = (
     f"{API_ADMIN_PREFIX}/restore/previous/",
     f"{API_ADMIN_PREFIX}/ngrok/start",
     f"{API_ADMIN_PREFIX}/ngrok/stop",
+    f"{API_ADMIN_PREFIX}/ngrok/traffic-policy/validate",  # 只檢查內容，不寫入 storage
     f"{API_ADMIN_PREFIX}/open-incoming-folder",
 )
 BACKUP_HOUSEKEEPING_INTERVAL_SECONDS = 60   # 逾時備份與待還原檔的背景清除間隔

@@ -531,6 +531,7 @@ LINE 交付沿用現有流程：客戶在 LINE 輸入取件碼取得 `/download/
 # 1. 用 SSH 登入伺服器，以執行服務的同一個帳號：
 cd /path/to/photobooth-core/backend
 ../.venv/bin/python -m app.settings_cli reset-access   # 清除 IP 白名單、信任網址與 CORS
+../.venv/bin/python -m app.settings_cli clear-ngrok-policy  # 清除 ngrok 防護規則（之後要重新啟動 ngrok）
 ../.venv/bin/python -m app.settings_cli show            # 查看所有系統參數與來源
 ../.venv/bin/python -m app.settings_cli reset KEY ...   # 把指定參數恢復預設
 ```

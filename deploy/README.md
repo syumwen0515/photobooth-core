@@ -248,6 +248,16 @@ ngrok 不會覆寫 `X-Forwarded-For`，而是把客人真實 IP **附加在最�
 
 不論哪種，上線後都建議用下面的方法實測一次。
 
+#### ngrok 防護規則（Traffic Policy，僅 B1）
+
+後台「連線 → ngrok 防護規則」可以用 YAML 編輯 [ngrok Traffic Policy](https://ngrok.com/docs/traffic-policy/)，規則在 ngrok 邊緣執行，被擋下的請求不會進到伺服器。內建三個範本：後台只允許指定 IP（`restrict-ips`）、每個 IP 請求上限（`rate-limit`）、擋掉常見掃描路徑（`deny`）。
+
+- 只有 admin 能檢視與修改，儲存要再輸入密碼；伺服器會先檢查結構（階段、規則、動作），動作細節由 ngrok 判斷，ngrok 拒絕時後台會顯示原因（部分動作可能需要付費方案）。
+- 啟動 ngrok 時套用；ngrok 執行中儲存會呼叫 agent API 即時替換，失敗時檔案仍會儲存，停止再啟動 ngrok 即可。
+- 規則存在 `storage/ngrok_traffic_policy.yml`（保留註解，會進一般備份）；系統重置會清除。
+- B2 由你自己啟動 ngrok，這裡的設定不會套用，請改用 `ngrok http ... --traffic-policy-file=<檔案>`。
+- **規則寫錯被擋在外面**：SSH 執行 `sudo -u photobooth ../.venv/bin/python -m app.settings_cli clear-ngrok-policy`，再用下方的 SSH 通道進後台停止、重新啟動 ngrok。
+
 ### 實測代理是否覆寫 X-Forwarded-For
 
 設定 `TRUSTED_PROXY_IPS=127.0.0.1,::1`（或啟動 B1 的後台 ngrok）並重啟後，從**外部網路**（例如手機熱點）執行：
@@ -305,6 +315,7 @@ curl -s -o /dev/null -w '%{http_code}\n' https://photo.example.com/health/live
 ```bash
 cd /opt/photobooth-core/backend
 sudo -u photobooth ../.venv/bin/python -m app.settings_cli reset-access   # 清除 IP 白名單、信任網址與 CORS
+sudo -u photobooth ../.venv/bin/python -m app.settings_cli clear-ngrok-policy  # 清除 ngrok 防護規則（之後要重新啟動 ngrok）
 sudo -u photobooth ../.venv/bin/python -m app.settings_cli show           # 查看所有參數
 sudo -u photobooth ../.venv/bin/python -m app.settings_cli reset KEY ...  # 把指定參數恢復預設
 ```
