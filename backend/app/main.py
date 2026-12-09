@@ -21,7 +21,7 @@ from collections import defaultdict, deque
 from urllib.parse import quote, unquote, urlsplit
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Literal, Optional, Tuple
 
 import bleach
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, WebSocket, WebSocketDisconnect, Cookie, Request
@@ -74,7 +74,7 @@ from app.config import (
     NGROK_CONFIG_FILE,
     NGROK_TRAFFIC_POLICY_FILE, NGROK_TRAFFIC_POLICY_MAX_BYTES,
     THUMB_DIR,
-    INDEX_TEXT_FILE, INDEX_TEXT_DEFAULTS,
+    INDEX_TEXT_FILE, INDEX_TEXT_DEFAULTS, SNOW_EFFECT_MODES,
     FONTS_DIR, FONTS_META_FILE,
     GOOGLE_FONTS, SUPPORTED_FONT_EXTS, MAX_FONT_SIZE_BYTES,
     SECURE_COOKIES, ENABLE_API_DOCS,
@@ -876,6 +876,8 @@ def _load_index_text() -> Dict[str, Any]:
             result["font"] = INDEX_TEXT_DEFAULTS["font"]
             result["font_source"] = "google"
 
+    if result.get("snow_effect") not in SNOW_EFFECT_MODES:
+        result["snow_effect"] = INDEX_TEXT_DEFAULTS["snow_effect"]
     return result
 
 
@@ -1426,6 +1428,8 @@ class IndexTextRequest(BaseModel):
     subtitle: str
     middle_text: str
     font: str
+    # 舊版後台沒有這個欄位時，沿用目前已儲存的設定
+    snow_effect: Optional[Literal["auto", "on", "off"]] = None
 
 
 class GallerySettingsRequest(BaseModel):
@@ -1907,6 +1911,7 @@ async def save_index_text(request: IndexTextRequest, pb_session: Optional[str] =
         "subtitle": request.subtitle[:30],
         "middle_text": request.middle_text[:60],
         "font": request.font,
+        "snow_effect": request.snow_effect or _load_index_text()["snow_effect"],
     }
     _save_index_text(data)
     return {"message": "首頁文字設定已儲存"}
