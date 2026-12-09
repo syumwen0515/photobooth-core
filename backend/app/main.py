@@ -26,7 +26,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 import bleach
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, WebSocket, WebSocketDisconnect, Cookie, Request
 from websockets.exceptions import ConnectionClosedError
-from fastapi.responses import HTMLResponse, FileResponse, RedirectResponse, Response, JSONResponse
+from fastapi.responses import HTMLResponse, FileResponse, RedirectResponse, Response, JSONResponse, PlainTextResponse
 from starlette.background import BackgroundTask
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
@@ -110,7 +110,8 @@ from app.config import (
     API_ADMIN_RESTORE_ROUTE, API_ADMIN_RESTORE_UPLOAD_ROUTE, API_ADMIN_RESTORE_STATUS_ROUTE,
     BACKUP_RESTORE_MAX_UPLOAD_BYTES, BACKUP_RESTORE_UPLOAD_TTL_SECONDS, BACKUP_RESTORE_DRAIN_SECONDS,
     BACKUP_RESTORE_RETRY_AFTER_SECONDS, BACKUP_RESTORE_FILENAME_HEADER, BACKUP_UPLOAD_WRITE_CHUNK_BYTES,
-    HEALTH_LIVE_ROUTE, MAINTENANCE_PAGE_HTML, WS_CLOSE_SERVICE_RESTART, WS_CLOSE_TRY_AGAIN_LATER,
+    HEALTH_LIVE_ROUTE, MAINTENANCE_PAGE_HTML,
+    ROBOTS_TXT_ROUTE, ROBOTS_TXT_BODY, X_ROBOTS_TAG, WS_CLOSE_SERVICE_RESTART, WS_CLOSE_TRY_AGAIN_LATER,
 )
 
 logging.basicConfig(level=getattr(logging, LOG_LEVEL), format=LOG_FORMAT)
@@ -1328,6 +1329,7 @@ async def add_security_headers(request: Request, call_next):
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["X-Robots-Tag"] = X_ROBOTS_TAG
     # 只有客戶自拍頁需要相機權限；其餘路徑維持全面禁用
     camera_policy = "camera=(self)" if request.url.path == SELFIE_PAGE_ROUTE else "camera=()"
     response.headers["Permissions-Policy"] = f"{camera_policy}, microphone=(), geolocation=()"
@@ -1506,6 +1508,12 @@ def _get_html(name: str) -> str:
 
 
 # ==================== 頁面路由 ====================
+
+@app.get(ROBOTS_TXT_ROUTE, response_class=PlainTextResponse, include_in_schema=False)
+async def get_robots_txt() -> PlainTextResponse:
+    """告訴守規矩的爬蟲整站都不要抓；不守規矩的交給掃描偵測或 ngrok 擋爬蟲範本。"""
+    return PlainTextResponse(ROBOTS_TXT_BODY, headers={"Cache-Control": "public, max-age=86400"})
+
 
 @app.get(FAVICON_ROUTE, response_class=Response, status_code=204, include_in_schema=False)
 async def get_favicon(request: Request) -> Response:

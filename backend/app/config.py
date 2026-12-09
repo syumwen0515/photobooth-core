@@ -93,6 +93,13 @@ ADMIN_PAGE_ROUTES = ("/admin", "/login")
 
 # Favicon 設定
 FAVICON_ROUTE = "/favicon.ico"
+
+# 防爬蟲：本服務不需要被搜尋引擎或 AI 爬蟲收錄（取件頁、自拍頁、後台皆含活動照片或個資）
+ROBOTS_TXT_ROUTE = "/robots.txt"
+ROBOTS_TXT_BODY = "User-agent: *\nDisallow: /\n"
+# 所有回應都帶上，避免取件連結被轉貼到公開網頁後遭收錄或留下快取副本；
+# 不影響 LINE、Facebook 等聊天軟體的連結預覽（它們不看這個標頭）。
+X_ROBOTS_TAG = "noindex, nofollow, noarchive, noimageindex"
 ADMIN_FAVICON_ROUTE = f"{API_ADMIN_PREFIX}/favicon"
 ADMIN_FAVICON_STATUS_ROUTE = f"{API_ADMIN_PREFIX}/favicon-status"
 FAVICON_FILE = STORAGE_DIR / "favicon.ico"
