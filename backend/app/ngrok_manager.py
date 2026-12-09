@@ -3,6 +3,7 @@ ngrok 外網穿透管理模組
 使用 pyngrok 建立/銷毀 HTTP 隧道，讓展場訪客可透過公網掃 QR Code 下載相片。
 """
 
+import json
 import os
 import re
 import logging
@@ -11,6 +12,7 @@ from typing import Optional
 logger = logging.getLogger(__name__)
 
 _tunnel = None
+_tunnel_options: dict = {}  # 建立隧道時送給 agent 的選項（即時更新 policy 時沿用）
 
 _DOMAIN_RE = re.compile(r"^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
 
@@ -44,9 +46,17 @@ def domain_option_candidates(domain: str, pyngrok_config) -> list:
     return [domain_opts, hostname_opts, url_opts]
 
 
-def start_tunnel(port: int = 8000, auth_token: Optional[str] = None, domain: Optional[str] = None) -> str:
-    """啟動 ngrok HTTP 隧道，回傳公開 URL。已啟動則直接回傳現有 URL。"""
-    global _tunnel
+def start_tunnel(
+    port: int = 8000,
+    auth_token: Optional[str] = None,
+    domain: Optional[str] = None,
+    traffic_policy: Optional[dict] = None,
+) -> str:
+    """啟動 ngrok HTTP 隧道，回傳公開 URL。已啟動則直接回傳現有 URL。
+
+    ``traffic_policy`` 是已解析的 Traffic Policy（dict），agent API 要求以 JSON 物件傳入。
+    """
+    global _tunnel, _tunnel_options
 
     try:
         from pyngrok import ngrok, conf, exception as ngrok_exc
@@ -60,12 +70,14 @@ def start_tunnel(port: int = 8000, auth_token: Optional[str] = None, domain: Opt
     if resolved_token:
         conf.get_default().auth_token = resolved_token
 
+    extra = {"traffic_policy": traffic_policy} if traffic_policy else {}
     try:
         if domain:
             last_error = None
             for opts in domain_option_candidates(domain, conf.get_default()):
                 try:
-                    _tunnel = ngrok.connect(port, "http", **opts)
+                    _tunnel = ngrok.connect(port, "http", **opts, **extra)
+                    _tunnel_options = dict(opts)
                     break
                 except ngrok_exc.PyngrokNgrokError as e:
                     if "not found in type" not in str(e):
@@ -74,17 +86,71 @@ def start_tunnel(port: int = 8000, auth_token: Optional[str] = None, domain: Opt
             else:
                 raise last_error
         else:
-            _tunnel = ngrok.connect(port, "http")
+            _tunnel = ngrok.connect(port, "http", **extra)
+            _tunnel_options = {}
         logger.info(f"✓ ngrok 隧道已啟動: {_tunnel.public_url}")
+        if traffic_policy:
+            logger.info("✓ ngrok Traffic Policy 已套用")
         return _tunnel.public_url
     except ngrok_exc.PyngrokNgrokError as e:
         _tunnel = None
-        raise RuntimeError(f"ngrok 啟動失敗: {e}") from e
+        raise RuntimeError(f"ngrok 啟動失敗: {_agent_error_detail(e)}") from e
+
+
+def _agent_error_detail(error: Exception) -> str:
+    """取出 agent 回應中的錯誤說明（例如 Traffic Policy 驗證失敗的原因）。"""
+    message = str(error)
+    body = getattr(error, "body", None)
+    if not body:
+        return message
+    try:
+        data = json.loads(body)
+        details = data.get("details") or {}
+        body = details.get("err") or data.get("msg") or body
+    except (ValueError, AttributeError):
+        pass
+    body = str(body).strip()
+    return body if body in message else f"{message}：{body}"
+
+
+def update_traffic_policy(traffic_policy: Optional[dict]) -> None:
+    """隧道執行中即時替換 Traffic Policy（agent API ``PUT /api/endpoints``）。
+
+    agent 會以送出的內容「整個取代」endpoint，所以要帶上名稱、網址與 upstream；
+    不帶 traffic_policy 即為移除。只支援 pyngrok config_version="3"（agent endpoints）。
+    """
+    try:
+        from pyngrok import ngrok, exception as ngrok_exc
+    except ImportError:
+        raise RuntimeError("pyngrok 未安裝，請執行 pip install pyngrok")
+
+    tunnel = _tunnel
+    if tunnel is None:
+        raise RuntimeError("ngrok 隧道未啟動")
+    config_version = str(getattr(getattr(tunnel, "pyngrok_config", None), "config_version", "2"))
+    if config_version != "3" or not getattr(tunnel, "api_url", None) or not getattr(tunnel, "name", None):
+        raise RuntimeError("目前的 pyngrok 不支援即時更新，請停止後重新啟動 ngrok 套用")
+
+    body = dict(_tunnel_options)
+    body["name"] = tunnel.name
+    body["url"] = tunnel.public_url
+    upstream = getattr(tunnel, "upstream", None)
+    if upstream:
+        body["upstream"] = upstream
+    if traffic_policy:
+        body["traffic_policy"] = traffic_policy
+    try:
+        ngrok.api_request(f"{tunnel.api_url}/api/endpoints", method="PUT", data=body,
+                          timeout=tunnel.pyngrok_config.request_timeout)
+    except ngrok_exc.PyngrokError as e:
+        raise RuntimeError(f"ngrok 拒絕更新: {_agent_error_detail(e)}") from e
+    logger.info("✓ ngrok Traffic Policy 已即時更新" if traffic_policy else "✓ ngrok Traffic Policy 已移除")
 
 
 def stop_tunnel() -> None:
     """關閉現有的 ngrok 隧道。"""
-    global _tunnel
+    global _tunnel, _tunnel_options
+    _tunnel_options = {}
 
     try:
         from pyngrok import ngrok

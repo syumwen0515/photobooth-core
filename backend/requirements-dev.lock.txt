@@ -1703,6 +1703,7 @@ pyyaml==6.0.4 \
     # via
     #   -c requirements-dev.lock.txt
     #   -c requirements.lock.txt
+    #   -r requirements.txt
     #   pyngrok
     #   uvicorn
 requests==2.34.2 \
