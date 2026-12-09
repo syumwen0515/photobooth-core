@@ -55,6 +55,11 @@ class SnowEffectSettingTests(unittest.TestCase):
         self.assertIn("pointer-events: none", html)
         self.assertIn("prefers-reduced-motion", html)
 
+    def test_index_sections_use_dynamic_viewport_height(self):
+        # 手機瀏覽器的 100vh 含被網址列／工具列蓋住的部分，積雪會被擋住
+        html = self.client.get("/").text
+        self.assertGreaterEqual(html.count("height: 100dvh"), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

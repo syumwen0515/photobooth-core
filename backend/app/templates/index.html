@@ -127,6 +127,8 @@
         /* Outer scroll container */
         #scroll-root {
             height: 100vh;
+            height: 100dvh;
+            height: 100dvh; /* iOS/Android：扣掉網址列與工具列後的實際可視高度 */
             overflow-y: scroll;
             scroll-snap-type: y mandatory;
             scrollbar-width: none;
@@ -136,12 +138,14 @@
         /* Sections */
         #hero-section {
             height: 100vh;
+            height: 100dvh;
             scroll-snap-align: start;
             position: relative;
             overflow: hidden;
         }
         #gallery-section {
             height: 100vh;
+            height: 100dvh;
             scroll-snap-align: start;
             display: flex;
             flex-direction: column;
@@ -1002,7 +1006,7 @@ fetch('/api/gallery').then(r => r.ok ? r.json() : null).then(function (data) {
 /* Lazy-load gallery on first scroll toward it */
 const scrollRoot = document.getElementById('scroll-root');
 scrollRoot.addEventListener('scroll', function () {
-    if (!galleryLoaded && scrollRoot.scrollTop > window.innerHeight * 0.25) {
+    if (!galleryLoaded && scrollRoot.scrollTop > scrollRoot.clientHeight * 0.25) {
         galleryLoaded = true;
         loadGallery();
         const hdr = document.getElementById('gallery-header');
@@ -1018,7 +1022,7 @@ scrollRoot.addEventListener('scroll', function () {
 }, { passive: true });
 
 function scrollToGallery() {
-    scrollRoot.scrollTo({ top: window.innerHeight, behavior: 'smooth' });
+    scrollRoot.scrollTo({ top: scrollRoot.clientHeight, behavior: 'smooth' });
 }
 
 /* ── Anti-save protections ── */
