@@ -98,6 +98,7 @@ backend/app/
 ├── restore_jobs.py  ← 後台上傳、驗證待還原備份的狀態管理（還原流程本身在 main.py）
 ├── persistence.py   ← JSON 原子寫入
 ├── log_store.py     ← 系統日誌檔：寫入前遮蔽敏感值、輪替、後台篩選／分頁／匯出
+├── audit_log.py     ← 後台操作紀錄（JSON Lines、輪替、id 游標分頁、CSV 匯出）
 ├── runtime_settings.py ← 後台「系統參數」：可即時調整的設定（環境變數優先、驗證上下限）
 ├── settings_cli.py  ← 伺服器上查看／重設系統參數（被擋在後台外時 reset-access）
 ├── request_limits.py ← HTTP request body 限制
@@ -179,6 +180,7 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 
 | 日期 | 決策 | 原因 |
 |------|------|------|
+| 2026-12-10 | 後台「安全 → 操作紀錄」：記錄誰、何時、從哪個 IP 做了哪個後台操作，admin 可篩選、翻頁、下載 CSV | 使用者要求。由最外層（GZip 以內）的 `audit_admin_actions` middleware 統一記錄 `/api/admin`、`/api/auth` 底下的非 GET 請求與 `AUDIT_GET_ROUTES`（下載備份／金鑰／日誌／操作紀錄），不必在每條路由加程式碼；操作名稱查 `AUDIT_ACTION_LABELS`（`tests/test_audit_log.py` 檢查每條後台路由都有名稱，**新增後台路由必須補上名稱或列入 `AUDIT_SKIP_ROUTES`**）。操作者在 `call_next` 之前由 Session 取得（登出、改密碼、還原後 Session 會失效）；登入由路由以 `_audit_note(actor=…)` 補上輸入的帳號。路由補充說明用 `_audit_note()`，它改的是 contextvar 裡的同一個 dict（BaseHTTPMiddleware 在子工作執行路由，重新 set 傳不回來）。被 middleware 擋下、沒進路由的請求自行比對路由以取得名稱與路徑參數。只記已登入者的成功、401／403 與 5xx（維護 503 除外），其餘 4xx 沒有實際執行；未登入請求只記登入。**不記錄 request body**。檔案 `LOG_DIR/audit.log`（JSON Lines，storage 以外：不進備份、不被還原覆蓋或重置清除，因此不需加入 `_reload_state_after_restore()`），依大小輪替，每筆遞增 id（重啟從檔案最後一筆接續），翻頁游標用 id。來自請求的字串去控制字元並截斷；CSV 對 `= + - @` 開頭加 `'` 防公式注入。僅 `SUPER_ADMIN_USERNAME` 可讀；`settings_cli` 等伺服器端指令不經 HTTP，不會出現在操作紀錄 |
 | 2026-12-10 | 網頁取件 `/pickup`：訪客輸入取件碼後以 JSON `POST /api/pickup` 查詢，成功跳轉既有 `/download/{code}`；首頁加入口。所有公開取件入口（`/api/pickup`、`/download/{code}`、`/api/photo/{code}`、`/thumb`）改走 `_resolve_pickup_code()`：先查「猜錯暫停」→ 既有 `_check_code_rate_limit` → `_normalize_pickup_code()` 白名單 → 查表 → 確認檔案在 `INCOMING_DIR` 內；失敗一律同一個 404（格式錯、查無、檔案不在都一樣）並計入 `_pickup_fail_log`，達 `pickup_fail_limit` 即暫停該 IP 的取件查詢 `pickup_block_duration_seconds`（後台系統參數可調）。LINE 的 `_lookup_code()` 套同一白名單但不做容錯正規化（輸入會原樣放進網址），行為不變 | 使用者希望不一定要透過 LINE 取件，並擔心輸入框成為資安破口。沒有資料庫，查詢是記憶體 dict，不存在 SQL 注入；實際風險是暴力猜碼（32^6 ≈ 10 億組，但照片數多時單 IP 每分鐘 30 次一天可猜 4 萬組），所以加「只算錯誤」的暫停，正常客人看縮圖／下載不累計；成功查詢不重設計數，避免攻擊者夾帶自己的有效碼。只收 JSON 且有 Origin 時須為本站，避免他站讓訪客瀏覽器代猜而害訪客被暫停。暫停只影響取件、不影響其他頁面；與掃描封鎖一樣是單程序記憶體狀態。共用出口 IP（未設 `TRUSTED_PROXY_IPS` 的獨立 ngrok）時，一人猜錯會讓所有人暫停取件 |
 | 2026-12-09 | 防爬蟲：`/robots.txt` 全站禁止、所有回應加 `X-Robots-Tag`、各頁加 robots meta；ngrok 範本新增「擋掉搜尋引擎與 AI 爬蟲」 | 使用者要求先防爬蟲、會干擾使用的不做（不做 F12 偵測）。noindex 不影響聊天軟體連結預覽，所以取件連結分享照常；ngrok 範本以 `req.user_agent.contains()` 列舉爬蟲名稱（不用 `is_bot`，它會連 LINE／Facebook 預覽一起擋），並排除 `/api/line/` |
 | 2026-12-09 | 後台「連線 → ngrok 防護規則」：admin 以 YAML 編輯 ngrok Traffic Policy，啟動 ngrok 時套用、執行中儲存即時更新 | 使用者要求在 ngrok 邊緣加防護（IP 限制、限流、擋掃描）。原始 YAML 存 `storage/ngrok_traffic_policy.yml`（保留註解、進一般備份、重置清除）；`ngrok_policy.parse_policy()` 以 `yaml.safe_load` 解析，只檢查結構（`on_tcp_connect`／`on_http_request`／`on_http_response`、規則 `name`／`expressions`／`actions`、動作 `type`／`config`），拒絕錨點／別名（轉 JSON 會展開）與無法轉 JSON 的值，大小 64 KB、200 條上限；動作細節交給 ngrok，agent 的錯誤原文回傳後台。pyngrok 9 走 agent `/api/endpoints`，`traffic_policy` 以 JSON 物件隨 `connect()` 送出；即時更新用 `PUT /api/endpoints`，agent 會整個取代 endpoint，所以必須帶 name、url、upstream 與建立時的選項（`_tunnel_options`），不帶 `traffic_policy` 即移除。即時更新失敗時檔案仍儲存，提示重新啟動。已儲存的 policy 壞掉時拒絕啟動 ngrok（不默默以無防護上線）。只有 admin 可讀寫（規則可能含管理員 IP），儲存需密碼再確認；救援為 `settings_cli clear-ngrok-policy` + SSH 通道重新啟動 ngrok。`validate` 端點不寫 storage，列入 `BACKUP_GUARD_EXEMPT_PREFIXES` |
@@ -286,6 +288,7 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 - **不得**讓後台還原接受未加密 ZIP、在未提供同一組金鑰檔前驗證或還原、略過完整解密驗證或密碼再確認、在維護模式外替換 storage、或在還原後保留舊 Session；**不得**移除還原上傳時限（`BACKUP_RESTORE_WINDOW_SECONDS`）或其背景清除；**不得**自動刪除 `.storage-pre-restore-*`；新增任何記憶體快取或從 storage 載入的狀態時，必須同步加入 `_reload_state_after_restore()`
 - **不得**移除後台存取設定的防鎖死檢查（`_system_settings_guard()`）或密碼再確認；**不得**放寬 `_is_direct_local_request()` 為「TCP 來源是 loopback 即可」——ngrok 與本機反向代理的連線也來自 loopback，必須同時確認沒有轉送標頭；`_origin_allowed()` 對本機連線放行自身 Origin 時，不得移除 `LOOPBACK_HOSTNAMES` 主機名稱限制；後台 CORS 不得接受 `*`
 - **不得**讓 ngrok Traffic Policy 端點略過 `SUPER_ADMIN_USERNAME` 檢查或儲存時的密碼再確認；**不得**改用 `yaml.load`／`unsafe_load` 或允許 YAML 錨點別名；已儲存的 policy 無法解析時**不得**略過它直接啟動 ngrok
+- **不得**讓操作紀錄端點略過 `SUPER_ADMIN_USERNAME` 檢查、在紀錄中寫入 request body，或把 `audit.log` 移進 storage（會被備份、還原覆蓋、重置清除）；新增後台路由須在 `AUDIT_ACTION_LABELS` 補操作名稱
 - **不得**讓系統日誌端點略過 `SUPER_ADMIN_USERNAME` 檢查，或移除日誌檔寫入時的 `Redactor` 遮蔽；新增會寫入憑證、Token 或取件碼的日誌時，確認格式能被遮蔽（`key=value` 或已知憑證值），新增憑證來源時加到 `_log_secret_values()`；不得把日誌目錄放進 storage（會進入備份）
 - **不得**讓後台系統參數略過 `SUPER_ADMIN_USERNAME` 檢查、上下限驗證或環境變數優先序；新增可在後台調整的設定時，規格加到 `SYSTEM_SETTING_SPECS`，讀值一律經 `_setting()`，不得在模組層級把值複製成常數（否則無法即時生效）
 - **不得**讓網站圖示上傳繞過管理端 Session／CSRF／Origin 保護或 ICO 格式與大小驗證；`/favicon.ico` 僅在 `storage/favicon.ico` 存在時公開回傳，否則回傳 204

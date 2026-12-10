@@ -1,4 +1,6 @@
 import asyncio
+import contextvars
+import csv
 import functools
 import hashlib
 import hmac
@@ -42,6 +44,7 @@ from app.ngrok_manager import start_tunnel, stop_tunnel, normalize_domain, get_t
 from app import ngrok_policy
 from app import auth, line_bot
 from app.log_store import LogStore, Redactor, LEVEL_ORDER as LOG_LEVEL_ORDER
+from app.audit_log import AuditLog, RESULTS as AUDIT_RESULTS
 from app.backup_crypto import BackupKeyError
 from app.backup_keys import build_key_file, parse_key_file
 from app.backup_jobs import BackupBusyError, BackupJobManager
@@ -52,6 +55,10 @@ from app.persistence import atomic_write_bytes, atomic_write_json
 from app.runtime_settings import RuntimeSettings, SettingsValidationError
 from app.request_limits import RequestBodyLimitMiddleware
 from app.config import (
+    AUDIT_LOG_FILE_NAME, AUDIT_LOG_MAX_BYTES, AUDIT_LOG_BACKUP_COUNT, API_ADMIN_AUDIT_ROUTE,
+    API_ADMIN_AUDIT_DOWNLOAD_ROUTE, AUDIT_VIEW_DEFAULT_LIMIT, AUDIT_VIEW_MAX_LIMIT, AUDIT_VIEW_QUERY_MAX_LENGTH,
+    AUDIT_LOGIN_ROUTE, AUDIT_PATH_PREFIXES, AUDIT_GET_ROUTES, AUDIT_SKIP_ROUTES, AUDIT_SKIP_STATUS,
+    AUDIT_ACTION_LABELS,
     NGROK_DEFAULT_PORT,
     APP_TITLE, APP_VERSION, APP_DESCRIPTION,
     TEMPLATE_DIR, INCOMING_DIR, STORAGE_DIR,
@@ -146,6 +153,22 @@ _log_store = LogStore(
 if LOG_FILE_ENABLED:
     if not _log_store.install([logging.getLogger()] + [logging.getLogger(name) for name in LOG_FILE_EXTRA_LOGGERS]):
         logger.warning("⚠ %s；後台將無法檢視系統日誌", _log_store.error)
+
+# ── 後台操作紀錄（安全 → 操作紀錄）：與系統日誌同放在 LOG_DIR，不進備份、不被重置清除 ──
+_audit_log = AuditLog(LOG_DIR, AUDIT_LOG_FILE_NAME, AUDIT_LOG_MAX_BYTES, AUDIT_LOG_BACKUP_COUNT)
+# 每個請求一份可變的 dict：路由用 _audit_note() 補充操作者（登入）或說明，middleware 寫入時一併記錄。
+# BaseHTTPMiddleware 在子工作執行路由，contextvar 本身的重新設定傳不回來，所以改內容而不換物件。
+_audit_ctx: contextvars.ContextVar[Optional[Dict[str, Any]]] = contextvars.ContextVar("pb_audit", default=None)
+
+
+def _audit_note(*, actor: Optional[str] = None, **detail: Any) -> None:
+    note = _audit_ctx.get()
+    if note is None:
+        return
+    if actor is not None:
+        note["actor"] = actor
+    note.setdefault("detail", {}).update(detail)
+
 
 # ── 後台可即時調整的系統參數（環境變數優先，其次 storage/system_settings.json）──
 _runtime_settings = RuntimeSettings(SYSTEM_SETTING_SPECS, SYSTEM_SETTINGS_FILE)
@@ -1471,6 +1494,68 @@ async def private_no_store(request: Request, call_next):
     return response
 
 
+def _audit_route_path(request: Request) -> Tuple[str, Dict[str, Any]]:
+    """請求對應的路由樣板與路徑參數；被 middleware 擋下、還沒進路由時自行比對。"""
+    route = request.scope.get("route")
+    if getattr(route, "path", None):
+        return route.path, dict(request.scope.get("path_params") or {})
+    scope = {**request.scope}
+    for candidate in request.app.router.routes:
+        match, child = candidate.matches(scope)
+        if match == Match.FULL and getattr(candidate, "path", None):
+            return candidate.path, dict(child.get("path_params") or {})
+    return request.url.path, {}
+
+
+def _audit_should_record(method: str, route_path: str, status: int, has_actor: bool) -> bool:
+    if (method, route_path) in AUDIT_SKIP_ROUTES or status in AUDIT_SKIP_STATUS:
+        return False
+    if method == "GET" and route_path not in AUDIT_GET_ROUTES:
+        return False  # 一般檢視不記錄，只記下載備份、金鑰與日誌
+    if route_path == AUDIT_LOGIN_ROUTE and method == "POST":
+        return status < 400 or status in (401, 403, 429)  # 登入成功、密碼錯誤、被暫停
+    if not has_actor:
+        return False  # 未登入的請求交給系統日誌與掃描偵測，不灌進操作紀錄
+    return status < 400 or status in (401, 403) or status >= 500
+
+
+@app.middleware("http")
+async def audit_admin_actions(request: Request, call_next):
+    """把後台會改變狀態的操作（與下載備份、日誌等）寫進操作紀錄。
+
+    放在 CSRF、IP 白名單、備份保護、維護模式等 middleware 外層，已登入者被這些檢查擋下也會留下紀錄。
+    不記錄 request body（可能含密碼），只記路由、路徑參數與路由以 _audit_note() 補充的說明。
+    """
+    path = request.url.path
+    method = request.method
+    if not path.startswith(AUDIT_PATH_PREFIXES) or method in ("HEAD", "OPTIONS"):
+        return await call_next(request)
+    # 先記下操作者：登出、改密碼、還原後 Session 會失效
+    actor = auth.validate_session(request.cookies.get(SESSION_COOKIE_NAME), touch=False) or ""
+    note: Dict[str, Any] = {}
+    token = _audit_ctx.set(note)
+    status = 500
+    try:
+        response = await call_next(request)
+        status = response.status_code
+        return response
+    finally:
+        _audit_ctx.reset(token)
+        route_path, path_params = _audit_route_path(request)
+        actor = note.get("actor") or actor
+        if _audit_should_record(method, route_path, status, bool(actor)):
+            detail = {key: str(value) for key, value in path_params.items()}
+            detail.update(note.get("detail") or {})
+            _audit_log.record(
+                actor=actor or "(未登入)", ip=_get_client_ip(request), method=method, path=path,
+                route=route_path,
+                action=AUDIT_ACTION_LABELS.get((method, route_path), f"{method} {route_path}"),
+                status=status, detail=detail,
+            )
+            if _audit_log.error:
+                logger.warning("⚠ %s", _audit_log.error)
+
+
 # 最外層：壓縮 HTML / JSON 等文字回應（admin.html 約 260 KB）；圖片、備份等已壓縮內容略過
 app.add_middleware(
     GZipMiddleware,
@@ -1798,6 +1883,7 @@ async def csrf_token(request: Request, response: Response) -> Dict[str, str]:
 @app.post("/api/auth/login", tags=["Auth"], summary="管理員登入")
 async def login(body: LoginRequest, http_request: Request, response: Response) -> Dict[str, str]:
     client_ip = _get_client_ip(http_request)
+    _audit_note(actor=body.username)
     if not _check_login_rate_limit(client_ip):
         raise HTTPException(status_code=429, detail="登入嘗試次數過多，請稍後再試")
     # 失敗鎖定以「帳號＋來源 IP」計算：別人猜錯 admin 密碼只會鎖住他自己的來源
@@ -3548,6 +3634,7 @@ async def update_system_settings(
     except SettingsValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     _apply_runtime_settings()
+    _audit_note(changed=sorted(changed))
     if changed:
         # 安全相關設定的變更以 WARNING 記錄，避免被調低的日誌等級隱藏
         logger.warning(
@@ -3620,6 +3707,68 @@ async def download_system_logs(
     return Response(
         content=content.encode("utf-8"),
         media_type="text/plain; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"', "Cache-Control": "no-store"},
+    )
+
+
+# ==================== 操作紀錄 API ====================
+
+def _audit_view_params(actor: str, result: str, q: str) -> Tuple[str, str, str]:
+    actor = (actor or "").strip()
+    result = (result or "").strip()
+    q = q or ""
+    if result and result not in AUDIT_RESULTS:
+        raise HTTPException(status_code=400, detail="未知的結果篩選")
+    if len(q) > AUDIT_VIEW_QUERY_MAX_LENGTH or len(actor) > AUDIT_VIEW_QUERY_MAX_LENGTH:
+        raise HTTPException(status_code=400, detail=f"搜尋文字最多 {AUDIT_VIEW_QUERY_MAX_LENGTH} 字")
+    return actor, result, q
+
+
+@app.get(API_ADMIN_AUDIT_ROUTE, tags=["System"], summary="檢視後台操作紀錄（僅最高管理者）")
+async def get_audit_log(
+    actor: str = "", result: str = "", q: str = "",
+    limit: int = AUDIT_VIEW_DEFAULT_LIMIT, before_id: Optional[int] = None,
+    pb_session: Optional[str] = Cookie(default=None),
+) -> Dict[str, Any]:
+    _require_super_admin(pb_session, "僅 admin 可檢視操作紀錄")
+    actor, result, q = _audit_view_params(actor, result, q)
+    limit = max(1, min(limit, AUDIT_VIEW_MAX_LIMIT))
+    loop = asyncio.get_running_loop()
+    data = await loop.run_in_executor(None, functools.partial(
+        _audit_log.read, actor=actor, result=result, query=q, limit=limit, before_id=before_id,
+    ))
+    size = await loop.run_in_executor(None, _audit_log.total_bytes)
+    return {
+        **data,
+        "size_bytes": size,
+        "max_bytes": AUDIT_LOG_MAX_BYTES * (AUDIT_LOG_BACKUP_COUNT + 1),
+        "error": _audit_log.error,
+    }
+
+
+@app.get(API_ADMIN_AUDIT_DOWNLOAD_ROUTE, tags=["System"], summary="下載後台操作紀錄 CSV（僅最高管理者）")
+async def download_audit_log(
+    actor: str = "", result: str = "", q: str = "",
+    pb_session: Optional[str] = Cookie(default=None),
+) -> Response:
+    _require_super_admin(pb_session, "僅 admin 可下載操作紀錄")
+    actor, result, q = _audit_view_params(actor, result, q)
+
+    def build() -> str:
+        buffer = io.StringIO()
+        writer = csv.writer(buffer)
+        for row in _audit_log.export_csv_rows(actor=actor, result=result, query=q):
+            # 避免以試算表開啟時，帳號名稱等欄位被當成公式執行（CSV injection）
+            writer.writerow(["'" + cell if cell[:1] in ("=", "+", "-", "@", "\t", "\r") else cell for cell in row])
+        return buffer.getvalue()
+
+    loop = asyncio.get_running_loop()
+    content = await loop.run_in_executor(None, build)
+    filename = f"photobooth-audit-{datetime.now().strftime('%Y%m%d-%H%M%S')}.csv"
+    return Response(
+        # 加 BOM 讓 Excel 以 UTF-8 開啟中文
+        content=("\ufeff" + content).encode("utf-8"),
+        media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="{filename}"', "Cache-Control": "no-store"},
     )
 
