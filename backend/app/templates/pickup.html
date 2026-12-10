@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="robots" content="noindex, nofollow, noarchive, noimageindex">
+    <meta name="referrer" content="same-origin">
+    <title>風嶺拍貼機 — 輸入取件碼</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@100;200;300;400&display=swap">
+    <style nonce="__CSP_NONCE__">
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body {
+            font-family: 'Noto Sans JP', sans-serif;
+            min-height: 100svh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 1rem;
+            background: #f5f5f0;
+            overflow-x: hidden;
+        }
+
+        .frame-corner { position: absolute; width: 24px; height: 24px; }
+        .frame-corner::before,
+        .frame-corner::after { content: ''; position: absolute; background: rgba(184, 197, 214, 0.45); }
+        .frame-corner::before { width: 100%; height: 1px; top: 0; left: 0; }
+        .frame-corner::after  { width: 1px; height: 100%; top: 0; left: 0; }
+        .frame-corner.tl { top: 0; left: 0; }
+        .frame-corner.tr { transform: rotate(90deg);  top: 0; right: 0; }
+        .frame-corner.bl { transform: rotate(270deg); bottom: 0; left: 0; }
+        .frame-corner.br { transform: rotate(180deg); bottom: 0; right: 0; }
+        .frame-wrapper { position: fixed; inset: 20px; pointer-events: none; z-index: 5; }
+
+        .vert-label {
+            writing-mode: vertical-rl;
+            text-orientation: mixed;
+            font-size: 0.58rem;
+            font-weight: 300;
+            letter-spacing: 0.3em;
+            color: rgba(184, 197, 214, 0.6);
+        }
+        .side-left  { position: fixed; left: 20px; top: 50%; transform: translateY(-50%); pointer-events: none; z-index: 5; }
+        .side-right { position: fixed; right: 20px; top: 50%; transform: translateY(-50%); pointer-events: none; z-index: 5; }
+
+        .pk-card { width: 100%; max-width: 320px; display: flex; flex-direction: column; gap: 22px; position: relative; z-index: 6; }
+        .deco-top-row { display: flex; align-items: center; gap: 12px; justify-content: center; }
+        .deco-line    { width: 36px; height: 1px; background: rgba(184,197,214,0.45); }
+        .deco-diamond { width: 5px; height: 5px; border: 1px solid rgba(184,197,214,0.6); transform: rotate(45deg); }
+
+        .pk-title { text-align: center; font-size: 1rem; font-weight: 300; letter-spacing: 0.35em; text-indent: 0.35em; color: rgba(43,43,43,0.78); }
+        .pk-desc  { text-align: center; font-size: 0.66rem; font-weight: 300; letter-spacing: 0.12em; line-height: 1.9; color: #7d8aa0; }
+
+        .pk-form { display: flex; flex-direction: column; gap: 14px; }
+        .pk-label { font-size: 0.6rem; letter-spacing: 0.2em; color: #7d8aa0; font-weight: 300; }
+        .pk-input {
+            width: 100%;
+            padding: 12px 10px;
+            font-family: monospace;
+            font-size: 1.25rem;
+            letter-spacing: 0.3em;
+            text-align: center;
+            text-transform: uppercase;
+            color: rgba(43,43,43,0.85);
+            background: rgba(255,255,255,0.6);
+            border: 1px solid rgba(184, 197, 214, 0.45);
+            border-radius: 2px;
+            outline: none;
+            transition: border-color 0.3s ease;
+        }
+        .pk-input:focus { border-color: rgba(184, 197, 214, 0.9); }
+        .pk-input::placeholder { color: rgba(184, 197, 214, 0.7); letter-spacing: 0.3em; }
+        .pk-input[aria-invalid="true"] { border-color: rgba(180, 84, 84, 0.55); }
+
+        .btn-submit {
+            display: block;
+            width: 100%;
+            padding: 12px 0;
+            font-size: 0.72rem;
+            font-weight: 300;
+            letter-spacing: 0.22em;
+            text-indent: 0.22em;
+            text-align: center;
+            border: 1px solid rgba(43, 43, 43, 0.18);
+            color: rgba(43, 43, 43, 0.6);
+            border-radius: 2px;
+            transition: all 0.3s ease;
+            font-family: 'Noto Sans JP', sans-serif;
+            background: none;
+            cursor: pointer;
+            -webkit-appearance: none;
+            appearance: none;
+        }
+        .btn-submit:hover { border-color: rgba(43, 43, 43, 0.4); color: rgba(43, 43, 43, 0.88); background: rgba(43, 43, 43, 0.04); }
+        .btn-submit:active { transform: scale(0.98); }
+        .btn-submit:disabled { opacity: 0.45; cursor: default; transform: none; }
+
+        .pk-msg { min-height: 1.2em; font-size: 0.68rem; letter-spacing: 0.1em; line-height: 1.7; text-align: center; font-weight: 300; color: #b45454; }
+        .pk-back { text-align: center; }
+        .pk-back a { font-size: 0.6rem; letter-spacing: 0.2em; color: #7d8aa0; text-decoration: none; border-bottom: 1px solid rgba(125,138,160,0.3); padding-bottom: 2px; }
+        .pk-back a:hover { color: rgba(43,43,43,0.7); }
+
+        .bottom-label { position: fixed; bottom: 20px; left: 0; right: 0; text-align: center; pointer-events: none; z-index: 4; }
+        .bottom-text  { font-size: 0.52rem; letter-spacing: 0.28em; color: rgba(184,197,214,0.5); font-weight: 300; }
+
+        @keyframes fadeUp {
+            from { opacity: 0; transform: translateY(14px); }
+            to   { opacity: 1; transform: translateY(0); }
+        }
+        .anim { animation: fadeUp 0.9s ease forwards; opacity: 0; }
+        .d1 { animation-delay: 0.1s; }
+        .d2 { animation-delay: 0.3s; }
+        .d3 { animation-delay: 0.5s; }
+        @media (max-width: 480px) { .side-left, .side-right { display: none; } }
+    </style>
+</head>
+<body>
+
+<div class="frame-wrapper">
+    <div class="frame-corner tl"></div>
+    <div class="frame-corner tr"></div>
+    <div class="frame-corner bl"></div>
+    <div class="frame-corner br"></div>
+</div>
+<div class="side-left"><span class="vert-label" data-i18n="pk.vertLabel">照片取件 · PHOTO PICKUP</span></div>
+<div class="side-right"><span class="vert-label">風嶺 · CCIT</span></div>
+
+<main class="pk-card">
+    <div class="anim d1 deco-top-row">
+        <div class="deco-line"></div>
+        <div class="deco-diamond"></div>
+        <div class="deco-line"></div>
+    </div>
+
+    <div class="anim d2">
+        <h1 class="pk-title" data-i18n="pk.title">照片取件</h1>
+        <p class="pk-desc" data-i18n="pk.desc">請輸入拍照後拿到的取件碼（6 碼英文與數字，不分大小寫）</p>
+    </div>
+
+    <!-- 不設 action：JS 以 JSON POST 查詢；未啟用 JS 時不會把取件碼放進網址 -->
+    <form id="pk-form" class="anim d3 pk-form" novalidate>
+        <label class="pk-label" for="pk-code" data-i18n="pk.label">取件碼</label>
+        <input id="pk-code" class="pk-input" name="code" type="text"
+               maxlength="32" autocomplete="off" autocapitalize="characters"
+               autocorrect="off" spellcheck="false" inputmode="text"
+               enterkeyhint="go" placeholder="XXXXXX" aria-describedby="pk-msg" required>
+        <button id="pk-submit" class="btn-submit" type="submit" data-i18n="pk.submit">領取照片</button>
+        <p id="pk-msg" class="pk-msg" role="alert" aria-live="polite"></p>
+        <p class="pk-back"><a href="/" data-i18n="pk.home">回到首頁</a></p>
+    </form>
+</main>
+
+<div class="bottom-label">
+    <span class="bottom-text">風嶺拍貼機 · PHOTOBOOTH SYSTEM</span>
+</div>
+
+<script nonce="__CSP_NONCE__">
+    const TRANSLATIONS = {
+        'zh-TW': {
+            'pk.vertLabel': '照片取件 · PHOTO PICKUP',
+            'pk.title':     '照片取件',
+            'pk.desc':      '請輸入拍照後拿到的取件碼（6 碼英文與數字，不分大小寫）',
+            'pk.label':     '取件碼',
+            'pk.submit':    '領取照片',
+            'pk.home':      '回到首頁',
+            'pk.format':    '取件碼是 6 碼英文與數字（不會有 0、O、1、I），請再確認一次',
+            'pk.notFound':  '找不到照片，請確認取件碼是否正確',
+            'pk.blocked':   '取件碼錯誤次數過多，請 {0} 分鐘後再試',
+            'pk.tooFast':   '查詢太頻繁，請稍後再試',
+            'pk.error':     '暫時無法查詢，請稍後再試',
+        },
+        'en': {
+            'pk.vertLabel': 'Photo Pickup · PHOTO PICKUP',
+            'pk.title':     'Photo Pickup',
+            'pk.desc':      'Enter the pickup code you received (6 letters and digits, not case-sensitive).',
+            'pk.label':     'Pickup Code',
+            'pk.submit':    'Get My Photo',
+            'pk.home':      'Back to home',
+            'pk.format':    'Pickup codes are 6 letters and digits (no 0, O, 1 or I). Please check again.',
+            'pk.notFound':  'No photo found. Please check your pickup code.',
+            'pk.blocked':   'Too many wrong codes. Please try again in {0} min.',
+            'pk.tooFast':   'Too many requests. Please try again shortly.',
+            'pk.error':     'Unable to look up right now. Please try again later.',
+        }
+    };
+    const _browserLang = (navigator.language || '').toLowerCase().startsWith('zh') ? 'zh-TW' : 'en';
+    let _lang = localStorage.getItem('pb-lang') || _browserLang;
+    if (!TRANSLATIONS[_lang]) _lang = 'zh-TW';
+    function t(key) { return (TRANSLATIONS[_lang] || TRANSLATIONS['zh-TW'])[key] || key; }
+    document.documentElement.lang = _lang;
+    document.querySelectorAll('[data-i18n]').forEach(function (el) { el.textContent = t(el.dataset.i18n); });
+
+    /* 與伺服器 _normalize_pickup_code() 相同的規則；只是提早提示，真正的檢查在伺服器 */
+    const CODE_RE = /^(?:[A-HJ-NP-Z2-9]{6}|[A-HJ-NP-Z2-9]{8})$/;
+    function normalize(raw) {
+        if (typeof raw !== 'string' || raw.length > 32) return null;
+        var half = raw.replace(/[！-～]/g, function (ch) {
+            return String.fromCharCode(ch.charCodeAt(0) - 0xFEE0);
+        });
+        var code = half.replace(/[\s\-　－‐-—]/g, '').toUpperCase();
+        return CODE_RE.test(code) ? code : null;
+    }
+
+    var form  = document.getElementById('pk-form');
+    var input = document.getElementById('pk-code');
+    var btn   = document.getElementById('pk-submit');
+    var msg   = document.getElementById('pk-msg');
+
+    function showMessage(text) {
+        msg.textContent = text;   /* 一律 textContent，不把任何字串當 HTML */
+        input.setAttribute('aria-invalid', text ? 'true' : 'false');
+    }
+
+    input.addEventListener('input', function () { if (msg.textContent) showMessage(''); });
+
+    form.addEventListener('submit', async function (e) {
+        e.preventDefault();
+        var code = normalize(input.value);
+        if (!code) { showMessage(t('pk.format')); input.focus(); return; }
+
+        btn.disabled = true;
+        showMessage('');
+        try {
+            var resp = await fetch('/api/pickup', {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'ngrok-skip-browser-warning': '1',
+                },
+                body: JSON.stringify({ code: code }),
+            });
+            if (resp.ok) {
+                var data = await resp.json();
+                var url = data && data.download_url;
+                /* 只跳轉到本站取件頁 */
+                if (typeof url === 'string' && /^\/download\/[A-HJ-NP-Z2-9]{6,8}$/.test(url)) {
+                    window.location.assign(url);
+                    return;
+                }
+                showMessage(t('pk.error'));
+            } else if (resp.status === 404) {
+                showMessage(t('pk.notFound'));
+            } else if (resp.status === 429) {
+                var retry = parseInt(resp.headers.get('Retry-After') || '', 10);
+                showMessage(retry > 0
+                    ? t('pk.blocked').replace('{0}', String(Math.max(1, Math.ceil(retry / 60))))
+                    : t('pk.tooFast'));
+            } else {
+                showMessage(t('pk.error'));
+            }
+        } catch (err) {
+            showMessage(t('pk.error'));
+        } finally {
+            btn.disabled = false;
+        }
+    });
+
+    /* 從 /download 的 bfcache 返回時清掉舊的取件碼 */
+    window.addEventListener('pageshow', function () { btn.disabled = false; });
+</script>
+</body>
+</html>
