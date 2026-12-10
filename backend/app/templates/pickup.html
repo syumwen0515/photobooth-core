@@ -8,6 +8,7 @@
     <title>風嶺拍貼機 — 輸入取件碼</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@100;200;300;400&display=swap">
+    <!-- __PB_PUBLIC_THEME__ -->
     <style nonce="__CSP_NONCE__">
         * { box-sizing: border-box; margin: 0; padding: 0; }
         body {
@@ -17,7 +18,7 @@
             align-items: center;
             justify-content: center;
             padding: 1rem;
-            background: #f5f5f0;
+            background: var(--pb-bg);
             overflow-x: hidden;
         }
 
@@ -48,11 +49,11 @@
         .deco-line    { width: 36px; height: 1px; background: rgba(184,197,214,0.45); }
         .deco-diamond { width: 5px; height: 5px; border: 1px solid rgba(184,197,214,0.6); transform: rotate(45deg); }
 
-        .pk-title { text-align: center; font-size: 1rem; font-weight: 300; letter-spacing: 0.35em; text-indent: 0.35em; color: rgba(43,43,43,0.78); }
-        .pk-desc  { text-align: center; font-size: 0.66rem; font-weight: 300; letter-spacing: 0.12em; line-height: 1.9; color: #7d8aa0; }
+        .pk-title { text-align: center; font-size: 1rem; font-weight: 300; letter-spacing: 0.35em; text-indent: 0.35em; color: rgba(var(--pb-ink), 0.78); }
+        .pk-desc  { text-align: center; font-size: 0.66rem; font-weight: 300; letter-spacing: 0.12em; line-height: 1.9; color: var(--pb-muted); }
 
         .pk-form { display: flex; flex-direction: column; gap: 14px; }
-        .pk-label { font-size: 0.6rem; letter-spacing: 0.2em; color: #7d8aa0; font-weight: 300; }
+        .pk-label { font-size: 0.6rem; letter-spacing: 0.2em; color: var(--pb-muted); font-weight: 300; }
         .pk-input {
             width: 100%;
             padding: 12px 10px;
@@ -61,8 +62,8 @@
             letter-spacing: 0.3em;
             text-align: center;
             text-transform: uppercase;
-            color: rgba(43,43,43,0.85);
-            background: rgba(255,255,255,0.6);
+            color: rgba(var(--pb-ink), 0.85);
+            background: var(--pb-input-bg);
             border: 1px solid rgba(184, 197, 214, 0.45);
             border-radius: 2px;
             outline: none;
@@ -70,7 +71,7 @@
         }
         .pk-input:focus { border-color: rgba(184, 197, 214, 0.9); }
         .pk-input::placeholder { color: rgba(184, 197, 214, 0.7); letter-spacing: 0.3em; }
-        .pk-input[aria-invalid="true"] { border-color: rgba(180, 84, 84, 0.55); }
+        .pk-input[aria-invalid="true"] { border-color: rgba(var(--pb-error-rgb), 0.55); }
 
         .btn-submit {
             display: block;
@@ -81,8 +82,8 @@
             letter-spacing: 0.22em;
             text-indent: 0.22em;
             text-align: center;
-            border: 1px solid rgba(43, 43, 43, 0.18);
-            color: rgba(43, 43, 43, 0.6);
+            border: 1px solid rgba(var(--pb-ink), 0.18);
+            color: rgba(var(--pb-ink), 0.6);
             border-radius: 2px;
             transition: all 0.3s ease;
             font-family: 'Noto Sans JP', sans-serif;
@@ -91,14 +92,14 @@
             -webkit-appearance: none;
             appearance: none;
         }
-        .btn-submit:hover { border-color: rgba(43, 43, 43, 0.4); color: rgba(43, 43, 43, 0.88); background: rgba(43, 43, 43, 0.04); }
+        .btn-submit:hover { border-color: rgba(var(--pb-ink), 0.4); color: rgba(var(--pb-ink), 0.88); background: rgba(var(--pb-ink), 0.04); }
         .btn-submit:active { transform: scale(0.98); }
         .btn-submit:disabled { opacity: 0.45; cursor: default; transform: none; }
 
-        .pk-msg { min-height: 1.2em; font-size: 0.68rem; letter-spacing: 0.1em; line-height: 1.7; text-align: center; font-weight: 300; color: #b45454; }
+        .pk-msg { min-height: 1.2em; font-size: 0.68rem; letter-spacing: 0.1em; line-height: 1.7; text-align: center; font-weight: 300; color: var(--pb-error); }
         .pk-back { text-align: center; }
-        .pk-back a { font-size: 0.6rem; letter-spacing: 0.2em; color: #7d8aa0; text-decoration: none; border-bottom: 1px solid rgba(125,138,160,0.3); padding-bottom: 2px; }
-        .pk-back a:hover { color: rgba(43,43,43,0.7); }
+        .pk-back a { font-size: 0.6rem; letter-spacing: 0.2em; color: var(--pb-muted); text-decoration: none; border-bottom: 1px solid rgba(125,138,160,0.3); padding-bottom: 2px; }
+        .pk-back a:hover { color: rgba(var(--pb-ink), 0.7); }
 
         .bottom-label { position: fixed; bottom: 20px; left: 0; right: 0; text-align: center; pointer-events: none; z-index: 4; }
         .bottom-text  { font-size: 0.52rem; letter-spacing: 0.28em; color: rgba(184,197,214,0.5); font-weight: 300; }

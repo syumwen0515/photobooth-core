@@ -335,6 +335,9 @@ SELFIE_CONFIG_FILE = STORAGE_DIR / "selfie_config.json"
 SELFIE_CONFIG_DEFAULTS: dict = {"enabled": False}
 API_CUSTOMER_PREFIX = "/api/v1/customer"
 SELFIE_PAGE_ROUTE = "/app"
+# 前台（自拍／取件／照片頁）共用的深淺色模式片段：模板 <head> 內放佔位符，由 main._with_public_theme() 換成片段內容
+PUBLIC_THEME_PARTIAL = "partials/public_theme.html"
+PUBLIC_THEME_PLACEHOLDER = "<!-- __PB_PUBLIC_THEME__ -->"
 TEMPLATE_ID_PREFIX = "tpl_"
 TEMPLATE_MAX_BYTES = 20 * 1024 * 1024     # 模板 PNG 大小上限
 TEMPLATE_MAX_PIXELS = 36_000_000          # 模板像素上限（防 decompression bomb）
