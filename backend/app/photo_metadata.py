@@ -1,0 +1,198 @@
+"""取件下載前移除照片中繼資料（EXIF、GPS、XMP、IPTC、相機註解等）。
+
+相機直接放進 incoming/ 的原始檔帶有機型、序號、拍攝時間，部分機種還有 GPS。
+這裡不重新編碼影像：只重組檔頭，影像資料從原始檔按位元組原樣串流，畫質不變、
+也不必在磁碟多存一份。
+
+- JPEG：保留 JFIF（APP0）、ICC 色彩描述檔（APP2 ICC_PROFILE）、Adobe（APP14）與
+  解碼必要的表格；其餘 APPn、註解（COM）以及 EOI 之後的附加資料（多張預覽圖，
+  各自帶有 EXIF）全部丟棄。原本的旋轉方向會寫成只含 Orientation 的最小 EXIF，
+  避免直拍照片下載後變橫的。
+- PNG：丟棄 eXIf、tEXt、zTXt、iTXt、tIME 區塊。
+
+解析失敗時改用 Pillow 重新編碼（不帶任何中繼資料），寧可多花一點 CPU，也不把
+原始中繼資料送出去。
+"""
+from __future__ import annotations
+
+import io
+import logging
+import mmap
+import struct
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Iterator, List, Tuple, Union
+
+from PIL import Image, ImageOps
+
+from app.config import PHOTO_STRIP_PNG_CHUNKS, PHOTO_STRIP_REENCODE_JPEG_QUALITY, PHOTO_STRIP_STREAM_CHUNK_BYTES
+
+logger = logging.getLogger(__name__)
+
+# (offset, length) 代表原始檔的一段；bytes 代表新產生的內容
+Part = Union[bytes, Tuple[int, int]]
+
+_ORIENTATION_TAG = 0x0112
+_PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+# 沒有長度欄位的 JPEG 標記：SOI、EOI、RSTn、TEM
+_JPEG_STANDALONE = {0xD8, 0xD9, 0x01, *range(0xD0, 0xD8)}
+
+
+class _Unparseable(Exception):
+    pass
+
+
+@dataclass
+class CleanedPhoto:
+    path: Path
+    parts: List[Part]
+
+    @property
+    def size(self) -> int:
+        return sum(len(p) if isinstance(p, bytes) else p[1] for p in self.parts)
+
+    def iter_bytes(self) -> Iterator[bytes]:
+        with open(self.path, "rb") as fh:
+            for part in self.parts:
+                if isinstance(part, bytes):
+                    yield part
+                    continue
+                offset, length = part
+                fh.seek(offset)
+                while length > 0:
+                    chunk = fh.read(min(PHOTO_STRIP_STREAM_CHUNK_BYTES, length))
+                    if not chunk:
+                        return
+                    length -= len(chunk)
+                    yield chunk
+
+
+def plan_clean_photo(path: Path) -> CleanedPhoto:
+    """回傳去除中繼資料後的檔案組成方式；在 executor 中呼叫（會讀檔）。"""
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(8)
+            if head[:2] == b"\xff\xd8":
+                return CleanedPhoto(path, _plan_jpeg(path, fh))
+            if head == _PNG_SIGNATURE:
+                return CleanedPhoto(path, _plan_png(fh))
+    except _Unparseable as exc:
+        logger.warning("照片中繼資料解析失敗，改為重新編碼後提供下載: %s (%s)", path.name, exc)
+    return CleanedPhoto(path, [_reencode_without_metadata(path)])
+
+
+def _plan_jpeg(path: Path, fh) -> List[Part]:
+    size = path.stat().st_size
+    if size < 4:
+        raise _Unparseable("檔案過短")
+    with mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as data:
+        parts: List[Part] = [(0, 2)]  # SOI
+        orientation = None
+        exif_inserted = False
+        pos = 2
+        while True:
+            if pos + 4 > size or data[pos] != 0xFF:
+                raise _Unparseable(f"位置 {pos} 不是 JPEG 標記")
+            marker = data[pos + 1]
+            if marker == 0xFF:  # 填充位元組
+                pos += 1
+                continue
+            if marker in _JPEG_STANDALONE:
+                raise _Unparseable(f"檔頭出現非預期標記 0x{marker:02X}")
+            seg_len = struct.unpack(">H", data[pos + 2:pos + 4])[0]
+            if seg_len < 2 or pos + 2 + seg_len > size:
+                raise _Unparseable("區段長度錯誤")
+            seg_end = pos + 2 + seg_len
+            if marker == 0xDA:  # SOS：影像資料開始，一直保留到第一個 EOI
+                eoi = data.find(b"\xff\xd9", seg_end)
+                if eoi < 0:
+                    raise _Unparseable("找不到 EOI")
+                if orientation not in (None, 1) and not exif_inserted:
+                    parts.insert(_after_jfif(parts, data), _orientation_app1(orientation))
+                parts.append((pos, eoi + 2 - pos))
+                return _merge_ranges(parts)
+            payload = bytes(data[pos + 4:min(seg_end, pos + 4 + 14)])
+            if marker == 0xE1 and orientation is None and payload.startswith(b"Exif\x00\x00"):
+                orientation = _exif_orientation(bytes(data[pos + 4:seg_end]))
+            if _keep_jpeg_segment(marker, payload):
+                parts.append((pos, seg_end - pos))
+            pos = seg_end
+
+
+def _keep_jpeg_segment(marker: int, payload: bytes) -> bool:
+    if marker == 0xE0:  # APP0 JFIF / JFXX
+        return payload.startswith((b"JFIF\x00", b"JFXX\x00"))
+    if marker == 0xE2:  # APP2：只留 ICC（MPF 多圖索引會指向已丟棄的附加資料）
+        return payload.startswith(b"ICC_PROFILE\x00")
+    if marker == 0xEE:  # APP14 Adobe：影響色彩轉換，不能丟
+        return payload.startswith(b"Adobe")
+    if 0xE0 <= marker <= 0xEF or marker == 0xFE:  # 其他 APPn 與 COM
+        return False
+    return True  # DQT、DHT、SOFn、DRI 等解碼所需區段
+
+
+def _after_jfif(parts: List[Part], data) -> int:
+    """EXIF 依慣例放在 JFIF 之後；第一個保留區段是 APP0 時插在它後面。"""
+    if len(parts) > 1 and isinstance(parts[1], tuple) and data[parts[1][0] + 1] == 0xE0:
+        return 2
+    return 1
+
+
+def _exif_orientation(app1_payload: bytes):
+    try:
+        exif = Image.Exif()
+        exif.load(app1_payload)
+        value = exif.get(_ORIENTATION_TAG)
+    except Exception:
+        return None
+    return value if isinstance(value, int) and 1 <= value <= 8 else None
+
+
+def _orientation_app1(orientation: int) -> bytes:
+    exif = Image.Exif()
+    exif[_ORIENTATION_TAG] = orientation
+    body = b"Exif\x00\x00" + exif.tobytes()
+    return b"\xff\xe1" + struct.pack(">H", len(body) + 2) + body
+
+
+def _plan_png(fh) -> List[Part]:
+    parts: List[Part] = [(0, 8)]
+    pos = 8
+    while True:
+        fh.seek(pos)
+        header = fh.read(8)
+        if len(header) < 8:
+            raise _Unparseable("PNG 在 IEND 前結束")
+        length, ctype = struct.unpack(">I4s", header)
+        chunk_total = 12 + length
+        if ctype not in PHOTO_STRIP_PNG_CHUNKS:
+            parts.append((pos, chunk_total))
+        pos += chunk_total
+        if ctype == b"IEND":
+            return _merge_ranges(parts)
+
+
+def _merge_ranges(parts: List[Part]) -> List[Part]:
+    merged: List[Part] = []
+    for part in parts:
+        last = merged[-1] if merged else None
+        if isinstance(part, tuple) and isinstance(last, tuple) and last[0] + last[1] == part[0]:
+            merged[-1] = (last[0], last[1] + part[1])
+        else:
+            merged.append(part)
+    return merged
+
+
+def _reencode_without_metadata(path: Path) -> bytes:
+    with Image.open(io.BytesIO(path.read_bytes())) as img:
+        img.load()
+        fmt = "PNG" if img.format == "PNG" else "JPEG"
+        img = ImageOps.exif_transpose(img)
+        if fmt == "JPEG" and img.mode not in ("RGB", "L"):
+            img = img.convert("RGB")
+        buf = io.BytesIO()
+        if fmt == "JPEG":
+            img.save(buf, "JPEG", quality=PHOTO_STRIP_REENCODE_JPEG_QUALITY)
+        else:
+            img.save(buf, "PNG")
+    return buf.getvalue()

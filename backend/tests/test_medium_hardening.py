@@ -127,3 +127,31 @@ def test_rate_limited_line_user_gets_no_lookup():
     assert lookups == ["ABC234"]
     assert "頻繁" in replies[-1]
     line_bot._user_attempts.clear()
+
+
+def test_legacy_sha256_account_costs_a_pbkdf2_round(accounts):
+    """L7：舊 SHA-256 帳號也要花一次 PBKDF2 的時間，回應時間無法分辨帳號種類或是否存在。"""
+    legacy = {"username": "old", "salt": "s", "algo": "sha256",
+              "password_hash": auth._hash_password_sha256("pw", "s")}
+    with patch.object(auth, "_hash_password_pbkdf2", wraps=auth._hash_password_pbkdf2) as pbkdf2:
+        assert not auth._verify_password("wrong", legacy)
+        assert pbkdf2.call_count == 1
+        assert auth._verify_password("pw", legacy)
+        assert pbkdf2.call_count == 2
+    with patch.object(auth, "_hash_password_pbkdf2", wraps=auth._hash_password_pbkdf2) as pbkdf2:
+        assert not auth.verify_credentials("ghost", "pw", "ip:192.0.2.9")
+        assert pbkdf2.call_count == 1
+
+
+def test_failed_login_table_is_capped_and_keeps_lockouts(accounts):
+    """L7：隨機帳號名稱不會讓失敗紀錄無限成長；已鎖定的紀錄不會被擠掉。"""
+    with patch.object(auth, "_FAILED_LOGINS_MAX_ENTRIES", 5), \
+         patch.object(auth, "_hash_password_pbkdf2", return_value="x"):
+        for _ in range(auth._LOGIN_MAX_ATTEMPTS):
+            auth.verify_credentials("admin", "wrong", "ip:203.0.113.1")
+        assert auth.is_account_locked("admin", "ip:203.0.113.1")
+        for i in range(50):
+            auth.verify_credentials(f"random{i}", "x", "ip:203.0.113.2")
+        assert len(auth._failed_logins) <= 5
+        assert auth.is_account_locked("admin", "ip:203.0.113.1")
+        assert ("random49", "ip:203.0.113.2") in auth._failed_logins

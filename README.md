@@ -432,7 +432,7 @@ HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/�
 ### 拍攝照片（incoming）
 | 方法 | 端點 | 說明 |
 |------|------|------|
-| GET | `/api/admin/incoming` | 照片列表（含取件碼）|
+| GET | `/api/admin/incoming` | 照片列表（含取件碼，新到舊分頁）。參數 `page`（預設 1，超出範圍回最後一頁）、`page_size`（預設 24，上限 200）、`q`（取件碼或檔名片段）；回傳 `photos`、`count`（符合數）、`total`（全部）、`page`、`pages` |
 | POST | `/api/admin/upload-incoming` | 單一請求上傳一張照片（JPG / PNG，最大 50 MB）；管理介面支援多選並逐檔送出 |
 | GET | `/api/admin/incoming/thumb/{filename}` | 取得縮圖（480px；依 `Accept` 回傳 WebP 或 JPEG，有快取）|
 | DELETE | `/api/admin/incoming/{filename}` | 刪除單張 |

@@ -623,6 +623,15 @@
         .toast { position: fixed; right: 1rem; bottom: 1rem; z-index: 11000; max-width: min(30rem, calc(100vw - 2rem)); padding: 0.7rem 1rem; border: 1px solid var(--border); border-radius: 3px; background: var(--bg-card); color: var(--text-main); box-shadow: 0 8px 30px rgba(0,0,0,0.15); font-size: 0.75rem; font-weight: 300; white-space: pre-line; }
         .toast.toast-error { border-color: rgba(248,113,113,0.5); color: rgba(220,60,60,0.9); }
         button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible { outline: 2px solid #b8c5d6; outline-offset: 2px; }
+        .inc-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap; margin-bottom: 1rem; }
+        .inc-toolbar .wa-input { width: min(100%, 16rem); }
+        .inc-toolbar .wa-select { width: auto; min-width: 7rem; }
+        .inc-pager { display: flex; align-items: center; justify-content: center; gap: 0.5rem; flex-wrap: wrap; margin-top: 1.25rem; font-size: 0.75rem; font-weight: 300; }
+        .inc-pager .btn-secondary { min-width: 2.25rem; padding: 4px 10px; }
+        .inc-pager .btn-secondary[aria-current="page"] { border-color: #b8c5d6; color: var(--text-main); font-weight: 500; }
+        .inc-pager .btn-secondary:disabled { opacity: 0.4; cursor: default; }
+        .inc-pager-gap { padding: 0 0.15rem; opacity: 0.6; }
+        .inc-new-hint { display: block; width: 100%; margin-bottom: 1rem; padding: 0.5rem; text-align: center; font-size: 0.75rem; }
         #perfStats { grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); }
         .account-action, .font-delete-btn { padding: 4px 12px; }
         #saveIndexTextBtn, #saveLineConfigBtn { font-size: 0.75rem; }
@@ -1156,9 +1165,23 @@
                 </div>
             </div>
             <div class="p-5">
+                <div class="inc-toolbar">
+                    <input id="incomingSearch" type="search" class="wa-input" maxlength="64" autocomplete="off"
+                           data-i18n-placeholder="photos.searchPlaceholder" placeholder="搜尋取件碼或檔名">
+                    <label class="flex items-center gap-2 text-xs text-wa-blue font-light">
+                        <span data-i18n="photos.perPage">每頁</span>
+                        <select id="incomingPageSize" class="wa-select">
+                            <option value="24">24</option>
+                            <option value="48">48</option>
+                            <option value="96">96</option>
+                        </select>
+                    </label>
+                </div>
+                <button id="incomingNewHint" type="button" class="btn-secondary inc-new-hint hidden"></button>
                 <div id="incomingGrid" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
                     <div class="col-span-full text-center py-12 text-wa-blue font-light text-sm" data-i18n="photos.empty">尚無待選照片</div>
                 </div>
+                <nav id="incomingPager" class="inc-pager hidden"></nav>
             </div>
         </div>
 
@@ -1723,6 +1746,15 @@
             'photos.loadFail':     '載入失敗',
             'photos.code':         '取件碼',
             'photos.delete':       '刪除',
+            'photos.searchPlaceholder': '搜尋取件碼或檔名',
+            'photos.perPage':      '每頁',
+            'photos.pager':        '照片分頁',
+            'photos.prev':         '上一頁',
+            'photos.next':         '下一頁',
+            'photos.pageInfo':     '第 {0} / {1} 頁',
+            'photos.countFiltered': '{0} / {1}',
+            'photos.noMatch':      '找不到符合的照片',
+            'photos.newArrived':   '有 {0} 張新照片，按此回到第一頁',
             'access.title':        '存取與來源限制',
             'access.desc':         'IP 白名單、信任來源與掃描路徑（立即生效）',
             'access.intro':        '每行一項，空白代表不限制。儲存前會確認你目前的連線仍然可以進入後台。萬一被擋在外面：用 SSH 登入伺服器執行 python -m app.settings_cli reset-access，幾秒內會清除白名單與信任網址；或用 SSH 通道（ssh -L）從本機開啟後台。有設定環境變數的項目以環境變數為準，這裡只能查看。',
@@ -2093,6 +2125,15 @@
             'photos.loadFail':     'Load failed',
             'photos.code':         'Code',
             'photos.delete':       'Delete',
+            'photos.searchPlaceholder': 'Search code or filename',
+            'photos.perPage':      'Per page',
+            'photos.pager':        'Photo pages',
+            'photos.prev':         'Previous',
+            'photos.next':         'Next',
+            'photos.pageInfo':     'Page {0} / {1}',
+            'photos.countFiltered': '{0} / {1}',
+            'photos.noMatch':      'No matching photos',
+            'photos.newArrived':   '{0} new photo(s). Click to go to page 1',
             'access.title':        'Access & Origins',
             'access.desc':         'IP allowlist, trusted origins and scan paths (applied immediately)',
             'access.intro':        'One entry per line; empty means no restriction. Before saving, the server checks that your current connection can still reach the admin page. If you get locked out, SSH into the server and run python -m app.settings_cli reset-access (applied within seconds), or open the admin page through an SSH tunnel (ssh -L). Items set by an environment variable are read-only here.',
@@ -3288,19 +3329,43 @@
     // ═══════════════════════════════════════════════
     // Incoming photos
     // ═══════════════════════════════════════════════
-    async function loadIncoming() {
+    // 照片清單分頁：伺服器回傳一頁；新照片在第一頁且沒有搜尋時才直接插入，否則顯示提示
+    const _incoming = {
+        page: 1,
+        pageSize: Number(localStorage.getItem('pb-incoming-page-size')) || 24,
+        query: '',
+        pages: 1,
+        count: 0,
+        total: 0,
+        pendingNew: 0,
+        requestSeq: 0,
+    };
+
+    async function loadIncoming(page = _incoming.page) {
         const grid = document.getElementById('incomingGrid');
+        const seq = ++_incoming.requestSeq;
         try {
-            const res    = await axios.get(`${API_URL}/api/admin/incoming`);
-            const photos = res.data.photos;
-            updateIncomingCount(photos.length);
-            if (photos.length === 0) {
-                grid.replaceChildren(createIncomingMessage('photos.noPhotos'));
+            const res = await axios.get(`${API_URL}/api/admin/incoming`, {
+                params: { page, page_size: _incoming.pageSize, q: _incoming.query || undefined },
+            });
+            if (seq !== _incoming.requestSeq) return;  // 較新的請求已發出，丟掉舊結果
+            const d = res.data;
+            _incoming.page  = d.page ?? 1;
+            _incoming.pages = d.pages ?? 1;
+            _incoming.count = d.count ?? d.photos.length;
+            _incoming.total = d.total ?? _incoming.count;
+            setIncomingNewHint(_incoming.page === 1 && !_incoming.query ? 0 : _incoming.pendingNew);
+            updateIncomingCount();
+            renderIncomingPager();
+            if (d.photos.length === 0) {
+                grid.replaceChildren(createIncomingMessage(_incoming.query ? 'photos.noMatch' : 'photos.noPhotos'));
                 return;
             }
-            grid.replaceChildren(...photos.map(p => renderIncomingCard(p.filename, p.code)));
+            grid.replaceChildren(...d.photos.map(p => renderIncomingCard(p.filename, p.code)));
         } catch (_) {
+            if (seq !== _incoming.requestSeq) return;
             grid.replaceChildren(createIncomingMessage('photos.loadFail'));
+            document.getElementById('incomingPager').classList.add('hidden');
         }
     }
 
@@ -3311,9 +3376,109 @@
         return message;
     }
 
-    function updateIncomingCount(n) {
-        document.getElementById('incomingCount').textContent = n > 0 ? `${n}` : '';
+    function updateIncomingCount() {
+        const { count, total, query } = _incoming;
+        document.getElementById('incomingCount').textContent =
+            query ? t('photos.countFiltered', count, total) : (total > 0 ? `${total}` : '');
     }
+
+    function setIncomingNewHint(n) {
+        _incoming.pendingNew = n;
+        const hint = document.getElementById('incomingNewHint');
+        hint.textContent = n > 0 ? t('photos.newArrived', n) : '';
+        hint.classList.toggle('hidden', n === 0);
+    }
+
+    // 頁碼：1 … p-1 p p+1 … N
+    function incomingPageList(page, pages) {
+        const wanted = new Set([1, pages, page - 1, page, page + 1]);
+        const list = [];
+        let last = 0;
+        for (let i = 1; i <= pages; i++) {
+            if (!wanted.has(i)) continue;
+            if (i - last > 1) list.push(null);
+            list.push(i);
+            last = i;
+        }
+        return list;
+    }
+
+    function renderIncomingPager() {
+        const nav = document.getElementById('incomingPager');
+        const { page, pages } = _incoming;
+        nav.setAttribute('aria-label', t('photos.pager'));
+        if (pages <= 1) {
+            nav.replaceChildren();
+            nav.classList.add('hidden');
+            return;
+        }
+        const makeBtn = (label, target, opts = {}) => {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'btn-secondary';
+            btn.textContent = label;
+            btn.dataset.page = String(target);
+            if (opts.disabled) btn.disabled = true;
+            if (opts.current) btn.setAttribute('aria-current', 'page');
+            if (opts.aria) btn.setAttribute('aria-label', opts.aria);
+            return btn;
+        };
+        const items = [makeBtn('‹', page - 1, { disabled: page <= 1, aria: t('photos.prev') })];
+        incomingPageList(page, pages).forEach(n => {
+            if (n === null) {
+                const gap = document.createElement('span');
+                gap.className = 'inc-pager-gap';
+                gap.textContent = '…';
+                items.push(gap);
+            } else {
+                items.push(makeBtn(String(n), n, { current: n === page, aria: t('photos.pageInfo', n, pages) }));
+            }
+        });
+        items.push(makeBtn('›', page + 1, { disabled: page >= pages, aria: t('photos.next') }));
+        nav.replaceChildren(...items);
+        nav.classList.remove('hidden');
+    }
+
+    function goIncomingPage(page) {
+        if (page < 1 || page > _incoming.pages || page === _incoming.page) return;
+        loadIncoming(page).then(() => {
+            document.getElementById('incomingCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
+        });
+    }
+
+    document.getElementById('incomingPager').addEventListener('click', (e) => {
+        const btn = e.target.closest('button[data-page]');
+        if (btn && !btn.disabled) goIncomingPage(Number(btn.dataset.page));
+    });
+
+    document.getElementById('incomingNewHint').addEventListener('click', () => {
+        const search = document.getElementById('incomingSearch');
+        search.value = '';
+        _incoming.query = '';
+        setIncomingNewHint(0);
+        loadIncoming(1);
+    });
+
+    (function initIncomingControls() {
+        const sizeSel = document.getElementById('incomingPageSize');
+        if (![...sizeSel.options].some(o => Number(o.value) === _incoming.pageSize)) _incoming.pageSize = 24;
+        sizeSel.value = String(_incoming.pageSize);
+        sizeSel.addEventListener('change', () => {
+            _incoming.pageSize = Number(sizeSel.value) || 24;
+            localStorage.setItem('pb-incoming-page-size', String(_incoming.pageSize));
+            loadIncoming(1);
+        });
+        let timer = null;
+        document.getElementById('incomingSearch').addEventListener('input', (e) => {
+            clearTimeout(timer);
+            timer = setTimeout(() => {
+                const q = e.target.value.trim();
+                if (q === _incoming.query) return;
+                _incoming.query = q;
+                loadIncoming(1);
+            }, 250);
+        });
+    })();
 
     function renderIncomingCard(filename, code) {
         const card = document.createElement('div');
@@ -3386,11 +3551,23 @@
     function prependIncomingCard(filename, code) {
         const grid  = document.getElementById('incomingGrid');
         if (findIncomingCard(filename)) return;
+        _incoming.total += 1;
+        if (_incoming.page !== 1 || _incoming.query) {
+            // 不在第一頁或正在搜尋：不打亂目前畫面，只提示有新照片
+            setIncomingNewHint(_incoming.pendingNew + 1);
+            updateIncomingCount();
+            return;
+        }
+        _incoming.count += 1;
         const empty = grid.querySelector('.col-span-full');
         if (empty) empty.remove();
         grid.prepend(renderIncomingCard(filename, code));
-        const n = grid.querySelectorAll('.inc-card').length;
-        updateIncomingCount(n);
+        // 第一頁超過每頁數量時，把最舊的一張推到下一頁
+        const cards = grid.querySelectorAll('.inc-card');
+        if (cards.length > _incoming.pageSize) cards[cards.length - 1].remove();
+        _incoming.pages = Math.max(1, Math.ceil(_incoming.count / _incoming.pageSize));
+        updateIncomingCount();
+        renderIncomingPager();
     }
 
     function findIncomingCard(filename) {
@@ -3403,12 +3580,8 @@
         try {
             await axios.delete(`${API_URL}/api/admin/incoming/${encodeURIComponent(filename)}`);
             findIncomingCard(filename)?.remove();
-            const grid = document.getElementById('incomingGrid');
-            const remaining = grid.querySelectorAll('.inc-card').length;
-            updateIncomingCount(remaining);
-            if (remaining === 0) {
-                grid.replaceChildren(createIncomingMessage('photos.empty'));
-            }
+            // 重新載入目前頁，讓下一頁的照片補上空位；伺服器會把超出範圍的頁碼夾回最後一頁
+            await loadIncoming(_incoming.page);
         } catch (err) {
             showToast(t('err.delFail') + (err.response?.data?.detail || ''), 'error');
         }
@@ -3419,7 +3592,8 @@
         if (!password) return;
         try {
             await axios.delete(`${API_URL}/api/admin/incoming`, { data: { password } });
-            loadIncoming();
+            setIncomingNewHint(0);
+            loadIncoming(1);
             showToast(t('msg.saved'));
         } catch (err) {
             showToast(t('err.clearFail') + (err.response?.data?.detail || ''), 'error');
