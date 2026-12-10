@@ -489,6 +489,7 @@
         .access-textarea:disabled { opacity: 0.6; cursor: not-allowed; }
         .access-reset { font-size: 0.7rem; color: var(--wa-blue, #b8c5d6); text-decoration: underline; text-underline-offset: 2px; background: none; border: none; padding: 0; cursor: pointer; margin-left: 8px; }
         .access-ip { font-size: 0.8rem; }
+        .access-warning { color: #b45309; }
         .policy-editor { width: 100%; min-height: 16rem; resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.8rem; line-height: 1.5; tab-size: 2; white-space: pre; overflow-wrap: normal; overflow-x: auto; }
         .policy-status { font-size: 0.8rem; white-space: pre-wrap; }
         .policy-status.policy-error { color: #b91c1c; }
@@ -1236,7 +1237,7 @@
                 <div class="px-5 pb-5 space-y-3 border-t border-wa-light">
                     <p class="text-xs text-wa-blue font-light pt-4" data-i18n="access.intro">每行一項，空白代表不限制。儲存前會確認你目前的連線仍然可以進入後台。萬一被擋在外面：用 SSH 登入伺服器執行 python -m app.settings_cli reset-access，幾秒內會清除白名單與信任網址；或用 SSH 通道（ssh -L）從本機開啟後台。有設定環境變數的項目以環境變數為準，這裡只能查看。</p>
                     <p id="accessClientIp" class="access-ip text-wa-gray font-light"></p>
-                    <p id="accessProxyWarning" class="access-ip text-sm font-light hidden" style="color:#b45309"></p>
+                    <p id="accessProxyWarning" class="access-ip access-warning text-sm font-light hidden"></p>
                     <div id="accessSettingsList"></div>
                     <div class="flex flex-wrap items-center gap-3">
                         <button id="saveAccessSettingsBtn" class="btn-primary" data-i18n="btn.saveApply">儲存並套用</button>
