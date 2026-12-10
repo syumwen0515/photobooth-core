@@ -42,6 +42,7 @@ photobooth-core/
 │   │   ├── restore_jobs.py        # 後台上傳／驗證待還原備份的狀態管理
 │   │   ├── persistence.py         # JSON 原子寫入
 │   │   ├── log_store.py           # 系統日誌檔（遮蔽敏感值、後台檢視／下載）
+│   │   ├── audit_log.py           # 後台操作紀錄（誰、何時、哪個 IP、做了什麼）
 │   │   ├── request_limits.py      # HTTP body 大小限制
 │   │   ├── line_bot.py            # LINE Webhook 處理
 │   │   ├── services/
@@ -234,6 +235,15 @@ python -m app.backup restore /secure/backups/photobooth-2026-12-01.zip
 - 下載日誌會以 WARNING 記錄是誰下載的；後台讀取日誌本身的請求不寫入日誌檔，避免自動更新洗版。
 - 日誌檔在 storage 以外，不會被備份，也不會被系統重置清除。目錄無法寫入時服務照常啟動，後台會顯示原因；也可用 `LOG_FILE_ENABLED=false` 關閉，只留 journald／主控台輸出。
 
+### 後台操作紀錄
+
+`admin` 可在後台「安全 → 操作紀錄」查看誰、何時、從哪個 IP 做了哪些後台操作，可依帳號、結果（成功／被拒絕／失敗）與關鍵字篩選，往回載入更早的紀錄，並下載成 CSV（Excel 可直接開啟）。
+
+- 記錄：登入（成功、密碼錯誤、被暫停，含輸入的帳號）、登出、所有會改變設定或資料的後台操作，以及下載備份檔、備份金鑰、系統日誌與操作紀錄本身。一般瀏覽不記錄；ngrok 防護規則的「檢查」不記錄。
+- 已登入帳號被權限、CSRF 或 IP 白名單擋下也會記錄成「被拒絕」；未登入的請求不記錄（交給系統日誌與掃描偵測）。
+- 不記錄送出的內容（密碼、Token 不會出現在紀錄裡），只記操作名稱、網址中的參數（例如被刪除的帳號、照片檔名）與少數補充說明（例如系統參數改了哪些項目）。
+- 紀錄檔是 `LOG_DIR/audit.log`（每行一筆 JSON），在 storage 以外：不會被備份、還原或系統重置清除，所以重置與還原本身也留得下紀錄。超過 `AUDIT_LOG_MAX_BYTES`（預設 2 MiB）輪替，保留 `AUDIT_LOG_BACKUP_COUNT`（預設 9）份舊檔，總量上限約 20 MiB。
+
 ### 管理 API 的 CSRF 防護
 
 瀏覽器已自動取得 token。其他 API 客戶端須維持 Cookie，先 `GET /api/auth/csrf`，以回傳的 `token` 作為 `X-CSRF-Token` 發送登入 `POST /api/auth/login`；登入後再取得一次 token，後續管理端 POST／PUT／PATCH／DELETE 和登出皆須攜帶。沒有 Origin 的非瀏覽器客戶端同樣需要 token；有 Origin 時也必須符合允許來源。請勿在 URL 或日誌記錄 token。
@@ -340,6 +350,8 @@ HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/�
 | GET | `/api/admin/diagnostics` | 效能診斷（僅最高管理者 `admin`）|
 | GET | `/api/admin/logs` | 系統日誌（僅 `admin`；`level`、`q`、`hide_ips`、`limit`，往回翻頁用回傳的 `cursor`）|
 | GET | `/api/admin/logs/download` | 下載系統日誌（僅 `admin`；篩選參數同上）|
+| GET | `/api/admin/audit-log` | 後台操作紀錄（僅 `admin`；`actor`、`result`（`ok`／`denied`／`failed`）、`q`、`limit`，往回翻頁用回傳的 `next_before_id` 當 `before_id`）|
+| GET | `/api/admin/audit-log/download` | 下載操作紀錄 CSV（僅 `admin`；篩選參數同上）|
 
 ### 備份與還原（僅最高管理者 `admin`）
 所有端點皆需 `admin` 的 Session，狀態變更另需 CSRF token 與 Origin 驗證；建立備份、確認還原及刪除還原前資料須在 body 重新輸入密碼。
@@ -515,6 +527,8 @@ LINE 交付沿用現有流程：客戶在 LINE 輸入取件碼取得 `/download/
 | `LOG_DIR` | `backend/logs` | 日誌檔目錄（服務帳號需可寫；放在 storage 以外） |
 | `LOG_FILE_MAX_BYTES` | `2097152`（2 MiB） | 單一日誌檔上限，超過即輪替（至少 64 KiB） |
 | `LOG_FILE_BACKUP_COUNT` | `5` | 保留的舊日誌檔份數（1–20） |
+| `AUDIT_LOG_MAX_BYTES` | `2097152`（2 MiB） | 後台操作紀錄 `LOG_DIR/audit.log` 單檔上限，超過即輪替（至少 64 KiB） |
+| `AUDIT_LOG_BACKUP_COUNT` | `9` | 保留的舊操作紀錄檔份數（1–50） |
 | `RELOAD_ADMIN_HTML` | `false` | 設為 `true` 停用 HTML 快取（開發用）|
 | `LOGIN_RATE_LIMIT` | `10` | 每個 IP 每分鐘最多幾次登入嘗試（可調高，建議不低於 5）（後台可調） |
 | `SELFIE_RATE_LIMIT` | `6` | 客戶自拍合成端點每個 IP 每分鐘最多幾次（後台可調） |

@@ -486,6 +486,81 @@ DIRECT_LOCAL_PROXY_HEADERS = ("x-forwarded-for", "forwarded", "x-real-ip", "x-fo
 # 經 ssh -L 通道或在伺服器本機開啟後台時，瀏覽器網址列使用的主機名稱
 LOOPBACK_HOSTNAMES = frozenset({"localhost", "127.0.0.1", "::1"})
 
+# 後台「安全 → 操作紀錄」：誰、何時、從哪個 IP 做了哪個後台操作（僅 admin 可檢視）。
+# 寫在 LOG_DIR（storage 以外），不進備份、不會被還原覆蓋或系統重置清除。
+AUDIT_LOG_FILE_NAME = "audit.log"
+AUDIT_LOG_MAX_BYTES = int(os.getenv("AUDIT_LOG_MAX_BYTES", str(2 * 1024 * 1024)))
+AUDIT_LOG_BACKUP_COUNT = int(os.getenv("AUDIT_LOG_BACKUP_COUNT", "9"))
+if AUDIT_LOG_MAX_BYTES < 64 * 1024:
+    raise ValueError("AUDIT_LOG_MAX_BYTES must be at least 65536")
+if not 1 <= AUDIT_LOG_BACKUP_COUNT <= 50:
+    raise ValueError("AUDIT_LOG_BACKUP_COUNT must be between 1 and 50")
+API_ADMIN_AUDIT_ROUTE = f"{API_ADMIN_PREFIX}/audit-log"
+API_ADMIN_AUDIT_DOWNLOAD_ROUTE = f"{API_ADMIN_PREFIX}/audit-log/download"
+AUDIT_VIEW_DEFAULT_LIMIT = 100
+AUDIT_VIEW_MAX_LIMIT = 500
+AUDIT_VIEW_QUERY_MAX_LENGTH = 100
+AUDIT_LOGIN_ROUTE = f"{API_AUTH_PREFIX}/login"
+# 紀錄範圍：/api/admin 與 /api/auth 底下會改變狀態的請求，加上下列會帶走資料的 GET
+AUDIT_PATH_PREFIXES = (API_ADMIN_PREFIX + "/", API_AUTH_PREFIX + "/")
+AUDIT_GET_ROUTES = frozenset({
+    f"{API_ADMIN_BACKUP_ROUTE}/{{job_id}}/download",
+    f"{API_ADMIN_BACKUP_ROUTE}/{{job_id}}/key",
+    API_ADMIN_LOGS_DOWNLOAD_ROUTE,
+    API_ADMIN_AUDIT_DOWNLOAD_ROUTE,
+})
+# 不改變任何資料、只是檢查內容的 POST，不記錄
+AUDIT_SKIP_ROUTES = frozenset({
+    ("POST", f"{API_ADMIN_PREFIX}/ngrok/traffic-policy/validate"),
+})
+# 已登入者被拒（401/403）、伺服器錯誤會記錄；其餘 4xx（格式錯誤、備份中 409 等）沒有實際執行，不記錄。
+# 維護模式 503 是還原期間的一般擋下，也不記錄。
+AUDIT_SKIP_STATUS = frozenset({503})
+# 操作名稱：(方法, 路由樣板) → 顯示文字；未列出的路由以「方法 路徑」顯示（tests 會檢查每條後台路由都有名稱）
+AUDIT_ACTION_LABELS = {
+    ("POST", f"{API_AUTH_PREFIX}/login"): "登入",
+    ("POST", f"{API_AUTH_PREFIX}/logout"): "登出",
+    ("POST", f"{API_ADMIN_PREFIX}/accounts"): "新增帳號",
+    ("PUT", f"{API_ADMIN_PREFIX}/accounts/{{username}}/password"): "修改密碼",
+    ("DELETE", f"{API_ADMIN_PREFIX}/accounts/{{username}}"): "刪除帳號",
+    ("POST", ADMIN_FAVICON_ROUTE): "上傳網站圖示",
+    ("DELETE", ADMIN_FAVICON_ROUTE): "移除網站圖示",
+    ("POST", f"{API_ADMIN_PREFIX}/upload-bg"): "上傳首頁底圖",
+    ("DELETE", f"{API_ADMIN_PREFIX}/bg"): "移除首頁底圖",
+    ("POST", f"{API_ADMIN_PREFIX}/index-text"): "修改首頁文字",
+    ("POST", API_ADMIN_BACKUP_ROUTE): "建立加密備份",
+    ("DELETE", f"{API_ADMIN_BACKUP_ROUTE}/{{job_id}}"): "取消備份",
+    ("GET", f"{API_ADMIN_BACKUP_ROUTE}/{{job_id}}/download"): "下載備份檔",
+    ("GET", f"{API_ADMIN_BACKUP_ROUTE}/{{job_id}}/key"): "下載備份金鑰檔",
+    ("POST", API_ADMIN_RESTORE_UPLOAD_ROUTE): "上傳待還原備份",
+    ("POST", f"{API_ADMIN_RESTORE_ROUTE}/{{pending_id}}/key"): "提供還原金鑰",
+    ("DELETE", API_ADMIN_RESTORE_UPLOAD_ROUTE): "取消待還原備份",
+    ("POST", f"{API_ADMIN_RESTORE_ROUTE}/{{pending_id}}/confirm"): "確認還原備份",
+    ("POST", f"{API_ADMIN_RESTORE_ROUTE}/previous/{{name}}/delete"): "刪除還原前資料",
+    ("POST", f"{API_ADMIN_PREFIX}/gallery-settings"): "修改照片集設定",
+    ("POST", f"{API_ADMIN_PREFIX}/announcement-settings"): "修改系統公告",
+    ("POST", f"{API_ADMIN_PREFIX}/fonts"): "上傳字型",
+    ("DELETE", f"{API_ADMIN_PREFIX}/fonts/{{filename}}"): "刪除字型",
+    ("DELETE", f"{API_ADMIN_PREFIX}/incoming/{{filename}}"): "刪除照片",
+    ("DELETE", f"{API_ADMIN_PREFIX}/incoming"): "清空所有照片",
+    ("POST", f"{API_ADMIN_PREFIX}/upload-incoming"): "上傳照片",
+    ("POST", f"{API_ADMIN_PREFIX}/open-incoming-folder"): "開啟照片資料夾",
+    ("POST", f"{API_ADMIN_PREFIX}/ngrok/domain"): "修改 ngrok 網域",
+    ("POST", f"{API_ADMIN_PREFIX}/ngrok/token"): "修改 ngrok Token",
+    ("PUT", f"{API_ADMIN_PREFIX}/ngrok/traffic-policy"): "修改 ngrok 防護規則",
+    ("POST", f"{API_ADMIN_PREFIX}/ngrok/start"): "啟動 ngrok",
+    ("POST", f"{API_ADMIN_PREFIX}/ngrok/stop"): "停止 ngrok",
+    ("POST", f"{API_ADMIN_PREFIX}/line/config"): "修改 LINE 設定",
+    ("POST", f"{API_ADMIN_PREFIX}/selfie-settings"): "修改自拍活動設定",
+    ("POST", f"{API_ADMIN_PREFIX}/templates"): "上傳模板",
+    ("POST", f"{API_ADMIN_PREFIX}/templates/{{template_id}}/slots"): "修改模板槽位",
+    ("DELETE", f"{API_ADMIN_PREFIX}/templates/{{template_id}}"): "刪除模板",
+    ("PUT", API_ADMIN_SYSTEM_SETTINGS_ROUTE): "修改系統參數",
+    ("GET", API_ADMIN_LOGS_DOWNLOAD_ROUTE): "下載系統日誌",
+    ("GET", API_ADMIN_AUDIT_DOWNLOAD_ROUTE): "下載操作紀錄",
+    ("POST", f"{API_ADMIN_PREFIX}/reset"): "系統重置",
+}
+
 HEALTH_LIVE_ROUTE = "/health/live"
 WS_CLOSE_SERVICE_RESTART = 1012
 WS_CLOSE_TRY_AGAIN_LATER = 1013

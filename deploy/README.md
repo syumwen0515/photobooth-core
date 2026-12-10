@@ -73,7 +73,7 @@ sudo .venv/bin/python -m pip install --require-hashes -r backend/requirements.lo
 | 位置 | 內容 | 可改位置？ |
 |---|---|---|
 | `backend/storage` | 照片、取件碼、帳號、所有後台設定 | 程式固定讀這個路徑，但它應該是**符號連結**，指向服務帳號可寫目錄裡的實際資料夾（見下方說明） |
-| `backend/logs/` | 輪替日誌檔，供後台「維護 → 系統日誌」 | `LOG_DIR` |
+| `backend/logs/` | 輪替日誌檔，供後台「維護 → 系統日誌」；後台操作紀錄 `audit.log`（「安全 → 操作紀錄」） | `LOG_DIR` |
 | `backend/backup_work/` | 後台建立備份與還原上傳的暫存，**啟動時會清空** | `BACKUP_WORK_DIR`（必須在 storage 外） |
 
 ```bash

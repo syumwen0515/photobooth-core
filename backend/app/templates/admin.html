@@ -489,6 +489,7 @@
         .access-textarea:disabled { opacity: 0.6; cursor: not-allowed; }
         .access-reset { font-size: 0.7rem; color: var(--wa-blue, #b8c5d6); text-decoration: underline; text-underline-offset: 2px; background: none; border: none; padding: 0; cursor: pointer; margin-left: 8px; }
         .access-ip { font-size: 0.8rem; }
+        .access-warning { color: #b45309; }
         .policy-editor { width: 100%; min-height: 16rem; resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.8rem; line-height: 1.5; tab-size: 2; white-space: pre; overflow-wrap: normal; overflow-x: auto; }
         .policy-status { font-size: 0.8rem; white-space: pre-wrap; }
         .policy-status.policy-error { color: #b91c1c; }
@@ -504,6 +505,21 @@
         .logs-entry.lv-ERROR, .logs-entry.lv-CRITICAL { border-left-color: #f87171; background: rgba(248,113,113,0.08); }
         .logs-more { display: block; margin: 0 auto 0.4rem; font-size: 0.72rem; color: var(--wa-blue, #b8c5d6); background: none; border: none; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
         .logs-empty { text-align: center; font-size: 0.75rem; color: var(--wa-blue, #b8c5d6); padding: 1.5rem 0; }
+        #auditRefreshBtn, #auditDownloadBtn { font-size: 0.75rem; padding: 6px 16px; }
+        .audit-viewer { max-height: 32rem; overflow: auto; border: 1px solid var(--border); border-radius: 0.5rem; background: var(--bg-input); }
+        .audit-row { display: grid; grid-template-columns: 9.5rem 6.5rem minmax(8rem, 1fr) 9rem 4.5rem; gap: 0.25rem 0.75rem; align-items: baseline; padding: 0.45rem 0.75rem; font-size: 0.75rem; line-height: 1.45; color: var(--text-main); border-bottom: 1px solid var(--border); border-left: 3px solid transparent; }
+        .audit-row:last-child { border-bottom: none; }
+        .audit-row.audit-head { position: sticky; top: 0; z-index: 1; background: var(--bg-card); color: var(--wa-blue, #b8c5d6); font-size: 0.7rem; }
+        .audit-row.res-denied { border-left-color: #e0b354; background: rgba(224,179,84,0.08); }
+        .audit-row.res-failed { border-left-color: #f87171; background: rgba(248,113,113,0.08); }
+        .audit-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.7rem; word-break: break-all; }
+        .audit-detail { grid-column: 3 / -1; font-size: 0.68rem; opacity: 0.75; word-break: break-all; }
+        .audit-result { font-size: 0.7rem; white-space: nowrap; }
+        @media (max-width: 640px) {
+            .audit-row { grid-template-columns: 1fr auto; }
+            .audit-row.audit-head { display: none; }
+            .audit-detail { grid-column: 1 / -1; }
+        }
         #saveAnnouncementBtn { font-size: 0.75rem; padding: 6px 16px; }
         #announcementContent { min-height: 150px; resize: vertical; white-space: pre-wrap; }
         #openFolderBtn,
@@ -1244,7 +1260,7 @@
                 <div class="px-5 pb-5 space-y-3 border-t border-wa-light">
                     <p class="text-xs text-wa-blue font-light pt-4" data-i18n="access.intro">每行一項，空白代表不限制。儲存前會確認你目前的連線仍然可以進入後台。萬一被擋在外面：用 SSH 登入伺服器執行 python -m app.settings_cli reset-access，幾秒內會清除白名單與信任網址；或用 SSH 通道（ssh -L）從本機開啟後台。有設定環境變數的項目以環境變數為準，這裡只能查看。</p>
                     <p id="accessClientIp" class="access-ip text-wa-gray font-light"></p>
-                    <p id="accessProxyWarning" class="access-ip text-sm font-light hidden" style="color:#b45309"></p>
+                    <p id="accessProxyWarning" class="access-ip access-warning text-sm font-light hidden"></p>
                     <div id="accessSettingsList"></div>
                     <div class="flex flex-wrap items-center gap-3">
                         <button id="saveAccessSettingsBtn" class="btn-primary" data-i18n="btn.saveApply">儲存並套用</button>
@@ -1411,6 +1427,52 @@
                             </div>
                         </div>
                     </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- ▸ 操作紀錄（僅 admin 可見；organizeDashboard() 搬到「安全」分頁） -->
+        <div id="auditCard" class="wa-card hidden">
+            <button class="acc-trigger w-full flex items-center justify-between px-5 py-4 transition-colors"
+                    data-acc="audit">
+                <div class="flex items-center gap-3">
+                    <span class="text-base font-light text-wa-gray" data-i18n="audit.title">操作紀錄</span>
+                    <span class="text-xs text-wa-blue font-light" data-i18n="audit.desc">誰、何時、從哪個 IP 做了哪些後台操作</span>
+                </div>
+            </button>
+            <div class="acc-body" id="acc-audit">
+                <div class="px-5 pb-5 space-y-3 border-t border-wa-light">
+                    <p class="text-xs text-wa-blue font-light pt-4" data-i18n="audit.intro">記錄登入、登出與所有會改變設定或資料的後台操作，以及下載備份、金鑰與日誌；一般瀏覽不記錄。已登入帳號被權限、CSRF 或 IP 白名單擋下也會記錄。不記錄送出的內容（密碼不會出現在這裡）。</p>
+                    <div class="logs-toolbar">
+                        <select id="auditActor" class="wa-select" aria-label="actor">
+                            <option value="" data-i18n="audit.allActors">全部帳號</option>
+                        </select>
+                        <select id="auditResult" class="wa-select" aria-label="result">
+                            <option value="" data-i18n="audit.allResults">全部結果</option>
+                            <option value="ok" data-i18n="audit.res.ok">成功</option>
+                            <option value="denied" data-i18n="audit.res.denied">被拒絕</option>
+                            <option value="failed" data-i18n="audit.res.failed">失敗</option>
+                        </select>
+                        <input type="search" id="auditQuery" class="wa-input logs-query" maxlength="100" data-i18n-placeholder="audit.search" placeholder="搜尋操作、IP、檔名">
+                    </div>
+                    <div class="flex flex-wrap items-center gap-3">
+                        <button id="auditRefreshBtn" class="btn-secondary" data-i18n="logs.refresh">重新整理</button>
+                        <button id="auditDownloadBtn" class="btn-secondary" data-i18n="audit.download">下載 CSV</button>
+                        <span id="auditInfo" class="text-xs text-wa-blue font-light"></span>
+                    </div>
+                    <div id="auditViewer" class="audit-viewer" role="table">
+                        <div class="audit-row audit-head" role="row">
+                            <span data-i18n="audit.col.time">時間</span>
+                            <span data-i18n="audit.col.actor">帳號</span>
+                            <span data-i18n="audit.col.action">操作</span>
+                            <span data-i18n="audit.col.ip">IP</span>
+                            <span data-i18n="audit.col.result">結果</span>
+                        </div>
+                        <div id="auditEntries"></div>
+                        <p id="auditEmpty" class="logs-empty hidden" data-i18n="logs.empty">沒有符合條件的紀錄</p>
+                        <button id="auditMoreBtn" class="logs-more hidden" data-i18n="logs.more">載入更早的紀錄</button>
+                    </div>
+                    <p class="text-xs text-wa-blue font-light" data-i18n="audit.hint">操作紀錄存在伺服器的日誌目錄（storage 以外），不會被備份、還原或系統重置清除；超過上限會自動刪除最舊的部分。</p>
                 </div>
             </div>
         </div>
@@ -1828,6 +1890,26 @@
             'logs.disabledEnv':    '日誌檔已由 LOG_FILE_ENABLED 關閉，請改用 journalctl 或主控台查看',
             'logs.loadFail':       '讀取日誌失敗：',
             'logs.downloadFail':   '下載日誌失敗：',
+            'audit.title':         '操作紀錄',
+            'audit.desc':          '誰、何時、從哪個 IP 做了哪些後台操作',
+            'audit.intro':         '記錄登入、登出與所有會改變設定或資料的後台操作，以及下載備份、金鑰與日誌；一般瀏覽不記錄。已登入帳號被權限、CSRF 或 IP 白名單擋下也會記錄。不記錄送出的內容（密碼不會出現在這裡）。',
+            'audit.allActors':     '全部帳號',
+            'audit.allResults':    '全部結果',
+            'audit.res.ok':        '成功',
+            'audit.res.denied':    '被拒絕',
+            'audit.res.failed':    '失敗',
+            'audit.search':        '搜尋操作、IP、檔名',
+            'audit.download':      '下載 CSV',
+            'audit.col.time':      '時間',
+            'audit.col.actor':     '帳號',
+            'audit.col.action':    '操作',
+            'audit.col.ip':        'IP',
+            'audit.col.result':    '結果',
+            'audit.hint':          '操作紀錄存在伺服器的日誌目錄（storage 以外），不會被備份、還原或系統重置清除；超過上限會自動刪除最舊的部分。',
+            'audit.info':          '紀錄檔 {0} / {1}',
+            'audit.error':         '紀錄寫入失敗：{0}',
+            'audit.loadFail':      '讀取操作紀錄失敗：',
+            'audit.downloadFail':  '下載操作紀錄失敗：',
             'backup.title':        '加密備份',
             'backup.desc':         '下載整個系統的加密備份',
             'backup.intro':        '備份包含所有照片、取件碼、模板、字型與網站設定（不含縮圖快取）。每份備份都用一把新產生的專屬金鑰加密（AES-256-GCM），伺服器不保存金鑰；只有同一組的備份檔與金鑰檔才能還原，檔案被修改、解壓縮後重新壓縮都會無法還原。',
@@ -2187,6 +2269,26 @@
             'logs.disabledEnv':    'Log file is turned off by LOG_FILE_ENABLED; use journalctl or the console instead',
             'logs.loadFail':       'Failed to load logs: ',
             'logs.downloadFail':   'Failed to download logs: ',
+            'audit.title':         'Audit Log',
+            'audit.desc':          'Who did what in the admin panel, when, and from which IP',
+            'audit.intro':         'Records sign-ins, sign-outs, every admin action that changes settings or data, and downloads of backups, keys and logs; plain viewing is not recorded. Signed-in users blocked by permissions, CSRF or the IP allowlist are recorded too. Submitted content is never stored (no passwords here).',
+            'audit.allActors':     'All accounts',
+            'audit.allResults':    'All results',
+            'audit.res.ok':        'OK',
+            'audit.res.denied':    'Denied',
+            'audit.res.failed':    'Failed',
+            'audit.search':        'Search action, IP, file name',
+            'audit.download':      'Download CSV',
+            'audit.col.time':      'Time',
+            'audit.col.actor':     'Account',
+            'audit.col.action':    'Action',
+            'audit.col.ip':        'IP',
+            'audit.col.result':    'Result',
+            'audit.hint':          'The audit log lives in the server log directory (outside storage), so backups, restores and system resets do not touch it; the oldest part is removed when the size limit is reached.',
+            'audit.info':          'Audit files {0} / {1}',
+            'audit.error':         'Failed to write audit log: {0}',
+            'audit.loadFail':      'Failed to load audit log: ',
+            'audit.downloadFail':  'Failed to download audit log: ',
             'backup.title':        'Encrypted Backup',
             'backup.desc':         'Download an encrypted backup of the whole system',
             'backup.intro':        'Includes all photos, pickup codes, templates, fonts and site settings (thumbnail cache excluded). Each backup is encrypted (AES-256-GCM) with a freshly generated key of its own, which the server does not keep; only the matching backup and key file can restore it, and any modification, or unzipping and re-zipping, makes it unrestorable.',
@@ -2528,7 +2630,7 @@
             activities: ['selfieCard'],
             connections: ['ngrokCard', 'ngrokPolicyCard', 'lineCard'],
             photos: ['incomingCard'],
-            security: ['accountsCard', 'systemSettingsCard', 'accessSettingsCard'],
+            security: ['accountsCard', 'systemSettingsCard', 'accessSettingsCard', 'auditCard'],
             system: ['perfCard', 'backupCard', 'restoreCard', 'logsCard', 'resetCard'],
         };
         Object.entries(cardGroups).forEach(([tabId, cardIds]) => {
@@ -2545,7 +2647,7 @@
         });
 
         ['backgroundCard', 'customFontsCard', 'indexTextCard', 'galleryCard', 'selfieCard',
-            'ngrokCard', 'ngrokPolicyCard', 'lineCard', 'perfCard', 'systemSettingsCard', 'accessSettingsCard', 'accountsCard', 'backupCard', 'restoreCard', 'logsCard'].forEach(cardId => {
+            'ngrokCard', 'ngrokPolicyCard', 'lineCard', 'perfCard', 'systemSettingsCard', 'accessSettingsCard', 'accountsCard', 'backupCard', 'restoreCard', 'logsCard', 'auditCard'].forEach(cardId => {
             const card = document.getElementById(cardId);
             const trigger = card?.querySelector('.acc-trigger');
             const body = card?.querySelector('.acc-body');
@@ -2569,6 +2671,7 @@
         tabPanels.forEach(p => p.classList.toggle('active', p.id === `tab-${tabId}`));
         history.replaceState(null, '', `#${tabId}`);
         if (typeof updatePerfPolling === 'function') updatePerfPolling();
+        if (tabId === 'security' && typeof loadAudit === 'function' && _logsIsSuperAdmin) loadAudit();
         if (typeof updateLogsPolling === 'function') {
             if (tabId === 'system' && _logsIsSuperAdmin) loadLogs();
             updateLogsPolling();
@@ -2825,6 +2928,123 @@
     document.getElementById('logsQuery').addEventListener('input', () => {
         clearTimeout(_logsQueryTimer);
         _logsQueryTimer = setTimeout(() => loadLogs(), 400);
+    });
+
+    // ═══════════════════════════════════════════════
+    // 操作紀錄（僅 admin）
+    // ═══════════════════════════════════════════════
+    const AUDIT_API = `${API_URL}/api/admin/audit-log`;
+    let _auditNextBefore = null;
+    let _auditSeq = 0;
+    let _auditQueryTimer = null;
+
+    function _auditParams() {
+        return {
+            actor: document.getElementById('auditActor').value,
+            result: document.getElementById('auditResult').value,
+            q: document.getElementById('auditQuery').value.trim(),
+        };
+    }
+
+    function _formatAuditTime(entry) {
+        const d = new Date(entry.ts * 1000);
+        if (isNaN(d)) return entry.time || '';
+        const pad = n => String(n).padStart(2, '0');
+        return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+    }
+
+    function _auditCell(text, className = '') {
+        const el = document.createElement('span');
+        if (className) el.className = className;
+        el.textContent = text;
+        return el;
+    }
+
+    function _renderAuditEntry(entry) {
+        const row = document.createElement('div');
+        row.className = `audit-row res-${entry.result}`;
+        row.setAttribute('role', 'row');
+        row.title = `${entry.method} ${entry.path} → ${entry.status}`;
+        row.appendChild(_auditCell(_formatAuditTime(entry), 'audit-mono'));
+        row.appendChild(_auditCell(entry.actor));
+        row.appendChild(_auditCell(entry.action));
+        row.appendChild(_auditCell(entry.ip, 'audit-mono'));
+        row.appendChild(_auditCell(`${t('audit.res.' + entry.result)} ${entry.status}`, 'audit-result'));
+        const detail = Object.entries(entry.detail || {})
+            .map(([k, v]) => `${k}: ${Array.isArray(v) ? (v.length ? v.join(', ') : '—') : v}`)
+            .join('　');
+        if (detail) row.appendChild(_auditCell(detail, 'audit-detail audit-mono'));
+        return row;
+    }
+
+    function _updateAuditActors(actors) {
+        const select = document.getElementById('auditActor');
+        const current = select.value;
+        const wanted = new Set(actors);
+        if (current) wanted.add(current);
+        const existing = Array.from(select.options).slice(1).map(o => o.value);
+        if (existing.join('\n') === Array.from(wanted).sort().join('\n')) return;
+        while (select.options.length > 1) select.remove(1);
+        Array.from(wanted).sort().forEach(name => {
+            const opt = document.createElement('option');
+            opt.value = name;
+            opt.textContent = name;
+            select.appendChild(opt);
+        });
+        select.value = current;
+    }
+
+    async function loadAudit(older = false) {
+        if (!_logsIsSuperAdmin) return;
+        if (older && !_auditNextBefore) return;
+        const seq = ++_auditSeq;
+        const params = _auditParams();
+        if (older) params.before_id = _auditNextBefore;
+        try {
+            const res = await axios.get(AUDIT_API, {params});
+            if (seq !== _auditSeq) return;
+            const data = res.data;
+            const list = document.getElementById('auditEntries');
+            const frag = document.createDocumentFragment();
+            data.entries.forEach(entry => frag.appendChild(_renderAuditEntry(entry)));
+            if (older) list.appendChild(frag); else list.replaceChildren(frag);
+            _auditNextBefore = data.next_before_id;
+            document.getElementById('auditMoreBtn').classList.toggle('hidden', !data.has_more);
+            document.getElementById('auditEmpty').classList.toggle('hidden', list.childElementCount > 0);
+            _updateAuditActors(data.actors || []);
+            const info = document.getElementById('auditInfo');
+            info.textContent = data.error
+                ? t('audit.error', data.error)
+                : t('audit.info', _formatBytes(data.size_bytes), _formatBytes(data.max_bytes));
+        } catch (err) {
+            if (seq === _auditSeq && err.response?.status !== 403) {
+                showToast(t('audit.loadFail') + (err.response?.data?.detail || ''), 'error');
+            }
+        }
+    }
+
+    async function downloadAudit() {
+        const btn = document.getElementById('auditDownloadBtn');
+        btn.disabled = true;
+        try {
+            const res = await axios.get(`${AUDIT_API}/download`, {params: _auditParams(), responseType: 'blob'});
+            _saveBlob(res, 'photobooth-audit.csv');
+            loadAudit();  // 下載本身也會留下一筆紀錄
+        } catch (err) {
+            showToast(t('audit.downloadFail') + (await _errorDetail(err)), 'error');
+        } finally {
+            btn.disabled = false;
+        }
+    }
+
+    document.getElementById('auditRefreshBtn').addEventListener('click', () => loadAudit());
+    document.getElementById('auditMoreBtn').addEventListener('click', () => loadAudit(true));
+    document.getElementById('auditDownloadBtn').addEventListener('click', downloadAudit);
+    document.getElementById('auditActor').addEventListener('change', () => loadAudit());
+    document.getElementById('auditResult').addEventListener('change', () => loadAudit());
+    document.getElementById('auditQuery').addEventListener('input', () => {
+        clearTimeout(_auditQueryTimer);
+        _auditQueryTimer = setTimeout(() => loadAudit(), 400);
     });
 
     // ═══════════════════════════════════════════════
@@ -4103,6 +4323,7 @@
             document.getElementById('accessSettingsCard').classList.toggle('hidden', !isSuperAdmin);
             document.getElementById('restoreCard').classList.toggle('hidden', !isSuperAdmin);
             document.getElementById('logsCard').classList.toggle('hidden', !isSuperAdmin);
+            document.getElementById('auditCard').classList.toggle('hidden', !isSuperAdmin);
             document.getElementById('ngrokPolicyCard').classList.toggle('hidden', !isSuperAdmin);
             _logsIsSuperAdmin = isSuperAdmin;
             updateTabVisibility();
@@ -4113,6 +4334,7 @@
                 loadRestoreStatus();
                 loadPreviousStorage();
                 if (document.getElementById('tab-system').classList.contains('active')) loadLogs();
+                if (document.getElementById('tab-security').classList.contains('active')) loadAudit();
             }
             updateLogsPolling();
             renderAccounts(res.data.accounts, res.data.current, res.data.super_admin);
