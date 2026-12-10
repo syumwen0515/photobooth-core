@@ -26,7 +26,7 @@ from typing import Any, Callable, Dict, List, Mapping, Literal, Optional, Tuple
 import bleach
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, WebSocket, WebSocketDisconnect, Cookie, Request
 from websockets.exceptions import ConnectionClosedError
-from fastapi.responses import HTMLResponse, FileResponse, RedirectResponse, Response, JSONResponse, PlainTextResponse
+from fastapi.responses import HTMLResponse, FileResponse, RedirectResponse, Response, JSONResponse, PlainTextResponse, StreamingResponse
 from starlette.background import BackgroundTask
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
@@ -40,7 +40,7 @@ from datetime import datetime
 from app.watcher import start_watcher
 from app.ngrok_manager import start_tunnel, stop_tunnel, normalize_domain, get_tunnel_url, is_active as ngrok_is_active, update_traffic_policy
 from app import ngrok_policy
-from app import auth, line_bot
+from app import auth, line_bot, photo_metadata
 from app.log_store import LogStore, Redactor, LEVEL_ORDER as LOG_LEVEL_ORDER
 from app.backup_crypto import BackupKeyError
 from app.backup_keys import build_key_file, parse_key_file
@@ -3238,19 +3238,30 @@ async def photo_download_page(code: str, request: Request) -> HTMLResponse:
 
 
 @app.get("/api/photo/{code}", tags=["Photo Pickup"])
-async def serve_photo(code: str, request: Request, dl: int = 0) -> FileResponse:
+async def serve_photo(code: str, request: Request, dl: int = 0) -> StreamingResponse:
+    """取件原圖：移除 EXIF／GPS／XMP 等中繼資料後提供（影像資料不重新編碼）。
+
+    管理端 /static/incoming/ 仍是相機原檔；這裡是公開取件出口，不得改回直接回傳原檔。
+    """
     try:
         _, file_path = _resolve_pickup_code(request, code)
     except _PickupNotFound:
         raise HTTPException(status_code=404, detail=PICKUP_NOT_FOUND_DETAIL)
+    try:
+        cleaned = await asyncio.get_running_loop().run_in_executor(
+            None, photo_metadata.plan_clean_photo, file_path
+        )
+    except Exception as e:
+        logger.error(f"取件照片中繼資料移除失敗 {file_path.name}: {e}")
+        raise HTTPException(status_code=500, detail="照片處理失敗")
     filename = file_path.name
     ext = file_path.suffix.lower()
     media_type = {"png": "image/png", "gif": "image/gif", "webp": "image/webp"}.get(ext.lstrip("."), "image/jpeg")
     disposition = f"attachment; filename*=UTF-8''{quote(filename)}" if dl else "inline"
-    return FileResponse(
-        file_path,
+    return StreamingResponse(
+        cleaned.iter_bytes(),  # 同步產生器由 Starlette 放到 threadpool 讀檔
         media_type=media_type,
-        headers={"Content-Disposition": disposition},
+        headers={"Content-Disposition": disposition, "Content-Length": str(cleaned.size)},
     )
 
 

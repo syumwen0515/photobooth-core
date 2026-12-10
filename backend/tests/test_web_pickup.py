@@ -1,3 +1,4 @@
+import io
 import tempfile
 import time
 import unittest
@@ -7,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
+from PIL import Image
 
 from app import main
 
@@ -47,7 +49,9 @@ class WebPickupTests(unittest.TestCase):
         self.thumbs = root / "thumbs"
         self.incoming.mkdir()
         self.thumbs.mkdir()
-        (self.incoming / "photo.jpg").write_bytes(b"jpeg-bytes")
+        buf = io.BytesIO()
+        Image.new("RGB", (8, 8), "white").save(buf, "JPEG")
+        (self.incoming / "photo.jpg").write_bytes(buf.getvalue())
         self.clock = 1000.0
         self.patches = [
             patch.dict(main._runtime_settings._values, {

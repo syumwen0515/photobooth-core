@@ -28,9 +28,12 @@ _sessions: dict = {}
 
 _LOGIN_MAX_ATTEMPTS = 5
 _LOGIN_LOCKOUT_MINUTES = 10
-_failed_logins: dict = {}  # username → {"count": int, "first_at": datetime}
+_failed_logins: dict = {}  # (username, scope) → {"count": int, "first_at": datetime}
+# 每小時清理之間的上限：帳號名稱可任意填，沒有上限時大量隨機名稱會讓這張表一直長大
+_FAILED_LOGINS_MAX_ENTRIES = 10_000
 
 _PBKDF2_ITERATIONS = 260_000
+_DUMMY_SALT = secrets.token_hex(16)
 
 
 def init(accounts_file: Path) -> None:
@@ -61,10 +64,10 @@ def _verify_password(password: str, account: dict) -> bool:
     algo = account.get("algo", "sha256")
     if algo == "pbkdf2":
         return hmac.compare_digest(account["password_hash"], _hash_password_pbkdf2(password, account["salt"]))
-    # 舊 SHA-256 帳號：驗證成功後自動升級
-    if hmac.compare_digest(account["password_hash"], _hash_password_sha256(password, account["salt"])):
-        return True
-    return False
+    # 舊 SHA-256 帳號：驗證成功後自動升級。SHA-256 只要幾微秒，另外跑一次 PBKDF2，
+    # 讓回應時間與一般帳號、不存在的帳號一致，無法從時間分辨帳號種類或是否存在
+    _hash_password_pbkdf2(password, _DUMMY_SALT)
+    return hmac.compare_digest(account["password_hash"], _hash_password_sha256(password, account["salt"]))
 
 
 def _upgrade_to_pbkdf2(username: str, password: str) -> None:
@@ -196,7 +199,6 @@ def _cleanup_stale_initial_password_file() -> None:
 # 只以帳號為單位時，任何人送 5 次錯誤密碼就能把固定名稱的 admin 一直鎖在外面。
 
 CONFIRM_SCOPE = "confirm"
-_DUMMY_SALT = secrets.token_hex(16)
 
 
 def _attempt_key(username: str, scope: str) -> tuple:
@@ -218,9 +220,26 @@ def _record_failed_login(username: str, scope: str = "") -> None:
     key = _attempt_key(username, scope)
     record = _failed_logins.get(key)
     if not record or datetime.now() - record["first_at"] > timedelta(minutes=_LOGIN_LOCKOUT_MINUTES):
+        if key not in _failed_logins and len(_failed_logins) >= _FAILED_LOGINS_MAX_ENTRIES:
+            _make_room_for_failed_login()
         _failed_logins[key] = {"count": 1, "first_at": datetime.now()}
     else:
         record["count"] += 1
+
+
+def _make_room_for_failed_login() -> None:
+    """表滿時先清過期紀錄；仍然滿就丟掉最舊、尚未達鎖定門檻的紀錄，已鎖定的帳號保持鎖定。"""
+    cleanup_failed_logins()
+    overflow = len(_failed_logins) - _FAILED_LOGINS_MAX_ENTRIES + 1
+    if overflow <= 0:
+        return
+    candidates = sorted(
+        (record["first_at"], key)
+        for key, record in _failed_logins.items()
+        if record["count"] < _LOGIN_MAX_ATTEMPTS
+    )
+    for _, key in candidates[:overflow]:
+        del _failed_logins[key]
 
 
 def _clear_failed_logins(username: str, scope: str = "") -> None:

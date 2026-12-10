@@ -97,6 +97,7 @@ backend/app/
 ├── backup_keys.py   ← 每份備份專屬的 .pbkey 金鑰檔格式（伺服器不保存金鑰）
 ├── restore_jobs.py  ← 後台上傳、驗證待還原備份的狀態管理（還原流程本身在 main.py）
 ├── persistence.py   ← JSON 原子寫入
+├── photo_metadata.py ← 取件下載前移除照片中繼資料（不重新編碼，只重組檔頭）
 ├── log_store.py     ← 系統日誌檔：寫入前遮蔽敏感值、輪替、後台篩選／分頁／匯出
 ├── runtime_settings.py ← 後台「系統參數」：可即時調整的設定（環境變數優先、驗證上下限）
 ├── settings_cli.py  ← 伺服器上查看／重設系統參數（被擋在後台外時 reset-access）
@@ -179,6 +180,7 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 
 | 日期 | 決策 | 原因 |
 |------|------|------|
+| 2026-12-10 | 資安檢測 L7、L8：舊 SHA-256 帳號驗證時也跑一次 PBKDF2；登入失敗紀錄 `_failed_logins` 上限 `_FAILED_LOGINS_MAX_ENTRIES`（表滿先清過期，再丟最舊、未達鎖定門檻的紀錄）；公開取件 `GET /api/photo/{code}` 改由 `photo_metadata.plan_clean_photo()` 移除中繼資料後串流 | L7：不存在的帳號早已跑假雜湊，但舊帳號只算 SHA-256，回應時間仍能分辨；帳號名稱可任意填，每小時清理之間沒有上限。L8：相機直接放入的原檔帶機型、序號、GPS，取件下載原樣送出。不重新編碼：JPEG 只重組檔頭（保留 JFIF、ICC、Adobe 與解碼表格，丟棄其他 APPn、COM 與 EOI 後的附加預覽圖），影像資料按位元組串流，畫質不變也不多佔磁碟；原本的 Orientation 另寫成只含該欄位的最小 EXIF，直拍照片不會變橫。PNG 丟 `PHOTO_STRIP_PNG_CHUNKS`。解析失敗改用 Pillow 重新編碼（不帶中繼資料）。`storage/incoming/` 原檔與管理端 `/static/incoming/` 不變。回應為 `StreamingResponse`，不支援 Range |
 | 2026-12-10 | 網頁取件 `/pickup`：訪客輸入取件碼後以 JSON `POST /api/pickup` 查詢，成功跳轉既有 `/download/{code}`；首頁加入口。所有公開取件入口（`/api/pickup`、`/download/{code}`、`/api/photo/{code}`、`/thumb`）改走 `_resolve_pickup_code()`：先查「猜錯暫停」→ 既有 `_check_code_rate_limit` → `_normalize_pickup_code()` 白名單 → 查表 → 確認檔案在 `INCOMING_DIR` 內；失敗一律同一個 404（格式錯、查無、檔案不在都一樣）並計入 `_pickup_fail_log`，達 `pickup_fail_limit` 即暫停該 IP 的取件查詢 `pickup_block_duration_seconds`（後台系統參數可調）。LINE 的 `_lookup_code()` 套同一白名單但不做容錯正規化（輸入會原樣放進網址），行為不變 | 使用者希望不一定要透過 LINE 取件，並擔心輸入框成為資安破口。沒有資料庫，查詢是記憶體 dict，不存在 SQL 注入；實際風險是暴力猜碼（32^6 ≈ 10 億組，但照片數多時單 IP 每分鐘 30 次一天可猜 4 萬組），所以加「只算錯誤」的暫停，正常客人看縮圖／下載不累計；成功查詢不重設計數，避免攻擊者夾帶自己的有效碼。只收 JSON 且有 Origin 時須為本站，避免他站讓訪客瀏覽器代猜而害訪客被暫停。暫停只影響取件、不影響其他頁面；與掃描封鎖一樣是單程序記憶體狀態。共用出口 IP（未設 `TRUSTED_PROXY_IPS` 的獨立 ngrok）時，一人猜錯會讓所有人暫停取件 |
 | 2026-12-09 | 防爬蟲：`/robots.txt` 全站禁止、所有回應加 `X-Robots-Tag`、各頁加 robots meta；ngrok 範本新增「擋掉搜尋引擎與 AI 爬蟲」 | 使用者要求先防爬蟲、會干擾使用的不做（不做 F12 偵測）。noindex 不影響聊天軟體連結預覽，所以取件連結分享照常；ngrok 範本以 `req.user_agent.contains()` 列舉爬蟲名稱（不用 `is_bot`，它會連 LINE／Facebook 預覽一起擋），並排除 `/api/line/` |
 | 2026-12-09 | 後台「連線 → ngrok 防護規則」：admin 以 YAML 編輯 ngrok Traffic Policy，啟動 ngrok 時套用、執行中儲存即時更新 | 使用者要求在 ngrok 邊緣加防護（IP 限制、限流、擋掃描）。原始 YAML 存 `storage/ngrok_traffic_policy.yml`（保留註解、進一般備份、重置清除）；`ngrok_policy.parse_policy()` 以 `yaml.safe_load` 解析，只檢查結構（`on_tcp_connect`／`on_http_request`／`on_http_response`、規則 `name`／`expressions`／`actions`、動作 `type`／`config`），拒絕錨點／別名（轉 JSON 會展開）與無法轉 JSON 的值，大小 64 KB、200 條上限；動作細節交給 ngrok，agent 的錯誤原文回傳後台。pyngrok 9 走 agent `/api/endpoints`，`traffic_policy` 以 JSON 物件隨 `connect()` 送出；即時更新用 `PUT /api/endpoints`，agent 會整個取代 endpoint，所以必須帶 name、url、upstream 與建立時的選項（`_tunnel_options`），不帶 `traffic_policy` 即移除。即時更新失敗時檔案仍儲存，提示重新啟動。已儲存的 policy 壞掉時拒絕啟動 ngrok（不默默以無防護上線）。只有 admin 可讀寫（規則可能含管理員 IP），儲存需密碼再確認；救援為 `settings_cli clear-ngrok-policy` + SSH 通道重新啟動 ngrok。`validate` 端點不寫 storage，列入 `BACKUP_GUARD_EXEMPT_PREFIXES` |
@@ -280,6 +282,7 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 - **不得**在不驗證路徑的情況下讀取或刪除用戶端提供的 filename
 - **不得**在 WebSocket endpoint 跳過 Session 驗證
 - **不得**在 HTML 模板中直接插入未驗證的用戶輸入（經 `_normalize_pickup_code()` 白名單且查表成功的取件碼除外）
+- **不得**讓公開取件下載（`/api/photo/{code}`）改回直接回傳 `incoming/` 原檔 — 必須經 `photo_metadata.plan_clean_photo()` 移除 EXIF／GPS 等中繼資料；新增其他會交出原檔的公開出口時同樣處理
 - **不得**讓公開取件入口繞過 `_resolve_pickup_code()`（猜錯暫停、速率限制、格式白名單、同一種 404）；**不得**讓不同失敗原因回傳不同訊息或狀態碼，或在查詢成功時清除錯誤計數；`/api/pickup` 須維持只收 `application/json` 與 Origin 檢查
 - **不得**在 `main.py` 中定義新的魔法數字或字串常數 — 必須加到 `config.py`
 - **不得**讓後台備份端點略過 `SUPER_ADMIN_USERNAME` 檢查、密碼再確認或既有 Session／CSRF／Origin 保護；**不得**在後台流程將備份金鑰寫入 `storage/`、備份檔、伺服器磁碟或日誌（伺服器只在記憶體保留，逾時清除；只有 CLI `--encrypt` 會依使用者指定把 `.pbkey` 寫到 storage 外，且拒絕覆蓋）、讓多份備份共用同一把金鑰、在伺服器保留明文備份、或在工作目錄位於 storage 內時建立備份；後台下載的備份必須經 `EncryptingWriter` 加密；新增會改動 storage 的管理端狀態變更路由時，不得加入 `BACKUP_GUARD_EXEMPT_PREFIXES`（建立中的備份必須先警告並取消）
