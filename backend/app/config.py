@@ -24,6 +24,10 @@ for directory in [INCOMING_DIR, TEMPLATE_DIR]:
 
 # 檔案類型設定
 SUPPORTED_IMAGE_FORMATS = ('.jpg', '.jpeg', '.png')
+# 取件下載前移除的中繼資料（app/photo_metadata.py）：PNG 丟棄的區塊、串流讀檔大小、解析失敗時重新編碼的 JPEG 品質
+PHOTO_STRIP_PNG_CHUNKS = frozenset({b"eXIf", b"tEXt", b"zTXt", b"iTXt", b"tIME"})
+PHOTO_STRIP_STREAM_CHUNK_BYTES = 256 * 1024
+PHOTO_STRIP_REENCODE_JPEG_QUALITY = 95
 WEBP_FORMAT = "WEBP"
 WEBP_MEDIA_TYPE = "image/webp"
 WEBP_EXTENSION = ".webp"
