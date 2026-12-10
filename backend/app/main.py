@@ -62,6 +62,7 @@ from app.config import (
     NGROK_DEFAULT_PORT,
     APP_TITLE, APP_VERSION, APP_DESCRIPTION,
     TEMPLATE_DIR, INCOMING_DIR, STORAGE_DIR,
+    PUBLIC_THEME_PARTIAL, PUBLIC_THEME_PLACEHOLDER,
     BG_DIR, ACCOUNTS_FILE,
     CORS_ORIGINS, CORS_ALLOW_CREDENTIALS, CORS_ALLOW_METHODS, CORS_ALLOW_HEADERS,
     MAX_FILE_SIZE_BYTES, SUPPORTED_IMAGE_FORMATS,
@@ -1703,6 +1704,11 @@ def _get_html(name: str) -> str:
     return _html_cache[name]
 
 
+def _with_public_theme(html: str) -> str:
+    """插入前台共用的深淺色模式片段（須在 _apply_nonce 之前呼叫，片段內的 nonce 佔位符才會被替換）。"""
+    return html.replace(PUBLIC_THEME_PLACEHOLDER, _get_html(PUBLIC_THEME_PARTIAL), 1)
+
+
 # ==================== 頁面路由 ====================
 
 @app.get(ROBOTS_TXT_ROUTE, response_class=PlainTextResponse, include_in_schema=False)
@@ -1741,7 +1747,9 @@ async def get_index(request: Request) -> str:
 
 @app.get(SELFIE_PAGE_ROUTE, response_class=HTMLResponse, tags=["Pages"])
 async def get_selfie_page(request: Request) -> str:
-    html = _get_html("app.html").replace("__QR_CODE_GENERATOR__", _get_html("vendor/qrcode-generator-1.4.4.js"))
+    html = _with_public_theme(_get_html("app.html")).replace(
+        "__QR_CODE_GENERATOR__", _get_html("vendor/qrcode-generator-1.4.4.js")
+    )
     return _apply_nonce(html, request.state.csp_nonce)
 
 
@@ -3300,7 +3308,7 @@ async def save_line_config(request: LineConfigRequest, pb_session: Optional[str]
 async def get_pickup_page(request: Request) -> HTMLResponse:
     """網頁取件：輸入取件碼領取照片（LINE Bot 以外的另一個入口）。"""
     try:
-        return HTMLResponse(_apply_nonce(_get_html("pickup.html"), request.state.csp_nonce))
+        return HTMLResponse(_apply_nonce(_with_public_theme(_get_html("pickup.html")), request.state.csp_nonce))
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail="頁面不存在")
 
@@ -3347,7 +3355,9 @@ async def photo_download_page(code: str, request: Request) -> HTMLResponse:
             status_code=404,
         )
     try:
-        html = _apply_nonce(_get_html("download.html"), request.state.csp_nonce).replace("{code}", code)
+        html = _apply_nonce(_with_public_theme(_get_html("download.html")), request.state.csp_nonce).replace(
+            "{code}", code
+        )
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail="頁面不存在")
     return HTMLResponse(html)

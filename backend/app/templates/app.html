@@ -7,6 +7,7 @@
     <title>風嶺拍貼機 — 自拍拍貼</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@100;200;300;400&display=swap">
+    <!-- __PB_PUBLIC_THEME__ -->
     <style nonce="__CSP_NONCE__">
         * { box-sizing: border-box; margin: 0; padding: 0; }
         [hidden] { display: none !important; }
@@ -17,8 +18,8 @@
             align-items: center;
             justify-content: center;
             padding: 1.5rem 1rem;
-            background: #f5f5f0;
-            color: #2b2b2b;
+            background: var(--pb-bg);
+            color: rgb(var(--pb-ink));
             overflow-x: hidden;
         }
         .frame-corner { position: absolute; width: 24px; height: 24px; }
@@ -35,13 +36,13 @@
         .app-card { width: 100%; max-width: 360px; display: flex; flex-direction: column; gap: 18px; }
         .app-card section { display: flex; flex-direction: column; gap: 14px; }
         .title { text-align: center; font-weight: 200; font-size: 1.1rem; letter-spacing: 0.3em; text-indent: 0.3em; }
-        .hint  { text-align: center; font-size: 0.62rem; letter-spacing: 0.14em; line-height: 1.8; color: rgba(43, 43, 43, 0.55); font-weight: 300; }
-        .error { text-align: center; font-size: 0.62rem; letter-spacing: 0.1em; color: #b45454; min-height: 1em; }
+        .hint  { text-align: center; font-size: 0.62rem; letter-spacing: 0.14em; line-height: 1.8; color: rgba(var(--pb-ink), 0.55); font-weight: 300; }
+        .error { text-align: center; font-size: 0.62rem; letter-spacing: 0.1em; color: var(--pb-error); min-height: 1em; }
 
         .tpl-list { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; }
         .tpl-card {
-            border: 1px solid rgba(43, 43, 43, 0.15);
-            background: #fff;
+            border: 1px solid rgba(var(--pb-ink), 0.15);
+            background: var(--pb-surface);
             padding: 8px;
             border-radius: 2px;
             cursor: pointer;
@@ -53,8 +54,8 @@
             appearance: none;
         }
         .tpl-card:active { transform: scale(0.98); }
-        .tpl-card img { width: 100%; display: block; background: rgba(43, 43, 43, 0.04); }
-        .tpl-name { font-size: 0.6rem; letter-spacing: 0.14em; color: rgba(43, 43, 43, 0.65); }
+        .tpl-card img { width: 100%; display: block; background: rgba(var(--pb-ink), 0.04); }
+        .tpl-name { font-size: 0.6rem; letter-spacing: 0.14em; color: rgba(var(--pb-ink), 0.65); }
 
         .cam-box {
             position: relative;
@@ -62,7 +63,7 @@
             overflow: hidden;
             border-radius: 4px;
             background: #1c1c1c;
-            box-shadow: 0 4px 24px rgba(0, 0, 0, 0.12);
+            box-shadow: 0 4px 24px var(--pb-shadow);
         }
         .cam-video { width: 100%; height: 100%; object-fit: cover; display: block; }
         .cam-video.mirror { transform: scaleX(-1); }
@@ -71,20 +72,20 @@
             font-size: 4rem; font-weight: 100; color: #fff; text-shadow: 0 2px 12px rgba(0, 0, 0, 0.5);
             pointer-events: none;
         }
-        .progress { text-align: center; font-size: 0.6rem; letter-spacing: 0.22em; color: rgba(43, 43, 43, 0.55); }
+        .progress { text-align: center; font-size: 0.6rem; letter-spacing: 0.22em; color: rgba(var(--pb-ink), 0.55); }
         .shots { display: flex; gap: 6px; justify-content: center; flex-wrap: wrap; }
-        .shots img { width: 56px; height: 56px; object-fit: cover; border-radius: 2px; border: 1px solid rgba(43, 43, 43, 0.15); }
+        .shots img { width: 56px; height: 56px; object-fit: cover; border-radius: 2px; border: 1px solid rgba(var(--pb-ink), 0.15); }
 
         .btn {
             display: block; width: 100%; padding: 12px 0;
             font-size: 0.72rem; font-weight: 300; letter-spacing: 0.22em; text-indent: 0.22em; text-align: center;
-            border: 1px solid rgba(43, 43, 43, 0.18); color: rgba(43, 43, 43, 0.7);
+            border: 1px solid rgba(var(--pb-ink), 0.18); color: rgba(var(--pb-ink), 0.7);
             border-radius: 2px; background: none; cursor: pointer; font-family: inherit;
             -webkit-appearance: none; appearance: none; transition: all 0.3s ease;
         }
         .btn:active { transform: scale(0.98); }
         .btn:disabled { opacity: 0.45; cursor: default; transform: none; }
-        .btn-primary { background: rgba(43, 43, 43, 0.82); color: #fff; border-color: transparent; }
+        .btn-primary { background: rgba(var(--pb-ink), 0.82); color: var(--pb-on-ink); border-color: transparent; }
         .actions { display: flex; flex-direction: column; gap: 10px; }
         .result-layout, .result-qr-panel, .result-pickup, .result-code-group {
             display: flex; flex-direction: column; gap: 14px;
