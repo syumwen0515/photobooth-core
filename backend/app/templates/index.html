@@ -76,6 +76,18 @@
             text-align: center;
             text-decoration: none;
         }
+        .hero-actions { display: flex; flex-direction: column; align-items: center; gap: 1.1rem; }
+        .hero-pickup-link {
+            font-size: 0.62rem;
+            font-weight: 300;
+            letter-spacing: 0.2em;
+            color: rgba(245, 245, 240, 0.5);
+            text-decoration: none;
+            border-bottom: 1px solid rgba(184, 197, 214, 0.25);
+            padding-bottom: 2px;
+            transition: color 0.3s ease, border-color 0.3s ease;
+        }
+        .hero-pickup-link:hover { color: rgba(245, 245, 240, 0.88); border-color: rgba(184, 197, 214, 0.6); }
         .btn-ghost:hover {
             border-color: rgba(184, 197, 214, 0.65);
             color: rgba(245, 245, 240, 0.92);
@@ -491,8 +503,9 @@
             </div>
 
             <!-- Action button -->
-            <div class="anim d4">
+            <div class="anim d4 hero-actions">
                 <a href="/app" class="btn-ghost" data-i18n="idx.selfie">開始自拍</a>
+                <a href="/pickup" class="hero-pickup-link" data-i18n="idx.pickup">輸入取件碼領取照片</a>
             </div>
 
         </div>
@@ -557,6 +570,7 @@
 const TRANSLATIONS = {
     'zh-TW': {
         'idx.selfie':       '進入拍貼',
+        'idx.pickup':       '輸入取件碼領取照片',
         'idx.gallery':      'GALLERY',
         'idx.galleryTitle': '照片集',
         'idx.galleryEmpty': '目前尚無照片',
@@ -565,6 +579,7 @@ const TRANSLATIONS = {
     },
     'en': {
         'idx.selfie':       'Start Selfie',
+        'idx.pickup':       'Enter pickup code',
         'idx.gallery':      'GALLERY',
         'idx.galleryTitle': 'Gallery',
         'idx.galleryEmpty': 'No photos yet',

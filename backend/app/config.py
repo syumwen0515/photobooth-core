@@ -84,7 +84,7 @@ LOG_VIEW_DEFAULT_LIMIT = 200
 LOG_VIEW_MAX_LIMIT = 500
 LOG_VIEW_QUERY_MAX_LENGTH = 100
 # 取件碼等同照片的存取憑證，日誌中這些路徑後面的取件碼一律遮蔽
-LOG_REDACT_CODE_PATH_PREFIXES = ("/download/", "/api/photo/")
+LOG_REDACT_CODE_PATH_PREFIXES = ("/download/", "/api/photo/")  # 網頁取件的 POST /api/pickup 取件碼在 body，不進日誌
 
 # API 設定
 API_ADMIN_PREFIX = "/api/admin"
@@ -272,6 +272,23 @@ LINE_CODE_RATE_LIMIT = 10
 LINE_CODE_RATE_WINDOW = 60  # 秒
 LINE_RATE_TRACKED_USERS_MAX = 10_000
 
+# 網頁取件：在 /pickup 輸入取件碼領取照片（不經 LINE）
+PICKUP_PAGE_ROUTE = "/pickup"
+API_PICKUP_ROUTE = "/api/pickup"
+# 取件碼字元表（移除易混淆字元 0/O/1/I）與長度：一般 6 碼，碰撞過多時才用 8 碼
+PICKUP_CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+PICKUP_CODE_LENGTHS = (6, 8)
+# 輸入框與 API 接受的原始字串長度上限（含使用者多打的空白與連字號；超過直接拒絕，不做任何處理）
+PICKUP_CODE_INPUT_MAX_LENGTH = 32
+# 使用者常多打的分隔字元（空白、Tab、連字號與全形空白／破折號），正規化時移除
+PICKUP_CODE_SEPARATORS = " \t-\u3000\uff0d\u2010\u2011\u2012\u2013\u2014"
+PICKUP_NOT_FOUND_DETAIL = "找不到照片，請確認取件碼是否正確"
+# 取件碼「猜錯」鎖定：同一來源 IP（IPv6 以 /64 計）在時間內輸入錯誤達門檻，暫停該來源的所有取件查詢。
+# 只算錯誤次數：正常客人輸入正確取件碼後載入縮圖、下載原圖都不會累計。
+PICKUP_FAIL_LIMIT = int(os.getenv("PICKUP_FAIL_LIMIT", "10"))
+PICKUP_FAIL_WINDOW_SECONDS = int(os.getenv("PICKUP_FAIL_WINDOW_SECONDS", "600"))
+PICKUP_BLOCK_DURATION_SECONDS = int(os.getenv("PICKUP_BLOCK_DURATION_SECONDS", "900"))
+
 # 敏感路徑及未匹配路由的掃描偵測；路徑以逗號分隔，結尾 * 表示字首。
 SCAN_DETECT_WINDOW_SECONDS = int(os.getenv("SCAN_DETECT_WINDOW_SECONDS", "60"))
 SCAN_BLOCK_THRESHOLD = int(os.getenv("SCAN_BLOCK_THRESHOLD", "5"))
@@ -424,6 +441,12 @@ SYSTEM_SETTING_SPECS = (
      "default": LOGIN_RATE_LIMIT, "min": 5, "max": 100, "ui_scale": 1},
     {"key": "selfie_rate_limit", "env": "SELFIE_RATE_LIMIT", "kind": "int",
      "default": SELFIE_RATE_LIMIT, "min": 1, "max": 120, "ui_scale": 1},
+    {"key": "pickup_fail_limit", "env": "PICKUP_FAIL_LIMIT", "kind": "int",
+     "default": PICKUP_FAIL_LIMIT, "min": 3, "max": 100, "ui_scale": 1},
+    {"key": "pickup_fail_window_seconds", "env": "PICKUP_FAIL_WINDOW_SECONDS", "kind": "int",
+     "default": PICKUP_FAIL_WINDOW_SECONDS, "min": 60, "max": 24 * 60 * 60, "ui_scale": 60},
+    {"key": "pickup_block_duration_seconds", "env": "PICKUP_BLOCK_DURATION_SECONDS", "kind": "int",
+     "default": PICKUP_BLOCK_DURATION_SECONDS, "min": 60, "max": 24 * 60 * 60, "ui_scale": 60},
     {"key": "scan_detect_window_seconds", "env": "SCAN_DETECT_WINDOW_SECONDS", "kind": "int",
      "default": SCAN_DETECT_WINDOW_SECONDS, "min": 10, "max": 3600, "ui_scale": 1},
     {"key": "scan_block_threshold", "env": "SCAN_BLOCK_THRESHOLD", "kind": "int",

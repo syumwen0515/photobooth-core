@@ -114,6 +114,7 @@ backend/app/
     ├── admin.html   ← 管理後台
     ├── login.html
     ├── download.html
+    ├── pickup.html  ← 網頁取件：輸入取件碼（/pickup → POST /api/pickup → /download/{code}）
     └── vendor/      ← 本地第三方 JS（qrcode-generator，供 /app 產生 QR code）
 ```
 
@@ -178,6 +179,7 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 
 | 日期 | 決策 | 原因 |
 |------|------|------|
+| 2026-12-10 | 網頁取件 `/pickup`：訪客輸入取件碼後以 JSON `POST /api/pickup` 查詢，成功跳轉既有 `/download/{code}`；首頁加入口。所有公開取件入口（`/api/pickup`、`/download/{code}`、`/api/photo/{code}`、`/thumb`）改走 `_resolve_pickup_code()`：先查「猜錯暫停」→ 既有 `_check_code_rate_limit` → `_normalize_pickup_code()` 白名單 → 查表 → 確認檔案在 `INCOMING_DIR` 內；失敗一律同一個 404（格式錯、查無、檔案不在都一樣）並計入 `_pickup_fail_log`，達 `pickup_fail_limit` 即暫停該 IP 的取件查詢 `pickup_block_duration_seconds`（後台系統參數可調）。LINE 的 `_lookup_code()` 套同一白名單但不做容錯正規化（輸入會原樣放進網址），行為不變 | 使用者希望不一定要透過 LINE 取件，並擔心輸入框成為資安破口。沒有資料庫，查詢是記憶體 dict，不存在 SQL 注入；實際風險是暴力猜碼（32^6 ≈ 10 億組，但照片數多時單 IP 每分鐘 30 次一天可猜 4 萬組），所以加「只算錯誤」的暫停，正常客人看縮圖／下載不累計；成功查詢不重設計數，避免攻擊者夾帶自己的有效碼。只收 JSON 且有 Origin 時須為本站，避免他站讓訪客瀏覽器代猜而害訪客被暫停。暫停只影響取件、不影響其他頁面；與掃描封鎖一樣是單程序記憶體狀態。共用出口 IP（未設 `TRUSTED_PROXY_IPS` 的獨立 ngrok）時，一人猜錯會讓所有人暫停取件 |
 | 2026-12-09 | 防爬蟲：`/robots.txt` 全站禁止、所有回應加 `X-Robots-Tag`、各頁加 robots meta；ngrok 範本新增「擋掉搜尋引擎與 AI 爬蟲」 | 使用者要求先防爬蟲、會干擾使用的不做（不做 F12 偵測）。noindex 不影響聊天軟體連結預覽，所以取件連結分享照常；ngrok 範本以 `req.user_agent.contains()` 列舉爬蟲名稱（不用 `is_bot`，它會連 LINE／Facebook 預覽一起擋），並排除 `/api/line/` |
 | 2026-12-09 | 後台「連線 → ngrok 防護規則」：admin 以 YAML 編輯 ngrok Traffic Policy，啟動 ngrok 時套用、執行中儲存即時更新 | 使用者要求在 ngrok 邊緣加防護（IP 限制、限流、擋掃描）。原始 YAML 存 `storage/ngrok_traffic_policy.yml`（保留註解、進一般備份、重置清除）；`ngrok_policy.parse_policy()` 以 `yaml.safe_load` 解析，只檢查結構（`on_tcp_connect`／`on_http_request`／`on_http_response`、規則 `name`／`expressions`／`actions`、動作 `type`／`config`），拒絕錨點／別名（轉 JSON 會展開）與無法轉 JSON 的值，大小 64 KB、200 條上限；動作細節交給 ngrok，agent 的錯誤原文回傳後台。pyngrok 9 走 agent `/api/endpoints`，`traffic_policy` 以 JSON 物件隨 `connect()` 送出；即時更新用 `PUT /api/endpoints`，agent 會整個取代 endpoint，所以必須帶 name、url、upstream 與建立時的選項（`_tunnel_options`），不帶 `traffic_policy` 即移除。即時更新失敗時檔案仍儲存，提示重新啟動。已儲存的 policy 壞掉時拒絕啟動 ngrok（不默默以無防護上線）。只有 admin 可讀寫（規則可能含管理員 IP），儲存需密碼再確認；救援為 `settings_cli clear-ngrok-policy` + SSH 通道重新啟動 ngrok。`validate` 端點不寫 storage，列入 `BACKUP_GUARD_EXEMPT_PREFIXES` |
 | 2026-12-08 | 正式模式下，本機直接連線（`_is_direct_local_request()`）且網址主機為 `LOOPBACK_HOSTNAMES`（localhost／127.0.0.1／::1）時，`_origin_allowed()` 信任該請求自己的 Origin | 撰寫正式部署指南時發現：`PRODUCTION_MODE=true` 不信任請求自身的網址，經 `ssh -L` 通道開 `http://localhost:8000/admin` 登入會被 Origin 檢查以 403 擋下，文件記載的救援方式在正式環境無效。只限 loopback 主機名稱，避免 DNS rebinding 以任意 Host 借用本機例外；經代理／ngrok 的連線帶轉送標頭，不適用 |
@@ -277,7 +279,8 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 - **不得**在取件碼或照片端點跳過速率限制（`_check_code_rate_limit`）
 - **不得**在不驗證路徑的情況下讀取或刪除用戶端提供的 filename
 - **不得**在 WebSocket endpoint 跳過 Session 驗證
-- **不得**在 HTML 模板中直接插入未驗證的用戶輸入（使用 `.strip().upper()` 過濾後的取件碼除外，且只有在查表成功後才插入）
+- **不得**在 HTML 模板中直接插入未驗證的用戶輸入（經 `_normalize_pickup_code()` 白名單且查表成功的取件碼除外）
+- **不得**讓公開取件入口繞過 `_resolve_pickup_code()`（猜錯暫停、速率限制、格式白名單、同一種 404）；**不得**讓不同失敗原因回傳不同訊息或狀態碼，或在查詢成功時清除錯誤計數；`/api/pickup` 須維持只收 `application/json` 與 Origin 檢查
 - **不得**在 `main.py` 中定義新的魔法數字或字串常數 — 必須加到 `config.py`
 - **不得**讓後台備份端點略過 `SUPER_ADMIN_USERNAME` 檢查、密碼再確認或既有 Session／CSRF／Origin 保護；**不得**在後台流程將備份金鑰寫入 `storage/`、備份檔、伺服器磁碟或日誌（伺服器只在記憶體保留，逾時清除；只有 CLI `--encrypt` 會依使用者指定把 `.pbkey` 寫到 storage 外，且拒絕覆蓋）、讓多份備份共用同一把金鑰、在伺服器保留明文備份、或在工作目錄位於 storage 內時建立備份；後台下載的備份必須經 `EncryptingWriter` 加密；新增會改動 storage 的管理端狀態變更路由時，不得加入 `BACKUP_GUARD_EXEMPT_PREFIXES`（建立中的備份必須先警告並取消）
 - **不得**讓後台還原接受未加密 ZIP、在未提供同一組金鑰檔前驗證或還原、略過完整解密驗證或密碼再確認、在維護模式外替換 storage、或在還原後保留舊 Session；**不得**移除還原上傳時限（`BACKUP_RESTORE_WINDOW_SECONDS`）或其背景清除；**不得**自動刪除 `.storage-pre-restore-*`；新增任何記憶體快取或從 storage 載入的狀態時，必須同步加入 `_reload_state_after_restore()`

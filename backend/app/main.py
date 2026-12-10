@@ -84,6 +84,8 @@ from app.config import (
     ANNOUNCEMENT_CONFIG_FILE, ANNOUNCEMENT_CONFIG_DEFAULTS, MAX_ANNOUNCEMENT_TEXT_LENGTH,
     WM_FONT_CANDIDATES, WM_FONT_MARKER_NAME,
     LOGIN_RATE_WINDOW, CODE_RATE_LIMIT, CODE_RATE_WINDOW, TRUSTED_PROXY_IPS,
+    PICKUP_PAGE_ROUTE, API_PICKUP_ROUTE, PICKUP_CODE_CHARS, PICKUP_CODE_LENGTHS, PICKUP_CODE_INPUT_MAX_LENGTH,
+    PICKUP_CODE_SEPARATORS, PICKUP_NOT_FOUND_DETAIL,
     SCAN_LOG_PATH_MAX_LENGTH, SCAN_LOG_KEY_BYTES,
     SCAN_LOG_DIGEST_BYTES, SCAN_IGNORED_404_PREFIXES,
     THUMB_MAX_CONCURRENCY, THUMB_SIZE, WS_SEND_TIMEOUT, GALLERY_LIST_TTL, STATIC_CACHE_CONTROL, BG_CACHE_CONTROL,
@@ -162,6 +164,9 @@ def _apply_runtime_settings() -> None:
 
 # ── IP 速率限制（防止暴力枚舉取件碼）───────────────────────────
 _code_request_log: Dict[str, List[float]] = defaultdict(list)
+# 取件碼輸入錯誤紀錄與暫停查詢（來源 IP → 時間戳 / 解除時間）
+_pickup_fail_log: Dict[str, List[float]] = {}
+_pickup_blocked_until: Dict[str, float] = {}
 
 # ── IP 速率限制（防止分散式暴力破解登入）────────────────────────
 _login_request_log: Dict[str, List[float]] = defaultdict(list)
@@ -487,11 +492,105 @@ def _check_code_rate_limit(ip: str) -> bool:
 
 
 # ── 取件碼字元表（移除易混淆字元 0/O/1/I）───────────────────
-_CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+_CODE_CHARS = PICKUP_CODE_CHARS
+_CODE_CHAR_SET = frozenset(PICKUP_CODE_CHARS)
+_CODE_SEPARATORS = str.maketrans("", "", PICKUP_CODE_SEPARATORS)
 
 
 def _generate_code(length: int = 6) -> str:
     return "".join(secrets.choice(_CODE_CHARS) for _ in range(length))
+
+
+def _normalize_pickup_code(raw: Any) -> Optional[str]:
+    """把使用者輸入轉成標準取件碼；格式不符一律回傳 None（白名單：只接受取件碼字元表與既定長度）。
+
+    全形英數會先轉半形（手機中文輸入法常打出全形），其餘任何字元（引號、斜線、%、控制字元、
+    其他語言文字）都直接拒絕，所以後續查表、組網址、放進 HTML 的值只可能是取件碼字元。
+    """
+    if not isinstance(raw, str) or len(raw) > PICKUP_CODE_INPUT_MAX_LENGTH:
+        return None
+    halfwidth = "".join(
+        chr(ord(ch) - 0xFEE0) if "\uff01" <= ch <= "\uff5e" else ch for ch in raw
+    )
+    stripped = halfwidth.translate(_CODE_SEPARATORS)
+    if not stripped.isascii():  # 先擋非 ASCII，避免 "ſ".upper() == "S" 之類的 Unicode 大小寫轉換
+        return None
+    code = stripped.upper()
+    if len(code) not in PICKUP_CODE_LENGTHS or not all(ch in _CODE_CHAR_SET for ch in code):
+        return None
+    return code
+
+
+def _pickup_block_remaining(ip: str, now: float) -> int:
+    """回傳這個來源還要被暫停取件幾秒；0 代表沒有被暫停。"""
+    blocked_until = _pickup_blocked_until.get(ip)
+    if blocked_until is None:
+        return 0
+    if blocked_until > now:
+        return max(1, math.ceil(blocked_until - now))
+    del _pickup_blocked_until[ip]
+    return 0
+
+
+def _record_pickup_failure(ip: str, now: float) -> None:
+    cutoff = now - _setting("pickup_fail_window_seconds")
+    failures = [t for t in _pickup_fail_log.get(ip, []) if t > cutoff]
+    failures.append(now)
+    if len(failures) >= _setting("pickup_fail_limit"):
+        block_seconds = _setting("pickup_block_duration_seconds")
+        _pickup_fail_log.pop(ip, None)
+        _pickup_blocked_until[ip] = now + block_seconds
+        ip_id = hashlib.blake2s(ip.encode("utf-8"), key=_scan_log_key, digest_size=SCAN_LOG_DIGEST_BYTES).hexdigest()
+        logger.warning("取件碼錯誤次數過多：來源=%s 暫停取件=%s 秒", ip_id, block_seconds)
+        return
+    _pickup_fail_log[ip] = failures
+
+
+def _cleanup_pickup_records(now: float) -> None:
+    cutoff = now - _setting("pickup_fail_window_seconds")
+    for ip, failures in list(_pickup_fail_log.items()):
+        fresh = [t for t in failures if t > cutoff]
+        if fresh:
+            _pickup_fail_log[ip] = fresh
+        else:
+            del _pickup_fail_log[ip]
+    for ip, blocked_until in list(_pickup_blocked_until.items()):
+        if blocked_until <= now:
+            del _pickup_blocked_until[ip]
+
+
+class _PickupNotFound(Exception):
+    """取件碼格式不符、不存在或照片已不在：對外一律同一種回應，不透露是哪一種。"""
+
+
+def _resolve_pickup_code(request: Request, raw_code: Any) -> Tuple[str, Path]:
+    """所有公開取件入口（網頁輸入、/download、/api/photo、LINE 以外）共用的查詢流程。
+
+    順序：被暫停 → 429；超過每分鐘查詢次數 → 429；格式或查無 → 記一次錯誤並拋 _PickupNotFound。
+    成功查詢不會清除錯誤紀錄，避免攻擊者夾帶自己的有效取件碼重設計數。
+    """
+    ip = _rate_limit_key(_get_client_ip(request))
+    now = time.monotonic()
+    remaining = _pickup_block_remaining(ip, now)
+    if remaining:
+        raise HTTPException(
+            status_code=429, detail="取件碼錯誤次數過多，請稍後再試",
+            headers={"Retry-After": str(remaining)},
+        )
+    if not _check_code_rate_limit(ip):
+        raise HTTPException(status_code=429, detail="請求過於頻繁，請稍後再試")
+    code = _normalize_pickup_code(raw_code)
+    filename = _code_to_file.get(code) if code else None
+    if filename:
+        file_path = INCOMING_DIR / filename
+        try:
+            file_path.resolve().relative_to(INCOMING_DIR.resolve())
+        except ValueError:
+            file_path = None
+        if file_path is not None and file_path.is_file():
+            return code, file_path
+    _record_pickup_failure(ip, now)
+    raise _PickupNotFound()
 
 
 # ── 取件碼儲存（filename → code）────────────────────────────
@@ -541,7 +640,14 @@ def _assign_code(filename: str) -> str:
 
 
 def _lookup_code(code: str) -> Optional[str]:
-    return _code_to_file.get(code.strip().upper())
+    """LINE Bot 用：與網頁取件相同的格式白名單（只多擋掉不可能存在的輸入，查得到的結果不變）。
+
+    LINE 會把使用者輸入原樣放進取件網址，所以這裡只接受本身就是標準格式的輸入（不做容錯正規化）。
+    """
+    stripped = code.strip().upper()
+    if _normalize_pickup_code(stripped) != stripped:
+        return None
+    return _code_to_file.get(stripped)
 
 
 def _assign_codes_for_existing_incoming() -> None:
@@ -992,6 +1098,7 @@ async def _session_cleanup_task() -> None:
             del _code_request_log[ip]
         if stale_ips:
             logger.debug(f"✓ 已清理 {len(stale_ips)} 個過期 IP 速率限制記錄（取件碼）")
+        _cleanup_pickup_records(now)
         login_cutoff = now - LOGIN_RATE_WINDOW
         stale_login_ips = [ip for ip, log in _login_request_log.items() if not any(t > login_cutoff for t in log)]
         for ip in stale_login_ips:
@@ -3073,14 +3180,56 @@ async def save_line_config(request: LineConfigRequest, pb_session: Optional[str]
 
 # ==================== 照片取件頁面 ====================
 
+@app.get(PICKUP_PAGE_ROUTE, response_class=HTMLResponse, tags=["Photo Pickup"])
+async def get_pickup_page(request: Request) -> HTMLResponse:
+    """網頁取件：輸入取件碼領取照片（LINE Bot 以外的另一個入口）。"""
+    try:
+        return HTMLResponse(_apply_nonce(_get_html("pickup.html"), request.state.csp_nonce))
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="頁面不存在")
+
+
+@app.post(API_PICKUP_ROUTE, tags=["Photo Pickup"])
+async def lookup_pickup_code(request: Request) -> Dict[str, str]:
+    """查詢取件碼，成功回傳取件頁網址。
+
+    - 只接受 JSON（跨站表單無法不經 CORS 預檢送出 JSON，避免他站代替訪客亂猜、害訪客被暫停）
+    - 有帶 Origin 時必須是本站
+    - 格式不符（含非字串、過長）與查無照片回應完全相同（同狀態碼、同訊息），也都計入錯誤次數
+    - body 大小由 RequestBodyLimitMiddleware 的預設上限限制
+    """
+    content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if content_type != "application/json":
+        raise HTTPException(status_code=415, detail="僅接受 JSON")
+    if not _origin_allowed(request):
+        raise HTTPException(status_code=403, detail="不允許的來源")
+    try:
+        payload = json.loads(await request.body())
+    except (ValueError, UnicodeDecodeError):
+        raise HTTPException(status_code=400, detail="格式錯誤")
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="格式錯誤")
+    try:
+        code, _ = _resolve_pickup_code(request, payload.get("code"))
+    except _PickupNotFound:
+        raise HTTPException(status_code=404, detail=PICKUP_NOT_FOUND_DETAIL)
+    return {"download_url": f"/download/{code}"}
+
+
 @app.get("/download/{code}", tags=["Photo Pickup"])
 async def photo_download_page(code: str, request: Request) -> HTMLResponse:
-    if not _check_code_rate_limit(_get_client_ip(request)):
-        raise HTTPException(status_code=429, detail="請求過於頻繁，請稍後再試")
-    code = code.strip().upper()
-    filename = _lookup_code(code)
-    if not filename or not (INCOMING_DIR / filename).exists():
-        return HTMLResponse("<h3 style='font-family:sans-serif;text-align:center;margin-top:4rem'>找不到照片，取件碼可能已過期或不存在。</h3>", status_code=404)
+    try:
+        code, _ = _resolve_pickup_code(request, code)
+    except _PickupNotFound:
+        return HTMLResponse(
+            "<!DOCTYPE html><html lang='zh-TW'><head><meta charset='utf-8'>"
+            "<meta name='viewport' content='width=device-width, initial-scale=1'>"
+            "<meta name='robots' content='noindex, nofollow, noarchive, noimageindex'>"
+            "<title>找不到照片</title></head><body>"
+            "<h3>找不到照片，取件碼可能已過期或不存在。</h3>"
+            f"<p><a href='{PICKUP_PAGE_ROUTE}'>重新輸入取件碼</a></p></body></html>",
+            status_code=404,
+        )
     try:
         html = _apply_nonce(_get_html("download.html"), request.state.csp_nonce).replace("{code}", code)
     except FileNotFoundError:
@@ -3090,19 +3239,11 @@ async def photo_download_page(code: str, request: Request) -> HTMLResponse:
 
 @app.get("/api/photo/{code}", tags=["Photo Pickup"])
 async def serve_photo(code: str, request: Request, dl: int = 0) -> FileResponse:
-    if not _check_code_rate_limit(_get_client_ip(request)):
-        raise HTTPException(status_code=429, detail="請求過於頻繁，請稍後再試")
-    code = code.strip().upper()
-    filename = _lookup_code(code)
-    if not filename:
-        raise HTTPException(status_code=404, detail="找不到對應照片")
-    file_path = INCOMING_DIR / filename
-    if not file_path.exists():
-        raise HTTPException(status_code=404, detail="照片檔案不存在")
     try:
-        file_path.resolve().relative_to(INCOMING_DIR.resolve())
-    except ValueError:
-        raise HTTPException(status_code=400, detail="路徑驗證失敗")
+        _, file_path = _resolve_pickup_code(request, code)
+    except _PickupNotFound:
+        raise HTTPException(status_code=404, detail=PICKUP_NOT_FOUND_DETAIL)
+    filename = file_path.name
     ext = file_path.suffix.lower()
     media_type = {"png": "image/png", "gif": "image/gif", "webp": "image/webp"}.get(ext.lstrip("."), "image/jpeg")
     disposition = f"attachment; filename*=UTF-8''{quote(filename)}" if dl else "inline"
@@ -3116,19 +3257,11 @@ async def serve_photo(code: str, request: Request, dl: int = 0) -> FileResponse:
 @app.get("/api/photo/{code}/thumb", tags=["Photo Pickup"])
 async def serve_photo_thumb(code: str, request: Request) -> Response:
     """取件預覽縮圖（480px，無浮水印）：依 Accept header 回傳 WebP 或 JPEG，相容 iOS 13 等不支援 WebP 的瀏覽器。"""
-    if not _check_code_rate_limit(_get_client_ip(request)):
-        raise HTTPException(status_code=429, detail="請求過於頻繁，請稍後再試")
-    code = code.strip().upper()
-    filename = _lookup_code(code)
-    if not filename:
-        raise HTTPException(status_code=404, detail="找不到對應照片")
-    src_path = INCOMING_DIR / filename
-    if not src_path.exists():
-        raise HTTPException(status_code=404, detail="照片檔案不存在")
     try:
-        src_path.resolve().relative_to(INCOMING_DIR.resolve())
-    except ValueError:
-        raise HTTPException(status_code=400, detail="路徑驗證失敗")
+        _, src_path = _resolve_pickup_code(request, code)
+    except _PickupNotFound:
+        raise HTTPException(status_code=404, detail=PICKUP_NOT_FOUND_DETAIL)
+    filename = src_path.name
 
     accept = request.headers.get("accept", "")
     if "image/webp" in accept:

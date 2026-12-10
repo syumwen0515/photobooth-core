@@ -274,6 +274,7 @@ HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/�
 - [x] WebSocket 即時推播到管理後台（連線管理使用 set，斷線移除 O(1)）
 - [x] 取件碼自動指派（6 碼，去除易混淆字元 0/O/1/I）
 - [x] 照片取件頁面（`/download/{code}`）
+- [x] 網頁取件（`/pickup`）：不經 LINE，直接在網頁輸入取件碼領取照片；首頁有入口
 - [x] 縮圖快取系統（480px WebP，`storage/thumbs/`，新照片預先生成、缺少時按需生成；以 `FileResponse` 串流回傳；刪除/清除照片時同步移除管理端與公開縮圖兩份快取）
 - [x] LINE BOT 整合（Webhook / 輸入取件碼查詢）
 - [x] ngrok 外網穿透（API + 管理 UI）
@@ -320,7 +321,7 @@ HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/�
 1. 相機將照片放入 storage/incoming/
 2. Watchdog 偵測 → 指派 6 碼取件碼 → WebSocket 廣播
 3. 管理後台即時顯示新照片 + 取件碼
-4. 客人透過 /download/{code} 頁面或 LINE BOT 輸入碼取得照片
+4. 客人在 /pickup 網頁或 LINE BOT 輸入取件碼，取得 /download/{code} 頁面下載照片
 ```
 
 ## API 端點
@@ -480,6 +481,8 @@ LINE 交付沿用現有流程：客戶在 LINE 輸入取件碼取得 `/download/
 ### 照片取件
 | 方法 | 端點 | 說明 |
 |------|------|------|
+| GET | `/pickup` | 網頁取件：輸入取件碼的頁面 |
+| POST | `/api/pickup` | 查詢取件碼（JSON `{"code": "..."}`，成功回傳 `download_url`；格式不符與查無照片一律 404 同一訊息）|
 | GET | `/download/{code}` | 取件頁面（速率限制：30 次/分/IP）|
 | GET | `/api/photo/{code}` | 取得照片原檔（`?dl=1` 強制下載；速率限制同上）|
 | GET | `/api/photo/{code}/thumb` | 取件頁預覽縮圖（480px，依 `Accept` 回傳 WebP 或 JPEG，無浮水印；速率限制同上；有快取）|
@@ -551,7 +554,9 @@ cd /path/to/photobooth-core/backend
 | 管理端 CSRF | 狀態變更及登入需要 session／登入前 Cookie 綁定的 `X-CSRF-Token`；有 Origin 時一併驗證 |
 | 帳號鎖定 | 同一帳號 10 分鐘內失敗 5 次 → 鎖定 10 分鐘（防止單一帳號枚舉）|
 | 登入 IP 速率限制 | 每個 IP 每分鐘最多 10 次登入嘗試（`LOGIN_RATE_LIMIT`，可透過環境變數調整）；阻擋分散式帳號噴灑攻擊 |
-| 取件碼速率限制 | 取件碼端點（`/download/{code}`、`/api/photo/{code}`）每個 IP 每分鐘最多 30 次，超過回傳 429 |
+| 取件碼速率限制 | 取件碼端點（`/api/pickup`、`/download/{code}`、`/api/photo/{code}`）每個 IP 每分鐘最多 30 次，超過回傳 429 |
+| 取件碼猜錯暫停 | 同一 IP（IPv6 以 /64 計）10 分鐘內輸入錯誤取件碼 10 次，暫停該 IP 所有取件查詢 15 分鐘（429 + `Retry-After`）；網頁輸入與取件連結共用計數，正確取件不累計也不重設；可在後台「安全 → 系統參數」或 `PICKUP_FAIL_LIMIT`／`PICKUP_FAIL_WINDOW_SECONDS`／`PICKUP_BLOCK_DURATION_SECONDS` 調整 |
+| 取件碼格式白名單 | 所有取件入口先以 `_normalize_pickup_code()` 檢查：只接受取件碼字元表（無 0/O/1/I）的 6 或 8 碼，容許空白、連字號與全形；其他字元一律拒絕，因此查表、網址與 HTML 中只會出現取件碼字元 |
 | 原始照片存取保護 | `/static/incoming/` 目錄受 middleware 保護，需有效管理員 session 才能存取原始高解析度照片；公開訪客只能透過 `/api/photo/{code}`（需取件碼）或 `/api/gallery/thumb/{filename}`（含浮水印縮圖）存取 |
 | X-Forwarded-For 防偽 | 僅在連線來源 IP 屬於 `TRUSTED_PROXY_IPS`（環境變數）時才信任 `X-Forwarded-For` 標頭；預設不信任，防止攻擊者偽造 IP 規避速率限制 |
 | WebSocket 認證 | `/ws/photos` 連線及廣播前驗證 Session；到期、登出或撤銷時關閉，不因連線延長閒置期限 |
