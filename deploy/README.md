@@ -73,7 +73,7 @@ sudo .venv/bin/python -m pip install --require-hashes -r backend/requirements.lo
 | 位置 | 內容 | 可改位置？ |
 |---|---|---|
 | `backend/storage` | 照片、取件碼、帳號、所有後台設定 | 程式固定讀這個路徑，但它應該是**符號連結**，指向服務帳號可寫目錄裡的實際資料夾（見下方說明） |
-| `backend/logs/` | 輪替日誌檔，供後台「維護 → 系統日誌」；後台操作紀錄 `audit.log`（「安全 → 操作紀錄」） | `LOG_DIR` |
+| `backend/logs/` | 輪替日誌檔，供後台「系統 → 系統日誌」；後台操作紀錄 `audit.log`（「安全 → 操作紀錄」） | `LOG_DIR` |
 | `backend/backup_work/` | 後台建立備份與還原上傳的暫存，**啟動時會清空** | `BACKUP_WORK_DIR`（必須在 storage 外） |
 
 ```bash
@@ -178,7 +178,7 @@ ssh -L 8000:127.0.0.1:8000 你的帳號@伺服器
 
 代理在同一台機器時設定 `TRUSTED_PROXY_IPS=127.0.0.1,::1`，並用下面的[實測方法](#實測代理是否覆寫-x-forwarded-for)驗證。例外是由後台啟動的 ngrok（下方 B1）：隧道啟動期間服務自動信任 loopback，不必設定。
 
-沒有信任卻收到經本機轉送的請求時，服務會在日誌寫一次警告，後台「安全 → 存取與來源限制」卡片也會在你的連線 IP 下方顯示提醒。
+沒有信任卻收到經本機轉送的請求時，服務會在日誌寫一次警告，後台「安全 → 存取限制」卡片也會在你的連線 IP 下方顯示提醒。
 
 ### 方式 A：nginx
 
@@ -250,7 +250,7 @@ ngrok 不會覆寫 `X-Forwarded-For`，而是把客人真實 IP **附加在最�
 
 #### ngrok 防護規則（Traffic Policy，僅 B1）
 
-後台「連線 → ngrok 防護規則」可以用 YAML 編輯 [ngrok Traffic Policy](https://ngrok.com/docs/traffic-policy/)，規則在 ngrok 邊緣執行，被擋下的請求不會進到伺服器。內建四個範本：後台只允許指定 IP（`restrict-ips`）、每個 IP 請求上限（`rate-limit`）、擋掉常見掃描路徑（`deny`）、擋掉搜尋引擎與 AI 爬蟲（依 User-Agent `deny` 403，不擋 LINE／Facebook 等連結預覽與 LINE Webhook）。
+後台「連線 → 外網 ngrok」的「ngrok 防護規則」卡片可以用 YAML 編輯 [ngrok Traffic Policy](https://ngrok.com/docs/traffic-policy/)，規則在 ngrok 邊緣執行，被擋下的請求不會進到伺服器。內建四個範本：後台只允許指定 IP（`restrict-ips`）、每個 IP 請求上限（`rate-limit`）、擋掉常見掃描路徑（`deny`）、擋掉搜尋引擎與 AI 爬蟲（依 User-Agent `deny` 403，不擋 LINE／Facebook 等連結預覽與 LINE Webhook）。
 
 - 只有 admin 能檢視與修改，儲存要再輸入密碼；伺服器會先檢查結構（階段、規則、動作），動作細節由 ngrok 判斷，ngrok 拒絕時後台會顯示原因（部分動作可能需要付費方案）。
 - 啟動 ngrok 時套用；ngrok 執行中儲存會呼叫 agent API 即時替換，失敗時檔案仍會儲存，停止再啟動 ngrok 即可。
@@ -280,7 +280,7 @@ curl -s -o /dev/null -w '%{http_code}\n' https://photo.example.com/health/live
 
 - [ ] 從外部開 `https://photo.example.com/`、`/login`、`/app`（自拍需允許相機）都正常；瀏覽器開發者工具看 `pb_session` Cookie 有 `Secure`。
 - [ ] 後台登入、上傳一張照片、用取件碼在手機取件，QR Code 網址是 `PUBLIC_BASE_URL`。
-- [ ] 後台「維護 → 系統日誌」看得到紀錄。
+- [ ] 後台「系統 → 系統日誌」看得到紀錄。
 - [ ] 完成第 3 節的 `X-Forwarded-For` 實測。
 - [ ] 建立一份加密備份，並在另一台測試機實際還原過一次。
 - [ ] `systemctl restart photobooth` 後服務自己回來（方式 B1 記得重啟隧道）。
@@ -299,8 +299,8 @@ curl -s -o /dev/null -w '%{http_code}\n' https://photo.example.com/health/live
 | 只能用環境變數（路徑與上限） | `LOG_DIR`、`LOG_FILE_ENABLED`、`LOG_FILE_MAX_BYTES`、`LOG_FILE_BACKUP_COUNT`、`BACKUP_WORK_DIR`、`BACKUP_RESTORE_MAX_UPLOAD_BYTES`；埠號改 unit 的 `--port` | 環境變數檔／unit | 重啟服務 |
 | 正式環境保持預設 | `ENABLE_API_DOCS=false`、`RELOAD_ADMIN_HTML=false` | — | — |
 | 憑證（兩邊都可，環境變數優先） | `NGROK_AUTHTOKEN`、`NGROK_DOMAIN`、`LINE_CHANNEL_SECRET`、`LINE_CHANNEL_ACCESS_TOKEN` | 建議環境變數檔；或後台「外網穿透」「LINE BOT」 | 重啟／下次啟動隧道 |
-| 後台「安全 → 系統參數」 | `LOGIN_RATE_LIMIT`、`SELFIE_RATE_LIMIT`、`SCAN_DETECT_WINDOW_SECONDS`、`SCAN_BLOCK_THRESHOLD`、`SCAN_BLOCK_DURATION_SECONDS`、`MIN_FREE_STORAGE_BYTES`、`BACKUP_RESTORE_WINDOW_SECONDS`、`LOG_LEVEL` | 後台 | 立即 |
-| 後台「安全 → 存取與來源限制」 | `ADMIN_ALLOWED_NETWORKS`、`CSRF_TRUSTED_ORIGINS`、`CORS_ORIGINS`、`SCAN_SENSITIVE_PATHS`、`SCAN_NESTED_SENSITIVE_SUFFIXES` | 後台（白名單、信任網址、CORS 需重新輸入密碼） | 立即 |
+| 後台「安全 → 防護參數」／「系統 → 維運參數」 | `LOGIN_RATE_LIMIT`、`SELFIE_RATE_LIMIT`、`SCAN_DETECT_WINDOW_SECONDS`、`SCAN_BLOCK_THRESHOLD`、`SCAN_BLOCK_DURATION_SECONDS`／`MIN_FREE_STORAGE_BYTES`、`BACKUP_RESTORE_WINDOW_SECONDS`、`LOG_LEVEL` | 後台 | 立即 |
+| 後台「安全 → 存取限制」 | `ADMIN_ALLOWED_NETWORKS`、`CSRF_TRUSTED_ORIGINS`、`CORS_ORIGINS`、`SCAN_SENSITIVE_PATHS`、`SCAN_NESTED_SENSITIVE_SUFFIXES` | 後台（白名單、信任網址、CORS 需重新輸入密碼） | 立即 |
 
 後台設定存在 `backend/storage/system_settings.json`，會隨備份一起備份與還原。每個變數的預設值與說明見[主 README 的環境變數表](../README.md#環境變數)。
 
@@ -340,7 +340,7 @@ ssh -L 8000:127.0.0.1:8000 你的帳號@伺服器
 
 ### 後台加密備份（不需停服務，建議）
 
-`admin` 在「維護 → 加密備份」重新輸入密碼後建立。每份備份會得到**一對檔案**：
+`admin` 在「系統 → 備份與還原」重新輸入密碼後建立。每份備份會得到**一對檔案**：
 
 - `xxx.pbbak`：加密備份（AES-256-GCM）
 - `xxx.pbkey`：**這一份備份專屬**的金鑰；伺服器不保存，30 分鐘後或建立下一份時就從記憶體清除
@@ -349,7 +349,7 @@ ssh -L 8000:127.0.0.1:8000 你的帳號@伺服器
 
 ### 後台上傳還原
 
-「維護 → 還原備份」上傳同一組 `.pbbak` + `.pbkey`，驗證後再輸入密碼確認。還原期間網站進入維護模式，完成後所有人需重新登入；原資料保留為 storage 旁邊的 `.storage-pre-restore-*`（照本指南設定時在 `/var/lib/photobooth/data/`），可在同一張卡片輸入密碼後刪除。必須在 `BACKUP_RESTORE_WINDOW_SECONDS`（預設 60 分鐘）內上傳完兩個檔案。
+「系統 → 備份與還原」上傳同一組 `.pbbak` + `.pbkey`，驗證後再輸入密碼確認。還原期間網站進入維護模式，完成後所有人需重新登入；原資料保留為 storage 旁邊的 `.storage-pre-restore-*`（照本指南設定時在 `/var/lib/photobooth/data/`），可在同一頁按「刪除」並在確認視窗輸入密碼後刪除。必須在 `BACKUP_RESTORE_WINDOW_SECONDS`（預設 60 分鐘）內上傳完兩個檔案。
 
 備份檔很大時，經 ngrok 或代理上傳可能被大小或逾時限制擋下，改走 SSH 通道（`ssh -L 8000:127.0.0.1:8000 …`，開 `http://localhost:8000/admin`）上傳即可，不受代理限制。
 

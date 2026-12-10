@@ -152,7 +152,7 @@ ngrok 隧道會自動使用伺服器實際監聽的 port，無須手動填寫。
 - 安裝：服務帳號、venv 與鎖定依賴、可寫目錄權限（`storage/`、`LOG_DIR`、`BACKUP_WORK_DIR`）
 - 環境變數檔與 systemd 服務（[`deploy/photobooth.service`](deploy/photobooth.service)），以及首次 admin 密碼
 - 對外 HTTPS：nginx 反向代理或 ngrok 固定網域，`TRUSTED_PROXY_IPS` 的設定與實測方法
-- 哪些設定只能用環境變數、哪些在後台「安全」分頁即時調整
+- 哪些設定只能用環境變數、哪些在後台「安全 → 防護參數」與「系統 → 維運參數」即時調整
 - 被擋在後台外的救援（`python -m app.settings_cli reset-access` 或 `ssh -L` 通道）
 - 備份（每份 `.pbbak` 配一個 `.pbkey`）、還原、升級、健康檢查與監控
 - Windows 服務範本（[`deploy/start-service.ps1`](deploy/start-service.ps1)）
@@ -164,7 +164,7 @@ ngrok 隧道會自動使用伺服器實際監聽的 port，無須手動填寫。
 - 若經反向代理，依下方來源 IP 說明設定 `TRUSTED_PROXY_IPS`；代理須覆寫用戶端提供的 `X-Forwarded-For`，並停用 Uvicorn proxy headers。
 - 啟動程式使用 `backend/requirements.lock.txt` 鎖定的套件。升級依賴時先更新鎖檔並通過 CI，再部署同一組鎖定版本。
 - 將服務交由 OS service manager / process supervisor 常駐並自動重啟；將 stdout/stderr 收集至受控、有輪替與容量限制的日誌系統。部署監控應輪詢 `/health/live` 和 `/health/ready`，並對非 200 與磁碟空間告警。
-- 定期備份整個 `backend/storage/`（後台「維護 → 加密備份」或 CLI，見下節），並在正式使用前演練還原；完整備份含帳號雜湊、LINE/ngrok 憑證及照片，應儲存在 repository 外的受限或加密位置。加密備份的 `.pbkey` 金鑰檔須與備份檔分開保存。
+- 定期備份整個 `backend/storage/`（後台「系統 → 備份與還原」或 CLI，見下節），並在正式使用前演練還原；完整備份含帳號雜湊、LINE/ngrok 憑證及照片，應儲存在 repository 外的受限或加密位置。加密備份的 `.pbkey` 金鑰檔須與備份檔分開保存。
 - 目前不會自動清除照片；上線前應制定保留期限與人工清理流程，並監控 `storage/` 所在磁碟空間。
 - 在使用客戶自拍或公開 Gallery 前，營運方應提供拍攝目的、公開範圍、保存期限、刪除方式及聯絡窗口的清楚告知；不要假設瀏覽器端防另存能阻止用戶保存已收到的影像。
 - 正式部署前執行回歸測試：`cd backend && ../.venv/bin/python -m pytest -q tests`（開發環境依賴見 `backend/requirements-dev.lock.txt`）。
@@ -190,7 +190,7 @@ python -m app.backup restore /secure/backups/photobooth-2026-12-01.zip
 
 #### 後台建立並下載加密備份
 
-最高管理者（`admin`）可在後台「維護 → 加密備份」重新輸入密碼後建立備份。服務不需停止，也不需要事先設定任何金鑰。
+最高管理者（`admin`）可在後台「系統 → 備份與還原」重新輸入密碼後建立備份。服務不需停止，也不需要事先設定任何金鑰。
 
 1. 每份備份都會產生一把**新的專屬金鑰**。完成後畫面出現兩個按鈕：**① 下載金鑰檔**（`.pbkey`）與 **② 下載備份檔**（`.pbbak`），兩者檔名開頭相同。
 2. 伺服器**不保存金鑰**：金鑰只在記憶體中，30 分鐘逾時或建立下一份備份時即清除。
@@ -213,7 +213,7 @@ python -m app.backup restore /secure/backups/photobooth-2026-12-01.zip
 
 #### 後台上傳還原
 
-最高管理者可在後台「維護 → 還原備份」選擇 `.pbbak` 與同一組的 `.pbkey`，服務不需停止：
+最高管理者可在後台「系統 → 備份與還原」選擇 `.pbbak` 與同一組的 `.pbkey`，服務不需停止：
 
 1. **上傳**：瀏覽器把檔案串流到伺服器的 `BACKUP_WORK_DIR/restore/`（在 storage 之外），上限 `BACKUP_RESTORE_MAX_UPLOAD_BYTES`（預設 50 GiB）。只接受加密備份，未加密的 ZIP 會被拒絕。接著送出金鑰檔（只保存在記憶體）。
    **時限**：從開始上傳起，必須在 `BACKUP_RESTORE_WINDOW_SECONDS`（預設 60 分鐘）內上傳完備份檔**並**送出同一組的金鑰檔；上傳途中逾時會中止（408），等待金鑰時逾時則由每分鐘執行的背景工作刪除上傳檔，不必等管理員開啟後台。逾時後需重新上傳兩個檔案。
@@ -222,7 +222,7 @@ python -m app.backup restore /secure/backups/photobooth-2026-12-01.zip
 4. **完成**：重新載入取件碼、Gallery／公告／自拍／模板快取、浮水印快取、帳號與 LINE 設定，重新啟動 Watchdog，所有人需重新登入。失敗時 storage 維持原狀。
 
 - 備份不含高敏感資料時，還原會沿用目前的帳號密碼、LINE 與 ngrok 設定；含的話會換成備份中的版本，需用備份當時的密碼登入。執行中的 ngrok 隧道不會中斷，新設定在下次啟動隧道時生效。
-- 原 storage 保留為 `backend/.storage-pre-restore-*`，**不會自動刪除**；可在同一張卡片輸入密碼後手動永久刪除。
+- 原 storage 保留為 `backend/.storage-pre-restore-*`，**不會自動刪除**；可在同一頁按「刪除」並在確認視窗輸入密碼後手動永久刪除。
 - Windows 上若 storage 內仍有開啟中的檔案導致整個目錄無法改名，會重試數次後改為逐項搬移；任一項搬移失敗即全部復原。
 - 需要的磁碟空間約為備份大小的三倍（上傳檔、解密暫存、解壓後的資料）。
 
@@ -230,7 +230,7 @@ python -m app.backup restore /secure/backups/photobooth-2026-12-01.zip
 
 服務的日誌除了照常輸出到終端機（systemd 下進 journald），也會寫一份到 `backend/logs/photobooth.log`（`LOG_DIR`），超過 `LOG_FILE_MAX_BYTES`（預設 2 MiB）自動輪替，保留 `LOG_FILE_BACKUP_COUNT`（預設 5）份舊檔，總量上限約 12 MiB。
 
-- `admin` 可在後台「維護 → 系統日誌」依等級、關鍵字篩選，往回載入更早的紀錄、每 5 秒自動更新，並以目前的條件下載成 `.log` 檔。
+- `admin` 可在後台「系統 → 系統日誌」依等級、關鍵字篩選，往回載入更早的紀錄、每 5 秒自動更新，並以目前的條件下載成 `.log` 檔。
 - 寫入日誌檔前就會遮蔽密碼、Token、Cookie、`Authorization`、LINE／ngrok 憑證（環境變數與後台儲存的值）和網址中的取件碼（`/download/…`、`/api/photo/…`）；讀取時會再遮蔽一次。IP 位址預設顯示為 `203.0.x.x`，可取消勾選「遮蔽 IP」查看完整位址。
 - 下載日誌會以 WARNING 記錄是誰下載的；後台讀取日誌本身的請求不寫入日誌檔，避免自動更新洗版。
 - 日誌檔在 storage 以外，不會被備份，也不會被系統重置清除。目錄無法寫入時服務照常啟動，後台會顯示原因；也可用 `LOG_FILE_ENABLED=false` 關閉，只留 journald／主控台輸出。
@@ -278,7 +278,7 @@ HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/�
 - [x] 首頁底圖上傳 / 刪除（自動輸出 JPEG + WebP 雙格式）
 - [x] 管理員上傳 / 移除網站圖示（ICO，最大 1 MB；未設定時 `/favicon.ico` 回傳 204）
 - [x] 首頁文字客製化（主標題 / 副標題 / 中段文字 / 字體）
-- [x] 首頁聖誕雪花特效：隨機飄落、停留約 3 分鐘底部積雪到上限（視窗高約 5%，最高 44px）；不攔截點擊、離開畫面或分頁隱藏時暫停、「減少動態」時只顯示靜態積雪。後台「首頁文字」可選自動（12/1～1/6）／一律開啟／關閉
+- [x] 首頁聖誕雪花特效：隨機飄落、停留約 3 分鐘底部積雪到上限（視窗高約 5%，最高 44px）；不攔截點擊、離開畫面或分頁隱藏時暫停、「減少動態」時只顯示靜態積雪。後台「網站 → 首頁內容」的「首頁文字」可選自動（12/1～1/6）／一律開啟／關閉
 - [x] 自訂字型上傳（TTF / OTF / WOFF / WOFF2，最大 20 MB，**支援多選批次上傳**，可在字體選單選用）
 - [x] 相機照片自動監聽（Watchdog）
 - [x] WebSocket 即時推播到管理後台（連線管理使用 set，斷線移除 O(1)）
@@ -398,7 +398,7 @@ HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/�
 | GET | `/api/admin/bg-status` | 底圖狀態（需登入） |
 
 ### 網站圖示
-管理後台「首頁」頁籤可上傳、替換或移除 ICO 網站圖示。上傳檔案會驗證 ICO 內容，大小上限為 1 MiB；已設定的圖示透過公開 `/favicon.ico` 提供，移除後回傳 204。
+管理後台「網站 → 首頁外觀」可上傳、替換或移除 ICO 網站圖示。上傳檔案會驗證 ICO 內容，大小上限為 1 MiB；已設定的圖示透過公開 `/favicon.ico` 提供，移除後回傳 204。
 
 | 方法 | 端點 | 說明 |
 |------|------|------|
@@ -414,7 +414,7 @@ HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/�
 | POST | `/api/admin/index-text` | 儲存首頁文字設定（含 `snow_effect`: `auto`／`on`／`off`，省略時沿用原設定）|
 
 ### 系統公告
-後台「首頁」頁籤可啟用／停用首頁右上角公告，並編輯最多 800 字的 Markdown。公告預設停用；首頁只在開關啟用且內容非空時顯示。訪客關閉公告後，它只會在目前頁面載入期間隱藏，重新整理後會再依管理員設定顯示。支援 CommonMark 與表格等擴充語法；渲染結果經 HTML allowlist 清理後才呈現。
+後台「網站 → 首頁內容」可啟用／停用首頁右上角公告，並編輯最多 800 字的 Markdown。公告預設停用；首頁只在開關啟用且內容非空時顯示。訪客關閉公告後，它只會在目前頁面載入期間隱藏，重新整理後會再依管理員設定顯示。支援 CommonMark 與表格等擴充語法；渲染結果經 HTML allowlist 清理後才呈現。
 
 | 方法 | 端點 | 說明 |
 |------|------|------|
@@ -523,7 +523,7 @@ LINE 交付沿用現有流程：客戶在 LINE 輸入取件碼取得 `/download/
 | `LINE_CHANNEL_SECRET` | — | LINE Channel Secret（**優先序高於後台儲存的設定**，建議生產部署使用）|
 | `LINE_CHANNEL_ACCESS_TOKEN` | — | LINE Channel Access Token（同上，兩個都設定才生效）|
 | `LOG_LEVEL` | `INFO` | 日誌等級：`DEBUG` / `INFO` / `WARNING` / `ERROR`（後台可調） |
-| `LOG_FILE_ENABLED` | `true` | 是否另寫日誌檔供後台「維護 → 系統日誌」檢視；`false` 時只輸出到終端機／journald |
+| `LOG_FILE_ENABLED` | `true` | 是否另寫日誌檔供後台「系統 → 系統日誌」檢視；`false` 時只輸出到終端機／journald |
 | `LOG_DIR` | `backend/logs` | 日誌檔目錄（服務帳號需可寫；放在 storage 以外） |
 | `LOG_FILE_MAX_BYTES` | `2097152`（2 MiB） | 單一日誌檔上限，超過即輪替（至少 64 KiB） |
 | `LOG_FILE_BACKUP_COUNT` | `5` | 保留的舊日誌檔份數（1–20） |
@@ -541,9 +541,9 @@ LINE 交付沿用現有流程：客戶在 LINE 輸入取件碼取得 `/download/
 
 掃描探測相關的 `SCAN_*` 變數見[掃描探測限制](#掃描探測限制)。
 
-標示「後台可調」的變數也可以在後台「安全 → 系統參數」由 `admin` 調整，儲存後立即生效、不需重新啟動，設定存於 `storage/system_settings.json`（會隨備份一起備份與還原，系統重置會恢復預設）。**有設定環境變數時以環境變數為準**，後台顯示為唯讀；後台輸入另有上下限（例如登入速率限制至少 5 次／分鐘）。
+標示「後台可調」的變數也可以在後台「安全 → 防護參數」（速率限制、取件、掃描封鎖）或「系統 → 維運參數」（磁碟警戒、還原時限、日誌等級）由 `admin` 調整，儲存後立即生效、不需重新啟動，設定存於 `storage/system_settings.json`（會隨備份一起備份與還原，系統重置會恢復預設）。**有設定環境變數時以環境變數為準**，後台顯示為唯讀；後台輸入另有上下限（例如登入速率限制至少 5 次／分鐘）。
 
-「安全 → 存取與來源限制」可設定管理員 IP 白名單、額外信任的後台網址、CORS 與掃描偵測路徑（每行一項）。變更白名單、信任網址或 CORS 須重新輸入密碼；儲存前會確認目前的連線仍能進入後台（IP 在白名單內、目前網址仍被信任），掃描清單也不能擋到本系統現有的網址。**被擋在後台外時的救援方式**（適用於沒有桌面的 Linux 伺服器）：
+「安全 → 存取限制」可設定管理員 IP 白名單、額外信任的後台網址、CORS 與掃描偵測路徑（每行一項）。變更白名單、信任網址或 CORS 須重新輸入密碼；儲存前會確認目前的連線仍能進入後台（IP 在白名單內、目前網址仍被信任），掃描清單也不能擋到本系統現有的網址。**被擋在後台外時的救援方式**（適用於沒有桌面的 Linux 伺服器）：
 
 ```bash
 # 1. 用 SSH 登入伺服器，以執行服務的同一個帳號：
@@ -569,7 +569,7 @@ cd /path/to/photobooth-core/backend
 | 帳號鎖定 | 同一帳號 10 分鐘內失敗 5 次 → 鎖定 10 分鐘（防止單一帳號枚舉）|
 | 登入 IP 速率限制 | 每個 IP 每分鐘最多 10 次登入嘗試（`LOGIN_RATE_LIMIT`，可透過環境變數調整）；阻擋分散式帳號噴灑攻擊 |
 | 取件碼速率限制 | 取件碼端點（`/api/pickup`、`/download/{code}`、`/api/photo/{code}`）每個 IP 每分鐘最多 30 次，超過回傳 429 |
-| 取件碼猜錯暫停 | 同一 IP（IPv6 以 /64 計）10 分鐘內輸入錯誤取件碼 10 次，暫停該 IP 所有取件查詢 15 分鐘（429 + `Retry-After`）；網頁輸入與取件連結共用計數，正確取件不累計也不重設；可在後台「安全 → 系統參數」或 `PICKUP_FAIL_LIMIT`／`PICKUP_FAIL_WINDOW_SECONDS`／`PICKUP_BLOCK_DURATION_SECONDS` 調整 |
+| 取件碼猜錯暫停 | 同一 IP（IPv6 以 /64 計）10 分鐘內輸入錯誤取件碼 10 次，暫停該 IP 所有取件查詢 15 分鐘（429 + `Retry-After`）；網頁輸入與取件連結共用計數，正確取件不累計也不重設；可在後台「安全 → 防護參數」或 `PICKUP_FAIL_LIMIT`／`PICKUP_FAIL_WINDOW_SECONDS`／`PICKUP_BLOCK_DURATION_SECONDS` 調整 |
 | 取件碼格式白名單 | 所有取件入口先以 `_normalize_pickup_code()` 檢查：只接受取件碼字元表（無 0/O/1/I）的 6 或 8 碼，容許空白、連字號與全形；其他字元一律拒絕，因此查表、網址與 HTML 中只會出現取件碼字元 |
 | 原始照片存取保護 | `/static/incoming/` 目錄受 middleware 保護，需有效管理員 session 才能存取原始高解析度照片；公開訪客只能透過 `/api/photo/{code}`（需取件碼）或 `/api/gallery/thumb/{filename}`（含浮水印縮圖）存取 |
 | X-Forwarded-For 防偽 | 僅在連線來源 IP 屬於 `TRUSTED_PROXY_IPS`（環境變數）時才信任 `X-Forwarded-For` 標頭；預設不信任，防止攻擊者偽造 IP 規避速率限制 |
@@ -598,7 +598,7 @@ cd /path/to/photobooth-core/backend
 1. 確認 WebSocket 連線正常（瀏覽器 DevTools → Network → WS）
 2. 確認 `storage/incoming/` 資料夾有讀寫權限
 3. 確認管理員已登入（WebSocket 現在需要 Session）
-4. 調高日誌等級（後台「安全 → 系統參數」或 `LOG_LEVEL=DEBUG`），再到「維護 → 系統日誌」查看
+4. 調高日誌等級（後台「系統 → 維運參數」或 `LOG_LEVEL=DEBUG`），再到「系統 → 系統日誌」查看
 
 ### LINE BOT 無法收到訊息
 1. 確認 ngrok 隧道已啟動

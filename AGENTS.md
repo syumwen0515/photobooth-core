@@ -123,7 +123,7 @@ backend/app/
 
 `storage/` 目錄由程式自動建立，不應納入版本控制（`accounts.json` 含密碼雜湊，`line_config.json` 含 API Token）。
 
-網站圖示存於 `storage/favicon.ico`，由管理員在後台「首頁」頁籤上傳；`/favicon.ico` 對外提供目前圖示，尚未上傳時回傳 204。上傳僅接受有效 ICO，最大 1 MiB；系統重置會移除圖示。
+網站圖示存於 `storage/favicon.ico`，由管理員在後台「網站 → 首頁外觀」上傳；`/favicon.ico` 對外提供目前圖示，尚未上傳時回傳 204。上傳僅接受有效 ICO，最大 1 MiB；系統重置會移除圖示。
 
 **縮圖快取命名規則：**
 - 管理端縮圖：`storage/thumbs/{filename}.thumb.webp`（含原始檔名）
@@ -174,7 +174,7 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 - 登出、改密碼、刪帳號或 Session 到期須終止相關 WebSocket；廣播前也需檢查 Session
 - Cookie 名稱從 config 的 `SESSION_COOKIE_NAME` 取得
 - `SECURE_COOKIES` 環境變數控制 Secure flag（ngrok HTTPS 環境需設 `true`）
-- 管理端可設定 IP 白名單（`ADMIN_ALLOWED_NETWORKS` 或後台「安全 → 存取與來源限制」，讀值經 `_setting("admin_allowed_networks")`）；狀態變更及登入須具備 Cookie 綁定的 CSRF token，若提供 Origin 亦須檢查。非瀏覽器客戶端先呼叫 `/api/auth/csrf`
+- 管理端可設定 IP 白名單（`ADMIN_ALLOWED_NETWORKS` 或後台「安全 → 存取限制」，讀值經 `_setting("admin_allowed_networks")`）；狀態變更及登入須具備 Cookie 綁定的 CSRF token，若提供 Origin 亦須檢查。非瀏覽器客戶端先呼叫 `/api/auth/csrf`
 
 ---
 
@@ -182,15 +182,16 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 
 | 日期 | 決策 | 原因 |
 |------|------|------|
+| 2026-12-10 | 後台改為左側選單 + 總覽頁與 15 個單一主題頁面，卡片統一為標題列／內容／動作列，系統參數拆成「防護參數」（安全）與「維運參數」（系統），備份／還原／刪除還原前資料的密碼改用確認視窗 | 使用者反映後台功能越加越多、越來越雜亂。比較過「左側選單 + 總覽」與「上方兩層分頁」，使用者選左側選單：項目變多也不擠，活動當天在總覽一眼看到 ngrok、LINE、自拍狀態。兩組系統參數共用同一支 API，各自儲存時保留另一張卡片尚未儲存的輸入 |
 | 2026-12-10 | 後台「安全 → 操作紀錄」：記錄誰、何時、從哪個 IP 做了哪個後台操作，admin 可篩選、翻頁、下載 CSV | 使用者要求。由最外層（GZip 以內）的 `audit_admin_actions` middleware 統一記錄 `/api/admin`、`/api/auth` 底下的非 GET 請求與 `AUDIT_GET_ROUTES`（下載備份／金鑰／日誌／操作紀錄），不必在每條路由加程式碼；操作名稱查 `AUDIT_ACTION_LABELS`（`tests/test_audit_log.py` 檢查每條後台路由都有名稱，**新增後台路由必須補上名稱或列入 `AUDIT_SKIP_ROUTES`**）。操作者在 `call_next` 之前由 Session 取得（登出、改密碼、還原後 Session 會失效）；登入由路由以 `_audit_note(actor=…)` 補上輸入的帳號。路由補充說明用 `_audit_note()`，它改的是 contextvar 裡的同一個 dict（BaseHTTPMiddleware 在子工作執行路由，重新 set 傳不回來）。被 middleware 擋下、沒進路由的請求自行比對路由以取得名稱與路徑參數。只記已登入者的成功、401／403 與 5xx（維護 503 除外），其餘 4xx 沒有實際執行；未登入請求只記登入。**不記錄 request body**。檔案 `LOG_DIR/audit.log`（JSON Lines，storage 以外：不進備份、不被還原覆蓋或重置清除，因此不需加入 `_reload_state_after_restore()`），依大小輪替，每筆遞增 id（重啟從檔案最後一筆接續），翻頁游標用 id。來自請求的字串去控制字元並截斷；CSV 對 `= + - @` 開頭加 `'` 防公式注入。僅 `SUPER_ADMIN_USERNAME` 可讀；`settings_cli` 等伺服器端指令不經 HTTP，不會出現在操作紀錄 |
 | 2026-12-10 | 前台深淺色模式：自拍、取件、照片頁共用 `partials/public_theme.html`，預設跟隨裝置、右上角可手動切換（`pb-public-theme`）；首頁維持原本深色設計不切換 | 使用者要求前台加深色模式。首頁本來就是深色底圖＋遮罩＋雪花，淺色版會讓白色雪花與積雪消失，所以不動；三個淺色頁面改用 CSS token。用一份片段＋佔位符而非各頁複製，避免三頁的切換邏輯日後不同步；片段仍是 inline + nonce，不新增靜態 JS 掛載 |
 | 2026-12-10 | 資安檢測 L7、L8：舊 SHA-256 帳號驗證時也跑一次 PBKDF2；登入失敗紀錄 `_failed_logins` 上限 `_FAILED_LOGINS_MAX_ENTRIES`（表滿先清過期，再丟最舊、未達鎖定門檻的紀錄）；公開取件 `GET /api/photo/{code}` 改由 `photo_metadata.plan_clean_photo()` 移除中繼資料後串流 | L7：不存在的帳號早已跑假雜湊，但舊帳號只算 SHA-256，回應時間仍能分辨；帳號名稱可任意填，每小時清理之間沒有上限。L8：相機直接放入的原檔帶機型、序號、GPS，取件下載原樣送出。不重新編碼：JPEG 只重組檔頭（保留 JFIF、ICC、Adobe 與解碼表格，丟棄其他 APPn、COM 與 EOI 後的附加預覽圖），影像資料按位元組串流，畫質不變也不多佔磁碟；原本的 Orientation 另寫成只含該欄位的最小 EXIF，直拍照片不會變橫。PNG 丟 `PHOTO_STRIP_PNG_CHUNKS`。解析失敗改用 Pillow 重新編碼（不帶中繼資料）。`storage/incoming/` 原檔與管理端 `/static/incoming/` 不變。回應為 `StreamingResponse`，不支援 Range |
 | 2026-12-10 | 網頁取件 `/pickup`：訪客輸入取件碼後以 JSON `POST /api/pickup` 查詢，成功跳轉既有 `/download/{code}`；首頁加入口。所有公開取件入口（`/api/pickup`、`/download/{code}`、`/api/photo/{code}`、`/thumb`）改走 `_resolve_pickup_code()`：先查「猜錯暫停」→ 既有 `_check_code_rate_limit` → `_normalize_pickup_code()` 白名單 → 查表 → 確認檔案在 `INCOMING_DIR` 內；失敗一律同一個 404（格式錯、查無、檔案不在都一樣）並計入 `_pickup_fail_log`，達 `pickup_fail_limit` 即暫停該 IP 的取件查詢 `pickup_block_duration_seconds`（後台系統參數可調）。LINE 的 `_lookup_code()` 套同一白名單但不做容錯正規化（輸入會原樣放進網址），行為不變 | 使用者希望不一定要透過 LINE 取件，並擔心輸入框成為資安破口。沒有資料庫，查詢是記憶體 dict，不存在 SQL 注入；實際風險是暴力猜碼（32^6 ≈ 10 億組，但照片數多時單 IP 每分鐘 30 次一天可猜 4 萬組），所以加「只算錯誤」的暫停，正常客人看縮圖／下載不累計；成功查詢不重設計數，避免攻擊者夾帶自己的有效碼。只收 JSON 且有 Origin 時須為本站，避免他站讓訪客瀏覽器代猜而害訪客被暫停。暫停只影響取件、不影響其他頁面；與掃描封鎖一樣是單程序記憶體狀態。共用出口 IP（未設 `TRUSTED_PROXY_IPS` 的獨立 ngrok）時，一人猜錯會讓所有人暫停取件 |
 | 2026-12-09 | 防爬蟲：`/robots.txt` 全站禁止、所有回應加 `X-Robots-Tag`、各頁加 robots meta；ngrok 範本新增「擋掉搜尋引擎與 AI 爬蟲」 | 使用者要求先防爬蟲、會干擾使用的不做（不做 F12 偵測）。noindex 不影響聊天軟體連結預覽，所以取件連結分享照常；ngrok 範本以 `req.user_agent.contains()` 列舉爬蟲名稱（不用 `is_bot`，它會連 LINE／Facebook 預覽一起擋），並排除 `/api/line/` |
-| 2026-12-09 | 後台「連線 → ngrok 防護規則」：admin 以 YAML 編輯 ngrok Traffic Policy，啟動 ngrok 時套用、執行中儲存即時更新 | 使用者要求在 ngrok 邊緣加防護（IP 限制、限流、擋掃描）。原始 YAML 存 `storage/ngrok_traffic_policy.yml`（保留註解、進一般備份、重置清除）；`ngrok_policy.parse_policy()` 以 `yaml.safe_load` 解析，只檢查結構（`on_tcp_connect`／`on_http_request`／`on_http_response`、規則 `name`／`expressions`／`actions`、動作 `type`／`config`），拒絕錨點／別名（轉 JSON 會展開）與無法轉 JSON 的值，大小 64 KB、200 條上限；動作細節交給 ngrok，agent 的錯誤原文回傳後台。pyngrok 9 走 agent `/api/endpoints`，`traffic_policy` 以 JSON 物件隨 `connect()` 送出；即時更新用 `PUT /api/endpoints`，agent 會整個取代 endpoint，所以必須帶 name、url、upstream 與建立時的選項（`_tunnel_options`），不帶 `traffic_policy` 即移除。即時更新失敗時檔案仍儲存，提示重新啟動。已儲存的 policy 壞掉時拒絕啟動 ngrok（不默默以無防護上線）。只有 admin 可讀寫（規則可能含管理員 IP），儲存需密碼再確認；救援為 `settings_cli clear-ngrok-policy` + SSH 通道重新啟動 ngrok。`validate` 端點不寫 storage，列入 `BACKUP_GUARD_EXEMPT_PREFIXES` |
+| 2026-12-09 | 後台「連線 → 外網 ngrok」的「ngrok 防護規則」卡片：admin 以 YAML 編輯 ngrok Traffic Policy，啟動 ngrok 時套用、執行中儲存即時更新 | 使用者要求在 ngrok 邊緣加防護（IP 限制、限流、擋掃描）。原始 YAML 存 `storage/ngrok_traffic_policy.yml`（保留註解、進一般備份、重置清除）；`ngrok_policy.parse_policy()` 以 `yaml.safe_load` 解析，只檢查結構（`on_tcp_connect`／`on_http_request`／`on_http_response`、規則 `name`／`expressions`／`actions`、動作 `type`／`config`），拒絕錨點／別名（轉 JSON 會展開）與無法轉 JSON 的值，大小 64 KB、200 條上限；動作細節交給 ngrok，agent 的錯誤原文回傳後台。pyngrok 9 走 agent `/api/endpoints`，`traffic_policy` 以 JSON 物件隨 `connect()` 送出；即時更新用 `PUT /api/endpoints`，agent 會整個取代 endpoint，所以必須帶 name、url、upstream 與建立時的選項（`_tunnel_options`），不帶 `traffic_policy` 即移除。即時更新失敗時檔案仍儲存，提示重新啟動。已儲存的 policy 壞掉時拒絕啟動 ngrok（不默默以無防護上線）。只有 admin 可讀寫（規則可能含管理員 IP），儲存需密碼再確認；救援為 `settings_cli clear-ngrok-policy` + SSH 通道重新啟動 ngrok。`validate` 端點不寫 storage，列入 `BACKUP_GUARD_EXEMPT_PREFIXES` |
 | 2026-12-08 | 正式模式下，本機直接連線（`_is_direct_local_request()`）且網址主機為 `LOOPBACK_HOSTNAMES`（localhost／127.0.0.1／::1）時，`_origin_allowed()` 信任該請求自己的 Origin | 撰寫正式部署指南時發現：`PRODUCTION_MODE=true` 不信任請求自身的網址，經 `ssh -L` 通道開 `http://localhost:8000/admin` 登入會被 Origin 檢查以 403 擋下，文件記載的救援方式在正式環境無效。只限 loopback 主機名稱，避免 DNS rebinding 以任意 Host 借用本機例外；經代理／ngrok 的連線帶轉送標頭，不適用 |
-| 2026-12-08 | 後台「維護 → 系統日誌」：admin 可檢視、篩選、下載伺服器日誌 | 使用者要求（日誌等級已可在後台調整，卻看不到日誌）。原本日誌只到 stderr（systemd 下是 journald，服務帳號讀不到；Windows 在主控台），因此 `log_store.LogStore` 另以 `RotatingFileHandler` 寫 `LOG_DIR/photobooth.log`（預設 `backend/logs`，在 storage 外：不進備份、不被重置清除；2 MiB × 6 份），掛在 root 與 `uvicorn`、`uvicorn.access`（這兩個不往 root 傳遞）。**寫入時**以 `Redactor` 遮蔽 key=value 形式的密碼／Token／Cookie、`Bearer`、已知憑證值（`_log_secret_values()`：環境變數與 LINE／ngrok 設定檔，快取 30 秒，儲存憑證與還原後 `invalidate_secrets()`）與取件碼路徑；讀取時再遮蔽一次。多行訊息後續行縮排，避免偽造紀錄開頭。IP 於讀取時預設遮蔽成 `a.b.x.x`。分頁游標為「最舊一筆時間戳 + 同時間戳中更早的筆數」，持續寫入時翻頁不重複不遺漏。讀取日誌本身的 access log 不寫檔（避免 5 秒自動更新洗版）；下載以 WARNING 記錄操作者。僅 `SUPER_ADMIN_USERNAME` |
-| 2026-12-08 | 後台「安全 → 存取與來源限制」：`ADMIN_ALLOWED_NETWORKS`、`CSRF_TRUSTED_ORIGINS`、`CORS_ORIGINS`、`SCAN_SENSITIVE_PATHS`、`SCAN_NESTED_SENSITIVE_SUFFIXES` 改為可在後台即時調整（B 組，沿用系統參數機制的清單型設定） | 使用者要求。防鎖死：`_system_settings_guard()` 在寫入前檢查目前連線的 IP 仍在白名單內、目前 Origin 仍被信任、掃描清單不會擋到現有路由（路徑參數以 x 代入取樣）；白名單、信任來源與 CORS 變更需重新輸入密碼（`password=True`）。救援通道（使用者部署在無桌面的 Linux 伺服器，只靠本機瀏覽器不夠）：① `python -m app.settings_cli reset-access` 經 SSH 清除白名單／信任網址／CORS，執行中的服務由 `_system_settings_watch_task` 每 5 秒比對設定檔 mtime/size/inode 自動重新載入；② SSH 通道連到服務埠時屬 `_is_direct_local_request()`（TCP 來源 loopback 且無 `DIRECT_LOCAL_PROXY_HEADERS` 任一轉送標頭），一律通過白名單；ngrok 與反向代理從本機連入但必帶 `X-Forwarded-For`，因此不適用。CORS 以 `RuntimeCORSMiddleware.is_allowed_origin()` 讀即時設定，後台不接受 `*`。清單型環境變數只要存在（含空字串）即鎖定 |
+| 2026-12-08 | 後台「系統 → 系統日誌」：admin 可檢視、篩選、下載伺服器日誌 | 使用者要求（日誌等級已可在後台調整，卻看不到日誌）。原本日誌只到 stderr（systemd 下是 journald，服務帳號讀不到；Windows 在主控台），因此 `log_store.LogStore` 另以 `RotatingFileHandler` 寫 `LOG_DIR/photobooth.log`（預設 `backend/logs`，在 storage 外：不進備份、不被重置清除；2 MiB × 6 份），掛在 root 與 `uvicorn`、`uvicorn.access`（這兩個不往 root 傳遞）。**寫入時**以 `Redactor` 遮蔽 key=value 形式的密碼／Token／Cookie、`Bearer`、已知憑證值（`_log_secret_values()`：環境變數與 LINE／ngrok 設定檔，快取 30 秒，儲存憑證與還原後 `invalidate_secrets()`）與取件碼路徑；讀取時再遮蔽一次。多行訊息後續行縮排，避免偽造紀錄開頭。IP 於讀取時預設遮蔽成 `a.b.x.x`。分頁游標為「最舊一筆時間戳 + 同時間戳中更早的筆數」，持續寫入時翻頁不重複不遺漏。讀取日誌本身的 access log 不寫檔（避免 5 秒自動更新洗版）；下載以 WARNING 記錄操作者。僅 `SUPER_ADMIN_USERNAME` |
+| 2026-12-08 | 後台「安全 → 存取限制」：`ADMIN_ALLOWED_NETWORKS`、`CSRF_TRUSTED_ORIGINS`、`CORS_ORIGINS`、`SCAN_SENSITIVE_PATHS`、`SCAN_NESTED_SENSITIVE_SUFFIXES` 改為可在後台即時調整（B 組，沿用系統參數機制的清單型設定） | 使用者要求。防鎖死：`_system_settings_guard()` 在寫入前檢查目前連線的 IP 仍在白名單內、目前 Origin 仍被信任、掃描清單不會擋到現有路由（路徑參數以 x 代入取樣）；白名單、信任來源與 CORS 變更需重新輸入密碼（`password=True`）。救援通道（使用者部署在無桌面的 Linux 伺服器，只靠本機瀏覽器不夠）：① `python -m app.settings_cli reset-access` 經 SSH 清除白名單／信任網址／CORS，執行中的服務由 `_system_settings_watch_task` 每 5 秒比對設定檔 mtime/size/inode 自動重新載入；② SSH 通道連到服務埠時屬 `_is_direct_local_request()`（TCP 來源 loopback 且無 `DIRECT_LOCAL_PROXY_HEADERS` 任一轉送標頭），一律通過白名單；ngrok 與反向代理從本機連入但必帶 `X-Forwarded-For`，因此不適用。CORS 以 `RuntimeCORSMiddleware.is_allowed_origin()` 讀即時設定，後台不接受 `*`。清單型環境變數只要存在（含空字串）即鎖定 |
 | 2026-12-08 | 後台「系統」分頁拆成「安全」（帳號管理、系統參數，之後的 IP 白名單）與「維護」（系統效能、加密備份、還原備份、系統重置），共 6 個分頁 | 使用者選擇：系統分頁卡片過多、太長；按「誰能進入、怎麼防護」與「資料維護」分開。維護分頁沿用 `tab-system` id，舊網址 `#system` 仍開啟維護分頁，另加 `#maintenance` 別名。分頁內卡片對目前帳號全部隱藏時，`updateTabVisibility()` 連分頁按鈕一起隱藏（非 admin 看不到「維護」）；新增只有 admin 可見的卡片時，在 `loadAccounts()` 切換 `hidden` 後會自動套用 |
 | 2026-12-08 | 後台「安全 → 系統參數」：登入／自拍速率限制、掃描偵測三項、磁碟空間警戒值、還原上傳時限、日誌等級改為可在後台即時調整（僅 admin） | 使用者希望不用改環境變數重啟即可調整。規格集中在 `config.py::SYSTEM_SETTING_SPECS`（環境變數名、預設、上下限、後台顯示單位），`runtime_settings.RuntimeSettings` 負責載入、嚴格驗證（拒絕字串數字與布林）、原子寫入 `storage/system_settings.json`；`main._setting(key)` 讀取即時值，`_apply_runtime_settings()` 同步日誌等級與 `RestoreManager.window_seconds`。**優先序：環境變數 > 設定檔 > 預設**，有環境變數時後台唯讀（與 LINE／ngrok 一致，方便部署端強制鎖定）。登入速率限制下限 5，避免把自己鎖在外面。設定檔非敏感，隨一般備份備份；還原後於 `_reload_state_after_restore()` 重新載入，系統重置恢復預設。變更以 WARNING 記錄操作者與新舊值。IP 白名單等會影響能否進入後台的設定（B 組）之後可沿用同一機制，但需加上「儲存前確認目前連線仍在名單內、本機一律可進入」的保護 |
 | 2026-12-08 | 備份可取消且建立中受保護；還原上傳加上時限 | 使用者要求：建立中顯示進度並可取消（`DELETE /api/admin/backup/{id}`、`BackupJobManager.cancel_running()`，進度回呼拋出例外中止並刪檔）；建立中其他會改動資料的管理端狀態變更由 `backup_running_guard` middleware 回 409 警告，前端 axios 攔截器以 `confirmAction` 詢問一次，確認後帶 `X-Backup-Cancel-Confirm: 1` 重送，伺服器先取消備份再執行；不影響備份的路徑列在 `BACKUP_GUARD_EXEMPT_PREFIXES`；未登入請求不檢查也不能取消。客戶自拍與 Watchdog 不擋，仍沿用單次讀取雜湊的一致性保證。還原從開始上傳起須在 `BACKUP_RESTORE_WINDOW_SECONDS` 內上傳完備份並送出金鑰，串流中逾時回 408，等待金鑰逾時由每分鐘的 `_backup_housekeeping_task` 刪除（不再只在開啟後台時才清） |
@@ -585,13 +586,24 @@ navigator.language               ← zh 開頭 → 'zh-TW'；其餘 → 'en'
 
 | 元件 | 說明 |
 |------|------|
-| `.frame-corner` | 四個角的裝飾線框；`position: absolute`，用 `::before` / `::after` 繪製 L 型 |
-| `.vert-label` | 垂直排列的裝飾文字；`writing-mode: vertical-rl`，字重 300，低對比 |
+| `.frame-corner` | 四個角的裝飾線框（login / download）；`position: absolute`，用 `::before` / `::after` 繪製 L 型 |
+| `.vert-label` | 垂直排列的裝飾文字（login / download）；`writing-mode: vertical-rl`，字重 300，低對比 |
 | Noto Sans JP | 字重引入 100 / 200 / 300 / 400；標題用 100，一般文字用 300 |
 | `fadeUp` animation | `.anim .d1`–`.d5` 依序延遲淡入；admin 各區塊使用 |
 | 色調 | `#b8c5d6`（wa-blue）為主強調色；主文字 `#2b2b2b`；背景 `#f5f5f0` |
 
 窄螢幕可隱藏裝飾，避免壓住內容。
+
+### 管理後台版面
+
+`admin.html` 是「左側選單 + 一次顯示一頁」：選單分 5 組（活動現場／網站／連線／安全／系統），每個 `<section class="admin-page" id="page-<id>">` 只放同一件事的卡片，網址 `#<id>`。手機（≤760px）側欄變成頂部列，選單改用 `#navSelect` 下拉。新增功能時：
+
+- **放哪裡**：先找既有頁面；真的是新主題才新增頁面，同時在側欄 `.nav-item`、`#navSelect` 的 `<option>`、`nav.<id>` 與 `page.<id>.desc` 翻譯各加一筆。舊網址別名放在 `PAGE_ALIASES`（例如 `#system` → `#perf`）。
+- **卡片結構**：`.wa-card` > `.card-head`（`.card-title-group` 內含 `.card-title`、`.card-desc`，右側可放狀態或按鈕）> 內容 `px-5 pb-5`。儲存按鈕所在的列加 `.card-actions`：會靠右、主要按鈕排最後，並自動顯示「有 N 項變更尚未儲存」（來自 `trackFormGroup` 追蹤的欄位）。
+- **權限**：只有 admin 能用的卡片預設加 `hidden`，在 `loadAccounts()` 依權限切換；整頁卡片都隱藏時，選單項目會自動隱藏（`updateNavVisibility()`）。
+- **需要密碼的操作**一律在按下後用 `confirmAction(message, { requirePassword: true })` 跳視窗，不要在卡片裡放密碼欄位。
+- **輪詢**（效能、日誌）只在該頁顯示時進行：用 `isPageActive('<id>')` 判斷，切頁時由 `onPageShown()` 觸發。
+- **總覽**從各頁已載入的資料彙整（`setOverview({...})`），不要為總覽另外打 API。
 
 ---
 

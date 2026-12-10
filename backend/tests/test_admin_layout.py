@@ -1,0 +1,51 @@
+"""後台版面：側欄選單、手機下拉選單與頁面區塊必須一一對應，翻譯也要齊全。"""
+import re
+from pathlib import Path
+
+from app.config import TEMPLATE_DIR
+
+HTML = (Path(TEMPLATE_DIR) / "admin.html").read_text(encoding="utf-8")
+
+
+def _translation_keys(lang: str) -> set:
+    start = HTML.index(f"'{lang}': {{") + len(lang) + 5
+    end = HTML.index("\n        },", start)
+    return set(re.findall(r"^\s*'([^']+)':", HTML[start:end], re.M))
+
+
+def test_sidebar_select_and_pages_match():
+    sections = re.findall(r'<section id="page-([a-z]+)" class="admin-page" data-page="\1" data-group="([a-z]+)">', HTML)
+    pages = [page for page, _ in sections]
+    nav = re.findall(r'<a href="#([a-z]+)" class="nav-item" data-page="\1">', HTML)
+    options = re.findall(r'<option value="([a-z]+)" data-i18n="nav\.\1">', HTML)
+    assert pages and pages == nav == options
+    assert len(set(pages)) == len(pages)
+    assert pages[0] == "overview"
+
+
+def test_every_page_and_group_is_translated():
+    sections = re.findall(r'<section id="page-([a-z]+)" class="admin-page" data-page="\1" data-group="([a-z]+)">', HTML)
+    for lang in ("zh-TW", "en"):
+        keys = _translation_keys(lang)
+        for page, group in sections:
+            assert f"nav.{page}" in keys, (lang, page)
+            assert f"page.{page}.desc" in keys, (lang, page)
+            assert f"nav.group.{group}" in keys, (lang, group)
+
+
+def test_translation_languages_have_same_keys():
+    assert _translation_keys("zh-TW") == _translation_keys("en")
+
+
+def test_old_tab_hashes_still_resolve():
+    aliases = re.search(r"const PAGE_ALIASES = \{(.*?)\};", HTML, re.S).group(1)
+    for old in ("activities", "home", "connections", "security", "system"):
+        assert re.search(rf"\b{old}: '", aliases), old
+
+
+def test_admin_has_no_inline_password_fields_in_cards():
+    # 需要密碼的操作一律使用 confirmAction(..., { requirePassword: true }) 的確認視窗
+    pages = HTML[HTML.index('<main id="pageMain"'):HTML.index("</main>")]
+    assert 'type="password" id="backupPassword"' not in pages
+    assert 'id="restorePassword"' not in pages
+    assert 'id="restorePreviousPassword"' not in pages

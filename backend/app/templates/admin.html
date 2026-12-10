@@ -182,65 +182,6 @@
             transition: background 0.3s, color 0.3s;
         }
 
-        /* Corner bracket decoration */
-        .frame-corner {
-            position: absolute;
-            width: 22px;
-            height: 22px;
-        }
-        .frame-corner::before,
-        .frame-corner::after {
-            content: '';
-            position: absolute;
-            background: rgba(184, 197, 214, 0.45);
-        }
-        .frame-corner::before { width: 100%; height: 1px; top: 0; left: 0; }
-        .frame-corner::after  { width: 1px; height: 100%; top: 0; left: 0; }
-        .frame-corner.tr { transform: rotate(90deg);  top: 0; right: 0; }
-        .frame-corner.bl { transform: rotate(270deg); bottom: 0; left: 0; }
-        .frame-corner.br { transform: rotate(180deg); bottom: 0; right: 0; }
-
-        /* Vertical writing decoration */
-        .vert-label {
-            writing-mode: vertical-rl;
-            text-orientation: mixed;
-            font-size: 0.58rem;
-            font-weight: 300;
-            letter-spacing: 0.3em;
-            color: rgba(184, 197, 214, 0.55);
-        }
-
-        /* Tab nav */
-        .tab-btn {
-            flex: 1 1 0;
-            text-align: center;
-            border-bottom: 2px solid transparent;
-            margin-bottom: -1px;
-            padding: 0.5rem 1.25rem;
-            font-size: 0.8rem;
-            font-weight: 300;
-            letter-spacing: 0.08em;
-            color: #b8c5d6;
-            transition: color 0.2s, border-color 0.2s;
-            white-space: nowrap;
-        }
-        .tab-btn:hover { color: var(--wa-gray); }
-        .tab-btn.active { border-bottom-color: var(--wa-gray); color: var(--wa-gray); }
-        .tab-panel { display: none; }
-        .tab-panel.active { display: block; }
-
-        /* Accordion */
-        .acc-body {
-            overflow: hidden;
-            max-height: 0;
-            transition: max-height 0.3s ease;
-        }
-        .acc-body.open { max-height: 2000px; }
-        .acc-arrow { transition: transform 0.25s ease; flex-shrink: 0; }
-        .acc-arrow.open { transform: rotate(180deg); }
-
-        .acc-trigger:hover { background: rgba(184, 197, 214, 0.06); }
-
         /* Card */
         .wa-card {
             background: var(--bg-card);
@@ -453,26 +394,13 @@
         #uploadPanelCloseBtn:hover { opacity: 1 !important; }
 
         /* ── ZAP fix: extracted from inline style="" attrs ── */
-        .frame-corner.tl { top: 0; left: 0; }
-        .z-5 { z-index: 5; }
-        .z-10-label { z-index: 10; }
 
-        /* Brand / header decorations */
-        .admin-brand-h1  { font-size: clamp(1.6rem,4vw,2.4rem); font-weight: 100; letter-spacing: 0.4em; text-indent: 0.4em; color: var(--wa-gray); line-height: 1; }
-        .admin-brand-sub { font-size: 0.58rem; letter-spacing: 0.42em; text-indent: 0.42em; color: rgba(184,197,214,0.7); font-weight: 300; margin: 7px 0; }
-        .admin-divider   { height: 1px; background: linear-gradient(to right, transparent, #b8c5d6, transparent); opacity: 0.4; }
-        .deco-line-32    { width: 32px; height: 1px; background: rgba(184,197,214,0.45); }
-        .deco-diamond-4  { width: 4px; height: 4px; border: 1px solid rgba(184,197,214,0.6); transform: rotate(45deg); }
-        .deco-v-top-18   { width: 1px; height: 18px; background: linear-gradient(to bottom, rgba(184,197,214,0.45), rgba(184,197,214,0.1)); }
-        .deco-v-bot-18   { width: 1px; height: 18px; background: linear-gradient(to bottom, rgba(184,197,214,0.1), transparent); }
-        .nav-home-ls     { letter-spacing: 0.08em; }
         .modal-title-ls  { letter-spacing: 0.08em; }
-        .deco-flex-line  { flex: 1; height: 1px; background: rgba(184,197,214,0.4); }
 
         /* Button size overrides */
         #logoutBtn        { padding: 4px 14px; font-size: 0.7rem; }
         #saveGalleryBtn   { font-size: 0.75rem; padding: 6px 16px; }
-        #saveSystemSettingsBtn, #resetSystemSettingsBtn { font-size: 0.75rem; padding: 6px 16px; }
+        #saveSystemSettingsBtn, #resetSystemSettingsBtn, #saveOpsSettingsBtn, #resetOpsSettingsBtn { font-size: 0.75rem; padding: 6px 16px; }
         .sys-group-title { font-size: 0.75rem; letter-spacing: 0.15em; color: var(--wa-blue, #b8c5d6); padding-top: 0.5rem; }
         .sys-row { display: grid; grid-template-columns: minmax(0, 1fr) 13rem; gap: 0.75rem; align-items: center; padding: 0.6rem 0; border-bottom: 1px solid var(--wa-light); }
         .sys-row:last-child { border-bottom: none; }
@@ -550,7 +478,6 @@
         .tpl-slot-box { position: absolute; border: 2px solid #e04f5f; background: rgba(224,79,95,0.18);
             color: #e04f5f; font-size: 0.7rem; pointer-events: none; z-index: 2; }
         .tpl-slot-input { width: 56px; padding: 1px 4px; }
-        .bottom-text-admin  { font-size: 0.52rem; letter-spacing: 0.28em; color: rgba(184,197,214,0.45); font-weight: 300; }
 
         /* Modal */
         #pwModal       { background: rgba(0,0,0,0.25); backdrop-filter: blur(4px); }
@@ -558,11 +485,9 @@
 
         /* System reset card */
         .reset-card    { background: var(--bg-card); border: 1px solid rgba(248,113,113,0.2); border-radius: 0.75rem; overflow: hidden; box-shadow: var(--shadow-sm); }
-        .reset-acc-body-border { border-top: 1px solid rgba(248,113,113,0.15); }
         .reset-warning-box     { background: rgba(248,113,113,0.06); border: 1px solid rgba(248,113,113,0.15); }
         #resetResult           { background: var(--wa-cream); border: 1px solid var(--border); color: var(--text-main); }
         .perf-stat { border: 1px solid var(--border); padding: 0.5rem 0.75rem; }
-        .acc-trigger[data-acc="reset"]:hover { background: rgba(248,113,113,0.04); }
 
         /* Incoming card (JS-rendered) */
         .inc-card-bg    { background: var(--bg-card); border-color: var(--border) !important; }
@@ -602,22 +527,7 @@
         .photo-actions .photo-action { width: 100%; min-height: 32px; padding: 4px 0; border: none; font-size: 0.75rem; }
         .photo-actions .btn-secondary:hover { background: rgba(184, 197, 214, 0.18); }
         .photo-actions .btn-danger:hover { background: rgba(248, 113, 113, 0.08); }
-        .section-heading { min-height: 56px; }
-        .section-heading > div { flex-wrap: wrap; }
-        .frame-wrapper { position: fixed; inset: 20px; pointer-events: none; z-index: 5; }
-        .side-left, .side-right { position: fixed; top: 50%; transform: translateY(-50%); pointer-events: none; z-index: 5; }
-        .side-left { left: 20px; }
-        .side-right { right: 20px; }
-        .bottom-label { text-align: center; padding: 0 1rem 1.25rem; }
-        .admin-shell { padding: 3rem 2rem; }
-        .admin-header { margin-bottom: 2.5rem; }
-        .admin-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 0.75rem; margin-bottom: 2rem; }
         .admin-tools { display: flex; align-items: center; gap: 0.5rem; }
-        .admin-brand { display: flex; flex-direction: column; align-items: center; text-align: center; margin-bottom: 2rem; }
-        .brand-deco-row { display: flex; align-items: center; gap: 0.75rem; margin-bottom: 1.25rem; }
-        .brand-deco-col { display: flex; flex-direction: column; align-items: center; margin-top: 0.75rem; }
-        .nav-home { font-size: 0.75rem; font-weight: 300; color: #b8c5d6; }
-        .nav-home:hover { text-decoration: underline; text-underline-offset: 2px; }
         .confirm-overlay { position: fixed; inset: 0; z-index: 10000; display: flex; align-items: center; justify-content: center; padding: 1rem; background: rgba(0,0,0,0.25); backdrop-filter: blur(4px); }
         .confirm-dialog { width: min(100%, 24rem); padding: 1.5rem; border: 1px solid var(--border); border-radius: 0.75rem; background: var(--bg-card); color: var(--text-main); box-shadow: var(--shadow-sm); font-size: 0.8rem; font-weight: 300; }
         .toast { position: fixed; right: 1rem; bottom: 1rem; z-index: 11000; max-width: min(30rem, calc(100vw - 2rem)); padding: 0.7rem 1rem; border: 1px solid var(--border); border-radius: 3px; background: var(--bg-card); color: var(--text-main); box-shadow: 0 8px 30px rgba(0,0,0,0.15); font-size: 0.75rem; font-weight: 300; white-space: pre-line; }
@@ -637,111 +547,328 @@
         #saveIndexTextBtn, #saveLineConfigBtn { font-size: 0.75rem; }
         .upload-retry-btn.btn-secondary { display: none; border: none; padding: 2px; color: rgba(248,113,113,0.72); }
         #uploadPanelCloseBtn.btn-secondary { border: none; padding: 0 4px; }
-        @media (max-width: 900px) {
-            .side-left, .side-right, .frame-wrapper { display: none; }
+        /* ── 版面：左側選單 + 單頁內容（手機版為頂部列 + 下拉選單） ── */
+        .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
+        .skip-link { position: absolute; left: 0.75rem; top: -3rem; z-index: 12000; padding: 0.4rem 0.8rem; background: var(--bg-card); border: 1px solid var(--border); font-size: 0.75rem; }
+        .skip-link:focus { top: 0.75rem; }
+        .admin-layout { display: grid; grid-template-columns: 236px minmax(0, 1fr); min-height: 100vh;
+            background: linear-gradient(to right, var(--bg-card) 235px, var(--border) 235px, var(--border) 236px, transparent 236px); }
+        .admin-sidebar {
+            position: sticky; top: 0; height: 100vh; overflow-y: auto; display: flex; flex-direction: column;
+            padding: 1.25rem 0.9rem 1rem; background: var(--bg-card); border-right: 1px solid var(--border);
+            transition: background 0.3s, border-color 0.3s;
+        }
+        .sidebar-brand { display: flex; flex-direction: column; gap: 0.3rem; padding: 0 0.6rem 1.1rem; margin-bottom: 0.5rem; border-bottom: 1px solid var(--border); }
+        .sidebar-brand-title { font-size: 1.15rem; font-weight: 200; letter-spacing: 0.38em; color: var(--text-main); }
+        .sidebar-brand-sub { font-size: 0.55rem; letter-spacing: 0.32em; color: #9aa8ba; font-weight: 300; }
+        .sidebar-nav { display: flex; flex-direction: column; gap: 1px; }
+        .nav-group { padding: 0.8rem 0.6rem 0.25rem; font-size: 0.62rem; letter-spacing: 0.24em; color: #9aa8ba; font-weight: 400; }
+        .nav-item {
+            display: flex; align-items: center; justify-content: space-between; gap: 0.5rem;
+            padding: 0.38rem 0.6rem; border-radius: 0.5rem; font-size: 0.8rem; font-weight: 300;
+            color: var(--text-main); transition: background 0.15s;
+        }
+        .nav-item:hover { background: rgba(184, 197, 214, 0.14); }
+        .nav-item.active { background: rgba(184, 197, 214, 0.26); font-weight: 400; }
+        .status-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--wa-light); }
+        .nav-dot { display: none; }
+        .nav-dot.status-dot { display: inline-block; }
+        .status-ok { background: #4ade80; }
+        .status-warn { background: #e0b25a; }
+        .status-off { background: #c9cfd8; }
+        [data-theme="dark"] .status-off { background: #4a4a5a; }
+        .sidebar-select-wrap { display: none; }
+        .sidebar-foot { margin-top: auto; padding: 1rem 0.6rem 0; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 0.6rem; }
+        .sidebar-foot .admin-tools { display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; }
+        .sidebar-user { font-size: 0.7rem; font-weight: 300; color: #9aa8ba; overflow-wrap: anywhere; }
+        .sidebar-user:empty { display: none; }
+        .sidebar-home { font-size: 0.72rem; font-weight: 300; color: #9aa8ba; }
+        .sidebar-home:hover { color: var(--text-main); }
+        .admin-main { min-width: 0; padding: 2rem 2.5rem 4rem; outline: none; }
+        .admin-main > * { max-width: 60rem; }
+        .page-head { margin-bottom: 1.25rem; }
+        .page-crumb { font-size: 0.65rem; letter-spacing: 0.22em; color: #9aa8ba; }
+        .page-title { margin: 0.2rem 0 0.15rem; font-size: 1.5rem; font-weight: 200; letter-spacing: 0.08em; color: var(--text-main); }
+        .page-desc { font-size: 0.78rem; font-weight: 300; color: #9aa8ba; }
+        .page-jump { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.9rem; }
+        .page-jump-btn { padding: 3px 12px; border: 1px solid var(--border); border-radius: 999px; background: var(--bg-card); color: var(--text-main); font: 300 0.72rem/1.5 'Noto Sans JP', sans-serif; cursor: pointer; }
+        .page-jump-btn:hover { border-color: #b8c5d6; }
+        .admin-page { display: none; }
+        .admin-page.active { display: flex; flex-direction: column; gap: 0.75rem; animation: fadeUp 0.35s ease both; }
+        .admin-page > .wa-card { scroll-margin-top: 1rem; }
+
+        /* ── 卡片：標題列 → 內容 → 動作列 ── */
+        .card-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 0.75rem; min-height: 56px; padding: 0.9rem 1.25rem; border-bottom: 1px solid var(--border); }
+        .card-title-group { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0.25rem 0.75rem; min-width: 0; }
+        .card-title { font-size: 1rem; font-weight: 300; color: var(--wa-gray); }
+        .card-desc { font-size: 0.75rem; font-weight: 300; color: #b8c5d6; }
+        .card-title-danger { color: #f87171; }
+        .card-desc-danger { color: #fca5a5; }
+        /* 只有一張卡片的頁面：頁面標題已說明，省略只有標題的卡片標題列 */
+        .admin-page.single-card > .wa-card > .card-head:not(:has(> :nth-child(2))) { display: none; }
+        .card-actions { justify-content: flex-end; flex-wrap: wrap; margin-top: 0.5rem; padding-top: 0.9rem; border-top: 1px solid var(--border); }
+        .card-actions::before { content: attr(data-unsaved); margin-right: auto; font-size: 0.72rem; font-weight: 300; color: #c08a2e; }
+        .card-actions > .btn-primary { order: 10; }
+        [data-theme="dark"] .card-actions::before { color: #e0b25a; }
+
+        /* ── 總覽 ── */
+        .overview { display: flex; flex-direction: column; gap: 0.75rem; }
+        .ov-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.75rem; }
+        .ov-tile {
+            display: flex; flex-direction: column; gap: 0.35rem; padding: 0.9rem 1rem; text-align: left; cursor: pointer;
+            background: var(--bg-card); border: 1px solid var(--border); border-radius: 0.75rem; box-shadow: var(--shadow-sm);
+            color: var(--text-main); font-family: inherit; transition: border-color 0.2s;
+        }
+        .ov-tile:hover { border-color: #b8c5d6; }
+        .ov-tile-label { font-size: 0.68rem; letter-spacing: 0.1em; color: #9aa8ba; font-weight: 300; }
+        .ov-tile-value { display: flex; align-items: center; gap: 0.5rem; font-size: 1.2rem; font-weight: 300; }
+        .ov-tile-sub { font-size: 0.7rem; font-weight: 300; color: #9aa8ba; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .ov-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.75rem; align-items: start; }
+        .ov-row { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 0.7rem 1.25rem; border-bottom: 1px solid var(--border); font-size: 0.78rem; font-weight: 300; color: var(--text-main); }
+        .ov-row:last-child { border-bottom: none; }
+        .ov-row-value { color: #9aa8ba; white-space: nowrap; }
+        .ov-row-warn .ov-row-text { color: #f87171; }
+        .ov-link { flex: none; padding: 0; border: none; background: none; color: #7f93ad; font: 300 0.72rem/1.5 'Noto Sans JP', sans-serif; cursor: pointer; white-space: nowrap; }
+        .ov-link:hover { color: var(--text-main); text-decoration: underline; text-underline-offset: 2px; }
+
+        @media (max-width: 1100px) {
+            .ov-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        }
+        @media (max-width: 760px) {
+            .admin-layout { display: block; background: none; }
+            .admin-sidebar {
+                position: sticky; top: 0; z-index: 40; height: auto; overflow: visible;
+                display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 0.6rem 0.75rem;
+                padding: 0.7rem 0.75rem; border-right: none; border-bottom: 1px solid var(--border);
+            }
+            .sidebar-brand { padding: 0; margin: 0; border: none; }
+            .sidebar-brand-sub, .sidebar-nav, .sidebar-user, .sidebar-home { display: none; }
+            .sidebar-foot { display: contents; }
+            .sidebar-foot .admin-tools { grid-column: 2; grid-row: 1; }
+            .sidebar-select-wrap { display: block; grid-column: 1 / -1; }
+            .admin-main { padding: 1.25rem 0.75rem 3rem; }
+            .page-title { font-size: 1.25rem; }
+            .ov-columns { grid-template-columns: minmax(0, 1fr); }
+            .card-head { padding: 0.8rem 1rem; }
         }
         @media (max-width: 600px) {
-            .admin-shell { padding: 1.5rem 0.75rem; }
-            .tab-navigation { overflow-x: auto; scrollbar-width: thin; }
-            .tab-btn { flex: 1 0 auto; padding: 0.65rem 0.8rem; }
             .photo-actions .photo-action { min-height: 44px; }
             #templateList { grid-template-columns: minmax(0, 1fr); }
             #uploadFloatPanel { right: 0.75rem; bottom: 0.75rem; width: min(300px, calc(100vw - 1.5rem)); }
-            #incomingCard > div:first-child { align-items: flex-start; flex-direction: column; gap: 0.75rem; }
-            #incomingCard > div:first-child > div { flex-wrap: wrap; }
         }
     </style>
 </head>
 <body class="min-h-screen">
     <div id="printArea"></div>
 
-<!-- Frame corner decorations -->
-<div class="frame-wrapper">
-    <div class="frame-corner tl"></div>
-    <div class="frame-corner tr"></div>
-    <div class="frame-corner bl"></div>
-    <div class="frame-corner br"></div>
-</div>
+<a href="#pageMain" class="skip-link" data-i18n="nav.skip">跳到主要內容</a>
 
-<!-- Vertical side labels -->
-<div class="side-left">
-    <span class="vert-label" data-i18n="vert.admin">管理後台 · ADMIN</span>
-</div>
-<div class="side-right">
-    <span class="vert-label">風嶺 · CCIT</span>
-</div>
+<div class="admin-layout">
 
-<div class="max-w-4xl mx-auto admin-shell">
-
-    <!-- Header -->
-    <header class="admin-header">
-        <div class="anim d1 admin-toolbar">
-            <a href="/" class="nav-home nav-home-ls" data-i18n="nav.home">← 首頁</a>
+    <!-- ════════════════════════════════════════════════════ -->
+    <!-- 側欄：品牌、分組選單、帳號與工具（手機版改為頂部列 + 下拉選單） -->
+    <!-- ════════════════════════════════════════════════════ -->
+    <aside class="admin-sidebar">
+        <a href="#overview" class="sidebar-brand" data-page-link="overview">
+            <span class="sidebar-brand-title" data-i18n="brand.title">拍貼機</span>
+            <span class="sidebar-brand-sub" data-i18n="brand.sub">ADMIN · MANAGEMENT</span>
+        </a>
+        <nav class="sidebar-nav" id="sidebarNav" data-i18n-aria="nav.label" aria-label="管理選單">
+            <p class="nav-group" data-i18n="nav.group.event">活動現場</p>
+            <a href="#overview" class="nav-item" data-page="overview"><span data-i18n="nav.overview">總覽</span></a>
+            <a href="#photos" class="nav-item" data-page="photos"><span data-i18n="nav.photos">照片</span></a>
+            <a href="#selfie" class="nav-item" data-page="selfie"><span data-i18n="nav.selfie">自拍與模板</span><span class="nav-dot" id="navDot-selfie" aria-hidden="true"></span></a>
+            <p class="nav-group" data-i18n="nav.group.site">網站</p>
+            <a href="#look" class="nav-item" data-page="look"><span data-i18n="nav.look">首頁外觀</span></a>
+            <a href="#content" class="nav-item" data-page="content"><span data-i18n="nav.content">首頁內容</span></a>
+            <p class="nav-group" data-i18n="nav.group.connect">連線</p>
+            <a href="#ngrok" class="nav-item" data-page="ngrok"><span data-i18n="nav.ngrok">外網 ngrok</span><span class="nav-dot" id="navDot-ngrok" aria-hidden="true"></span></a>
+            <a href="#line" class="nav-item" data-page="line"><span data-i18n="nav.line">LINE BOT</span><span class="nav-dot" id="navDot-line" aria-hidden="true"></span></a>
+            <p class="nav-group" data-i18n="nav.group.security">安全</p>
+            <a href="#accounts" class="nav-item" data-page="accounts"><span data-i18n="nav.accounts">帳號</span></a>
+            <a href="#access" class="nav-item" data-page="access"><span data-i18n="nav.access">存取限制</span></a>
+            <a href="#limits" class="nav-item" data-page="limits"><span data-i18n="nav.limits">防護參數</span></a>
+            <a href="#audit" class="nav-item" data-page="audit"><span data-i18n="nav.audit">操作紀錄</span></a>
+            <p class="nav-group" data-i18n="nav.group.system">系統</p>
+            <a href="#perf" class="nav-item" data-page="perf"><span data-i18n="nav.perf">效能</span></a>
+            <a href="#backup" class="nav-item" data-page="backup"><span data-i18n="nav.backup">備份與還原</span></a>
+            <a href="#settings" class="nav-item" data-page="settings"><span data-i18n="nav.settings">維運參數</span></a>
+            <a href="#logs" class="nav-item" data-page="logs"><span data-i18n="nav.logs">系統日誌</span></a>
+            <a href="#reset" class="nav-item" data-page="reset"><span data-i18n="nav.reset">重置</span></a>
+        </nav>
+        <label class="sidebar-select-wrap">
+            <span class="sr-only" data-i18n="nav.label">管理選單</span>
+            <select id="navSelect" class="wa-select sidebar-select">
+            <optgroup data-i18n-optgroup="nav.group.event" label="活動現場">
+                <option value="overview" data-i18n="nav.overview">總覽</option>
+                <option value="photos" data-i18n="nav.photos">照片</option>
+                <option value="selfie" data-i18n="nav.selfie">自拍與模板</option>
+            </optgroup>
+            <optgroup data-i18n-optgroup="nav.group.site" label="網站">
+                <option value="look" data-i18n="nav.look">首頁外觀</option>
+                <option value="content" data-i18n="nav.content">首頁內容</option>
+            </optgroup>
+            <optgroup data-i18n-optgroup="nav.group.connect" label="連線">
+                <option value="ngrok" data-i18n="nav.ngrok">外網 ngrok</option>
+                <option value="line" data-i18n="nav.line">LINE BOT</option>
+            </optgroup>
+            <optgroup data-i18n-optgroup="nav.group.security" label="安全">
+                <option value="accounts" data-i18n="nav.accounts">帳號</option>
+                <option value="access" data-i18n="nav.access">存取限制</option>
+                <option value="limits" data-i18n="nav.limits">防護參數</option>
+                <option value="audit" data-i18n="nav.audit">操作紀錄</option>
+            </optgroup>
+            <optgroup data-i18n-optgroup="nav.group.system" label="系統">
+                <option value="perf" data-i18n="nav.perf">效能</option>
+                <option value="backup" data-i18n="nav.backup">備份與還原</option>
+                <option value="settings" data-i18n="nav.settings">維運參數</option>
+                <option value="logs" data-i18n="nav.logs">系統日誌</option>
+                <option value="reset" data-i18n="nav.reset">重置</option>
+            </optgroup>
+            </select>
+        </label>
+        <div class="sidebar-foot">
+            <p id="sidebarUser" class="sidebar-user"></p>
             <div class="admin-tools">
-                <!-- Theme toggle -->
                 <button id="themeToggle" class="btn-icon" title="切換主題">
                     <span id="themeIcon">☀</span>
                     <span id="themeLabel">淺色</span>
                 </button>
-                <!-- Language toggle -->
                 <button id="langToggle" class="btn-icon" title="Toggle language">
                     <span id="langLabel">EN</span>
                 </button>
-                <!-- Logout -->
-                <button id="logoutBtn" class="btn-danger" data-i18n="nav.logout">
-                    登出
-                </button>
+                <button id="logoutBtn" class="btn-danger" data-i18n="nav.logout">登出</button>
+            </div>
+            <a href="/" class="sidebar-home" data-i18n="nav.home">← 首頁</a>
+        </div>
+    </aside>
+
+    <main id="pageMain" class="admin-main" tabindex="-1">
+        <header class="page-head">
+            <p id="pageCrumb" class="page-crumb"></p>
+            <h1 id="pageTitle" class="page-title"></h1>
+            <p id="pageDesc" class="page-desc"></p>
+            <nav id="pageJump" class="page-jump hidden" data-i18n-aria="nav.jump" aria-label="本頁區塊"></nav>
+        </header>
+
+    <section id="page-overview" class="admin-page" data-page="overview" data-group="event">
+        <div id="overviewCard" class="overview">
+            <div id="ovTiles" class="ov-tiles"></div>
+            <div class="ov-columns">
+                <div class="wa-card">
+                    <div class="card-head"><div class="card-title-group"><span class="card-title" data-i18n="ov.attention">需要注意</span></div></div>
+                    <div id="ovAttention" class="ov-list"></div>
+                </div>
+                <div class="wa-card">
+                    <div class="card-head"><div class="card-title-group"><span class="card-title" data-i18n="ov.public">網站目前對外顯示</span></div></div>
+                    <div id="ovPublic" class="ov-list"></div>
+                </div>
+            </div>
+            <div id="ovRecentCard" class="wa-card hidden">
+                <div class="card-head">
+                    <div class="card-title-group"><span class="card-title" data-i18n="ov.recent">最近操作</span></div>
+                    <button type="button" class="ov-link" data-goto="audit" data-i18n="ov.recentAll">查看全部操作紀錄 →</button>
+                </div>
+                <div id="ovRecent" class="ov-list"></div>
             </div>
         </div>
+    </section>
 
-        <!-- Brand -->
-        <div class="anim d2 admin-brand">
-            <div class="brand-deco-row">
-                <div class="deco-line-32"></div>
-                <div class="deco-diamond-4"></div>
-                <div class="deco-line-32"></div>
+    <section id="page-photos" class="admin-page" data-page="photos" data-group="event">
+        <!-- ▸ 照片列表 -->
+        <div id="incomingCard" class="wa-card">
+            <div class="card-head">
+                <div class="card-title-group">
+                    <span class="card-title" data-i18n="photos.title">照片</span>
+                    <span class="card-desc" data-i18n="photos.desc">拍攝照片、上傳與日常管理</span>
+                    <span id="incomingCount" class="card-desc"></span>
+                </div>
+                <div class="flex items-center gap-2">
+                    <button id="openFolderBtn" class="btn-secondary" data-i18n="photos.openFolder">
+                        開啟資料夾
+                    </button>
+                    <label id="incomingUploadLabel" class="cursor-pointer btn-primary" data-i18n="photos.upload">
+                        上傳照片
+                        <input type="file" id="incomingUploadFile" accept=".jpg,.jpeg,.png" multiple class="hidden">
+                    </label>
+                    <button id="clearIncomingBtn" class="btn-danger ml-5" data-i18n="photos.clearAll">
+                        清除全部
+                    </button>
+                </div>
             </div>
-            <h1 class="admin-brand-h1" data-i18n="brand.title">拍貼機</h1>
-            <div class="brand-deco-col">
-                <div class="deco-v-top-18"></div>
-                <p class="admin-brand-sub" data-i18n="brand.sub">ADMIN · MANAGEMENT</p>
-                <div class="deco-v-bot-18"></div>
+            <div class="p-5">
+                <div class="inc-toolbar">
+                    <input id="incomingSearch" type="search" class="wa-input" maxlength="64" autocomplete="off"
+                           data-i18n-placeholder="photos.searchPlaceholder" placeholder="搜尋取件碼或檔名">
+                    <label class="flex items-center gap-2 text-xs text-wa-blue font-light">
+                        <span data-i18n="photos.perPage">每頁</span>
+                        <select id="incomingPageSize" class="wa-select">
+                            <option value="24">24</option>
+                            <option value="48">48</option>
+                            <option value="96">96</option>
+                        </select>
+                    </label>
+                </div>
+                <button id="incomingNewHint" type="button" class="btn-secondary inc-new-hint hidden"></button>
+                <div id="incomingGrid" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
+                    <div class="col-span-full text-center py-12 text-wa-blue font-light text-sm" data-i18n="photos.empty">尚無待選照片</div>
+                </div>
+                <nav id="incomingPager" class="inc-pager hidden"></nav>
             </div>
         </div>
+    </section>
 
-        <div class="anim d3 admin-divider"></div>
-    </header>
+    <section id="page-selfie" class="admin-page" data-page="selfie" data-group="event">
+        <!-- ▸ 自拍活動與模板 -->
+        <div id="selfieCard" class="wa-card">
+            <div class="card-head">
+                <div class="card-title-group">
+                    <span class="card-title" data-i18n="selfie.title">自拍活動與模板</span>
+                    <span class="card-desc" data-i18n="selfie.desc">客戶自拍頁 /app</span>
+                </div>
+            </div>
+            <div>
+                <div class="px-5 pb-5 space-y-4">
+                    <div class="flex items-center justify-between pt-4">
+                        <div>
+                            <span class="text-sm font-light text-wa-gray" data-i18n="selfie.enable">開放客戶自拍</span>
+                            <span class="block text-xs text-wa-blue font-light mt-0.5" data-i18n="selfie.enableHint">開啟後客戶可透過 /app 自拍並合成（需 HTTPS）</span>
+                        </div>
+                        <label class="toggle-switch">
+                            <input type="checkbox" id="selfieEnabled">
+                            <span class="toggle-slider"></span>
+                        </label>
+                    </div>
+                    <div class="flex items-center gap-3 card-actions">
+                        <button id="saveSelfieBtn" class="btn-primary" data-i18n="btn.saveApply">儲存並套用</button>
+                    </div>
+                    <div class="flex items-center justify-between border-t border-wa-light pt-4">
+                        <div>
+                            <span class="text-sm font-light text-wa-gray" data-i18n="tpl.title">模板</span>
+                            <span class="block text-xs text-wa-blue font-light mt-0.5" data-i18n="tpl.hint">上傳含透明區域的 PNG，系統自動偵測照片槽位</span>
+                        </div>
+                        <label id="templateUploadLabel" class="cursor-pointer btn-primary" data-i18n="tpl.upload">
+                            上傳模板
+                            <input type="file" id="templateUploadFile" accept=".png" class="hidden">
+                        </label>
+                    </div>
+                    <div id="templateList" class="space-y-4"></div>
+                </div>
+            </div>
+        </div>
+    </section>
 
-    <!-- Tab Navigation -->
-    <nav class="tab-navigation flex border-b border-wa-light mb-6" aria-label="Admin sections">
-        <button class="tab-btn active" data-tab="photos" data-i18n="tab.photos">照片</button>
-        <button class="tab-btn" data-tab="activities" data-i18n="tab.activities">活動</button>
-        <button class="tab-btn" data-tab="home" data-i18n="tab.home">首頁</button>
-        <button class="tab-btn" data-tab="connections" data-i18n="tab.connections">連線</button>
-        <button class="tab-btn" data-tab="security" data-i18n="tab.security">安全</button>
-        <button class="tab-btn" data-tab="system" data-i18n="tab.system">維護</button>
-    </nav>
-
-    <!-- ════════════════════════════════════════════════════ -->
-    <!-- Tab: 外觀                                           -->
-    <!-- ════════════════════════════════════════════════════ -->
-    <div id="tab-home" class="tab-panel anim d4 space-y-3">
-
+    <section id="page-look" class="admin-page" data-page="look" data-group="site">
         <!-- ▸ 首頁底圖 -->
         <div id="backgroundCard" class="wa-card">
-            <button class="acc-trigger w-full flex items-center justify-between px-5 py-4 transition-colors"
-                    data-acc="bg">
-                <div class="flex items-center gap-3">
-                    <span class="text-base font-light text-wa-gray" data-i18n="bg.title">首頁底圖</span>
-                    <span class="text-xs text-wa-blue font-light" data-i18n="bg.desc">首頁背景圖片管理</span>
+            <div class="card-head">
+                <div class="card-title-group">
+                    <span class="card-title" data-i18n="bg.title">首頁底圖</span>
+                    <span class="card-desc" data-i18n="bg.desc">首頁背景圖片管理</span>
                 </div>
-                <svg class="acc-arrow open w-4 h-4 text-wa-blue" data-acc="bg"
-                     fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/>
-                </svg>
-            </button>
-            <div class="acc-body open" id="acc-bg">
-                <div class="px-5 pb-5 space-y-4 border-t border-wa-light">
+            </div>
+            <div>
+                <div class="px-5 pb-5 space-y-4">
                     <div class="pt-4">
                         <div id="bgPreview" class="hidden mb-3">
                             <p class="text-xs text-wa-blue font-light mb-2" data-i18n="bg.current">目前底圖</p>
@@ -768,13 +895,13 @@
 
         <!-- ▸ 網站圖示 -->
         <div id="faviconCard" class="wa-card">
-            <div class="px-5 py-4">
-                <div class="flex items-center gap-3">
-                    <span class="text-base font-light text-wa-gray" data-i18n="favicon.title">網站圖示</span>
-                    <span class="text-xs text-wa-blue font-light" data-i18n="favicon.desc">瀏覽器分頁圖示</span>
+            <div class="card-head">
+                <div class="card-title-group">
+                    <span class="card-title" data-i18n="favicon.title">網站圖示</span>
+                    <span class="card-desc" data-i18n="favicon.desc">瀏覽器分頁圖示</span>
                 </div>
             </div>
-            <div class="px-5 pb-5 space-y-3 border-t border-wa-light">
+            <div class="px-5 pb-5 space-y-3">
                 <div class="pt-4">
                     <div id="faviconPreview" class="hidden flex items-center gap-3 mb-3">
                         <img id="faviconImg" src="" alt="Favicon" class="w-10 h-10 border border-wa-light rounded">
@@ -801,19 +928,14 @@
 
         <!-- ▸ 自訂字型 -->
         <div id="customFontsCard" class="wa-card">
-            <button class="acc-trigger w-full flex items-center justify-between px-5 py-4 transition-colors"
-                    data-acc="customfonts">
-                <div class="flex items-center gap-3">
-                    <span class="text-base font-light text-wa-gray" data-i18n="fonts.title">自訂字型</span>
-                    <span class="text-xs text-wa-blue font-light" data-i18n="fonts.desc">上傳本地字型檔案</span>
+            <div class="card-head">
+                <div class="card-title-group">
+                    <span class="card-title" data-i18n="fonts.title">自訂字型</span>
+                    <span class="card-desc" data-i18n="fonts.desc">上傳本地字型檔案</span>
                 </div>
-                <svg class="acc-arrow w-4 h-4 text-wa-blue" data-acc="customfonts"
-                     fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/>
-                </svg>
-            </button>
-            <div class="acc-body" id="acc-customfonts">
-                <div class="px-5 pb-5 space-y-4 border-t border-wa-light">
+            </div>
+            <div>
+                <div class="px-5 pb-5 space-y-4">
                     <div class="pt-4 space-y-3">
                         <div id="customFontList" class="space-y-2">
                             <div class="text-xs text-wa-blue/60 font-light" data-i18n="loading">載入中…</div>
@@ -829,22 +951,19 @@
                 </div>
             </div>
         </div>
+    </section>
 
+    <section id="page-content" class="admin-page" data-page="content" data-group="site">
         <!-- ▸ 首頁文字 -->
         <div id="indexTextCard" class="wa-card">
-            <button class="acc-trigger w-full flex items-center justify-between px-5 py-4 transition-colors"
-                    data-acc="indextext">
-                <div class="flex items-center gap-3">
-                    <span class="text-base font-light text-wa-gray" data-i18n="idxtext.title">首頁文字</span>
-                    <span class="text-xs text-wa-blue font-light" data-i18n="idxtext.desc">主標題、副標題、字體與雪花特效</span>
+            <div class="card-head">
+                <div class="card-title-group">
+                    <span class="card-title" data-i18n="idxtext.title">首頁文字</span>
+                    <span class="card-desc" data-i18n="idxtext.desc">主標題、副標題、字體與雪花特效</span>
                 </div>
-                <svg class="acc-arrow open w-4 h-4 text-wa-blue" data-acc="indextext"
-                     fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/>
-                </svg>
-            </button>
-            <div class="acc-body open" id="acc-indextext">
-                <div class="px-5 pb-5 space-y-3 border-t border-wa-light">
+            </div>
+            <div>
+                <div class="px-5 pb-5 space-y-3">
                     <div class="pt-4 space-y-3">
                         <div>
                             <label class="block text-xs text-wa-blue font-light mb-1" data-i18n="idxtext.main">主標題</label>
@@ -879,7 +998,7 @@
                                 <option value="off" data-i18n="idxtext.snowOff">關閉</option>
                             </select>
                         </div>
-                        <div class="flex items-center gap-2">
+                        <div class="flex items-center gap-2 card-actions">
                             <button id="saveIndexTextBtn" class="btn-primary" data-i18n="btn.saveApply">儲存並套用</button>
                         </div>
                     </div>
@@ -888,101 +1007,82 @@
         </div>
 
         <!-- ▸ 系統公告 -->
-        <div id="announcementCard" class="wa-card px-5 py-4 space-y-4">
-            <div class="flex items-center justify-between gap-4">
-                <div>
-                    <span class="block text-base font-light text-wa-gray" data-i18n="announcement.title">系統公告</span>
-                    <span class="block text-xs text-wa-blue font-light mt-0.5" data-i18n="announcement.desc">首頁右上角公告浮窗</span>
-                </div>
-                <label class="toggle-switch">
-                    <input type="checkbox" id="announcementEnabled">
-                    <span class="toggle-slider"></span>
-                </label>
-            </div>
-            <div class="space-y-1.5">
-                <label for="announcementContent" class="block text-xs text-wa-blue font-light" data-i18n="announcement.content">公告內容（Markdown）</label>
-                <textarea id="announcementContent" class="wa-input w-full" rows="6"
-                          data-i18n="announcement.placeholder"
-                          placeholder="輸入公告，可使用 Markdown 語法"></textarea>
-                <div class="flex items-center justify-between gap-3">
-                    <span class="text-xs text-wa-blue/70 font-light" data-i18n="announcement.hint">支援 CommonMark 與表格等擴充格式，最多 800 字。</span>
-                    <span id="announcementCharCount" class="text-xs text-wa-blue font-light" aria-live="polite">0/800</span>
+        <div id="announcementCard" class="wa-card">
+            <div class="card-head">
+                <div class="card-title-group">
+                    <span class="card-title" data-i18n="announcement.title">系統公告</span>
+                    <span class="card-desc" data-i18n="announcement.desc">首頁右上角公告浮窗</span>
                 </div>
             </div>
-            <div class="flex items-center gap-3">
-                <button id="saveAnnouncementBtn" class="btn-primary" data-i18n="btn.saveApply">儲存並套用</button>
+            <div class="px-5 pb-5 space-y-4">
+                <div class="flex items-center justify-between gap-4 pt-4">
+                    <label for="announcementEnabled" class="text-sm font-light text-wa-gray" data-i18n="announcement.enable">顯示公告</label>
+                    <label class="toggle-switch">
+                        <input type="checkbox" id="announcementEnabled">
+                        <span class="toggle-slider"></span>
+                    </label>
+                </div>
+                <div class="space-y-1.5">
+                    <label for="announcementContent" class="block text-xs text-wa-blue font-light" data-i18n="announcement.content">公告內容（Markdown）</label>
+                    <textarea id="announcementContent" class="wa-input w-full" rows="6"
+                              data-i18n="announcement.placeholder"
+                              placeholder="輸入公告，可使用 Markdown 語法"></textarea>
+                    <div class="flex items-center justify-between gap-3">
+                        <span class="text-xs text-wa-blue/70 font-light" data-i18n="announcement.hint">支援 CommonMark 與表格等擴充格式，最多 800 字。</span>
+                        <span id="announcementCharCount" class="text-xs text-wa-blue font-light" aria-live="polite">0/800</span>
+                    </div>
+                </div>
+                <div class="flex items-center gap-3 card-actions">
+                    <button id="saveAnnouncementBtn" class="btn-primary" data-i18n="btn.saveApply">儲存並套用</button>
+                </div>
             </div>
         </div>
 
-    </div><!-- /tab-appearance -->
-
-    <!-- ════════════════════════════════════════════════════ -->
-    <!-- Tab: 服務                                           -->
-    <!-- ════════════════════════════════════════════════════ -->
-    <div id="tab-connections" class="tab-panel anim d4 space-y-3">
-
-        <!-- ▸ LINE BOT -->
-        <div id="lineCard" class="wa-card">
-            <button class="acc-trigger w-full flex items-center justify-between px-5 py-4 transition-colors"
-                    data-acc="line">
-                <div class="flex items-center gap-3">
-                    <span class="text-base font-light text-wa-gray">LINE BOT</span>
-                    <span id="lineBadge" class="text-xs text-wa-blue font-light">訪客掃碼取照功能</span>
+        <!-- ▸ Gallery 設定 -->
+        <div id="galleryCard" class="wa-card">
+            <div class="card-head">
+                <div class="card-title-group">
+                    <span class="card-title" data-i18n="gallery.title">Gallery 設定</span>
+                    <span class="card-desc" data-i18n="gallery.desc">首頁照片集控制</span>
                 </div>
-                <svg class="acc-arrow w-4 h-4 text-wa-blue" data-acc="line"
-                     fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/>
-                </svg>
-            </button>
-            <div class="acc-body" id="acc-line">
-                <div class="px-5 pb-5 space-y-4 border-t border-wa-light">
-                    <div class="pt-4 space-y-3">
-                        <div class="flex items-center gap-2">
-                            <span id="lineDot" class="inline-block w-2 h-2 rounded-full"></span>
-                            <span id="lineStatus" class="text-sm font-light text-wa-blue">未設定</span>
-                        </div>
-                        <div id="lineWebhookRow" class="hidden">
-                            <p class="text-xs text-wa-blue font-light mb-1" data-i18n="line.webhookLabel">Webhook URL（貼入 LINE Developers Console）</p>
-                            <div class="flex items-center gap-2">
-                                <input id="lineWebhookUrl" readonly class="wa-input flex-1">
-                                <button id="copyWebhookBtn" class="btn-secondary whitespace-nowrap" data-i18n="btn.copy">複製</button>
-                            </div>
-                        </div>
+            </div>
+            <div>
+                <div class="px-5 pb-5 space-y-4">
+                    <div class="flex items-center justify-between pt-4">
                         <div>
-                            <label class="block text-xs text-wa-blue font-light mb-1">Channel Secret</label>
-                            <input id="lineChannelSecret" type="password" class="wa-input" data-i18n-placeholder="line.secretPlaceholder">
+                            <span class="text-sm font-light text-wa-gray" data-i18n="gallery.enable">顯示 Gallery 區塊</span>
+                            <span class="block text-xs text-wa-blue font-light mt-0.5" data-i18n="gallery.enableHint">開啟後所有照片（含客人自拍）都會以浮水印縮圖公開在首頁，任何人都看得到；請先向來賓告知。關閉時首頁只顯示 Hero 畫面</span>
                         </div>
-                        <div>
-                            <label class="block text-xs text-wa-blue font-light mb-1">Channel Access Token</label>
-                            <input id="lineAccessToken" type="password" class="wa-input" data-i18n-placeholder="line.tokenPlaceholder">
-                        </div>
-                        <div class="flex items-center gap-2">
-                            <button id="saveLineConfigBtn" class="btn-primary" data-i18n="btn.saveApply">儲存並套用</button>
-                        </div>
-                        <p class="text-xs text-wa-blue/70 font-light" data-i18n="line.hint">
-                            訪客傳送 6 碼取件碼給 LINE BOT，即可收到照片。<br>
-                            需搭配 ngrok 或公開網址，LINE 才能連入 Webhook。
-                        </p>
+                        <label class="toggle-switch">
+                            <input type="checkbox" id="galleryEnabled">
+                            <span class="toggle-slider"></span>
+                        </label>
+                    </div>
+                    <div class="space-y-1.5">
+                        <label class="text-xs text-wa-blue font-light" data-i18n="gallery.watermark">浮水印文字</label>
+                        <input id="galleryWatermark" type="text" class="wa-input w-full" maxlength="40"
+                               placeholder="風嶺拍貼機">
+                        <span class="block text-xs text-wa-blue font-light" data-i18n="gallery.watermarkHint">顯示於公開 Gallery 縮圖，最多 40 字元</span>
+                    </div>
+                    <div class="flex items-center gap-3 card-actions">
+                        <button id="saveGalleryBtn" class="btn-primary" data-i18n="btn.saveApply">儲存並套用</button>
                     </div>
                 </div>
             </div>
         </div>
+    </section>
 
+    <section id="page-ngrok" class="admin-page" data-page="ngrok" data-group="connect">
         <!-- ▸ 外網穿透 -->
         <div id="ngrokCard" class="wa-card">
-            <button class="acc-trigger w-full flex items-center justify-between px-5 py-4 transition-colors"
-                    data-acc="ngrok">
-                <div class="flex items-center gap-3">
-                    <span class="text-base font-light text-wa-gray" data-i18n="ngrok.title">外網穿透</span>
-                    <span id="ngrokBadge" class="text-xs text-wa-blue font-light">ngrok 公開網址</span>
+            <div class="card-head">
+                <div class="card-title-group">
+                    <span class="card-title" data-i18n="ngrok.title">外網穿透</span>
+                    <span id="ngrokBadge" class="card-desc">ngrok 公開網址</span>
                 </div>
-                <svg class="acc-arrow w-4 h-4 text-wa-blue" data-acc="ngrok"
-                     fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/>
-                </svg>
-            </button>
-            <div class="acc-body" id="acc-ngrok">
-                <div class="px-5 pb-5 space-y-3 border-t border-wa-light">
+            </div>
+            <div>
+                <div class="px-5 pb-5 space-y-3">
                     <div class="pt-4 space-y-3">
                         <div class="flex items-center justify-between flex-wrap gap-3">
                             <div class="flex items-center gap-2">
@@ -1021,19 +1121,14 @@
 
         <!-- ▸ ngrok 防護規則（Traffic Policy，僅 admin） -->
         <div id="ngrokPolicyCard" class="wa-card hidden">
-            <button class="acc-trigger w-full flex items-center justify-between px-5 py-4 transition-colors"
-                    data-acc="ngrok-policy">
-                <div class="flex items-center gap-3">
-                    <span class="text-base font-light text-wa-gray" data-i18n="policy.title">ngrok 防護規則</span>
-                    <span id="ngrokPolicyBadge" class="text-xs text-wa-blue font-light">Traffic Policy（YAML）</span>
+            <div class="card-head">
+                <div class="card-title-group">
+                    <span class="card-title" data-i18n="policy.title">ngrok 防護規則</span>
+                    <span id="ngrokPolicyBadge" class="card-desc">Traffic Policy（YAML）</span>
                 </div>
-                <svg class="acc-arrow w-4 h-4 text-wa-blue" data-acc="ngrok-policy"
-                     fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/>
-                </svg>
-            </button>
-            <div class="acc-body" id="acc-ngrok-policy">
-                <div class="px-5 pb-5 space-y-3 border-t border-wa-light">
+            </div>
+            <div>
+                <div class="px-5 pb-5 space-y-3">
                     <p class="text-xs text-wa-blue font-light pt-4" data-i18n="policy.intro">規則在 ngrok 邊緣執行，請求被擋下就不會進到伺服器。啟動 ngrok 時套用；ngrok 執行中儲存會即時更新。留空代表不使用。萬一把自己擋在外面：用 SSH 在伺服器執行 python -m app.settings_cli clear-ngrok-policy，再經 SSH 通道（ssh -L）進後台重新啟動 ngrok。部分動作可能需要 ngrok 付費方案，ngrok 拒絕時會顯示原因。</p>
                     <div class="flex flex-wrap items-center gap-2">
                         <select id="ngrokPolicyTemplate" class="wa-select flex-1"></select>
@@ -1043,7 +1138,7 @@
                     <textarea id="ngrokPolicyEditor" class="wa-input policy-editor" spellcheck="false" autocomplete="off"
                               autocapitalize="off" aria-label="Traffic Policy YAML"></textarea>
                     <p id="ngrokPolicyStatus" class="policy-status text-wa-gray font-light"></p>
-                    <div class="flex flex-wrap items-center gap-3">
+                    <div class="flex flex-wrap items-center gap-3 card-actions">
                         <button id="ngrokPolicyValidateBtn" class="btn-secondary" data-i18n="policy.validate">檢查格式</button>
                         <button id="ngrokPolicySaveBtn" class="btn-primary" data-i18n="btn.saveApply">儲存並套用</button>
                         <a class="text-xs text-wa-blue font-light underline underline-offset-2" href="https://ngrok.com/docs/traffic-policy/"
@@ -1052,238 +1147,63 @@
                 </div>
             </div>
         </div>
+    </section>
 
-    </div><!-- /tab-connections -->
-
-    <div id="tab-activities" class="tab-panel anim d4 space-y-3"></div>
-
-    <!-- ════════════════════════════════════════════════════ -->
-    <!-- Tab: 照片                                           -->
-    <!-- ════════════════════════════════════════════════════ -->
-    <div id="tab-photos" class="tab-panel active anim d4 space-y-3">
-
-        <!-- ▸ Gallery 設定 -->
-        <div id="galleryCard" class="wa-card">
-            <button class="acc-trigger w-full flex items-center justify-between px-5 py-4 transition-colors"
-                    data-acc="gallery-settings">
-                <div class="flex items-center gap-3">
-                    <span class="text-base font-light text-wa-gray" data-i18n="gallery.title">Gallery 設定</span>
-                    <span class="text-xs text-wa-blue font-light" data-i18n="gallery.desc">首頁照片集控制</span>
+    <section id="page-line" class="admin-page" data-page="line" data-group="connect">
+        <!-- ▸ LINE BOT -->
+        <div id="lineCard" class="wa-card">
+            <div class="card-head">
+                <div class="card-title-group">
+                    <span class="card-title">LINE BOT</span>
+                    <span id="lineBadge" class="card-desc">訪客掃碼取照功能</span>
                 </div>
-                <svg class="acc-arrow w-4 h-4 text-wa-blue" data-acc="gallery-settings"
-                     fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/>
-                </svg>
-            </button>
-            <div class="acc-body" id="acc-gallery-settings">
-                <div class="px-5 pb-5 space-y-4 border-t border-wa-light">
-                    <div class="flex items-center justify-between pt-4">
-                        <div>
-                            <span class="text-sm font-light text-wa-gray" data-i18n="gallery.enable">顯示 Gallery 區塊</span>
-                            <span class="block text-xs text-wa-blue font-light mt-0.5" data-i18n="gallery.enableHint">開啟後所有照片（含客人自拍）都會以浮水印縮圖公開在首頁，任何人都看得到；請先向來賓告知。關閉時首頁只顯示 Hero 畫面</span>
+            </div>
+            <div>
+                <div class="px-5 pb-5 space-y-4">
+                    <div class="pt-4 space-y-3">
+                        <div class="flex items-center gap-2">
+                            <span id="lineDot" class="inline-block w-2 h-2 rounded-full"></span>
+                            <span id="lineStatus" class="text-sm font-light text-wa-blue">未設定</span>
                         </div>
-                        <label class="toggle-switch">
-                            <input type="checkbox" id="galleryEnabled">
-                            <span class="toggle-slider"></span>
-                        </label>
-                    </div>
-                    <div class="space-y-1.5">
-                        <label class="text-xs text-wa-blue font-light" data-i18n="gallery.watermark">浮水印文字</label>
-                        <input id="galleryWatermark" type="text" class="wa-input w-full" maxlength="40"
-                               placeholder="風嶺拍貼機">
-                        <span class="block text-xs text-wa-blue font-light" data-i18n="gallery.watermarkHint">顯示於公開 Gallery 縮圖，最多 40 字元</span>
-                    </div>
-                    <div class="flex items-center gap-3">
-                        <button id="saveGalleryBtn" class="btn-primary" data-i18n="btn.saveApply">儲存並套用</button>
-                    </div>
-                </div>
-            </div>
-        </div>
-
-        <!-- ▸ 自拍活動與模板 -->
-        <div id="selfieCard" class="wa-card">
-            <button class="acc-trigger w-full flex items-center justify-between px-5 py-4 transition-colors"
-                    data-acc="selfie-settings">
-                <div class="flex items-center gap-3">
-                    <span class="text-base font-light text-wa-gray" data-i18n="selfie.title">自拍活動與模板</span>
-                    <span class="text-xs text-wa-blue font-light" data-i18n="selfie.desc">客戶自拍頁 /app</span>
-                </div>
-                <svg class="acc-arrow w-4 h-4 text-wa-blue" data-acc="selfie-settings"
-                     fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/>
-                </svg>
-            </button>
-            <div class="acc-body" id="acc-selfie-settings">
-                <div class="px-5 pb-5 space-y-4 border-t border-wa-light">
-                    <div class="flex items-center justify-between pt-4">
-                        <div>
-                            <span class="text-sm font-light text-wa-gray" data-i18n="selfie.enable">開放客戶自拍</span>
-                            <span class="block text-xs text-wa-blue font-light mt-0.5" data-i18n="selfie.enableHint">開啟後客戶可透過 /app 自拍並合成（需 HTTPS）</span>
+                        <div id="lineWebhookRow" class="hidden">
+                            <p class="text-xs text-wa-blue font-light mb-1" data-i18n="line.webhookLabel">Webhook URL（貼入 LINE Developers Console）</p>
+                            <div class="flex items-center gap-2">
+                                <input id="lineWebhookUrl" readonly class="wa-input flex-1">
+                                <button id="copyWebhookBtn" class="btn-secondary whitespace-nowrap" data-i18n="btn.copy">複製</button>
+                            </div>
                         </div>
-                        <label class="toggle-switch">
-                            <input type="checkbox" id="selfieEnabled">
-                            <span class="toggle-slider"></span>
-                        </label>
-                    </div>
-                    <div class="flex items-center gap-3">
-                        <button id="saveSelfieBtn" class="btn-primary" data-i18n="btn.saveApply">儲存並套用</button>
-                    </div>
-                    <div class="flex items-center justify-between border-t border-wa-light pt-4">
                         <div>
-                            <span class="text-sm font-light text-wa-gray" data-i18n="tpl.title">模板</span>
-                            <span class="block text-xs text-wa-blue font-light mt-0.5" data-i18n="tpl.hint">上傳含透明區域的 PNG，系統自動偵測照片槽位</span>
+                            <label class="block text-xs text-wa-blue font-light mb-1">Channel Secret</label>
+                            <input id="lineChannelSecret" type="password" class="wa-input" data-i18n-placeholder="line.secretPlaceholder">
                         </div>
-                        <label id="templateUploadLabel" class="cursor-pointer btn-primary" data-i18n="tpl.upload">
-                            上傳模板
-                            <input type="file" id="templateUploadFile" accept=".png" class="hidden">
-                        </label>
-                    </div>
-                    <div id="templateList" class="space-y-4"></div>
-                </div>
-            </div>
-        </div>
-
-        <!-- ▸ 照片列表 -->
-        <div id="incomingCard" class="wa-card">
-            <div class="flex items-center justify-between px-5 py-4 border-b border-wa-light">
-                <div class="flex items-center gap-3">
-                    <span class="text-base font-light text-wa-gray" data-i18n="photos.title">照片</span>
-                    <span class="text-xs text-wa-blue font-light" data-i18n="photos.desc">拍攝照片、上傳與日常管理</span>
-                    <span id="incomingCount" class="text-xs text-wa-blue font-light"></span>
-                </div>
-                <div class="flex items-center gap-2">
-                    <button id="openFolderBtn" class="btn-secondary" data-i18n="photos.openFolder">
-                        開啟資料夾
-                    </button>
-                    <label id="incomingUploadLabel" class="cursor-pointer btn-primary" data-i18n="photos.upload">
-                        上傳照片
-                        <input type="file" id="incomingUploadFile" accept=".jpg,.jpeg,.png" multiple class="hidden">
-                    </label>
-                    <button id="clearIncomingBtn" class="btn-danger ml-5" data-i18n="photos.clearAll">
-                        清除全部
-                    </button>
-                </div>
-            </div>
-            <div class="p-5">
-                <div class="inc-toolbar">
-                    <input id="incomingSearch" type="search" class="wa-input" maxlength="64" autocomplete="off"
-                           data-i18n-placeholder="photos.searchPlaceholder" placeholder="搜尋取件碼或檔名">
-                    <label class="flex items-center gap-2 text-xs text-wa-blue font-light">
-                        <span data-i18n="photos.perPage">每頁</span>
-                        <select id="incomingPageSize" class="wa-select">
-                            <option value="24">24</option>
-                            <option value="48">48</option>
-                            <option value="96">96</option>
-                        </select>
-                    </label>
-                </div>
-                <button id="incomingNewHint" type="button" class="btn-secondary inc-new-hint hidden"></button>
-                <div id="incomingGrid" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
-                    <div class="col-span-full text-center py-12 text-wa-blue font-light text-sm" data-i18n="photos.empty">尚無待選照片</div>
-                </div>
-                <nav id="incomingPager" class="inc-pager hidden"></nav>
-            </div>
-        </div>
-
-    </div><!-- /tab-photos -->
-
-    <!-- ════════════════════════════════════════════════════ -->
-    <!-- Tab: 系統                                           -->
-    <!-- ════════════════════════════════════════════════════ -->
-    <!-- 安全：帳號與系統參數（卡片由 organizeDashboard() 搬入） -->
-    <div id="tab-security" class="tab-panel anim d4 space-y-3"></div>
-
-    <!-- 維護（分頁 id 沿用 system，舊網址 #system 仍可用）：效能、備份、還原、重置 -->
-    <div id="tab-system" class="tab-panel anim d4 space-y-3">
-
-        <!-- ▸ 系統效能（僅 admin 可見） -->
-        <div class="wa-card hidden" id="perfCard">
-            <button class="acc-trigger w-full flex items-center justify-between px-5 py-4 transition-colors"
-                    data-acc="perf">
-                <div class="flex items-center gap-3">
-                    <span class="text-base font-light text-wa-gray" data-i18n="perf.title">系統效能</span>
-                    <span class="text-xs text-wa-blue font-light" data-i18n="perf.desc">即時監控（僅 admin 可見）</span>
-                </div>
-                <svg class="acc-arrow w-4 h-4 text-wa-blue" data-acc="perf"
-                     fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/>
-                </svg>
-            </button>
-            <div class="acc-body" id="acc-perf">
-                <div class="px-5 pb-5 space-y-4 border-t border-wa-light">
-                    <div class="grid gap-3 pt-4" id="perfStats"></div>
-                    <div class="space-y-3" id="perfCharts"></div>
-                    <p class="text-xs text-wa-blue font-light" id="perfHint"></p>
-                </div>
-            </div>
-        </div>
-
-        <!-- ▸ 系統參數（僅 admin 可見） -->
-        <div id="systemSettingsCard" class="wa-card hidden">
-            <button class="acc-trigger w-full flex items-center justify-between px-5 py-4 transition-colors"
-                    data-acc="system-settings">
-                <div class="flex items-center gap-3">
-                    <span class="text-base font-light text-wa-gray" data-i18n="sys.title">系統參數</span>
-                    <span class="text-xs text-wa-blue font-light" data-i18n="sys.desc">速率限制、掃描封鎖與維運設定（立即生效）</span>
-                </div>
-                <svg class="acc-arrow w-4 h-4 text-wa-blue" data-acc="system-settings"
-                     fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/>
-                </svg>
-            </button>
-            <div class="acc-body" id="acc-system-settings">
-                <div class="px-5 pb-5 space-y-3 border-t border-wa-light">
-                    <p class="text-xs text-wa-blue font-light pt-4" data-i18n="sys.intro">儲存後立即生效，不需要重新啟動。有設定環境變數的項目以環境變數為準，這裡只能查看。</p>
-                    <div id="systemSettingsList"></div>
-                    <div class="flex flex-wrap items-center gap-3">
-                        <button id="saveSystemSettingsBtn" class="btn-primary" data-i18n="btn.saveApply">儲存並套用</button>
-                        <button id="resetSystemSettingsBtn" class="btn-secondary" data-i18n="sys.resetAll">全部恢復預設</button>
+                        <div>
+                            <label class="block text-xs text-wa-blue font-light mb-1">Channel Access Token</label>
+                            <input id="lineAccessToken" type="password" class="wa-input" data-i18n-placeholder="line.tokenPlaceholder">
+                        </div>
+                        <div class="flex items-center gap-2 card-actions">
+                            <button id="saveLineConfigBtn" class="btn-primary" data-i18n="btn.saveApply">儲存並套用</button>
+                        </div>
+                        <p class="text-xs text-wa-blue/70 font-light" data-i18n="line.hint">
+                            訪客傳送 6 碼取件碼給 LINE BOT，即可收到照片。<br>
+                            需搭配 ngrok 或公開網址，LINE 才能連入 Webhook。
+                        </p>
                     </div>
                 </div>
             </div>
         </div>
+    </section>
 
-        <!-- ▸ 存取與來源限制（僅 admin 可見） -->
-        <div id="accessSettingsCard" class="wa-card hidden">
-            <button class="acc-trigger w-full flex items-center justify-between px-5 py-4 transition-colors"
-                    data-acc="access-settings">
-                <div class="flex items-center gap-3">
-                    <span class="text-base font-light text-wa-gray" data-i18n="access.title">存取與來源限制</span>
-                    <span class="text-xs text-wa-blue font-light" data-i18n="access.desc">IP 白名單、信任來源與掃描路徑（立即生效）</span>
-                </div>
-                <svg class="acc-arrow w-4 h-4 text-wa-blue" data-acc="access-settings"
-                     fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/>
-                </svg>
-            </button>
-            <div class="acc-body" id="acc-access-settings">
-                <div class="px-5 pb-5 space-y-3 border-t border-wa-light">
-                    <p class="text-xs text-wa-blue font-light pt-4" data-i18n="access.intro">每行一項，空白代表不限制。儲存前會確認你目前的連線仍然可以進入後台。萬一被擋在外面：用 SSH 登入伺服器執行 python -m app.settings_cli reset-access，幾秒內會清除白名單與信任網址；或用 SSH 通道（ssh -L）從本機開啟後台。有設定環境變數的項目以環境變數為準，這裡只能查看。</p>
-                    <p id="accessClientIp" class="access-ip text-wa-gray font-light"></p>
-                    <p id="accessProxyWarning" class="access-ip access-warning text-sm font-light hidden"></p>
-                    <div id="accessSettingsList"></div>
-                    <div class="flex flex-wrap items-center gap-3">
-                        <button id="saveAccessSettingsBtn" class="btn-primary" data-i18n="btn.saveApply">儲存並套用</button>
-                    </div>
-                </div>
-            </div>
-        </div>
-
+    <section id="page-accounts" class="admin-page" data-page="accounts" data-group="security">
         <!-- ▸ 帳號管理 -->
         <div id="accountsCard" class="wa-card">
-            <button class="acc-trigger w-full flex items-center justify-between px-5 py-4 transition-colors"
-                    data-acc="accounts">
-                <div class="flex items-center gap-3">
-                    <span class="text-base font-light text-wa-gray" data-i18n="accounts.title">帳號管理</span>
-                    <span class="text-xs text-wa-blue font-light" data-i18n="accounts.desc">管理員帳號設定</span>
+            <div class="card-head">
+                <div class="card-title-group">
+                    <span class="card-title" data-i18n="accounts.title">帳號管理</span>
+                    <span class="card-desc" data-i18n="accounts.desc">管理員帳號設定</span>
                 </div>
-                <svg class="acc-arrow w-4 h-4 text-wa-blue" data-acc="accounts"
-                     fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/>
-                </svg>
-            </button>
-            <div class="acc-body" id="acc-accounts">
-                <div class="px-5 pb-5 space-y-3 border-t border-wa-light">
+            </div>
+            <div>
+                <div class="px-5 pb-5 space-y-3">
                     <div class="pt-4 space-y-3">
                         <div id="accountsList" class="space-y-2"></div>
                         <div id="addAccountSection" class="space-y-3 pt-2 hidden">
@@ -1304,22 +1224,130 @@
                 </div>
             </div>
         </div>
+    </section>
 
+    <section id="page-access" class="admin-page" data-page="access" data-group="security">
+        <!-- ▸ 存取與來源限制（僅 admin 可見） -->
+        <div id="accessSettingsCard" class="wa-card hidden">
+            <div class="card-head">
+                <div class="card-title-group">
+                    <span class="card-title" data-i18n="access.title">存取與來源限制</span>
+                    <span class="card-desc" data-i18n="access.desc">IP 白名單、信任來源與掃描路徑（立即生效）</span>
+                </div>
+            </div>
+            <div>
+                <div class="px-5 pb-5 space-y-3">
+                    <p class="text-xs text-wa-blue font-light pt-4" data-i18n="access.intro">每行一項，空白代表不限制。儲存前會確認你目前的連線仍然可以進入後台。萬一被擋在外面：用 SSH 登入伺服器執行 python -m app.settings_cli reset-access，幾秒內會清除白名單與信任網址；或用 SSH 通道（ssh -L）從本機開啟後台。有設定環境變數的項目以環境變數為準，這裡只能查看。</p>
+                    <p id="accessClientIp" class="access-ip text-wa-gray font-light"></p>
+                    <p id="accessProxyWarning" class="access-ip access-warning text-sm font-light hidden"></p>
+                    <div id="accessSettingsList"></div>
+                    <div class="flex flex-wrap items-center gap-3 card-actions">
+                        <button id="saveAccessSettingsBtn" class="btn-primary" data-i18n="btn.saveApply">儲存並套用</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <section id="page-limits" class="admin-page" data-page="limits" data-group="security">
+        <!-- ▸ 系統參數（僅 admin 可見） -->
+        <div id="systemSettingsCard" class="wa-card hidden">
+            <div class="card-head">
+                <div class="card-title-group">
+                    <span class="card-title" data-i18n="sys.title">系統參數</span>
+                    <span class="card-desc" data-i18n="sys.desc">速率限制、掃描封鎖與維運設定（立即生效）</span>
+                </div>
+            </div>
+            <div>
+                <div class="px-5 pb-5 space-y-3">
+                    <p class="text-xs text-wa-blue font-light pt-4" data-i18n="sys.intro">儲存後立即生效，不需要重新啟動。有設定環境變數的項目以環境變數為準，這裡只能查看。</p>
+                    <div id="systemSettingsList"></div>
+                    <div class="flex flex-wrap items-center gap-3 card-actions">
+                        <button id="saveSystemSettingsBtn" class="btn-primary" data-i18n="btn.saveApply">儲存並套用</button>
+                        <button id="resetSystemSettingsBtn" class="btn-secondary" data-i18n="sys.resetAll">全部恢復預設</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <section id="page-audit" class="admin-page" data-page="audit" data-group="security">
+        <!-- ▸ 操作紀錄（僅 admin 可見） -->
+        <div id="auditCard" class="wa-card hidden">
+            <div class="card-head">
+                <div class="card-title-group">
+                    <span class="card-title" data-i18n="audit.title">操作紀錄</span>
+                    <span class="card-desc" data-i18n="audit.desc">誰、何時、從哪個 IP 做了哪些後台操作</span>
+                </div>
+            </div>
+            <div>
+                <div class="px-5 pb-5 space-y-3">
+                    <p class="text-xs text-wa-blue font-light pt-4" data-i18n="audit.intro">記錄登入、登出與所有會改變設定或資料的後台操作，以及下載備份、金鑰與日誌；一般瀏覽不記錄。已登入帳號被權限、CSRF 或 IP 白名單擋下也會記錄。不記錄送出的內容（密碼不會出現在這裡）。</p>
+                    <div class="logs-toolbar">
+                        <select id="auditActor" class="wa-select" aria-label="actor">
+                            <option value="" data-i18n="audit.allActors">全部帳號</option>
+                        </select>
+                        <select id="auditResult" class="wa-select" aria-label="result">
+                            <option value="" data-i18n="audit.allResults">全部結果</option>
+                            <option value="ok" data-i18n="audit.res.ok">成功</option>
+                            <option value="denied" data-i18n="audit.res.denied">被拒絕</option>
+                            <option value="failed" data-i18n="audit.res.failed">失敗</option>
+                        </select>
+                        <input type="search" id="auditQuery" class="wa-input logs-query" maxlength="100" data-i18n-placeholder="audit.search" placeholder="搜尋操作、IP、檔名">
+                    </div>
+                    <div class="flex flex-wrap items-center gap-3">
+                        <button id="auditRefreshBtn" class="btn-secondary" data-i18n="logs.refresh">重新整理</button>
+                        <button id="auditDownloadBtn" class="btn-secondary" data-i18n="audit.download">下載 CSV</button>
+                        <span id="auditInfo" class="text-xs text-wa-blue font-light"></span>
+                    </div>
+                    <div id="auditViewer" class="audit-viewer" role="table">
+                        <div class="audit-row audit-head" role="row">
+                            <span data-i18n="audit.col.time">時間</span>
+                            <span data-i18n="audit.col.actor">帳號</span>
+                            <span data-i18n="audit.col.action">操作</span>
+                            <span data-i18n="audit.col.ip">IP</span>
+                            <span data-i18n="audit.col.result">結果</span>
+                        </div>
+                        <div id="auditEntries"></div>
+                        <p id="auditEmpty" class="logs-empty hidden" data-i18n="logs.empty">沒有符合條件的紀錄</p>
+                        <button id="auditMoreBtn" class="logs-more hidden" data-i18n="logs.more">載入更早的紀錄</button>
+                    </div>
+                    <p class="text-xs text-wa-blue font-light" data-i18n="audit.hint">操作紀錄存在伺服器的日誌目錄（storage 以外），不會被備份、還原或系統重置清除；超過上限會自動刪除最舊的部分。</p>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <section id="page-perf" class="admin-page" data-page="perf" data-group="system">
+        <!-- ▸ 系統效能（僅 admin 可見） -->
+        <div class="wa-card hidden" id="perfCard">
+            <div class="card-head">
+                <div class="card-title-group">
+                    <span class="card-title" data-i18n="perf.title">系統效能</span>
+                    <span class="card-desc" data-i18n="perf.desc">即時監控（僅 admin 可見）</span>
+                </div>
+            </div>
+            <div>
+                <div class="px-5 pb-5 space-y-4">
+                    <div class="grid gap-3 pt-4" id="perfStats"></div>
+                    <div class="space-y-3" id="perfCharts"></div>
+                    <p class="text-xs text-wa-blue font-light" id="perfHint"></p>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <section id="page-backup" class="admin-page" data-page="backup" data-group="system">
         <!-- ▸ 加密備份（僅 admin 可見） -->
         <div id="backupCard" class="wa-card hidden">
-            <button class="acc-trigger w-full flex items-center justify-between px-5 py-4 transition-colors"
-                    data-acc="backup">
-                <div class="flex items-center gap-3">
-                    <span class="text-base font-light text-wa-gray" data-i18n="backup.title">加密備份</span>
-                    <span class="text-xs text-wa-blue font-light" data-i18n="backup.desc">下載整個系統的加密備份</span>
+            <div class="card-head">
+                <div class="card-title-group">
+                    <span class="card-title" data-i18n="backup.title">加密備份</span>
+                    <span class="card-desc" data-i18n="backup.desc">下載整個系統的加密備份</span>
                 </div>
-                <svg class="acc-arrow w-4 h-4 text-wa-blue" data-acc="backup"
-                     fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/>
-                </svg>
-            </button>
-            <div class="acc-body" id="acc-backup">
-                <div class="px-5 pb-5 space-y-4 border-t border-wa-light">
+            </div>
+            <div>
+                <div class="px-5 pb-5 space-y-4">
                     <div class="pt-4 space-y-3">
                         <p class="text-xs text-wa-blue font-light" data-i18n="backup.intro">備份包含所有照片、取件碼、模板、字型與網站設定（不含縮圖快取）。每份備份都用一把新產生的專屬金鑰加密（AES-256-GCM），伺服器不保存金鑰；只有同一組的備份檔與金鑰檔才能還原，檔案被修改、解壓縮後重新壓縮都會無法還原。</p>
                         <div id="backupForm" class="space-y-3">
@@ -1332,10 +1360,6 @@
                                     <input type="checkbox" id="backupIncludeSensitive">
                                     <span class="toggle-slider"></span>
                                 </label>
-                            </div>
-                            <div>
-                                <label class="block text-xs text-wa-blue font-light mb-1" data-i18n="backup.password">確認目前密碼</label>
-                                <input type="password" id="backupPassword" class="wa-input" autocomplete="current-password">
                             </div>
                             <button id="backupCreateBtn" class="btn-primary" data-i18n="backup.create">建立備份</button>
                         </div>
@@ -1360,19 +1384,14 @@
 
         <!-- ▸ 還原備份（僅 admin 可見） -->
         <div id="restoreCard" class="wa-card hidden">
-            <button class="acc-trigger w-full flex items-center justify-between px-5 py-4 transition-colors"
-                    data-acc="restore">
-                <div class="flex items-center gap-3">
-                    <span class="text-base font-light text-wa-gray" data-i18n="restore.title">還原備份</span>
-                    <span class="text-xs text-wa-blue font-light" data-i18n="restore.desc">上傳加密備份並還原整個系統</span>
+            <div class="card-head">
+                <div class="card-title-group">
+                    <span class="card-title" data-i18n="restore.title">還原備份</span>
+                    <span class="card-desc" data-i18n="restore.desc">上傳加密備份並還原整個系統</span>
                 </div>
-                <svg class="acc-arrow w-4 h-4 text-wa-blue" data-acc="restore"
-                     fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/>
-                </svg>
-            </button>
-            <div class="acc-body" id="acc-restore">
-                <div class="px-5 pb-5 space-y-4 border-t border-wa-light">
+            </div>
+            <div>
+                <div class="px-5 pb-5 space-y-4">
                     <div class="pt-4 space-y-3">
                         <p class="text-xs text-wa-blue font-light" data-i18n="restore.intro">只接受本系統建立的 .pbbak 加密備份，並且需要建立備份時一起下載的 .pbkey 金鑰檔。上傳後會先完整解密驗證，確認內容後才會還原。還原會取代目前所有照片與設定，期間網站暫停服務，完成後所有人都需要重新登入。目前的資料會保留在伺服器上，可在下方手動刪除。</p>
                         <div id="restoreLastResult" class="hidden rounded-lg px-4 py-3 text-xs font-light space-y-1"></div>
@@ -1408,10 +1427,6 @@
                                 <ul id="restoreSummary" class="text-xs text-red-400 font-light space-y-0.5 list-disc list-inside"></ul>
                                 <p id="restoreSensitiveNote" class="text-xs text-red-400 font-light pt-1"></p>
                             </div>
-                            <div>
-                                <label class="block text-xs text-wa-blue font-light mb-1" data-i18n="backup.password">確認目前密碼</label>
-                                <input type="password" id="restorePassword" class="wa-input" autocomplete="current-password">
-                            </div>
                             <div class="flex items-center gap-3">
                                 <button id="restoreConfirmBtn" class="btn-danger" data-i18n="restore.confirm">確認還原</button>
                                 <button id="restoreCancelBtn" class="btn-secondary" data-i18n="restore.cancel">取消</button>
@@ -1421,73 +1436,46 @@
                         <div class="space-y-2 pt-2">
                             <p class="text-xs text-wa-blue font-light" data-i18n="restore.previousTitle">還原前保留的資料</p>
                             <div id="restorePreviousList" class="space-y-2"></div>
-                            <div id="restorePreviousPasswordRow" class="hidden">
-                                <label class="block text-xs text-wa-blue font-light mb-1" data-i18n="restore.previousPassword">刪除前請輸入目前密碼</label>
-                                <input type="password" id="restorePreviousPassword" class="wa-input" autocomplete="current-password">
-                            </div>
                         </div>
                     </div>
                 </div>
             </div>
         </div>
+    </section>
 
-        <!-- ▸ 操作紀錄（僅 admin 可見；organizeDashboard() 搬到「安全」分頁） -->
-        <div id="auditCard" class="wa-card hidden">
-            <button class="acc-trigger w-full flex items-center justify-between px-5 py-4 transition-colors"
-                    data-acc="audit">
-                <div class="flex items-center gap-3">
-                    <span class="text-base font-light text-wa-gray" data-i18n="audit.title">操作紀錄</span>
-                    <span class="text-xs text-wa-blue font-light" data-i18n="audit.desc">誰、何時、從哪個 IP 做了哪些後台操作</span>
+    <section id="page-settings" class="admin-page" data-page="settings" data-group="system">
+        <!-- ▸ 維運參數（僅 admin 可見；與防護參數共用 /api/admin/system-settings） -->
+        <div id="opsSettingsCard" class="wa-card hidden">
+            <div class="card-head">
+                <div class="card-title-group">
+                    <span class="card-title" data-i18n="ops.title">維運參數</span>
+                    <span class="card-desc" data-i18n="ops.desc">磁碟警戒、還原時限與日誌等級（立即生效）</span>
                 </div>
-            </button>
-            <div class="acc-body" id="acc-audit">
-                <div class="px-5 pb-5 space-y-3 border-t border-wa-light">
-                    <p class="text-xs text-wa-blue font-light pt-4" data-i18n="audit.intro">記錄登入、登出與所有會改變設定或資料的後台操作，以及下載備份、金鑰與日誌；一般瀏覽不記錄。已登入帳號被權限、CSRF 或 IP 白名單擋下也會記錄。不記錄送出的內容（密碼不會出現在這裡）。</p>
-                    <div class="logs-toolbar">
-                        <select id="auditActor" class="wa-select" aria-label="actor">
-                            <option value="" data-i18n="audit.allActors">全部帳號</option>
-                        </select>
-                        <select id="auditResult" class="wa-select" aria-label="result">
-                            <option value="" data-i18n="audit.allResults">全部結果</option>
-                            <option value="ok" data-i18n="audit.res.ok">成功</option>
-                            <option value="denied" data-i18n="audit.res.denied">被拒絕</option>
-                            <option value="failed" data-i18n="audit.res.failed">失敗</option>
-                        </select>
-                        <input type="search" id="auditQuery" class="wa-input logs-query" maxlength="100" data-i18n-placeholder="audit.search" placeholder="搜尋操作、IP、檔名">
+            </div>
+            <div>
+                <div class="px-5 pb-5 space-y-3">
+                    <p class="text-xs text-wa-blue font-light pt-4" data-i18n="sys.intro">儲存後立即生效，不需要重新啟動。有設定環境變數的項目以環境變數為準，這裡只能查看。</p>
+                    <div id="opsSettingsList"></div>
+                    <div class="flex flex-wrap items-center gap-3 card-actions">
+                        <button id="saveOpsSettingsBtn" class="btn-primary" data-i18n="btn.saveApply">儲存並套用</button>
+                        <button id="resetOpsSettingsBtn" class="btn-secondary" data-i18n="sys.resetAll">全部恢復預設</button>
                     </div>
-                    <div class="flex flex-wrap items-center gap-3">
-                        <button id="auditRefreshBtn" class="btn-secondary" data-i18n="logs.refresh">重新整理</button>
-                        <button id="auditDownloadBtn" class="btn-secondary" data-i18n="audit.download">下載 CSV</button>
-                        <span id="auditInfo" class="text-xs text-wa-blue font-light"></span>
-                    </div>
-                    <div id="auditViewer" class="audit-viewer" role="table">
-                        <div class="audit-row audit-head" role="row">
-                            <span data-i18n="audit.col.time">時間</span>
-                            <span data-i18n="audit.col.actor">帳號</span>
-                            <span data-i18n="audit.col.action">操作</span>
-                            <span data-i18n="audit.col.ip">IP</span>
-                            <span data-i18n="audit.col.result">結果</span>
-                        </div>
-                        <div id="auditEntries"></div>
-                        <p id="auditEmpty" class="logs-empty hidden" data-i18n="logs.empty">沒有符合條件的紀錄</p>
-                        <button id="auditMoreBtn" class="logs-more hidden" data-i18n="logs.more">載入更早的紀錄</button>
-                    </div>
-                    <p class="text-xs text-wa-blue font-light" data-i18n="audit.hint">操作紀錄存在伺服器的日誌目錄（storage 以外），不會被備份、還原或系統重置清除；超過上限會自動刪除最舊的部分。</p>
                 </div>
             </div>
         </div>
+    </section>
 
+    <section id="page-logs" class="admin-page" data-page="logs" data-group="system">
         <!-- ▸ 系統日誌（僅 admin 可見） -->
         <div id="logsCard" class="wa-card hidden">
-            <button class="acc-trigger w-full flex items-center justify-between px-5 py-4 transition-colors"
-                    data-acc="logs">
-                <div class="flex items-center gap-3">
-                    <span class="text-base font-light text-wa-gray" data-i18n="logs.title">系統日誌</span>
-                    <span class="text-xs text-wa-blue font-light" data-i18n="logs.desc">檢視與下載伺服器日誌</span>
+            <div class="card-head">
+                <div class="card-title-group">
+                    <span class="card-title" data-i18n="logs.title">系統日誌</span>
+                    <span class="card-desc" data-i18n="logs.desc">檢視與下載伺服器日誌</span>
                 </div>
-            </button>
-            <div class="acc-body" id="acc-logs">
-                <div class="px-5 pb-5 space-y-3 border-t border-wa-light">
+            </div>
+            <div>
+                <div class="px-5 pb-5 space-y-3">
                     <p class="text-xs text-wa-blue font-light pt-4" data-i18n="logs.intro">密碼、Token、Cookie、LINE／ngrok 憑證與網址中的取件碼一律以 *** 遮蔽。記錄的詳細程度由「安全 → 系統參數」的日誌等級決定。</p>
                     <div class="logs-toolbar">
                         <select id="logsLevel" class="wa-select" aria-label="level">
@@ -1520,22 +1508,19 @@
                 </div>
             </div>
         </div>
+    </section>
 
+    <section id="page-reset" class="admin-page" data-page="reset" data-group="system">
         <!-- ▸ 系統重置 -->
-        <div id="resetCard" class="mt-6 reset-card hidden">
-            <button class="acc-trigger w-full flex items-center justify-between px-5 py-4 transition-colors"
-                    data-acc="reset">
-                <div class="flex items-center gap-3">
-                    <span class="text-base font-light text-red-400" data-i18n="reset.title">系統重置</span>
-                    <span class="text-xs text-red-300 font-light" data-i18n="reset.desc">恢復出廠狀態</span>
+        <div id="resetCard" class="wa-card reset-card hidden">
+            <div class="card-head">
+                <div class="card-title-group">
+                    <span class="card-title card-title-danger" data-i18n="reset.title">系統重置</span>
+                    <span class="card-desc card-desc-danger" data-i18n="reset.desc">恢復出廠狀態</span>
                 </div>
-                <svg class="acc-arrow w-4 h-4 text-red-300" data-acc="reset"
-                     fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/>
-                </svg>
-            </button>
-            <div class="acc-body" id="acc-reset">
-                <div class="px-5 pb-5 space-y-4 reset-acc-body-border">
+            </div>
+            <div>
+                <div class="px-5 pb-5 space-y-4">
                     <div class="pt-4 space-y-3">
                         <div class="rounded-lg px-4 py-3 space-y-1 reset-warning-box">
                             <p class="text-xs font-medium text-red-500" data-i18n="reset.warning">重置將清除以下所有資料：</p>
@@ -1564,15 +1549,9 @@
                 </div>
             </div>
         </div>
+    </section>
 
-    </div><!-- /tab-system -->
-
-</div><!-- /max-w-4xl -->
-
-<!-- Bottom label -->
-<!-- Bottom label -->
-<div class="bottom-label">
-    <span class="bottom-text-admin">風嶺拍貼機 · PHOTOBOOTH SYSTEM</span>
+    </main>
 </div>
 
 <!-- ── 改密碼 Modal ────────────────────────── -->
@@ -1624,6 +1603,84 @@
     // ═══════════════════════════════════════════════
     const TRANSLATIONS = {
         'zh-TW': {
+            'nav.label': '管理選單',
+            'nav.jump': '本頁區塊',
+            'nav.skip': '跳到主要內容',
+            'nav.roleAdmin': '{0} · 管理員（完整權限）',
+            'nav.roleSub': '{0} · 子帳號',
+            'nav.group.event': '活動現場',
+            'nav.group.site': '網站',
+            'nav.group.connect': '連線',
+            'nav.group.security': '安全',
+            'nav.group.system': '系統',
+            'nav.overview': '總覽',
+            'nav.photos': '照片',
+            'nav.selfie': '自拍與模板',
+            'nav.look': '首頁外觀',
+            'nav.content': '首頁內容',
+            'nav.ngrok': '外網 ngrok',
+            'nav.line': 'LINE BOT',
+            'nav.accounts': '帳號',
+            'nav.access': '存取限制',
+            'nav.limits': '防護參數',
+            'nav.audit': '操作紀錄',
+            'nav.perf': '效能',
+            'nav.backup': '備份與還原',
+            'nav.settings': '維運參數',
+            'nav.logs': '系統日誌',
+            'nav.reset': '重置',
+            'page.titleSuffix': '管理後台',
+            'page.overview.desc': '活動當天的狀態一眼看完',
+            'page.photos.desc': '取件碼、上傳、列印與刪除',
+            'page.selfie.desc': '客戶自拍頁 /app 與相框模板',
+            'page.look.desc': '首頁底圖、網站圖示與字型',
+            'page.content.desc': '首頁文字、公告與公開相簿',
+            'page.ngrok.desc': '用 ngrok 取得公開網址，以及在 ngrok 邊緣執行的防護規則',
+            'page.line.desc': '訪客傳取件碼給 LINE BOT 領取照片',
+            'page.accounts.desc': '管理員與子帳號、變更密碼',
+            'page.access.desc': '後台 IP 白名單、信任網址與掃描路徑',
+            'page.limits.desc': '登入、自拍、取件與掃描的速率限制',
+            'page.audit.desc': '誰在什麼時候、從哪個 IP 做了哪些後台操作',
+            'page.perf.desc': '即時 CPU、記憶體與事件迴圈延遲',
+            'page.backup.desc': '下載整個系統的加密備份，或從備份還原',
+            'page.settings.desc': '磁碟空間警戒、還原上傳時限與日誌等級',
+            'page.logs.desc': '伺服器紀錄，IP 預設遮罩',
+            'page.reset.desc': '恢復出廠狀態，無法復原',
+            'unsaved.count': '有 {0} 項變更尚未儲存',
+            'ops.title': '維運參數',
+            'ops.desc': '磁碟警戒、還原時限與日誌等級（立即生效）',
+            'backup.confirm': '建立加密備份（不含高敏感資料）。請輸入目前的密碼確認。',
+            'backup.confirmSensitive': '建立包含帳號密碼雜湊與 LINE／ngrok 憑證的加密備份。請輸入目前的密碼確認。',
+            'announcement.enable': '顯示公告',
+            'ov.loading': '載入中…',
+            'ov.on': '開啟',
+            'ov.off': '關閉',
+            'ov.open': '開放中',
+            'ov.closed': '關閉',
+            'ov.selfie': '客戶自拍',
+            'ov.photoCount': '{0} 張',
+            'ov.photosSub': '查看與管理照片 →',
+            'ov.templateCount': '{0} 個模板',
+            'ov.ngrokSub': '需要公開網址時再啟動',
+            'ov.lineSub': '訪客用取件碼領照片',
+            'ov.attention': '需要注意',
+            'ov.public': '網站目前對外顯示',
+            'ov.recent': '最近操作',
+            'ov.recentAll': '查看全部操作紀錄 →',
+            'ov.recentEmpty': '目前沒有紀錄',
+            'ov.allGood': '目前沒有需要處理的項目',
+            'ov.fix': '前往設定 →',
+            'ov.check': '查看 →',
+            'ov.warn.noTemplates': '客戶自拍已開放，但還沒有上傳任何模板',
+            'ov.warn.lineNoUrl': 'LINE BOT 已設定，但沒有對外網址，LINE 傳不進來',
+            'ov.warn.galleryPublic': '公開相簿開啟中：所有照片會以縮圖公開在首頁',
+            'ov.warn.proxy': '偵測到轉送的訪客 IP 被忽略，請檢查 TRUSTED_PROXY_IPS',
+            'ov.pub.selfie': '客戶自拍頁 /app',
+            'ov.pub.gallery': '公開相簿（Gallery）',
+            'ov.pub.announcement': '系統公告',
+            'ov.pub.snow': '聖誕飄雪',
+            'ov.snowAutoOn': '自動（今天開啟）',
+            'ov.snowAutoOff': '自動（今天關閉）',
             'vert.admin':          '管理後台 · ADMIN',
             'nav.home':            '← 首頁',
             'nav.logout':          '登出',
@@ -1631,14 +1688,6 @@
             'toolbar.dark':        '深色',
             'brand.title':         '拍貼機',
             'brand.sub':           'ADMIN · MANAGEMENT',
-            'tab.appearance':      '外觀',
-            'tab.services':        '服務',
-            'tab.photos':          '照片',
-            'tab.activities':      '活動',
-            'tab.home':            '首頁',
-            'tab.connections':     '連線',
-            'tab.security':        '安全',
-            'tab.system':          '維護',
             'bg.title':            '首頁底圖',
             'bg.desc':             '首頁背景圖片管理',
             'bg.current':          '目前底圖',
@@ -1776,14 +1825,12 @@
             'access.scan_sensitive_paths.hint': '有人請求這些路徑時計入掃描次數；結尾加 * 代表字首比對。不能包含本系統現有的網址。',
             'access.scan_nested_sensitive_suffixes': '巢狀敏感路徑結尾',
             'access.scan_nested_sensitive_suffixes.hint': '任何層級的路徑以這些結尾時計入掃描次數，例如 /.env。',
-            'sys.title':           '系統參數',
-            'sys.desc':            '速率限制、掃描封鎖與維運設定（立即生效）',
+            'sys.title':           '防護參數',
+            'sys.desc':            '速率限制與掃描封鎖（立即生效）',
             'sys.intro':           '儲存後立即生效，不需要重新啟動。有設定環境變數的項目以環境變數為準，這裡只能查看。',
             'sys.resetAll':        '全部恢復預設',
             'sys.resetConfirm':    '確定要把所有可在後台調整的系統參數恢復成預設值嗎？',
             'sys.nothingChanged':  '沒有變更',
-            'sys.group.security':  '安全防護',
-            'sys.group.operations': '維運',
             'sys.envLocked':       '環境變數',
             'sys.envHint':         '由環境變數 {0} 設定，要修改請改環境變數後重新啟動',
             'sys.defaultHint':     '預設 {0}，可設定 {1}–{2}',
@@ -1868,7 +1915,6 @@
             'restore.previousTitle': '還原前保留的資料',
             'restore.previousEmpty': '目前沒有保留的資料',
             'restore.previousItem': '{time} · {count} 個檔案 · {size}',
-            'restore.previousPassword': '刪除前請輸入目前密碼',
             'restore.previousDelete': '永久刪除',
             'restore.previousConfirm': '確定要永久刪除這份還原前資料嗎？其中的照片將無法復原。',
             'restore.previousDeleted': '已刪除',
@@ -1915,13 +1961,11 @@
             'backup.intro':        '備份包含所有照片、取件碼、模板、字型與網站設定（不含縮圖快取）。每份備份都用一把新產生的專屬金鑰加密（AES-256-GCM），伺服器不保存金鑰；只有同一組的備份檔與金鑰檔才能還原，檔案被修改、解壓縮後重新壓縮都會無法還原。',
             'backup.includeSensitive': '包含高敏感資料',
             'backup.includeSensitiveHint': '帳號密碼雜湊、LINE 憑證、ngrok token 與網域設定。不包含時，還原會沿用伺服器目前的帳號與憑證。',
-            'backup.password':     '確認目前密碼',
             'backup.create':       '建立備份',
             'backup.download':     '② 下載備份檔',
             'backup.keyWarning':   '每份備份都有專屬的金鑰檔（.pbkey），還原時兩個檔案缺一不可，而且必須是同一組。請把金鑰檔與備份檔分開保存：遺失金鑰檔就無法還原那份備份；兩個放在一起的話，拿到的人就能解開備份。',
             'backup.downloadKey':  '① 下載金鑰檔',
             'backup.keyDownloaded': '金鑰檔開始下載',
-            'backup.needPassword': '請輸入目前的密碼',
             'backup.running':      '正在建立備份…',
             'backup.ready':        '備份已建立（{size}）。請在 {minutes} 分鐘內下載金鑰檔與備份檔：備份檔只能下載一次，下載後伺服器上的檔案會刪除；逾時後金鑰也會清除。',
             'backup.started':      '下載已開始',
@@ -1965,7 +2009,7 @@
             'btn.continue':        '繼續',
             'confirm.title':       '請確認',
             'confirm.passwordLabel': '請輸入你的密碼以確認',
-            'unsaved.confirm':     '目前有尚未儲存的變更。放棄變更並切換分頁？',
+            'unsaved.confirm':     '目前有尚未儲存的變更。放棄變更並切換頁面？',
             'status.notset':       '未設定',
             'status.configured':   '已設定',
             'status.enabled':      '已啟用',
@@ -2003,6 +2047,84 @@
             'err.faviconDeleteFail': '移除網站圖示失敗: ',
         },
         'en': {
+            'nav.label': 'Admin menu',
+            'nav.jump': 'Sections on this page',
+            'nav.skip': 'Skip to main content',
+            'nav.roleAdmin': '{0} · Administrator (full access)',
+            'nav.roleSub': '{0} · Sub-account',
+            'nav.group.event': 'Event',
+            'nav.group.site': 'Website',
+            'nav.group.connect': 'Connections',
+            'nav.group.security': 'Security',
+            'nav.group.system': 'System',
+            'nav.overview': 'Overview',
+            'nav.photos': 'Photos',
+            'nav.selfie': 'Selfie & Templates',
+            'nav.look': 'Homepage Look',
+            'nav.content': 'Homepage Content',
+            'nav.ngrok': 'ngrok Tunnel',
+            'nav.line': 'LINE BOT',
+            'nav.accounts': 'Accounts',
+            'nav.access': 'Access Control',
+            'nav.limits': 'Protection Limits',
+            'nav.audit': 'Audit Log',
+            'nav.perf': 'Performance',
+            'nav.backup': 'Backup & Restore',
+            'nav.settings': 'Operations',
+            'nav.logs': 'System Logs',
+            'nav.reset': 'Reset',
+            'page.titleSuffix': 'Admin',
+            'page.overview.desc': 'Everything happening at the event at a glance',
+            'page.photos.desc': 'Pickup codes, uploads, printing and deletion',
+            'page.selfie.desc': 'Guest selfie page /app and frame templates',
+            'page.look.desc': 'Homepage background, site icon and fonts',
+            'page.content.desc': 'Homepage text, announcement and public gallery',
+            'page.ngrok.desc': 'Public URL via ngrok and the protection rules ngrok runs at its edge',
+            'page.line.desc': 'Guests send their pickup code to the LINE BOT to get their photo',
+            'page.accounts.desc': 'Administrator and sub-accounts, password changes',
+            'page.access.desc': 'Admin IP allowlist, trusted origins and scan paths',
+            'page.limits.desc': 'Rate limits for sign-in, selfies, pickup and scanning',
+            'page.audit.desc': 'Who did what in the admin panel, when, and from which IP',
+            'page.perf.desc': 'Live CPU, memory and event-loop latency',
+            'page.backup.desc': 'Download an encrypted backup of the whole system, or restore one',
+            'page.settings.desc': 'Low-disk threshold, restore upload window and log level',
+            'page.logs.desc': 'Server logs, IPs masked by default',
+            'page.reset.desc': 'Factory reset, cannot be undone',
+            'unsaved.count': '{0} unsaved change(s)',
+            'ops.title': 'Operations',
+            'ops.desc': 'Low-disk threshold, restore window and log level (applied immediately)',
+            'backup.confirm': 'Create an encrypted backup (without sensitive data). Enter your current password to confirm.',
+            'backup.confirmSensitive': 'Create an encrypted backup that includes password hashes and LINE / ngrok credentials. Enter your current password to confirm.',
+            'announcement.enable': 'Show announcement',
+            'ov.loading': 'Loading…',
+            'ov.on': 'On',
+            'ov.off': 'Off',
+            'ov.open': 'Open',
+            'ov.closed': 'Closed',
+            'ov.selfie': 'Guest selfies',
+            'ov.photoCount': '{0}',
+            'ov.photosSub': 'View and manage photos →',
+            'ov.templateCount': '{0} template(s)',
+            'ov.ngrokSub': 'Start it when you need a public URL',
+            'ov.lineSub': 'Guests get photos with their pickup code',
+            'ov.attention': 'Needs attention',
+            'ov.public': 'What visitors see now',
+            'ov.recent': 'Recent activity',
+            'ov.recentAll': 'View full audit log →',
+            'ov.recentEmpty': 'No records yet',
+            'ov.allGood': 'Nothing needs attention right now',
+            'ov.fix': 'Fix →',
+            'ov.check': 'Review →',
+            'ov.warn.noTemplates': 'Guest selfies are open but no template has been uploaded',
+            'ov.warn.lineNoUrl': 'LINE BOT is configured but has no public URL, so LINE cannot reach it',
+            'ov.warn.galleryPublic': 'Public gallery is on: every photo is shown as a thumbnail on the homepage',
+            'ov.warn.proxy': 'Forwarded visitor IPs are being ignored; check TRUSTED_PROXY_IPS',
+            'ov.pub.selfie': 'Guest selfie page /app',
+            'ov.pub.gallery': 'Public gallery',
+            'ov.pub.announcement': 'Announcement',
+            'ov.pub.snow': 'Christmas snowfall',
+            'ov.snowAutoOn': 'Auto (on today)',
+            'ov.snowAutoOff': 'Auto (off today)',
             'vert.admin':          'ADMIN · CONSOLE',
             'nav.home':            '← Home',
             'nav.logout':          'Logout',
@@ -2010,14 +2132,6 @@
             'toolbar.dark':        'Dark',
             'brand.title':         'PhotoBooth',
             'brand.sub':           'ADMIN · MANAGEMENT',
-            'tab.appearance':      'Appearance',
-            'tab.services':        'Services',
-            'tab.photos':          'Photos',
-            'tab.activities':      'Activity',
-            'tab.home':            'Homepage',
-            'tab.connections':     'Connections',
-            'tab.security':        'Security',
-            'tab.system':          'Maintenance',
             'bg.title':            'Homepage BG',
             'bg.desc':             'Background image management',
             'bg.current':          'Current background',
@@ -2155,14 +2269,12 @@
             'access.scan_sensitive_paths.hint': 'Requests to these paths count as scans; a trailing * matches a prefix. Must not include existing URLs of this system.',
             'access.scan_nested_sensitive_suffixes': 'Nested sensitive endings',
             'access.scan_nested_sensitive_suffixes.hint': 'Paths at any depth ending with these count as scans, e.g. /.env.',
-            'sys.title':           'System Settings',
-            'sys.desc':            'Rate limits, scan blocking and operations (applied immediately)',
+            'sys.title':           'Protection Limits',
+            'sys.desc':            'Rate limits and scan blocking (applied immediately)',
             'sys.intro':           'Changes apply immediately without a restart. Items set by an environment variable follow that variable and are read-only here.',
             'sys.resetAll':        'Restore all defaults',
             'sys.resetConfirm':    'Restore every adjustable system setting to its default?',
             'sys.nothingChanged':  'Nothing changed',
-            'sys.group.security':  'Security',
-            'sys.group.operations': 'Operations',
             'sys.envLocked':       'Env var',
             'sys.envHint':         'Set by the {0} environment variable. Change it there and restart.',
             'sys.defaultHint':     'Default {0}, allowed {1}–{2}',
@@ -2247,7 +2359,6 @@
             'restore.previousTitle': 'Data kept from before restores',
             'restore.previousEmpty': 'Nothing kept',
             'restore.previousItem': '{time} · {count} files · {size}',
-            'restore.previousPassword': 'Enter your current password to delete',
             'restore.previousDelete': 'Delete permanently',
             'restore.previousConfirm': 'Permanently delete this pre-restore data? Its photos cannot be recovered.',
             'restore.previousDeleted': 'Deleted',
@@ -2294,13 +2405,11 @@
             'backup.intro':        'Includes all photos, pickup codes, templates, fonts and site settings (thumbnail cache excluded). Each backup is encrypted (AES-256-GCM) with a freshly generated key of its own, which the server does not keep; only the matching backup and key file can restore it, and any modification, or unzipping and re-zipping, makes it unrestorable.',
             'backup.includeSensitive': 'Include high-sensitivity data',
             'backup.includeSensitiveHint': 'Account password hashes, LINE credentials, ngrok token and domain. When excluded, restore keeps the server\'s current accounts and credentials.',
-            'backup.password':     'Confirm current password',
             'backup.create':       'Create Backup',
             'backup.download':     '② Download backup file',
             'backup.keyWarning':   'Every backup has its own key file (.pbkey). Restoring needs both files, and they must be a matching pair. Store the key file apart from the backup: without it that backup cannot be restored, and anyone holding both can decrypt it.',
             'backup.downloadKey':  '① Download key file',
             'backup.keyDownloaded': 'Key file download started',
-            'backup.needPassword': 'Please enter your current password',
             'backup.running':      'Creating backup…',
             'backup.ready':        'Backup ready ({size}). Download the key file and the backup within {minutes} minutes: the backup can be downloaded once and is then deleted from the server; the key is cleared when the time runs out.',
             'backup.started':      'Download started',
@@ -2344,7 +2453,7 @@
             'btn.continue':        'Continue',
             'confirm.title':       'Please confirm',
             'confirm.passwordLabel': 'Enter your password to confirm',
-            'unsaved.confirm':     'You have unsaved changes. Discard them and switch sections?',
+            'unsaved.confirm':     'You have unsaved changes. Discard them and switch pages?',
             'status.notset':       'Not configured',
             'status.configured':   'Configured',
             'status.enabled':      'Enabled',
@@ -2477,24 +2586,35 @@
         controls.forEach(control => {
             const updateDirtyState = () => {
                 control.dataset.dirty = String(controlValue(control) !== control.dataset.savedValue);
+                updateUnsavedHints();
             };
             control.addEventListener('input', updateDirtyState);
             control.addEventListener('change', updateDirtyState);
         });
-        saveFormSnapshot(key);
+        saveFormSnapshot(key, { overview: false });
     }
+
+    // 已儲存（＝伺服器目前生效）的表單值同步到總覽
+    const OVERVIEW_FROM_FORM = {
+        gallery: () => ({ gallery: document.getElementById('galleryEnabled').checked }),
+        selfie: () => ({ selfie: document.getElementById('selfieEnabled').checked }),
+        announcement: () => ({ announcement: document.getElementById('announcementEnabled').checked }),
+        homeText: () => ({ snow: document.getElementById('idxSnowEffect').value }),
+    };
 
     function controlValue(control) {
         return control.type === 'checkbox' ? String(control.checked) : control.value;
     }
 
-    function saveFormSnapshot(key) {
+    function saveFormSnapshot(key, { overview = true } = {}) {
         const group = _formGroups.get(key);
         if (!group) return;
+        if (overview && OVERVIEW_FROM_FORM[key]) setOverview(OVERVIEW_FROM_FORM[key]());
         group.controls.forEach(control => {
             control.dataset.savedValue = controlValue(control);
             delete control.dataset.dirty;
         });
+        updateUnsavedHints();
     }
 
     function hasUnsavedChanges() {
@@ -2510,6 +2630,7 @@
             else control.value = control.dataset.savedValue || '';
             delete control.dataset.dirty;
         }));
+        updateUnsavedHints();
         await loadTemplates();
     }
 
@@ -2576,6 +2697,13 @@
             el.label = t(el.dataset.i18nOptgroup);
         });
 
+        document.querySelectorAll('[data-i18n-aria]').forEach(el => {
+            el.setAttribute('aria-label', t(el.dataset.i18nAria));
+        });
+        if (currentPage()) renderPageHeader();
+        renderOverview();
+        updateUnsavedHints();
+
         document.getElementById('langLabel').textContent = lang === 'zh-TW' ? 'EN' : '中';
         _renderPolicyTemplates();
         _applyPolicyBadge(_ngrokPolicySummary);
@@ -2618,104 +2746,291 @@
     }
 
     // ═══════════════════════════════════════════════
-    // Tab Navigation
+    // 導覽：左側選單 / 手機下拉選單 → 一次顯示一個頁面
     // ═══════════════════════════════════════════════
-    const tabBtns   = document.querySelectorAll('.tab-btn');
-    const tabPanels = document.querySelectorAll('.tab-panel');
-    const TAB_ALIASES = { appearance: 'home', services: 'connections', maintenance: 'system' };
+    const PAGE_IDS = Array.from(document.querySelectorAll('.admin-page')).map(p => p.dataset.page);
+    const DEFAULT_PAGE = 'overview';
+    // 舊版分頁網址（#system 等）導向新頁面，書籤與文件連結仍可用
+    const PAGE_ALIASES = {
+        activities: 'selfie', home: 'look', appearance: 'look', connections: 'ngrok', services: 'ngrok',
+        security: 'accounts', system: 'perf', maintenance: 'perf',
+    };
+    let _currentPage = null;
 
-    function organizeDashboard() {
-        const cardGroups = {
-            home: ['backgroundCard', 'faviconCard', 'customFontsCard', 'indexTextCard', 'announcementCard', 'galleryCard'],
-            activities: ['selfieCard'],
-            connections: ['ngrokCard', 'ngrokPolicyCard', 'lineCard'],
-            photos: ['incomingCard'],
-            security: ['accountsCard', 'systemSettingsCard', 'accessSettingsCard', 'auditCard'],
-            system: ['perfCard', 'backupCard', 'restoreCard', 'logsCard', 'resetCard'],
-        };
-        Object.entries(cardGroups).forEach(([tabId, cardIds]) => {
-            const panel = document.getElementById(`tab-${tabId}`);
-            cardIds.forEach(cardId => {
-                const card = document.getElementById(cardId);
-                if (card) panel.appendChild(card);
+    function currentPage() { return _currentPage; }
+    function isPageActive(pageId) { return _currentPage === pageId && !document.hidden; }
+
+    function _pageCards(pageId) {
+        return Array.from(document.getElementById(`page-${pageId}`).children);
+    }
+
+    function isPageAvailable(pageId) {
+        if (pageId === DEFAULT_PAGE) return true;
+        const cards = _pageCards(pageId);
+        return cards.length > 0 && !cards.every(card => card.classList.contains('hidden'));
+    }
+
+    function renderPageHeader() {
+        const page = document.getElementById(`page-${_currentPage}`);
+        if (!page) return;
+        document.getElementById('pageCrumb').textContent = t(`nav.group.${page.dataset.group}`);
+        document.getElementById('pageTitle').textContent = t(`nav.${_currentPage}`);
+        document.getElementById('pageDesc').textContent = t(`page.${_currentPage}.desc`);
+        document.title = `${t(`nav.${_currentPage}`)} · ${t('brand.title')} ${t('page.titleSuffix')}`;
+
+        // 一頁有兩張以上卡片時，標題下方列出跳轉標籤；只有一張時省略卡片自己的重複標題
+        const visible = _pageCards(_currentPage).filter(card => !card.classList.contains('hidden') && card.id !== 'overviewCard');
+        page.classList.toggle('single-card', visible.length === 1);
+        const jump = document.getElementById('pageJump');
+        jump.replaceChildren();
+        if (visible.length > 1) {
+            visible.forEach(card => {
+                const title = card.querySelector('.card-title');
+                if (!title) return;
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'page-jump-btn';
+                btn.textContent = title.textContent.trim();
+                btn.addEventListener('click', () => card.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+                jump.appendChild(btn);
+            });
+        }
+        jump.classList.toggle('hidden', jump.childElementCount === 0);
+    }
+
+    function _activatePage(pageId) {
+        _currentPage = pageId;
+        document.querySelectorAll('.admin-page').forEach(p => p.classList.toggle('active', p.dataset.page === pageId));
+        document.querySelectorAll('.nav-item').forEach(item => {
+            const on = item.dataset.page === pageId;
+            item.classList.toggle('active', on);
+            if (on) item.setAttribute('aria-current', 'page'); else item.removeAttribute('aria-current');
+        });
+        document.getElementById('navSelect').value = pageId;
+        history.replaceState(null, '', `#${pageId}`);
+        renderPageHeader();
+        onPageShown(pageId);
+    }
+
+    async function showPage(pageId, { focus = false } = {}) {
+        if (!PAGE_IDS.includes(pageId) || !isPageAvailable(pageId)) pageId = DEFAULT_PAGE;
+        if (pageId === _currentPage) {
+            if (location.hash !== `#${pageId}`) history.replaceState(null, '', `#${pageId}`);
+            return;
+        }
+        if (_currentPage && hasUnsavedChanges() && !(await confirmSectionChange())) {
+            document.getElementById('navSelect').value = _currentPage;
+            history.replaceState(null, '', `#${_currentPage}`);
+            return;
+        }
+        _activatePage(pageId);
+        window.scrollTo(0, 0);
+        if (focus) document.getElementById('pageMain').focus({ preventScroll: true });
+    }
+
+    // 切換頁面時才載入或輪詢的資料
+    function onPageShown(pageId) {
+        if (typeof updatePerfPolling === 'function') updatePerfPolling();
+        if (typeof updateLogsPolling === 'function') updateLogsPolling();
+        if (pageId === 'audit' && _logsIsSuperAdmin) loadAudit();
+        if (pageId === 'logs' && _logsIsSuperAdmin) loadLogs();
+        if (pageId === 'overview') refreshOverview();
+    }
+
+    // 頁面的卡片全部對目前帳號隱藏（例如子帳號的「系統」頁）時，連選單項目一起隱藏
+    function updateNavVisibility({ redirect = true } = {}) {
+        PAGE_IDS.forEach(pageId => {
+            const available = isPageAvailable(pageId);
+            document.querySelectorAll(`.nav-item[data-page="${pageId}"]`).forEach(el => el.classList.toggle('hidden', !available));
+            const option = document.querySelector(`#navSelect option[value="${pageId}"]`);
+            if (option) { option.hidden = !available; option.disabled = !available; }
+        });
+        document.querySelectorAll('.nav-group').forEach(group => {
+            let el = group.nextElementSibling;
+            let any = false;
+            while (el && el.classList.contains('nav-item')) {
+                if (!el.classList.contains('hidden')) any = true;
+                el = el.nextElementSibling;
+            }
+            group.classList.toggle('hidden', !any);
+        });
+        document.querySelectorAll('#navSelect optgroup').forEach(group => {
+            group.hidden = Array.from(group.children).every(option => option.hidden);
+        });
+        if (redirect && _currentPage && !isPageAvailable(_currentPage)) _activatePage(DEFAULT_PAGE);
+        else if (_currentPage) renderPageHeader();
+    }
+
+    function pageFromHash() {
+        const hash = location.hash.slice(1);
+        const pageId = PAGE_ALIASES[hash] || hash;
+        return PAGE_IDS.includes(pageId) ? pageId : DEFAULT_PAGE;
+    }
+
+    function initNavigation() {
+        document.querySelectorAll('.nav-item, [data-page-link]').forEach(link => {
+            link.addEventListener('click', event => {
+                event.preventDefault();
+                showPage(link.dataset.page || link.dataset.pageLink, { focus: true });
             });
         });
-
-        ['photos', 'activities', 'home', 'connections', 'security', 'system'].forEach(tabId => {
-            const panel = document.getElementById(`tab-${tabId}`);
-            panel.parentElement.appendChild(panel);
+        document.getElementById('navSelect').addEventListener('change', event => showPage(event.target.value));
+        document.addEventListener('click', event => {
+            const target = event.target.closest('[data-goto]');
+            if (target) showPage(target.dataset.goto, { focus: true });
         });
-
-        ['backgroundCard', 'customFontsCard', 'indexTextCard', 'galleryCard', 'selfieCard',
-            'ngrokCard', 'ngrokPolicyCard', 'lineCard', 'perfCard', 'systemSettingsCard', 'accessSettingsCard', 'accountsCard', 'backupCard', 'restoreCard', 'logsCard', 'auditCard'].forEach(cardId => {
-            const card = document.getElementById(cardId);
-            const trigger = card?.querySelector('.acc-trigger');
-            const body = card?.querySelector('.acc-body');
-            if (!trigger || !body) return;
-
-            const heading = document.createElement('div');
-            heading.className = 'section-heading flex items-center px-5 py-4 border-b border-wa-light';
-            heading.appendChild(trigger.firstElementChild);
-            trigger.replaceWith(heading);
-            body.classList.remove('acc-body', 'open');
-            body.firstElementChild?.classList.remove('border-t');
-        });
-        // 帳號權限載入前先隱藏只有 admin 才有內容的分頁，避免閃現
-        updateTabVisibility();
-    }
-
-    async function switchTab(tabId) {
-        if (document.getElementById(`tab-${tabId}`).classList.contains('active')) return;
-        if (hasUnsavedChanges() && !(await confirmSectionChange())) return;
-        tabBtns.forEach(b => b.classList.toggle('active', b.dataset.tab === tabId));
-        tabPanels.forEach(p => p.classList.toggle('active', p.id === `tab-${tabId}`));
-        history.replaceState(null, '', `#${tabId}`);
-        if (typeof updatePerfPolling === 'function') updatePerfPolling();
-        if (tabId === 'security' && typeof loadAudit === 'function' && _logsIsSuperAdmin) loadAudit();
-        if (typeof updateLogsPolling === 'function') {
-            if (tabId === 'system' && _logsIsSuperAdmin) loadLogs();
-            updateLogsPolling();
-        }
-    }
-
-    tabBtns.forEach(btn => btn.addEventListener('click', () => switchTab(btn.dataset.tab)));
-
-    // 分頁內的卡片全部對目前帳號隱藏（例如非 admin 的「維護」）時，連分頁按鈕一起隱藏
-    function updateTabVisibility() {
-        let activeHidden = false;
-        tabBtns.forEach(btn => {
-            const panel = document.getElementById(`tab-${btn.dataset.tab}`);
-            const cards = Array.from(panel.children);
-            const empty = cards.length > 0 && cards.every(card => card.classList.contains('hidden'));
-            btn.classList.toggle('hidden', empty);
-            if (empty && panel.classList.contains('active')) activeHidden = true;
-        });
-        if (activeHidden) {
-            tabBtns.forEach(b => b.classList.toggle('active', b.dataset.tab === 'photos'));
-            tabPanels.forEach(p => p.classList.toggle('active', p.id === 'tab-photos'));
-            history.replaceState(null, '', '#photos');
-        }
-    }
-
-    function restoreTabFromHash() {
-        const hash = location.hash.slice(1);
-        const tabId = TAB_ALIASES[hash] || hash;
-        if (['photos', 'activities', 'home', 'connections', 'security', 'system'].includes(tabId)) switchTab(tabId);
+        window.addEventListener('hashchange', () => showPage(pageFromHash()));
+        _activatePage(pageFromHash());
+        // 帳號權限載入前先隱藏只有 admin 才有內容的頁面，避免閃現；確定權限後（loadAccounts）才決定要不要導回總覽
+        updateNavVisibility({ redirect: false });
     }
 
     // ═══════════════════════════════════════════════
-    // Accordion
+    // 未儲存提示：每張卡片的動作列顯示「有幾項變更尚未儲存」
     // ═══════════════════════════════════════════════
-    document.querySelectorAll('.acc-trigger[data-acc="reset"]').forEach(btn => {
-        btn.addEventListener('click', () => {
-            const id    = btn.dataset.acc;
-            const body  = document.getElementById(`acc-${id}`);
-            const arrow = btn.querySelector('.acc-arrow');
-            const isOpen = body.classList.contains('open');
-            body.classList.toggle('open', !isOpen);
-            arrow.classList.toggle('open', !isOpen);
+    function updateUnsavedHints() {
+        const counts = new Map();
+        _formGroups.forEach(group => group.controls.forEach(control => {
+            if (!control || control.dataset.dirty !== 'true') return;
+            const card = control.closest('.wa-card');
+            if (card) counts.set(card, (counts.get(card) || 0) + 1);
+        }));
+        document.querySelectorAll('.card-actions').forEach(row => {
+            const n = counts.get(row.closest('.wa-card')) || 0;
+            if (n) row.dataset.unsaved = t('unsaved.count', n);
+            else delete row.dataset.unsaved;
         });
-    });
+    }
+
+    // ═══════════════════════════════════════════════
+    // 總覽：從各頁已載入的資料彙整，不另外打 API（最近操作除外）
+    // ═══════════════════════════════════════════════
+    const _ov = {
+        photos: null, selfie: null, templates: null, ngrok: null, ngrokUrl: '', line: null, lineWebhook: '',
+        gallery: null, announcement: null, snow: null, proxyWarning: false, recent: null,
+    };
+    let _ovRenderQueued = false;
+
+    function setOverview(patch) {
+        Object.assign(_ov, patch);
+        if (_ovRenderQueued) return;
+        _ovRenderQueued = true;
+        requestAnimationFrame(() => { _ovRenderQueued = false; renderOverview(); });
+    }
+
+    function _snowActiveToday() {
+        const now = new Date();
+        const month = now.getMonth() + 1;
+        return month === 12 || (month === 1 && now.getDate() <= 6);
+    }
+
+    function _ovEl(tag, className, text) {
+        const el = document.createElement(tag);
+        if (className) el.className = className;
+        if (text !== undefined) el.textContent = text;
+        return el;
+    }
+
+    function _ovStatus(state) {
+        // state: 'ok' | 'warn' | 'off' | null(載入中)
+        return _ovEl('span', `status-dot status-${state || 'off'}`);
+    }
+
+    function _ovTile(page, label, state, value, sub) {
+        const tile = _ovEl('button', 'ov-tile');
+        tile.type = 'button';
+        tile.dataset.goto = page;
+        tile.appendChild(_ovEl('span', 'ov-tile-label', label));
+        const val = _ovEl('span', 'ov-tile-value');
+        if (state !== undefined) val.appendChild(_ovStatus(state));
+        val.appendChild(document.createTextNode(value));
+        tile.appendChild(val);
+        tile.appendChild(_ovEl('span', 'ov-tile-sub', sub));
+        return tile;
+    }
+
+    function _ovRow(text, value, goto) {
+        const row = _ovEl('div', 'ov-row');
+        row.appendChild(_ovEl('span', 'ov-row-text', text));
+        if (goto) {
+            const link = _ovEl('button', 'ov-link', value);
+            link.type = 'button';
+            link.dataset.goto = goto;
+            row.appendChild(link);
+        } else if (value !== undefined) {
+            row.appendChild(_ovEl('span', 'ov-row-value', value));
+        }
+        return row;
+    }
+
+    function _setNavDot(page, state) {
+        const dot = document.getElementById(`navDot-${page}`);
+        if (dot) dot.className = `nav-dot status-dot status-${state}`;
+    }
+
+    function renderOverview() {
+        const loading = t('ov.loading');
+        const onOff = v => v === null ? loading : t(v ? 'ov.on' : 'ov.off');
+        const tiles = [
+            _ovTile('photos', t('nav.photos'), undefined,
+                _ov.photos === null ? loading : t('ov.photoCount', _ov.photos), t('ov.photosSub')),
+            _ovTile('selfie', t('ov.selfie'), _ov.selfie === null ? null : (_ov.selfie ? 'ok' : 'off'),
+                _ov.selfie === null ? loading : t(_ov.selfie ? 'ov.open' : 'ov.closed'),
+                _ov.templates === null ? '' : t('ov.templateCount', _ov.templates)),
+            _ovTile('ngrok', t('nav.ngrok'), _ov.ngrok === null ? null : (_ov.ngrok ? 'ok' : 'off'),
+                _ov.ngrok === null ? loading : t(_ov.ngrok ? 'status.running' : 'status.stopped'),
+                _ov.ngrok ? _ov.ngrokUrl : t('ov.ngrokSub')),
+            _ovTile('line', t('nav.line'), _ov.line === null ? null : (_ov.line ? 'ok' : 'off'),
+                _ov.line === null ? loading : t(_ov.line ? 'status.configured' : 'status.notset'),
+                t('ov.lineSub')),
+        ];
+        document.getElementById('ovTiles').replaceChildren(...tiles);
+
+        const attention = [];
+        if (_ov.selfie && _ov.templates === 0) attention.push(_ovRow(t('ov.warn.noTemplates'), t('ov.fix'), 'selfie'));
+        if (_ov.line && !_ov.lineWebhook) attention.push(_ovRow(t('ov.warn.lineNoUrl'), t('ov.fix'), 'ngrok'));
+        if (_ov.gallery) attention.push(_ovRow(t('ov.warn.galleryPublic'), t('ov.check'), 'content'));
+        if (_ov.proxyWarning) attention.push(_ovRow(t('ov.warn.proxy'), t('ov.check'), 'access'));
+        if (!attention.length) attention.push(_ovRow(t('ov.allGood')));
+        document.getElementById('ovAttention').replaceChildren(...attention);
+
+        const snowText = _ov.snow === null ? loading
+            : _ov.snow === 'auto' ? t(_snowActiveToday() ? 'ov.snowAutoOn' : 'ov.snowAutoOff')
+            : onOff(_ov.snow === 'on');
+        document.getElementById('ovPublic').replaceChildren(
+            _ovRow(t('ov.pub.selfie'), _ov.selfie === null ? loading : t(_ov.selfie ? 'ov.open' : 'ov.closed')),
+            _ovRow(t('ov.pub.gallery'), onOff(_ov.gallery)),
+            _ovRow(t('ov.pub.announcement'), onOff(_ov.announcement)),
+            _ovRow(t('ov.pub.snow'), snowText),
+        );
+
+        const recentCard = document.getElementById('ovRecentCard');
+        recentCard.classList.toggle('hidden', !_logsIsSuperAdmin);
+        if (_logsIsSuperAdmin) {
+            const rows = (_ov.recent || []).map(entry => {
+                const row = _ovRow(`${entry.actor} · ${entry.action}`,
+                    `${_formatAuditTime(entry).slice(5, 16)} · ${entry.ip}`);
+                if (entry.result !== 'ok') row.classList.add('ov-row-warn');
+                return row;
+            });
+            if (_ov.recent && !rows.length) rows.push(_ovRow(t('ov.recentEmpty')));
+            if (!_ov.recent) rows.push(_ovRow(loading));
+            document.getElementById('ovRecent').replaceChildren(...rows);
+        }
+
+        if (_ov.selfie !== null) _setNavDot('selfie', _ov.selfie ? 'ok' : 'off');
+        if (_ov.ngrok !== null) _setNavDot('ngrok', _ov.ngrok ? 'ok' : 'off');
+        if (_ov.line !== null) _setNavDot('line', _ov.line ? (_ov.lineWebhook ? 'ok' : 'warn') : 'off');
+    }
+
+    async function refreshOverview() {
+        renderOverview();
+        if (!_logsIsSuperAdmin) return;
+        try {
+            const res = await axios.get(AUDIT_API, { params: { limit: 5 } });
+            setOverview({ recent: res.data.entries || [] });
+        } catch (_) {}
+    }
 
     // ═══════════════════════════════════════════════
     // 系統效能（僅 admin）
@@ -2802,8 +3117,7 @@
 
     function updatePerfPolling() {
         const visible = !document.getElementById('perfCard').classList.contains('hidden')
-            && document.getElementById('tab-system').classList.contains('active')
-            && !document.hidden;
+            && isPageActive('perf');
         if (visible && !_perfTimer) {
             loadPerf();
             _perfTimer = setInterval(loadPerf, 5000);
@@ -2891,8 +3205,7 @@
     function updateLogsPolling() {
         const active = _logsIsSuperAdmin
             && document.getElementById('logsAutoRefresh').checked
-            && document.getElementById('tab-system').classList.contains('active')
-            && !document.hidden;
+            && isPageActive('logs');
         if (active && !_logsTimer) {
             // 使用者往上捲動閱讀舊紀錄時不自動更新，避免畫面跳動
             _logsTimer = setInterval(() => { if (_logsAtBottom()) loadLogs(); }, 5000);
@@ -3118,6 +3431,7 @@
         try {
             const res = await axios.get(`${API_URL}/api/admin/templates`);
             if (generation !== _templateLoadGeneration) return;
+            setOverview({ templates: res.data.templates.length });
             list.textContent = '';
             if (!res.data.templates.length) {
                 const empty = document.createElement('div');
@@ -3378,6 +3692,7 @@
 
     function updateIncomingCount() {
         const { count, total, query } = _incoming;
+        setOverview({ photos: total });
         document.getElementById('incomingCount').textContent =
             query ? t('photos.countFiltered', count, total) : (total > 0 ? `${total}` : '');
     }
@@ -3879,6 +4194,7 @@
     // ═══════════════════════════════════════════════
     function applyNgrokUI(active, url, hasToken) {
         _ngrokUiState = { active, url, hasToken: hasToken ?? _ngrokUiState.hasToken };
+        setOverview({ ngrok: Boolean(active && url), ngrokUrl: url || '' });
         const dot       = document.getElementById('ngrokDot');
         const label     = document.getElementById('ngrokStatus');
         const badge     = document.getElementById('ngrokBadge');
@@ -4127,6 +4443,7 @@
         const urlInput   = document.getElementById('lineWebhookUrl');
 
         _lineUiState = { configured, webhookUrl };
+        setOverview({ line: Boolean(configured), lineWebhook: webhookUrl || '' });
         dot.style.background = configured ? '#4ade80' : 'var(--wa-light)';
         label.textContent    = configured ? t('status.configured') : t('status.notset');
         badge.textContent    = configured ? t('status.enabled') : t('line.badge');
@@ -4325,16 +4642,20 @@
             document.getElementById('logsCard').classList.toggle('hidden', !isSuperAdmin);
             document.getElementById('auditCard').classList.toggle('hidden', !isSuperAdmin);
             document.getElementById('ngrokPolicyCard').classList.toggle('hidden', !isSuperAdmin);
+            document.getElementById('opsSettingsCard').classList.toggle('hidden', !isSuperAdmin);
             _logsIsSuperAdmin = isSuperAdmin;
-            updateTabVisibility();
+            document.getElementById('sidebarUser').textContent =
+                t(isSuperAdmin ? 'nav.roleAdmin' : 'nav.roleSub', res.data.current);
+            updateNavVisibility();
             if (isSuperAdmin) {
                 loadSystemSettings();
                 loadNgrokPolicy();
                 loadBackupStatus();
                 loadRestoreStatus();
                 loadPreviousStorage();
-                if (document.getElementById('tab-system').classList.contains('active')) loadLogs();
-                if (document.getElementById('tab-security').classList.contains('active')) loadAudit();
+                if (currentPage() === 'logs') loadLogs();
+                if (currentPage() === 'audit') loadAudit();
+                if (currentPage() === 'overview') refreshOverview();
             }
             updateLogsPolling();
             renderAccounts(res.data.accounts, res.data.current, res.data.super_admin);
@@ -4694,8 +5015,9 @@
     // 系統參數（僅 admin）
     // ═══════════════════════════════════════════════
     const SYSTEM_SETTINGS_API = `${API_URL}/api/admin/system-settings`;
+    // 防護參數（安全）與維運參數（系統）共用同一個 API，分別顯示在兩張卡片
     const SYSTEM_SETTING_LAYOUT = [
-        { group: 'security', keys: [
+        { group: 'security', list: 'systemSettingsList', save: 'saveSystemSettingsBtn', reset: 'resetSystemSettingsBtn', keys: [
             ['login_rate_limit', 'perMinute'],
             ['selfie_rate_limit', 'perMinute'],
             ['pickup_fail_limit', 'times'],
@@ -4705,15 +5027,16 @@
             ['scan_detect_window_seconds', 'seconds'],
             ['scan_block_duration_seconds', 'seconds'],
         ] },
-        { group: 'operations', keys: [
+        { group: 'operations', list: 'opsSettingsList', save: 'saveOpsSettingsBtn', reset: 'resetOpsSettingsBtn', keys: [
             ['min_free_storage_bytes', 'mb'],
             ['backup_restore_window_seconds', 'minutes'],
             ['log_level', null],
         ] },
     ];
     let _systemSettings = {};
-    function _systemLayoutKeys() {
-        return SYSTEM_SETTING_LAYOUT.flatMap(({ keys }) => keys.map(([key]) => key));
+    function _systemLayoutKeys(group) {
+        return SYSTEM_SETTING_LAYOUT.filter(section => !group || section.group === group)
+            .flatMap(({ keys }) => keys.map(([key]) => key));
     }
 
     function _sysScaled(item, value) {
@@ -4722,14 +5045,15 @@
 
     function renderSystemSettings(items) {
         _systemSettings = Object.fromEntries(items.map(item => [item.key, item]));
-        const list = document.getElementById('systemSettingsList');
-        list.innerHTML = '';
-        const ids = [];
-        SYSTEM_SETTING_LAYOUT.forEach(({ group, keys }) => {
-            const title = document.createElement('p');
-            title.className = 'sys-group-title';
-            title.textContent = t(`sys.group.${group}`);
-            list.appendChild(title);
+        // 只儲存其中一張卡片時，保留另一張卡片尚未儲存的輸入
+        const pending = {};
+        document.querySelectorAll('.sys-row [data-setting-key]').forEach(input => {
+            if (input.dataset.dirty === 'true') pending[input.dataset.settingKey] = input.value;
+        });
+        SYSTEM_SETTING_LAYOUT.forEach(({ group, list: listId, reset: resetId, keys }) => {
+            const list = document.getElementById(listId);
+            list.innerHTML = '';
+            const ids = [];
             keys.forEach(([key, unit]) => {
                 const item = _systemSettings[key];
                 if (!item) return;
@@ -4792,10 +5116,19 @@
                 list.appendChild(row);
                 if (!item.env_locked) ids.push(input.id);
             });
+            trackFormGroup(`systemSettings.${group}`, ids);
+            ids.forEach(id => {
+                const input = document.getElementById(id);
+                const key = input.dataset.settingKey;
+                if (key in pending && pending[key] !== input.value) {
+                    input.value = pending[key];
+                    input.dataset.dirty = 'true';
+                }
+            });
+            document.getElementById(resetId).disabled =
+                !_systemLayoutKeys(group).some(key => _systemSettings[key]?.customized && !_systemSettings[key].env_locked);
         });
-        trackFormGroup('systemSettings', ids);
-        document.getElementById('resetSystemSettingsBtn').disabled =
-            !_systemLayoutKeys().some(key => _systemSettings[key]?.customized && !_systemSettings[key].env_locked);
+        updateUnsavedHints();
     }
 
     async function loadSystemSettings() {
@@ -4826,6 +5159,7 @@
         const proxyWarning = document.getElementById('accessProxyWarning');
         proxyWarning.textContent = data.forwarded_ip_ignored ? t('access.proxyIgnored') : '';
         proxyWarning.classList.toggle('hidden', !data.forwarded_ip_ignored);
+        setOverview({ proxyWarning: Boolean(data.forwarded_ip_ignored) });
         const list = document.getElementById('accessSettingsList');
         list.innerHTML = '';
         const ids = [];
@@ -4910,9 +5244,10 @@
         await _submitAccessSettings(values);
     }
 
-    async function saveSystemSettings() {
+    async function saveSystemSettings(group) {
+        const section = SYSTEM_SETTING_LAYOUT.find(s => s.group === group);
         const values = {};
-        for (const input of document.querySelectorAll('#systemSettingsList [data-setting-key]')) {
+        for (const input of document.querySelectorAll(`#${section.list} [data-setting-key]`)) {
             if (input.disabled || input.value === input.dataset.savedValue) continue;
             const item = _systemSettings[input.dataset.settingKey];
             if (item.kind === 'choice') {
@@ -4939,9 +5274,9 @@
         }
     }
 
-    async function resetSystemSettings() {
+    async function resetSystemSettings(group) {
         const values = {};
-        _systemLayoutKeys().forEach(key => {
+        _systemLayoutKeys(group).forEach(key => {
             const item = _systemSettings[key];
             if (item?.customized && !item.env_locked) values[key] = null;
         });
@@ -4997,19 +5332,17 @@
     }
 
     async function createBackup() {
-        const passwordEl = document.getElementById('backupPassword');
-        if (!passwordEl.value) {
-            showToast(t('backup.needPassword'), 'error');
-            return;
-        }
+        const includeSensitive = document.getElementById('backupIncludeSensitive').checked;
+        const password = await confirmAction(
+            t(includeSensitive ? 'backup.confirmSensitive' : 'backup.confirm'), { requirePassword: true });
+        if (!password) return;
         const btn = document.getElementById('backupCreateBtn');
         btn.disabled = true;
         try {
             const res = await axios.post(BACKUP_API, {
-                password: passwordEl.value,
-                include_sensitive: document.getElementById('backupIncludeSensitive').checked,
+                password,
+                include_sensitive: includeSensitive,
             });
-            passwordEl.value = '';
             renderBackupJob(res.data.job);
         } catch (err) {
             btn.disabled = false;
@@ -5237,18 +5570,13 @@
     }
 
     async function confirmRestore() {
-        const passwordEl = document.getElementById('restorePassword');
         if (!_restorePendingId) return;
-        if (!passwordEl.value) {
-            showToast(t('backup.needPassword'), 'error');
-            return;
-        }
-        if (!await confirmAction(t('restore.confirmDialog'))) return;
+        const password = await confirmAction(t('restore.confirmDialog'), { requirePassword: true });
+        if (!password) return;
         const btn = document.getElementById('restoreConfirmBtn');
         btn.disabled = true;
         try {
-            await axios.post(`${RESTORE_API}/${encodeURIComponent(_restorePendingId)}/confirm`, { password: passwordEl.value });
-            passwordEl.value = '';
+            await axios.post(`${RESTORE_API}/${encodeURIComponent(_restorePendingId)}/confirm`, { password });
             document.getElementById('restoreVerified').classList.add('hidden');
             _restoreRunning = true;
             _setRestoreProgress(t('restore.running'), 100);
@@ -5264,7 +5592,6 @@
         try {
             await axios.delete(`${RESTORE_API}/upload`);
         } catch (_) {}
-        document.getElementById('restorePassword').value = '';
         renderRestorePending(null);
     }
 
@@ -5273,7 +5600,6 @@
         try {
             const res = await axios.get(`${RESTORE_API}/previous`);
             const entries = res.data.entries || [];
-            document.getElementById('restorePreviousPasswordRow').classList.toggle('hidden', !entries.length);
             if (!entries.length) {
                 const empty = document.createElement('p');
                 empty.className = 'text-xs text-wa-blue font-light';
@@ -5305,17 +5631,11 @@
     }
 
     async function deletePreviousStorage(name, btn) {
-        const passwordEl = document.getElementById('restorePreviousPassword');
-        if (!passwordEl.value) {
-            showToast(t('backup.needPassword'), 'error');
-            passwordEl.focus();
-            return;
-        }
-        if (!await confirmAction(t('restore.previousConfirm'))) return;
+        const password = await confirmAction(t('restore.previousConfirm'), { requirePassword: true });
+        if (!password) return;
         btn.disabled = true;
         try {
-            await axios.post(`${RESTORE_API}/previous/${encodeURIComponent(name)}/delete`, { password: passwordEl.value });
-            passwordEl.value = '';
+            await axios.post(`${RESTORE_API}/previous/${encodeURIComponent(name)}/delete`, { password });
             showToast(t('restore.previousDeleted'));
             loadPreviousStorage();
         } catch (err) {
@@ -5403,7 +5723,6 @@
     // Init
     // ═══════════════════════════════════════════════
     window.addEventListener('DOMContentLoaded', async () => {
-        organizeDashboard();
         trackFormGroup('gallery', ['galleryEnabled', 'galleryWatermark']);
         trackFormGroup('selfie', ['selfieEnabled']);
         trackFormGroup('ngrok', ['ngrokTokenInput', 'ngrokDomainInput']);
@@ -5413,7 +5732,7 @@
         trackFormGroup('announcement', ['announcementEnabled', 'announcementContent']);
         applyTheme(_theme);
         applyLang(_lang);
-        restoreTabFromHash();
+        initNavigation();
         loadIncoming();
         loadGallerySettings();
         loadSelfieSettings();
@@ -5453,8 +5772,10 @@
         document.getElementById('ngrokTokenToggle').addEventListener('click', toggleTokenVisibility);
         document.getElementById('copyNgrokUrlBtn').addEventListener('click', copyNgrokUrl);
         bindLoadingAction('saveGalleryBtn', 'btn.saveApply', saveGallerySettings);
-        bindLoadingAction('saveSystemSettingsBtn', 'btn.saveApply', saveSystemSettings);
-        document.getElementById('resetSystemSettingsBtn').addEventListener('click', resetSystemSettings);
+        SYSTEM_SETTING_LAYOUT.forEach(({ group, save, reset }) => {
+            bindLoadingAction(save, 'btn.saveApply', () => saveSystemSettings(group));
+            document.getElementById(reset).addEventListener('click', () => resetSystemSettings(group));
+        });
         bindLoadingAction('saveAccessSettingsBtn', 'btn.saveApply', saveAccessSettings);
         document.getElementById('accessSettingsList').addEventListener('click', event => {
             const key = event.target?.dataset?.resetKey;
