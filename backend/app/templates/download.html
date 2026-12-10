@@ -7,6 +7,7 @@
     <title>風嶺拍貼機 — 照片取件</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@100;200;300;400&display=swap">
+    <!-- __PB_PUBLIC_THEME__ -->
     <style nonce="__CSP_NONCE__">
         * { box-sizing: border-box; margin: 0; padding: 0; }
         body {
@@ -16,7 +17,7 @@
             align-items: center;
             justify-content: center;
             padding: 1rem;
-            background: #f5f5f0;
+            background: var(--pb-bg);
             overflow-x: hidden;
         }
 
@@ -52,9 +53,9 @@
             position: relative;
             border-radius: 4px;
             overflow: hidden;
-            box-shadow: 0 4px 24px rgba(0,0,0,0.12);
+            box-shadow: 0 4px 24px var(--pb-shadow);
             min-height: 200px;
-            background: rgba(43, 43, 43, 0.04);
+            background: rgba(var(--pb-ink), 0.04);
         }
 
         /* Photo image — pointer-events: none so overlay intercepts all touches */
@@ -102,8 +103,8 @@
             text-indent: 0.22em;
             text-align: center;
             text-decoration: none;
-            border: 1px solid rgba(43, 43, 43, 0.18);
-            color: rgba(43, 43, 43, 0.6);
+            border: 1px solid rgba(var(--pb-ink), 0.18);
+            color: rgba(var(--pb-ink), 0.6);
             border-radius: 2px;
             transition: all 0.3s ease;
             font-family: 'Noto Sans JP', sans-serif;
@@ -113,9 +114,9 @@
             appearance: none;
         }
         .btn-download:hover {
-            border-color: rgba(43, 43, 43, 0.4);
-            color: rgba(43, 43, 43, 0.88);
-            background: rgba(43, 43, 43, 0.04);
+            border-color: rgba(var(--pb-ink), 0.4);
+            color: rgba(var(--pb-ink), 0.88);
+            background: rgba(var(--pb-ink), 0.04);
         }
         .btn-download:active { transform: scale(0.98); }
         .btn-download:disabled {
@@ -131,14 +132,14 @@
         .dl-progress-bar {
             width: 100%;
             height: 2px;
-            background: rgba(43, 43, 43, 0.07);
+            background: rgba(var(--pb-ink), 0.07);
             border-radius: 1px;
             overflow: hidden;
         }
         .dl-progress-fill {
             height: 100%;
             width: 0%;
-            background: rgba(43, 43, 43, 0.38);
+            background: rgba(var(--pb-ink), 0.38);
             border-radius: 1px;
             transition: width 0.12s ease;
         }
@@ -151,9 +152,9 @@
             transition: none;
             background: linear-gradient(
                 90deg,
-                rgba(43,43,43,0.04) 0%,
-                rgba(43,43,43,0.32) 50%,
-                rgba(43,43,43,0.04) 100%
+                rgba(var(--pb-ink), 0.04) 0%,
+                rgba(var(--pb-ink), 0.32) 50%,
+                rgba(var(--pb-ink), 0.04) 100%
             );
             background-size: 200% 100%;
             animation: dlSweep 1.4s ease infinite;
@@ -171,7 +172,7 @@
         .mobile-hint {
             font-size: 0.55rem;
             letter-spacing: 0.12em;
-            color: #7d8aa0;
+            color: var(--pb-muted);
             text-align: center;
             line-height: 1.7;
             display: none;
@@ -203,14 +204,14 @@
         .deco-diamond { width: 5px; height: 5px; border: 1px solid rgba(184,197,214,0.6); transform: rotate(45deg); }
         .dl-actions   { display: flex; flex-direction: column; gap: 12px; }
         .code-row     { display: flex; align-items: center; justify-content: center; gap: 10px; }
-        .code-label   { font-size: 0.6rem; letter-spacing: 0.2em; color: #7d8aa0; font-weight: 300; }
-        .code-value   { font-family: monospace; font-size: 1.1rem; font-weight: 400; letter-spacing: 0.25em; color: rgba(43,43,43,0.75); user-select: all; }
+        .code-label   { font-size: 0.6rem; letter-spacing: 0.2em; color: var(--pb-muted); font-weight: 300; }
+        .code-value   { font-family: monospace; font-size: 1.1rem; font-weight: 400; letter-spacing: 0.25em; color: rgba(var(--pb-ink), 0.75); user-select: all; }
 
         /* ── Footer ── */
         .bottom-label { position: fixed; bottom: 20px; left: 0; right: 0; text-align: center; pointer-events: none; z-index: 10; }
         .bottom-text  { font-size: 0.52rem; letter-spacing: 0.28em; color: rgba(184,197,214,0.5); font-weight: 300; }
 
-        .dl-error { display: none; font-size: 0.7rem; letter-spacing: 0.12em; color: #b45454; text-align: center; font-weight: 300; }
+        .dl-error { display: none; font-size: 0.7rem; letter-spacing: 0.12em; color: var(--pb-error); text-align: center; font-weight: 300; }
         @media (max-width: 480px) { .side-left, .side-right { display: none; } }
     </style>
 </head>

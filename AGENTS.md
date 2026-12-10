@@ -116,6 +116,7 @@ backend/app/
     ├── login.html
     ├── download.html
     ├── pickup.html  ← 網頁取件：輸入取件碼（/pickup → POST /api/pickup → /download/{code}）
+    ├── partials/public_theme.html ← 前台深淺色模式共用片段（/app、/pickup、/download）
     └── vendor/      ← 本地第三方 JS（qrcode-generator，供 /app 產生 QR code）
 ```
 
@@ -180,6 +181,7 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 
 | 日期 | 決策 | 原因 |
 |------|------|------|
+| 2026-12-10 | 前台深淺色模式：自拍、取件、照片頁共用 `partials/public_theme.html`，預設跟隨裝置、右上角可手動切換（`pb-public-theme`）；首頁維持原本深色設計不切換 | 使用者要求前台加深色模式。首頁本來就是深色底圖＋遮罩＋雪花，淺色版會讓白色雪花與積雪消失，所以不動；三個淺色頁面改用 CSS token。用一份片段＋佔位符而非各頁複製，避免三頁的切換邏輯日後不同步；片段仍是 inline + nonce，不新增靜態 JS 掛載 |
 | 2026-12-10 | 資安檢測 L7、L8：舊 SHA-256 帳號驗證時也跑一次 PBKDF2；登入失敗紀錄 `_failed_logins` 上限 `_FAILED_LOGINS_MAX_ENTRIES`（表滿先清過期，再丟最舊、未達鎖定門檻的紀錄）；公開取件 `GET /api/photo/{code}` 改由 `photo_metadata.plan_clean_photo()` 移除中繼資料後串流 | L7：不存在的帳號早已跑假雜湊，但舊帳號只算 SHA-256，回應時間仍能分辨；帳號名稱可任意填，每小時清理之間沒有上限。L8：相機直接放入的原檔帶機型、序號、GPS，取件下載原樣送出。不重新編碼：JPEG 只重組檔頭（保留 JFIF、ICC、Adobe 與解碼表格，丟棄其他 APPn、COM 與 EOI 後的附加預覽圖），影像資料按位元組串流，畫質不變也不多佔磁碟；原本的 Orientation 另寫成只含該欄位的最小 EXIF，直拍照片不會變橫。PNG 丟 `PHOTO_STRIP_PNG_CHUNKS`。解析失敗改用 Pillow 重新編碼（不帶中繼資料）。`storage/incoming/` 原檔與管理端 `/static/incoming/` 不變。回應為 `StreamingResponse`，不支援 Range |
 | 2026-12-10 | 網頁取件 `/pickup`：訪客輸入取件碼後以 JSON `POST /api/pickup` 查詢，成功跳轉既有 `/download/{code}`；首頁加入口。所有公開取件入口（`/api/pickup`、`/download/{code}`、`/api/photo/{code}`、`/thumb`）改走 `_resolve_pickup_code()`：先查「猜錯暫停」→ 既有 `_check_code_rate_limit` → `_normalize_pickup_code()` 白名單 → 查表 → 確認檔案在 `INCOMING_DIR` 內；失敗一律同一個 404（格式錯、查無、檔案不在都一樣）並計入 `_pickup_fail_log`，達 `pickup_fail_limit` 即暫停該 IP 的取件查詢 `pickup_block_duration_seconds`（後台系統參數可調）。LINE 的 `_lookup_code()` 套同一白名單但不做容錯正規化（輸入會原樣放進網址），行為不變 | 使用者希望不一定要透過 LINE 取件，並擔心輸入框成為資安破口。沒有資料庫，查詢是記憶體 dict，不存在 SQL 注入；實際風險是暴力猜碼（32^6 ≈ 10 億組，但照片數多時單 IP 每分鐘 30 次一天可猜 4 萬組），所以加「只算錯誤」的暫停，正常客人看縮圖／下載不累計；成功查詢不重設計數，避免攻擊者夾帶自己的有效碼。只收 JSON 且有 Origin 時須為本站，避免他站讓訪客瀏覽器代猜而害訪客被暫停。暫停只影響取件、不影響其他頁面；與掃描封鎖一樣是單程序記憶體狀態。共用出口 IP（未設 `TRUSTED_PROXY_IPS` 的獨立 ngrok）時，一人猜錯會讓所有人暫停取件 |
 | 2026-12-09 | 防爬蟲：`/robots.txt` 全站禁止、所有回應加 `X-Robots-Tag`、各頁加 robots meta；ngrok 範本新增「擋掉搜尋引擎與 AI 爬蟲」 | 使用者要求先防爬蟲、會干擾使用的不做（不做 F12 偵測）。noindex 不影響聊天軟體連結預覽，所以取件連結分享照常；ngrok 範本以 `req.user_agent.contains()` 列舉爬蟲名稱（不用 `is_bot`，它會連 LINE／Facebook 預覽一起擋），並排除 `/api/line/` |
@@ -525,20 +527,24 @@ html = _apply_nonce(_get_html("download.html"), request.state.csp_nonce).replace
 
 ### 深色與淺色模式
 
-**admin.html：已完整實作** | login.html / download.html / index.html：尚未擴展
+**admin.html：已完整實作** | **app.html / pickup.html / download.html：前台共用片段** | index.html：本身即為深色設計，不切換 | login.html：尚未擴展
 
-#### 設計決策
+#### admin.html
 - CSS 自訂屬性（variables）方案：在 `:root` 定義 `--wa-cream`、`--wa-gray`、`--wa-light`、`--bg-card`、`--bg-input`、`--border`、`--text-main`、`--shadow-sm` 等 token；深色模式套用 `[data-theme="dark"]` selector 覆寫
 - 偏好以 `localStorage.getItem('pb-theme')` 持久化（`"light"` / `"dark"`，預設 `"light"`）
-- `html` 元素加 `data-theme="light"` 初始屬性；JS 啟動時讀 localStorage 覆寫
+- 切換按鈕（`.btn-icon`）放在 admin header 右上角，登出按鈕左側
+
+#### 前台（自拍 `/app`、取件 `/pickup`、照片 `/download/{code}`）
+- 共用片段 `templates/partials/public_theme.html`：頁面 `<head>` 放 `<!-- __PB_PUBLIC_THEME__ -->`（`config.PUBLIC_THEME_PLACEHOLDER`），路由以 `_with_public_theme()` 換成片段後再 `_apply_nonce()`；片段內的 `<style>`／`<script>` 也用 `__CSP_NONCE__`
+- 預設跟隨裝置 `prefers-color-scheme`；右上角固定按鈕手動切換，存在 `localStorage('pb-public-theme')`（與後台 `pb-theme` 分開，避免後台預設的 light 蓋掉訪客裝置設定）；選回與裝置相同的模式時刪除記錄，回到跟隨裝置
+- 片段在 `<head>` 同步執行，頁面畫出前就設定 `data-theme`，避免閃白；同時更新 `color-scheme` 與 `theme-color`
+- 頁面樣式只用 token：`--pb-bg`、`--pb-ink`（RGB 三值，寫成 `rgba(var(--pb-ink), a)`）、`--pb-on-ink`、`--pb-surface`、`--pb-input-bg`、`--pb-muted`、`--pb-error`／`--pb-error-rgb`、`--pb-shadow`；wa-blue 裝飾色兩種模式相同
+- QR code 維持白底黑碼（掃描可靠度），相機預覽底色固定深色
+- 首頁（底圖 + 深色遮罩 + 雪花，照片集也是深底）本來就是深色，不插入片段；若日後做淺色版，雪花與積雪顏色需一起調整
 
 #### 規則
-- 切換按鈕（`.btn-icon`）放在 admin header 右上角，登出按鈕左側
 - 不引入額外函式庫；`document.documentElement.setAttribute('data-theme', theme)` 套用
 - 顏色與 layout 均由頁面內 CSS variables 和具名 class 管理，不載入 Tailwind CDN
-
-#### 擴展到其他頁面
-複製 `:root` / `[data-theme="dark"]` token block 與 `toggleTheme()` 函數到目標頁面即可。login / download 目前無需 dark mode。
 
 ---
 
