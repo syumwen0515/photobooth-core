@@ -1223,10 +1223,6 @@
                     <p id="accessClientIp" class="access-ip text-wa-gray font-light"></p>
                     <p id="accessProxyWarning" class="access-ip text-sm font-light hidden" style="color:#b45309"></p>
                     <div id="accessSettingsList"></div>
-                    <div>
-                        <label class="block text-xs text-wa-blue font-light mb-1" for="accessPassword" data-i18n="access.password">確認目前密碼（變更後台存取限制時需要）</label>
-                        <input type="password" id="accessPassword" class="wa-input" autocomplete="current-password">
-                    </div>
                     <div class="flex flex-wrap items-center gap-3">
                         <button id="saveAccessSettingsBtn" class="btn-primary" data-i18n="btn.saveApply">儲存並套用</button>
                     </div>
@@ -1668,8 +1664,7 @@
             'access.title':        '存取與來源限制',
             'access.desc':         'IP 白名單、信任來源與掃描路徑（立即生效）',
             'access.intro':        '每行一項，空白代表不限制。儲存前會確認你目前的連線仍然可以進入後台。萬一被擋在外面：用 SSH 登入伺服器執行 python -m app.settings_cli reset-access，幾秒內會清除白名單與信任網址；或用 SSH 通道（ssh -L）從本機開啟後台。有設定環境變數的項目以環境變數為準，這裡只能查看。',
-            'access.password':     '確認目前密碼（變更後台存取限制時需要）',
-            'access.needPassword': '變更後台存取限制需要輸入目前的密碼',
+            'access.saveConfirm':  '變更後台存取限制：設定錯誤可能讓你無法進入後台（可用 SSH 還原）。請輸入目前密碼確認。',
             'access.clientIp':     '你目前的連線 IP：{0}',
             'access.proxyIgnored': '⚠ 這個連線經本機的 ngrok 或反向代理轉送，但伺服器沒有信任它的 X-Forwarded-For，所有訪客都會被當成 127.0.0.1（共用速率限制，一個掃描機器人就會擋住全部人；IP 白名單也無法使用）。請在環境變數檔設定 TRUSTED_PROXY_IPS=127.0.0.1,::1 並重啟服務。',
             'access.clientLocal':  '你目前的連線 IP：{0}（在伺服器本機或經 SSH 通道直接連線，白名單不會擋住這個連線）',
@@ -2019,8 +2014,7 @@
             'access.title':        'Access & Origins',
             'access.desc':         'IP allowlist, trusted origins and scan paths (applied immediately)',
             'access.intro':        'One entry per line; empty means no restriction. Before saving, the server checks that your current connection can still reach the admin page. If you get locked out, SSH into the server and run python -m app.settings_cli reset-access (applied within seconds), or open the admin page through an SSH tunnel (ssh -L). Items set by an environment variable are read-only here.',
-            'access.password':     'Confirm current password (needed for access restrictions)',
-            'access.needPassword': 'Enter your current password to change access restrictions',
+            'access.saveConfirm':  'Change admin access restrictions? A mistake can lock you out of the admin page (fixable over SSH). Enter your current password to confirm.',
             'access.clientIp':     'Your current IP: {0}',
             'access.proxyIgnored': '⚠ This connection came through a local ngrok or reverse proxy, but the server does not trust its X-Forwarded-For, so every visitor is seen as 127.0.0.1 (shared rate limits, one scanner blocks everyone, IP allowlist unusable). Set TRUSTED_PROXY_IPS=127.0.0.1,::1 in the environment file and restart the service.',
             'access.clientLocal':  'Your current IP: {0} (direct local or SSH-tunnel connection, never blocked by the allowlist)',
@@ -4493,16 +4487,15 @@
     }
 
     async function _submitAccessSettings(values) {
-        const passwordInput = document.getElementById('accessPassword');
-        const password = passwordInput.value;
-        if (_accessNeedsPassword(Object.keys(values)) && !password) {
-            showToast(t('access.needPassword'), 'error');
-            passwordInput.focus();
-            return;
+        // 需要密碼的項目（白名單、信任來源、CORS）按下儲存後才跳出視窗確認密碼；
+        // 伺服器端仍會再次驗證密碼。
+        let password = null;
+        if (_accessNeedsPassword(Object.keys(values))) {
+            password = await confirmAction(t('access.saveConfirm'), { requirePassword: true });
+            if (!password) return;
         }
         try {
             await _putSystemSettings(values, password);
-            passwordInput.value = '';
         } catch (err) {
             showToast(t('err.saveFail') + (err.response?.data?.detail || ''), 'error');
         }
