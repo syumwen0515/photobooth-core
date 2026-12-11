@@ -598,8 +598,8 @@ navigator.language               ← zh 開頭 → 'zh-TW'；其餘 → 'en'
 
 `admin.html` 是「左側選單 + 一次顯示一頁」：選單分 5 組（活動現場／網站／連線／安全／系統），每個 `<section class="admin-page" id="page-<id>">` 只放同一件事的卡片，網址 `#<id>`。手機（≤760px）側欄變成頂部列，選單改用 `#navSelect` 下拉。新增功能時：
 
-- **放哪裡**：先找既有頁面；真的是新主題才新增頁面，同時在側欄 `.nav-item`、`#navSelect` 的 `<option>`、`nav.<id>` 與 `page.<id>.desc` 翻譯各加一筆。舊網址別名放在 `PAGE_ALIASES`（例如 `#system` → `#perf`）。
-- **卡片結構**：`.wa-card` > `.card-head`（`.card-title-group` 內含 `.card-title`、`.card-desc`，右側可放狀態或按鈕）> 內容 `px-5 pb-5`。儲存按鈕所在的列加 `.card-actions`：會靠右、主要按鈕排最後，並自動顯示「有 N 項變更尚未儲存」（來自 `trackFormGroup` 追蹤的欄位）。
+- **放哪裡**：先找既有頁面；真的是新主題才新增頁面，同時在側欄 `.nav-item`、`#navSelect` 的 `<option>`與 `nav.<id>` 翻譯各加一筆。舊網址別名放在 `PAGE_ALIASES`（例如 `#system` → `#perf`）。
+- **卡片結構**：`.wa-card` > `.card-head`（`.card-title-group` 內含 `.card-title`；`.card-desc` 只放動態狀態或數量，例如連線狀態、照片張數，**頁面標題與卡片標題下不放說明文字**，必要提醒寫在卡片內容裡；右側可放狀態或按鈕）> 內容 `px-5 pb-5`。儲存按鈕所在的列加 `.card-actions`：會靠右、主要按鈕排最後，並自動顯示「有 N 項變更尚未儲存」（來自 `trackFormGroup` 追蹤的欄位）。
 - **權限**：只有 admin 能用的卡片預設加 `hidden`，在 `loadAccounts()` 依權限切換；整頁卡片都隱藏時，選單項目會自動隱藏（`updateNavVisibility()`）。
 - **需要密碼的操作**一律在按下後用 `confirmAction(message, { requirePassword: true })` 跳視窗，不要在卡片裡放密碼欄位。
 - **輪詢**（效能、日誌）只在該頁顯示時進行：用 `isPageActive('<id>')` 判斷，切頁時由 `onPageShown()` 觸發。

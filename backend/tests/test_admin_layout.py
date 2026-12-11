@@ -29,8 +29,14 @@ def test_every_page_and_group_is_translated():
         keys = _translation_keys(lang)
         for page, group in sections:
             assert f"nav.{page}" in keys, (lang, page)
-            assert f"page.{page}.desc" in keys, (lang, page)
             assert f"nav.group.{group}" in keys, (lang, group)
+
+
+def test_headings_have_no_description_lines():
+    # 使用者要求：頁面標題與卡片標題下不放說明文字（2026-12-11）
+    assert 'id="pageDesc"' not in HTML
+    assert not re.search(r"'page\.[a-z]+\.desc'", HTML)
+    assert not re.search(r'class="card-desc[^"]*" data-i18n=', HTML)
 
 
 def test_translation_languages_have_same_keys():

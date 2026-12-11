@@ -599,7 +599,6 @@
         .page-head { margin-bottom: 1.25rem; }
         .page-crumb { font-size: 0.65rem; letter-spacing: 0.22em; color: #9aa8ba; }
         .page-title { margin: 0.2rem 0 0.15rem; font-size: 1.5rem; font-weight: 200; letter-spacing: 0.08em; color: var(--text-main); }
-        .page-desc { font-size: 0.78rem; font-weight: 300; color: #9aa8ba; }
         .page-jump { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.9rem; }
         .page-jump-btn { padding: 3px 12px; border: 1px solid var(--border); border-radius: 999px; background: var(--bg-card); color: var(--text-main); font: 300 0.72rem/1.5 'Noto Sans JP', sans-serif; cursor: pointer; }
         .page-jump-btn:hover { border-color: #b8c5d6; }
@@ -613,7 +612,6 @@
         .card-title { font-size: 1rem; font-weight: 300; color: var(--wa-gray); }
         .card-desc { font-size: 0.75rem; font-weight: 300; color: #b8c5d6; }
         .card-title-danger { color: #f87171; }
-        .card-desc-danger { color: #fca5a5; }
         /* 只有一張卡片的頁面：頁面標題已說明，省略只有標題的卡片標題列 */
         .admin-page.single-card > .wa-card > .card-head:not(:has(> :nth-child(2))) { display: none; }
         .card-actions { justify-content: flex-end; flex-wrap: wrap; margin-top: 0.5rem; padding-top: 0.9rem; border-top: 1px solid var(--border); }
@@ -766,7 +764,6 @@
         <header class="page-head">
             <p id="pageCrumb" class="page-crumb"></p>
             <h1 id="pageTitle" class="page-title"></h1>
-            <p id="pageDesc" class="page-desc"></p>
             <nav id="pageJump" class="page-jump hidden" data-i18n-aria="nav.jump" aria-label="本頁區塊"></nav>
         </header>
 
@@ -799,7 +796,6 @@
             <div class="card-head">
                 <div class="card-title-group">
                     <span class="card-title" data-i18n="photos.title">照片</span>
-                    <span class="card-desc" data-i18n="photos.desc">拍攝照片、上傳與日常管理</span>
                     <span id="incomingCount" class="card-desc"></span>
                 </div>
                 <div class="flex items-center gap-2">
@@ -843,7 +839,6 @@
             <div class="card-head">
                 <div class="card-title-group">
                     <span class="card-title" data-i18n="selfie.title">自拍活動與模板</span>
-                    <span class="card-desc" data-i18n="selfie.desc">客戶自拍頁 /app</span>
                 </div>
             </div>
             <div>
@@ -883,7 +878,6 @@
             <div class="card-head">
                 <div class="card-title-group">
                     <span class="card-title" data-i18n="bg.title">首頁底圖</span>
-                    <span class="card-desc" data-i18n="bg.desc">首頁背景圖片管理</span>
                 </div>
             </div>
             <div>
@@ -917,7 +911,6 @@
             <div class="card-head">
                 <div class="card-title-group">
                     <span class="card-title" data-i18n="favicon.title">網站圖示</span>
-                    <span class="card-desc" data-i18n="favicon.desc">瀏覽器分頁圖示</span>
                 </div>
             </div>
             <div class="px-5 pb-5 space-y-3">
@@ -950,7 +943,6 @@
             <div class="card-head">
                 <div class="card-title-group">
                     <span class="card-title" data-i18n="fonts.title">自訂字型</span>
-                    <span class="card-desc" data-i18n="fonts.desc">上傳本地字型檔案</span>
                 </div>
             </div>
             <div>
@@ -978,7 +970,6 @@
             <div class="card-head">
                 <div class="card-title-group">
                     <span class="card-title" data-i18n="idxtext.title">首頁文字</span>
-                    <span class="card-desc" data-i18n="idxtext.desc">主標題、副標題、字體與雪花特效</span>
                 </div>
             </div>
             <div>
@@ -1030,7 +1021,6 @@
             <div class="card-head">
                 <div class="card-title-group">
                     <span class="card-title" data-i18n="announcement.title">系統公告</span>
-                    <span class="card-desc" data-i18n="announcement.desc">首頁右上角公告浮窗</span>
                 </div>
             </div>
             <div class="px-5 pb-5 space-y-4">
@@ -1062,7 +1052,6 @@
             <div class="card-head">
                 <div class="card-title-group">
                     <span class="card-title" data-i18n="gallery.title">Gallery 設定</span>
-                    <span class="card-desc" data-i18n="gallery.desc">首頁照片集控制</span>
                 </div>
             </div>
             <div>
@@ -1097,7 +1086,7 @@
             <div class="card-head">
                 <div class="card-title-group">
                     <span class="card-title" data-i18n="ngrok.title">外網穿透</span>
-                    <span id="ngrokBadge" class="card-desc">ngrok 公開網址</span>
+                    <span id="ngrokBadge" class="card-desc"></span>
                 </div>
             </div>
             <div>
@@ -1143,7 +1132,7 @@
             <div class="card-head">
                 <div class="card-title-group">
                     <span class="card-title" data-i18n="policy.title">ngrok 防護規則</span>
-                    <span id="ngrokPolicyBadge" class="card-desc">Traffic Policy（YAML）</span>
+                    <span id="ngrokPolicyBadge" class="card-desc"></span>
                 </div>
             </div>
             <div>
@@ -1174,7 +1163,7 @@
             <div class="card-head">
                 <div class="card-title-group">
                     <span class="card-title">LINE BOT</span>
-                    <span id="lineBadge" class="card-desc">訪客掃碼取照功能</span>
+                    <span id="lineBadge" class="card-desc"></span>
                 </div>
             </div>
             <div>
@@ -1218,7 +1207,6 @@
             <div class="card-head">
                 <div class="card-title-group">
                     <span class="card-title" data-i18n="accounts.title">帳號管理</span>
-                    <span class="card-desc" data-i18n="accounts.desc">管理員帳號設定</span>
                 </div>
             </div>
             <div>
@@ -1251,7 +1239,6 @@
             <div class="card-head">
                 <div class="card-title-group">
                     <span class="card-title" data-i18n="access.title">存取與來源限制</span>
-                    <span class="card-desc" data-i18n="access.desc">IP 白名單、信任來源與掃描路徑（立即生效）</span>
                 </div>
             </div>
             <div>
@@ -1274,7 +1261,6 @@
             <div class="card-head">
                 <div class="card-title-group">
                     <span class="card-title" data-i18n="sys.title">系統參數</span>
-                    <span class="card-desc" data-i18n="sys.desc">速率限制、掃描封鎖與維運設定（立即生效）</span>
                 </div>
             </div>
             <div>
@@ -1296,7 +1282,6 @@
             <div class="card-head">
                 <div class="card-title-group">
                     <span class="card-title" data-i18n="audit.title">操作紀錄</span>
-                    <span class="card-desc" data-i18n="audit.desc">誰、何時、從哪個 IP 做了哪些後台操作</span>
                 </div>
             </div>
             <div>
@@ -1343,7 +1328,6 @@
             <div class="card-head">
                 <div class="card-title-group">
                     <span class="card-title" data-i18n="perf.title">系統效能</span>
-                    <span class="card-desc" data-i18n="perf.desc">即時監控（僅 admin 可見）</span>
                 </div>
             </div>
             <div>
@@ -1362,7 +1346,6 @@
             <div class="card-head">
                 <div class="card-title-group">
                     <span class="card-title" data-i18n="backup.title">加密備份</span>
-                    <span class="card-desc" data-i18n="backup.desc">下載整個系統的加密備份</span>
                 </div>
             </div>
             <div>
@@ -1406,7 +1389,6 @@
             <div class="card-head">
                 <div class="card-title-group">
                     <span class="card-title" data-i18n="restore.title">還原備份</span>
-                    <span class="card-desc" data-i18n="restore.desc">上傳加密備份並還原整個系統</span>
                 </div>
             </div>
             <div>
@@ -1468,7 +1450,6 @@
             <div class="card-head">
                 <div class="card-title-group">
                     <span class="card-title" data-i18n="ops.title">維運參數</span>
-                    <span class="card-desc" data-i18n="ops.desc">磁碟警戒、還原時限與日誌等級（立即生效）</span>
                 </div>
             </div>
             <div>
@@ -1490,7 +1471,6 @@
             <div class="card-head">
                 <div class="card-title-group">
                     <span class="card-title" data-i18n="logs.title">系統日誌</span>
-                    <span class="card-desc" data-i18n="logs.desc">檢視與下載伺服器日誌</span>
                 </div>
             </div>
             <div>
@@ -1535,7 +1515,6 @@
             <div class="card-head">
                 <div class="card-title-group">
                     <span class="card-title card-title-danger" data-i18n="reset.title">系統重置</span>
-                    <span class="card-desc card-desc-danger" data-i18n="reset.desc">恢復出廠狀態</span>
                 </div>
             </div>
             <div>
@@ -1649,25 +1628,8 @@
             'nav.logs': '系統日誌',
             'nav.reset': '重置',
             'page.titleSuffix': '管理後台',
-            'page.overview.desc': '活動當天的狀態一眼看完',
-            'page.photos.desc': '取件碼、上傳、列印與刪除',
-            'page.selfie.desc': '客戶自拍頁 /app 與相框模板',
-            'page.look.desc': '首頁底圖、網站圖示與字型',
-            'page.content.desc': '首頁文字、公告與公開相簿',
-            'page.ngrok.desc': '用 ngrok 取得公開網址，以及在 ngrok 邊緣執行的防護規則',
-            'page.line.desc': '訪客傳取件碼給 LINE BOT 領取照片',
-            'page.accounts.desc': '管理員與子帳號、變更密碼',
-            'page.access.desc': '後台 IP 白名單、信任網址與掃描路徑',
-            'page.limits.desc': '登入、自拍、取件與掃描的速率限制',
-            'page.audit.desc': '誰在什麼時候、從哪個 IP 做了哪些後台操作',
-            'page.perf.desc': '即時 CPU、記憶體與事件迴圈延遲',
-            'page.backup.desc': '下載整個系統的加密備份，或從備份還原',
-            'page.settings.desc': '磁碟空間警戒、還原上傳時限與日誌等級',
-            'page.logs.desc': '伺服器紀錄，IP 預設遮罩',
-            'page.reset.desc': '恢復出廠狀態，無法復原',
             'unsaved.count': '有 {0} 項變更尚未儲存',
             'ops.title': '維運參數',
-            'ops.desc': '磁碟警戒、還原時限與日誌等級（立即生效）',
             'backup.confirm': '建立加密備份（不含高敏感資料）。請輸入目前的密碼確認。',
             'backup.confirmSensitive': '建立包含帳號密碼雜湊與 LINE／ngrok 憑證的加密備份。請輸入目前的密碼確認。',
             'announcement.enable': '顯示公告',
@@ -1680,8 +1642,6 @@
             'ov.photoCount': '{0} 張',
             'ov.photosSub': '查看與管理照片 →',
             'ov.templateCount': '{0} 個模板',
-            'ov.ngrokSub': '需要公開網址時再啟動',
-            'ov.lineSub': '訪客用取件碼領照片',
             'ov.attention': '需要注意',
             'ov.public': '網站目前對外顯示',
             'ov.recent': '最近操作',
@@ -1708,26 +1668,22 @@
             'brand.title':         '拍貼機',
             'brand.sub':           'ADMIN · MANAGEMENT',
             'bg.title':            '首頁底圖',
-            'bg.desc':             '首頁背景圖片管理',
             'bg.current':          '目前底圖',
             'bg.empty':            '尚未上傳底圖，首頁將顯示預設漸層背景。',
             'bg.upload':           '上傳底圖',
             'bg.delete':           '移除底圖',
             'bg.hint':             '支援 JPG / PNG / WebP，建議尺寸 1920×1080 或以上。',
             'favicon.title':       '網站圖示',
-            'favicon.desc':        '瀏覽器分頁圖示',
             'favicon.current':     '目前使用中的網站圖示',
             'favicon.empty':       '尚未上傳；瀏覽器請求網站圖示時會回傳 204。',
             'favicon.upload':      '上傳 ICO',
             'favicon.delete':      '移除圖示',
             'favicon.hint':        '僅支援有效的 ICO 檔案，最大 1 MB。上傳後會公開提供給瀏覽器。',
             'fonts.title':         '自訂字型',
-            'fonts.desc':          '上傳本地字型檔案',
             'fonts.upload':        '上傳字型',
             'fonts.hint':          '支援 TTF / OTF / WOFF / WOFF2，可一次選取多個檔案；上傳後可在「首頁文字」字體選單中選用。',
             'fonts.empty':         '尚未上傳字型',
             'idxtext.title':       '首頁文字',
-            'idxtext.desc':        '主標題、副標題、字體與雪花特效',
             'idxtext.main':        '主標題',
             'idxtext.sub':         '副標題',
             'idxtext.middle':      '中段文字',
@@ -1738,19 +1694,16 @@
             'idxtext.snowOn':      '一律開啟',
             'idxtext.snowOff':     '關閉',
             'announcement.title': '系統公告',
-            'announcement.desc': '首頁右上角公告浮窗',
             'announcement.content': '公告內容（Markdown）',
             'announcement.placeholder': '輸入公告，可使用 Markdown 語法',
             'announcement.hint': '支援 CommonMark 與表格等擴充格式，最多 800 字。',
             'announcement.tooLong': '公告內容不可超過 800 字。',
             'announcement.loadFail': '載入公告設定失敗：',
-            'line.badge':          '訪客掃碼取照功能',
             'line.webhookLabel':   'Webhook URL（貼入 LINE Developers Console）',
             'line.secretPlaceholder':  '從 LINE Developers Console 取得',
             'line.tokenPlaceholder':   '從 LINE Developers Console 取得（長期金鑰）',
             'line.hint':           '訪客傳送 6 碼取件碼給 LINE BOT，即可收到照片。\n需搭配 ngrok 或公開網址，LINE 才能連入 Webhook。',
             'ngrok.title':         '外網穿透',
-            'ngrok.badge':         'ngrok 公開網址',
             'ngrok.start':         '啟動 ngrok',
             'ngrok.stop':          '停止',
             'ngrok.tokenPlaceholder': '留空則使用環境變數',
@@ -1760,7 +1713,6 @@
             'ngrok.publicUrl':     '公開網址',
             'ngrok.hint':          '啟動後 LINE BOT Webhook URL 將自動改用 ngrok 公開網址。',
             'policy.title':        'ngrok 防護規則',
-            'policy.desc':         'Traffic Policy（YAML）',
             'policy.intro':        '規則在 ngrok 邊緣執行，請求被擋下就不會進到伺服器。啟動 ngrok 時套用；ngrok 執行中儲存會即時更新。留空代表不使用。萬一把自己擋在外面：用 SSH 在伺服器執行 python -m app.settings_cli clear-ngrok-policy，再經 SSH 通道（ssh -L）進後台重新啟動 ngrok。部分動作可能需要 ngrok 付費方案，ngrok 拒絕時會顯示原因。',
             'policy.insert':       '套用範本',
             'policy.pickTemplate': '選擇範本…',
@@ -1776,13 +1728,11 @@
             'policy.clearConfirm': '內容為空：儲存後將移除 ngrok 防護規則。請輸入目前密碼確認。',
             'policy.badgeOn':      '已啟用 {0} 條規則',
             'gallery.title':       'Gallery 設定',
-            'gallery.desc':        '首頁照片集控制',
             'gallery.enable':      '顯示 Gallery 區塊',
             'gallery.enableHint':  '開啟後所有照片（含客人自拍）都會以浮水印縮圖公開在首頁，任何人都看得到；請先向來賓告知。關閉時首頁只顯示 Hero 畫面',
             'gallery.watermark':   '浮水印文字',
             'gallery.watermarkHint': '顯示於公開 Gallery 縮圖，最多 40 字元',
             'selfie.title':        '自拍活動與模板',
-            'selfie.desc':         '客戶自拍頁 /app',
             'selfie.enable':       '開放客戶自拍',
             'selfie.enableHint':   '開啟後客戶可透過 /app 自拍並合成（需 HTTPS）',
             'tpl.title':           '模板',
@@ -1803,7 +1753,6 @@
             'print.btn':           '列印',
                         'print.fail':          '無法載入照片以列印',
             'photos.title':        '照片',
-            'photos.desc':         '拍攝照片、上傳與日常管理',
             'photos.upload':       '上傳照片',
             'photos.uploadPanel':  '上傳進度',
             'upload.retry':        '重傳',
@@ -1824,7 +1773,6 @@
             'photos.noMatch':      '找不到符合的照片',
             'photos.newArrived':   '有 {0} 張新照片，按此回到第一頁',
             'access.title':        '存取與來源限制',
-            'access.desc':         'IP 白名單、信任來源與掃描路徑（立即生效）',
             'access.intro':        '每行一項，空白代表不限制。儲存前會確認你目前的連線仍然可以進入後台。萬一被擋在外面：用 SSH 登入伺服器執行 python -m app.settings_cli reset-access，幾秒內會清除白名單與信任網址；或用 SSH 通道（ssh -L）從本機開啟後台。有設定環境變數的項目以環境變數為準，這裡只能查看。',
             'access.saveConfirm':  '變更後台存取限制：設定錯誤可能讓你無法進入後台（可用 SSH 還原）。請輸入目前密碼確認。',
             'access.clientIp':     '你目前的連線 IP：{0}',
@@ -1845,7 +1793,6 @@
             'access.scan_nested_sensitive_suffixes': '巢狀敏感路徑結尾',
             'access.scan_nested_sensitive_suffixes.hint': '任何層級的路徑以這些結尾時計入掃描次數，例如 /.env。',
             'sys.title':           '防護參數',
-            'sys.desc':            '速率限制與掃描封鎖（立即生效）',
             'sys.intro':           '儲存後立即生效，不需要重新啟動。有設定環境變數的項目以環境變數為準，這裡只能查看。',
             'sys.resetAll':        '全部恢復預設',
             'sys.resetConfirm':    '確定要把所有可在後台調整的系統參數恢復成預設值嗎？',
@@ -1884,7 +1831,6 @@
             'sys.log_level.hint':  'DEBUG 最詳細，ERROR 只記錄錯誤。系統參數變更一律會記錄。',
             'reset.item11':        '系統參數（恢復預設值）',
             'perf.title':          '系統效能',
-            'perf.desc':           '即時監控（僅 admin 可見）',
             'perf.cpu':            'CPU（單核 %）',
             'perf.mem':            '記憶體（MB）',
             'perf.lag':            '事件迴圈延遲（ms）',
@@ -1896,7 +1842,6 @@
             'perf.hint':           '每 {s} 秒更新；延遲持續偏高（>200ms）代表伺服器忙碌，網頁會變卡。',
             'perf.na':             '無資料',
             'accounts.title':      '帳號管理',
-            'accounts.desc':       '管理員帳號設定',
             'accounts.addTitle':   '新增管理員帳號',
             'accounts.username':   '帳號',
             'accounts.password':   '密碼',
@@ -1904,7 +1849,6 @@
             'accounts.changepw':   '改密碼',
             'accounts.delete':     '刪除',
             'restore.title':       '還原備份',
-            'restore.desc':        '上傳加密備份並還原整個系統',
             'restore.intro':       '只接受本系統建立的 .pbbak 加密備份，並且需要建立備份時一起下載的 .pbkey 金鑰檔。上傳後會先完整解密驗證，確認內容後才會還原。還原會取代目前所有照片與設定，期間網站暫停服務，完成後所有人都需要重新登入。目前的資料會保留在伺服器上，可在下方手動刪除。',
             'restore.backupFileLabel': '備份檔（.pbbak）',
             'restore.keyFileLabel': '同一組的金鑰檔（.pbkey）',
@@ -1939,7 +1883,6 @@
             'restore.previousDeleted': '已刪除',
             'restore.failedAction': '操作失敗：',
             'logs.title':          '系統日誌',
-            'logs.desc':           '檢視與下載伺服器日誌',
             'logs.intro':          '密碼、Token、Cookie、LINE／ngrok 憑證與網址中的取件碼一律以 *** 遮蔽。記錄的詳細程度由「安全 → 系統參數」的日誌等級決定。',
             'logs.levelAll':       '全部等級',
             'logs.search':         '搜尋文字',
@@ -1956,7 +1899,6 @@
             'logs.loadFail':       '讀取日誌失敗：',
             'logs.downloadFail':   '下載日誌失敗：',
             'audit.title':         '操作紀錄',
-            'audit.desc':          '誰、何時、從哪個 IP 做了哪些後台操作',
             'audit.intro':         '記錄登入、登出與所有會改變設定或資料的後台操作，以及下載備份、金鑰與日誌；一般瀏覽不記錄。已登入帳號被權限、CSRF 或 IP 白名單擋下也會記錄。不記錄送出的內容（密碼不會出現在這裡）。',
             'audit.allActors':     '全部帳號',
             'audit.allResults':    '全部結果',
@@ -1976,7 +1918,6 @@
             'audit.loadFail':      '讀取操作紀錄失敗：',
             'audit.downloadFail':  '下載操作紀錄失敗：',
             'backup.title':        '加密備份',
-            'backup.desc':         '下載整個系統的加密備份',
             'backup.intro':        '備份包含所有照片、取件碼、模板、字型與網站設定（不含縮圖快取）。每份備份都用一把新產生的專屬金鑰加密（AES-256-GCM），伺服器不保存金鑰；只有同一組的備份檔與金鑰檔才能還原，檔案被修改、解壓縮後重新壓縮都會無法還原。',
             'backup.includeSensitive': '包含高敏感資料',
             'backup.includeSensitiveHint': '帳號密碼雜湊、LINE 憑證、ngrok token 與網域設定。不包含時，還原會沿用伺服器目前的帳號與憑證。',
@@ -1998,7 +1939,6 @@
             'restore.keyDeadline': '請在 {time} 前送出金鑰檔，逾時會刪除已上傳的備份。',
             'restore.expired':     '上次上傳的備份（{file}）超過時限未完成，已於 {time} 刪除。',
             'reset.title':         '系統重置',
-            'reset.desc':          '恢復出廠狀態',
             'reset.warning':       '重置將清除以下所有資料：',
             'reset.item1':         'LINE BOT 設定（Channel Secret / Access Token）',
             'reset.item2':         '所有拍攝照片與取件碼',
@@ -2093,25 +2033,8 @@
             'nav.logs': 'System Logs',
             'nav.reset': 'Reset',
             'page.titleSuffix': 'Admin',
-            'page.overview.desc': 'Everything happening at the event at a glance',
-            'page.photos.desc': 'Pickup codes, uploads, printing and deletion',
-            'page.selfie.desc': 'Guest selfie page /app and frame templates',
-            'page.look.desc': 'Homepage background, site icon and fonts',
-            'page.content.desc': 'Homepage text, announcement and public gallery',
-            'page.ngrok.desc': 'Public URL via ngrok and the protection rules ngrok runs at its edge',
-            'page.line.desc': 'Guests send their pickup code to the LINE BOT to get their photo',
-            'page.accounts.desc': 'Administrator and sub-accounts, password changes',
-            'page.access.desc': 'Admin IP allowlist, trusted origins and scan paths',
-            'page.limits.desc': 'Rate limits for sign-in, selfies, pickup and scanning',
-            'page.audit.desc': 'Who did what in the admin panel, when, and from which IP',
-            'page.perf.desc': 'Live CPU, memory and event-loop latency',
-            'page.backup.desc': 'Download an encrypted backup of the whole system, or restore one',
-            'page.settings.desc': 'Low-disk threshold, restore upload window and log level',
-            'page.logs.desc': 'Server logs, IPs masked by default',
-            'page.reset.desc': 'Factory reset, cannot be undone',
             'unsaved.count': '{0} unsaved change(s)',
             'ops.title': 'Operations',
-            'ops.desc': 'Low-disk threshold, restore window and log level (applied immediately)',
             'backup.confirm': 'Create an encrypted backup (without sensitive data). Enter your current password to confirm.',
             'backup.confirmSensitive': 'Create an encrypted backup that includes password hashes and LINE / ngrok credentials. Enter your current password to confirm.',
             'announcement.enable': 'Show announcement',
@@ -2124,8 +2047,6 @@
             'ov.photoCount': '{0}',
             'ov.photosSub': 'View and manage photos →',
             'ov.templateCount': '{0} template(s)',
-            'ov.ngrokSub': 'Start it when you need a public URL',
-            'ov.lineSub': 'Guests get photos with their pickup code',
             'ov.attention': 'Needs attention',
             'ov.public': 'What visitors see now',
             'ov.recent': 'Recent activity',
@@ -2152,26 +2073,22 @@
             'brand.title':         'PhotoBooth',
             'brand.sub':           'ADMIN · MANAGEMENT',
             'bg.title':            'Homepage BG',
-            'bg.desc':             'Background image management',
             'bg.current':          'Current background',
             'bg.empty':            'No background uploaded. Default gradient will be shown.',
             'bg.upload':           'Upload BG',
             'bg.delete':           'Remove BG',
             'bg.hint':             'Supports JPG / PNG / WebP. Recommended size: 1920×1080 or larger.',
             'favicon.title':       'Website Icon',
-            'favicon.desc':        'Browser tab icon',
             'favicon.current':     'Current website icon',
             'favicon.empty':       'No icon uploaded; browser requests will receive 204.',
             'favicon.upload':      'Upload ICO',
             'favicon.delete':      'Remove icon',
             'favicon.hint':        'Valid ICO files only, up to 1 MB. The uploaded icon is publicly served to browsers.',
             'fonts.title':         'Custom Fonts',
-            'fonts.desc':          'Upload local font files',
             'fonts.upload':        'Upload Font',
             'fonts.hint':          'Supports TTF / OTF / WOFF / WOFF2. Multiple files can be selected at once. Uploaded fonts appear in the font selector.',
             'fonts.empty':         'No fonts uploaded',
             'idxtext.title':       'Homepage Text',
-            'idxtext.desc':        'Title, subtitle, font & snowfall',
             'idxtext.main':        'Main Title',
             'idxtext.sub':         'Subtitle',
             'idxtext.middle':      'Middle Text',
@@ -2182,19 +2099,16 @@
             'idxtext.snowOn':      'Always on',
             'idxtext.snowOff':     'Off',
             'announcement.title': 'System Announcement',
-            'announcement.desc': 'Homepage announcement popup',
             'announcement.content': 'Announcement (Markdown)',
             'announcement.placeholder': 'Enter an announcement using Markdown',
             'announcement.hint': 'Supports CommonMark and extensions such as tables. Maximum 800 characters.',
             'announcement.tooLong': 'Announcement must not exceed 800 characters.',
             'announcement.loadFail': 'Failed to load announcement settings: ',
-            'line.badge':          'Visitor photo pickup via LINE',
             'line.webhookLabel':   'Webhook URL (paste into LINE Developers Console)',
             'line.secretPlaceholder':  'From LINE Developers Console',
             'line.tokenPlaceholder':   'From LINE Developers Console (long-lived token)',
             'line.hint':           'Visitors send the 6-digit pickup code to LINE BOT to receive their photo.\nRequires ngrok or a public URL for LINE to reach the webhook.',
             'ngrok.title':         'Tunnel',
-            'ngrok.badge':         'ngrok public URL',
             'ngrok.start':         'Start ngrok',
             'ngrok.stop':          'Stop',
             'ngrok.tokenPlaceholder': 'Leave blank to use env var',
@@ -2204,7 +2118,6 @@
             'ngrok.publicUrl':     'Public URL',
             'ngrok.hint':          'The LINE BOT webhook URL automatically switches to the ngrok public URL when active.',
             'policy.title':        'ngrok Protection Rules',
-            'policy.desc':         'Traffic Policy (YAML)',
             'policy.intro':        'Rules run at the ngrok edge, so blocked requests never reach this server. Applied when ngrok starts; saving while ngrok runs updates it live. Leave empty to disable. If you lock yourself out: over SSH run python -m app.settings_cli clear-ngrok-policy on the server, then restart ngrok from the admin page through an SSH tunnel (ssh -L). Some actions may need a paid ngrok plan; ngrok\'s reason is shown if it refuses.',
             'policy.insert':       'Use template',
             'policy.pickTemplate': 'Choose a template…',
@@ -2220,13 +2133,11 @@
             'policy.clearConfirm': 'The editor is empty: saving removes the ngrok protection rules. Enter your current password to confirm.',
             'policy.badgeOn':      '{0} rule(s) active',
             'gallery.title':       'Gallery Settings',
-            'gallery.desc':        'Homepage photo gallery control',
             'gallery.enable':      'Show Gallery section',
             'gallery.enableHint':  'When on, every photo (including guest selfies) is shown publicly on the homepage as a watermarked thumbnail; tell guests first. When off, the homepage shows only the Hero screen',
             'gallery.watermark':   'Watermark text',
             'gallery.watermarkHint': 'Shown on public gallery thumbnails. Max 40 characters.',
             'selfie.title':        'Selfie Event & Templates',
-            'selfie.desc':         'Customer selfie page /app',
             'selfie.enable':       'Open customer selfie',
             'selfie.enableHint':   'When on, customers can shoot and compose at /app (HTTPS required)',
             'tpl.title':           'Templates',
@@ -2247,7 +2158,6 @@
             'print.btn':           'Print',
                         'print.fail':          'Cannot load the photo to print',
             'photos.title':        'Photos',
-            'photos.desc':         'Captured photos, uploads, and daily tasks',
             'photos.upload':       'Upload Photos',
             'photos.uploadPanel':  'Upload Progress',
             'upload.retry':        'Retry',
@@ -2268,7 +2178,6 @@
             'photos.noMatch':      'No matching photos',
             'photos.newArrived':   '{0} new photo(s). Click to go to page 1',
             'access.title':        'Access & Origins',
-            'access.desc':         'IP allowlist, trusted origins and scan paths (applied immediately)',
             'access.intro':        'One entry per line; empty means no restriction. Before saving, the server checks that your current connection can still reach the admin page. If you get locked out, SSH into the server and run python -m app.settings_cli reset-access (applied within seconds), or open the admin page through an SSH tunnel (ssh -L). Items set by an environment variable are read-only here.',
             'access.saveConfirm':  'Change admin access restrictions? A mistake can lock you out of the admin page (fixable over SSH). Enter your current password to confirm.',
             'access.clientIp':     'Your current IP: {0}',
@@ -2289,7 +2198,6 @@
             'access.scan_nested_sensitive_suffixes': 'Nested sensitive endings',
             'access.scan_nested_sensitive_suffixes.hint': 'Paths at any depth ending with these count as scans, e.g. /.env.',
             'sys.title':           'Protection Limits',
-            'sys.desc':            'Rate limits and scan blocking (applied immediately)',
             'sys.intro':           'Changes apply immediately without a restart. Items set by an environment variable follow that variable and are read-only here.',
             'sys.resetAll':        'Restore all defaults',
             'sys.resetConfirm':    'Restore every adjustable system setting to its default?',
@@ -2328,7 +2236,6 @@
             'sys.log_level.hint':  'DEBUG is most detailed, ERROR logs only errors. Setting changes are always logged.',
             'reset.item11':        'System settings (back to defaults)',
             'perf.title':          'System Performance',
-            'perf.desc':           'Live monitor (admin only)',
             'perf.cpu':            'CPU (% of one core)',
             'perf.mem':            'Memory (MB)',
             'perf.lag':            'Event-loop lag (ms)',
@@ -2340,7 +2247,6 @@
             'perf.hint':           'Updates every {s}s; sustained lag above 200 ms means the server is busy and pages will feel slow.',
             'perf.na':             'N/A',
             'accounts.title':      'Accounts',
-            'accounts.desc':       'Admin account settings',
             'accounts.addTitle':   'Add admin account',
             'accounts.username':   'Username',
             'accounts.password':   'Password',
@@ -2348,7 +2254,6 @@
             'accounts.changepw':   'Change PW',
             'accounts.delete':     'Delete',
             'restore.title':       'Restore Backup',
-            'restore.desc':        'Upload an encrypted backup and restore the whole system',
             'restore.intro':       'Only .pbbak encrypted backups created by this system are accepted, together with the .pbkey key file downloaded with them. The upload is fully decrypted and verified first, and nothing is restored until you confirm. Restoring replaces all current photos and settings, the site pauses during the restore, and everyone must sign in again afterwards. Current data is kept on the server and can be deleted manually below.',
             'restore.backupFileLabel': 'Backup file (.pbbak)',
             'restore.keyFileLabel': 'Matching key file (.pbkey)',
@@ -2383,7 +2288,6 @@
             'restore.previousDeleted': 'Deleted',
             'restore.failedAction': 'Action failed: ',
             'logs.title':          'System Logs',
-            'logs.desc':           'View and download server logs',
             'logs.intro':          'Passwords, tokens, cookies, LINE/ngrok credentials and pickup codes in URLs are always masked as ***. How much is recorded depends on the log level under Security → System Settings.',
             'logs.levelAll':       'All levels',
             'logs.search':         'Search text',
@@ -2400,7 +2304,6 @@
             'logs.loadFail':       'Failed to load logs: ',
             'logs.downloadFail':   'Failed to download logs: ',
             'audit.title':         'Audit Log',
-            'audit.desc':          'Who did what in the admin panel, when, and from which IP',
             'audit.intro':         'Records sign-ins, sign-outs, every admin action that changes settings or data, and downloads of backups, keys and logs; plain viewing is not recorded. Signed-in users blocked by permissions, CSRF or the IP allowlist are recorded too. Submitted content is never stored (no passwords here).',
             'audit.allActors':     'All accounts',
             'audit.allResults':    'All results',
@@ -2420,7 +2323,6 @@
             'audit.loadFail':      'Failed to load audit log: ',
             'audit.downloadFail':  'Failed to download audit log: ',
             'backup.title':        'Encrypted Backup',
-            'backup.desc':         'Download an encrypted backup of the whole system',
             'backup.intro':        'Includes all photos, pickup codes, templates, fonts and site settings (thumbnail cache excluded). Each backup is encrypted (AES-256-GCM) with a freshly generated key of its own, which the server does not keep; only the matching backup and key file can restore it, and any modification, or unzipping and re-zipping, makes it unrestorable.',
             'backup.includeSensitive': 'Include high-sensitivity data',
             'backup.includeSensitiveHint': 'Account password hashes, LINE credentials, ngrok token and domain. When excluded, restore keeps the server\'s current accounts and credentials.',
@@ -2442,7 +2344,6 @@
             'restore.keyDeadline': 'Send the key file before {time}, or the uploaded backup will be deleted.',
             'restore.expired':     'The last upload ({file}) was not completed in time and was deleted at {time}.',
             'reset.title':         'System Reset',
-            'reset.desc':          'Restore factory defaults',
             'reset.warning':       'Reset will clear all of the following:',
             'reset.item1':         'LINE BOT credentials (Channel Secret / Access Token)',
             'reset.item2':         'All photos and pickup codes',
@@ -2794,7 +2695,6 @@
         if (!page) return;
         document.getElementById('pageCrumb').textContent = t(`nav.group.${page.dataset.group}`);
         document.getElementById('pageTitle').textContent = t(`nav.${_currentPage}`);
-        document.getElementById('pageDesc').textContent = t(`page.${_currentPage}.desc`);
         document.title = `${t(`nav.${_currentPage}`)} · ${t('brand.title')} ${t('page.titleSuffix')}`;
 
         // 一頁有兩張以上卡片時，標題下方列出跳轉標籤；只有一張時省略卡片自己的重複標題
@@ -2998,10 +2898,10 @@
                 _ov.templates === null ? '' : t('ov.templateCount', _ov.templates)),
             _ovTile('ngrok', t('nav.ngrok'), _ov.ngrok === null ? null : (_ov.ngrok ? 'ok' : 'off'),
                 _ov.ngrok === null ? loading : t(_ov.ngrok ? 'status.running' : 'status.stopped'),
-                _ov.ngrok ? _ov.ngrokUrl : t('ov.ngrokSub')),
+                _ov.ngrok ? _ov.ngrokUrl : ''),
             _ovTile('line', t('nav.line'), _ov.line === null ? null : (_ov.line ? 'ok' : 'off'),
                 _ov.line === null ? loading : t(_ov.line ? 'status.configured' : 'status.notset'),
-                t('ov.lineSub')),
+                ''),
         ];
         document.getElementById('ovTiles').replaceChildren(...tiles);
 
@@ -4254,7 +4154,7 @@
         } else {
             dot.style.background = 'var(--wa-light)';
             label.textContent    = t('status.stopped');
-            badge.textContent    = t('ngrok.badge');
+            badge.textContent    = '';
             startBtn.classList.remove('hidden');
             stopBtn.classList.add('hidden');
             tokenRow.classList.remove('hidden');
@@ -4359,7 +4259,7 @@
     function _applyPolicyBadge(summary) {
         _ngrokPolicySummary = summary || null;
         const badge = document.getElementById('ngrokPolicyBadge');
-        badge.textContent = summary?.enabled ? t('policy.badgeOn', summary.rules) : t('policy.desc');
+        badge.textContent = summary?.enabled ? t('policy.badgeOn', summary.rules) : '';
     }
 
     function _renderPolicyTemplates() {
@@ -4480,7 +4380,7 @@
         setOverview({ line: Boolean(configured), lineWebhook: webhookUrl || '' });
         dot.style.background = configured ? '#4ade80' : 'var(--wa-light)';
         label.textContent    = configured ? t('status.configured') : t('status.notset');
-        badge.textContent    = configured ? t('status.enabled') : t('line.badge');
+        badge.textContent    = configured ? t('status.enabled') : '';
 
         if (webhookUrl) {
             webhookRow.classList.remove('hidden');
