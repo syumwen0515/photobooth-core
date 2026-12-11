@@ -1612,7 +1612,7 @@
                             <div class="flex items-center justify-between">
                                 <div>
                                     <span class="text-sm font-light text-wa-gray" data-i18n="backup.includeSensitive">包含高敏感資料</span>
-                                    <span class="block text-xs text-wa-blue font-light mt-0.5" data-i18n="backup.includeSensitiveHint">帳號密碼雜湊、LINE 憑證、ngrok token 與網域設定。不包含時，還原會沿用伺服器目前的帳號與憑證。</span>
+                                    <span class="block text-xs text-wa-blue font-light mt-0.5" data-i18n="backup.includeSensitiveHint">帳號密碼雜湊、LINE 憑證、ngrok token、網域與 Traffic Policy。不包含時，還原會沿用伺服器目前的帳號與憑證。</span>
                                 </div>
                                 <label class="toggle-switch">
                                     <input type="checkbox" id="backupIncludeSensitive">
@@ -2229,7 +2229,7 @@
             'backup.title':        '加密備份',
             'backup.intro':        '備份包含所有照片、取件碼、模板、字型與網站設定（不含縮圖快取）。每份備份都用一把新產生的專屬金鑰加密（AES-256-GCM），伺服器不保存金鑰；只有同一組的備份檔與金鑰檔才能還原，檔案被修改、解壓縮後重新壓縮都會無法還原。',
             'backup.includeSensitive': '包含高敏感資料',
-            'backup.includeSensitiveHint': '帳號密碼雜湊、LINE 憑證、ngrok token 與網域設定。不包含時，還原會沿用伺服器目前的帳號與憑證。',
+            'backup.includeSensitiveHint': '帳號密碼雜湊、LINE 憑證、ngrok token、網域與 Traffic Policy。不包含時，還原會沿用伺服器目前的帳號與憑證。',
             'backup.create':       '建立備份',
             'backup.download':     '② 下載備份檔',
             'backup.keyWarning':   '每份備份都有專屬的金鑰檔（.pbkey），還原時兩個檔案缺一不可，而且必須是同一組。請把金鑰檔與備份檔分開保存：遺失金鑰檔就無法還原那份備份；兩個放在一起的話，拿到的人就能解開備份。',
@@ -2687,7 +2687,7 @@
             'backup.title':        'Encrypted Backup',
             'backup.intro':        'Includes all photos, pickup codes, templates, fonts and site settings (thumbnail cache excluded). Each backup is encrypted (AES-256-GCM) with a freshly generated key of its own, which the server does not keep; only the matching backup and key file can restore it, and any modification, or unzipping and re-zipping, makes it unrestorable.',
             'backup.includeSensitive': 'Include high-sensitivity data',
-            'backup.includeSensitiveHint': 'Account password hashes, LINE credentials, ngrok token and domain. When excluded, restore keeps the server\'s current accounts and credentials.',
+            'backup.includeSensitiveHint': 'Account password hashes, LINE credentials, ngrok token, domain and Traffic Policy. When excluded, restore keeps the server\'s current accounts and credentials.',
             'backup.create':       'Create Backup',
             'backup.download':     '② Download backup file',
             'backup.keyWarning':   'Every backup has its own key file (.pbkey). Restoring needs both files, and they must be a matching pair. Store the key file apart from the backup: without it that backup cannot be restored, and anyone holding both can decrypt it.',
