@@ -68,7 +68,7 @@ def test_backup_without_sensitive_keeps_current_traffic_policy(tmp_path):
     storage = tmp_path / "storage"
     (storage / "incoming").mkdir(parents=True)
     (storage / "incoming" / "a.jpg").write_bytes(b"jpeg")
-    (storage / "ngrok_traffic_policy.yml").write_text("# 備份時的規則（含 basic-auth 帳密）\n")
+    (storage / "ngrok_traffic_policy.yml").write_text("# rules at backup time (with basic-auth)\n")
     (storage / "system_settings.json").write_text("{}")
     backup = create_backup(tmp_path / "b.zip", storage, include_sensitive=False)
 
