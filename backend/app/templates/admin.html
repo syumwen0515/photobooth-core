@@ -456,7 +456,8 @@
             .audit-row .audit-actor { grid-area: actor; }
             .audit-row .audit-action { grid-area: action; }
             .audit-row .audit-ip { grid-area: ip; opacity: 0.8; }
-            .audit-detail { grid-area: detail; grid-column: auto; }
+            /* 只用 grid-area 佔滿整列；若再寫 grid-column: auto 會蓋掉欄位設定，明細只落在第一欄並撐寬它，把「操作」擠到右邊 */
+            .audit-row .audit-detail { grid-area: detail; }
         }
         #saveAnnouncementBtn { font-size: 0.75rem; padding: 6px 16px; }
         #announcementContent { min-height: 150px; resize: vertical; white-space: pre-wrap; }
