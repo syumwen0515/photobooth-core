@@ -55,6 +55,7 @@ from app.persistence import atomic_write_bytes, atomic_write_json
 from app.runtime_settings import RuntimeSettings, SettingsValidationError
 from app.request_limits import RequestBodyLimitMiddleware
 from app.config import (
+    SYSTEM_ACCESS_SETTING_KEYS,
     AUDIT_LOG_FILE_NAME, AUDIT_LOG_MAX_BYTES, AUDIT_LOG_BACKUP_COUNT, API_ADMIN_AUDIT_ROUTE,
     API_ADMIN_AUDIT_DOWNLOAD_ROUTE, AUDIT_VIEW_DEFAULT_LIMIT, AUDIT_VIEW_MAX_LIMIT, AUDIT_VIEW_QUERY_MAX_LENGTH,
     AUDIT_LOGIN_ROUTE, AUDIT_PATH_PREFIXES, AUDIT_GET_ROUTES, AUDIT_SKIP_ROUTES, AUDIT_SKIP_STATUS,
@@ -2313,7 +2314,58 @@ def _reload_state_after_restore() -> List[str]:
     return warnings
 
 
-async def _run_restore(pending, encryption_key: bytes, username: str) -> None:
+def _current_access_settings() -> Dict[str, Any]:
+    """還原前的存取限制設定（不含被環境變數鎖定的項目，那些不受設定檔影響）。"""
+    return {
+        key: _setting(key) for key in SYSTEM_ACCESS_SETTING_KEYS
+        if not _runtime_settings.env_locked(key)
+    }
+
+
+def _keep_access_if_restore_locks_out(request: Optional[Request], previous: Dict[str, Any]) -> List[str]:
+    """還原的存取限制會把執行還原的管理員擋在後台外時，改回還原前的存取限制（比照儲存時的防呆）。"""
+    if request is None or not previous:
+        return []
+    problem = _access_lockout_problem(request, {key: _setting(key) for key in SYSTEM_ACCESS_SETTING_KEYS})
+    if problem is None:
+        return []
+    try:
+        _runtime_settings.update(previous)
+    except (SettingsValidationError, OSError) as exc:
+        logger.error(f"✗ 還原後無法改回原本的存取限制: {exc}")
+        return [
+            "備份中的存取限制會擋住你目前的連線，且無法自動改回原本的設定；"
+            "若無法進入後台，請在伺服器上執行 python -m app.settings_cli reset-access"
+        ]
+    logger.warning("⚠ 備份中的存取限制會擋住執行還原的連線，已保留還原前的存取限制")
+    return [
+        "備份中的存取限制（IP 白名單／信任來源／CORS）會擋住你目前的連線，"
+        "因此保留了還原前的存取限制；其他資料已照備份還原，需要時請到「安全 → 存取與來源限制」手動調整"
+    ]
+
+
+async def _reapply_ngrok_after_restore(previous_ngrok: Tuple[Optional[str], Optional[str]]) -> List[str]:
+    """執行中的 ngrok 隧道不會自動讀取還原後的設定：Traffic Policy 即時重新套用，網域／Token 改變則提醒重啟。"""
+    if not ngrok_is_active():
+        return []
+    warnings: List[str] = []
+    try:
+        policy = ngrok_policy.load_policy(NGROK_TRAFFIC_POLICY_FILE)
+    except ngrok_policy.PolicyValidationError as exc:
+        warnings.append(f"還原後的 ngrok Traffic Policy 有誤，執行中的 ngrok 仍使用還原前的規則：{exc}")
+    else:
+        try:
+            await asyncio.get_running_loop().run_in_executor(None, update_traffic_policy, policy)
+        except RuntimeError as exc:
+            warnings.append(
+                f"無法把還原後的 ngrok Traffic Policy 套用到執行中的 ngrok，請停止後重新啟動 ngrok：{exc}"
+            )
+    if (_load_ngrok_domain(), _load_ngrok_token()) != previous_ngrok:
+        warnings.append("ngrok 網域或 Token 已換成備份中的設定，請停止後重新啟動 ngrok 才會生效")
+    return warnings
+
+
+async def _run_restore(pending, encryption_key: bytes, username: str, request: Optional[Request] = None) -> None:
     global _maintenance_active
     loop = asyncio.get_running_loop()
     result: Dict[str, Any] = {
@@ -2336,11 +2388,15 @@ async def _run_restore(pending, encryption_key: bytes, username: str) -> None:
         pending_thumbs = [future for future in _thumb_inflight.values() if not future.done()]
         if pending_thumbs:
             await asyncio.wait(pending_thumbs, timeout=BACKUP_RESTORE_DRAIN_SECONDS)
+        previous_access = _current_access_settings()
+        previous_ngrok = (_load_ngrok_domain(), _load_ngrok_token())
         previous = await loop.run_in_executor(None, functools.partial(
             restore_backup, pending.path, STORAGE_DIR,
             encryption_key=encryption_key, require_encrypted=True,
         ))
         result["warnings"] = _reload_state_after_restore()
+        result["warnings"] += _keep_access_if_restore_locks_out(request, previous_access)
+        result["warnings"] += await _reapply_ngrok_after_restore(previous_ngrok)
         result["previous"] = previous.name if previous else None
         result["state"] = "done"
         logger.warning(f"✓ 備份還原完成，原資料保留於 {result['previous']}")
@@ -2468,7 +2524,7 @@ async def cancel_restore_upload(pb_session: Optional[str] = Cookie(default=None)
 
 @app.post(f"{API_ADMIN_RESTORE_ROUTE}/{{pending_id}}/confirm", tags=["Backup"], summary="確認還原（進入維護模式）")
 async def confirm_restore(
-    pending_id: str, body: PasswordConfirmRequest, pb_session: Optional[str] = Cookie(default=None),
+    pending_id: str, body: PasswordConfirmRequest, request: Request, pb_session: Optional[str] = Cookie(default=None),
 ) -> Dict[str, Any]:
     global _restore_task
     username = _require_super_admin(pb_session, "僅 admin 可還原備份")
@@ -2478,7 +2534,7 @@ async def confirm_restore(
     pending = _restore_jobs.claim(pending_id, username)
     if pending is None:
         raise HTTPException(status_code=404, detail="找不到已驗證的備份，請重新上傳")
-    _restore_task = asyncio.create_task(_run_restore(pending, pending.key, username))
+    _restore_task = asyncio.create_task(_run_restore(pending, pending.key, username, request))
     return {"state": "restoring"}
 
 
@@ -3727,19 +3783,22 @@ def _scan_route_samples() -> List[str]:
     return samples
 
 
+def _access_lockout_problem(request: Request, values: Mapping[str, Any]) -> Optional[str]:
+    """套用這組設定後，目前這個連線會不會被擋在後台外；會的話回傳原因。"""
+    networks = _parse_networks(tuple(values["admin_allowed_networks"]))
+    client_ip = _get_client_ip(request)
+    if networks and not _is_direct_local_request(request) and not _ip_in_networks(client_ip, networks):
+        return f"你目前的連線 IP 是 {client_ip}，不在新的白名單內；儲存後會無法進入後台，請先把它加入白名單"
+    if not _origin_allowed(request, list(values["csrf_trusted_origins"])):
+        return f"目前使用的網址 {request.headers.get('origin')} 不在信任來源內；儲存後後台將無法操作，請先把它加入"
+    return None
+
+
 def _system_settings_guard(request: Request) -> Callable[[Mapping[str, Any]], None]:
     """儲存前檢查：不能讓目前這個連線被擋在後台外，也不能讓掃描清單擋到現有網址。"""
     def check(values: Mapping[str, Any]) -> None:
-        networks = _parse_networks(tuple(values["admin_allowed_networks"]))
-        client_ip = _get_client_ip(request)
-        if networks and not _is_direct_local_request(request) and not _ip_in_networks(client_ip, networks):
-            raise SettingsValidationError(
-                f"你目前的連線 IP 是 {client_ip}，不在新的白名單內；儲存後會無法進入後台，請先把它加入白名單"
-            )
-        if not _origin_allowed(request, list(values["csrf_trusted_origins"])):
-            raise SettingsValidationError(
-                f"目前使用的網址 {request.headers.get('origin')} 不在信任來源內；儲存後後台將無法操作，請先把它加入"
-            )
+        if problem := _access_lockout_problem(request, values):
+            raise SettingsValidationError(problem)
         samples = _scan_route_samples()
         for sample in samples:
             if _is_sensitive_scan_path(sample, list(values["scan_sensitive_paths"])):

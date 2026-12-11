@@ -503,7 +503,7 @@ def main() -> int:
     )
     create_parser.add_argument(
         "--exclude-sensitive", action="store_true",
-        help="不包含帳號密碼雜湊、LINE 憑證與 ngrok 設定",
+        help="不包含帳號密碼雜湊、LINE 憑證與 ngrok 設定（含 Traffic Policy）",
     )
     restore_parser = subparsers.add_parser("restore", help="還原備份（自動辨識加密備份）")
     restore_parser.add_argument("archive", type=Path, help="備份 ZIP 或 .pbbak 加密備份")

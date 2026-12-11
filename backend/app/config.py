@@ -404,8 +404,12 @@ BACKUP_FILE_EXTENSION = ".pbbak"
 BACKUP_FILENAME_PREFIX = "photobooth-backup"
 BACKUP_DOWNLOAD_TTL_SECONDS = 30 * 60   # 建好的備份檔保留多久等待下載
 BACKUP_FREE_SPACE_MARGIN_BYTES = 256 * 1024 * 1024
-# 高敏感資料：帳號密碼雜湊、LINE 憑證、ngrok token / 網域設定
-BACKUP_SENSITIVE_FILES = ("accounts.json", "line_config.json", "ngrok_config.json")
+# 高敏感資料：帳號密碼雜湊、LINE 憑證、ngrok token / 網域設定與 Traffic Policy
+# （Traffic Policy 可放 basic-auth 帳密、OAuth client secret 等明文憑證，與 ngrok 設定視為同一組）
+BACKUP_SENSITIVE_FILES = tuple(
+    path.relative_to(STORAGE_DIR).as_posix()
+    for path in (ACCOUNTS_FILE, LINE_CONFIG_FILE, NGROK_CONFIG_FILE, NGROK_TRAFFIC_POLICY_FILE)
+)
 API_ADMIN_BACKUP_ROUTE = f"{API_ADMIN_PREFIX}/backup"
 BACKUP_PASSWORD_MAX_LENGTH = 256
 BACKUP_MEDIA_TYPE = "application/octet-stream"
