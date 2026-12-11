@@ -61,16 +61,28 @@ def compose(
     slots: List[Dict[str, int]],
     photos: Dict[int, Image.Image],
 ) -> Image.Image:
-    """將 photos（slot_id → RGB）等比例放大至完整填滿槽位（不變形、不留白，超出部分置中裁切）後貼入，再以模板 Alpha 覆蓋。未提供照片的槽位保持空白。"""
+    """將 photos（slot_id → RGB）等比例放大至完整填滿槽位（不變形、不留白，超出部分置中裁切）後貼入。
+
+    一般槽位（layer 未設或 "under"）貼在模板下方，由模板 Alpha 覆蓋；layer 為 "over" 的槽位
+    在模板疊上後才貼，照片蓋在模板上（給畫在模板不透明處的相片框用）。未提供照片的槽位保持空白。
+    """
     template = template.convert("RGBA")
     canvas = Image.new("RGBA", template.size, (255, 255, 255, 255))
-    for slot in slots:
+
+    def paste(slot: Dict[str, int]) -> None:
         photo = photos.get(slot["slot_id"])
         if photo is None:
-            continue
+            return
         fitted = ImageOps.fit(photo, (slot["width"], slot["height"]), Image.LANCZOS)
         canvas.paste(fitted.convert("RGBA"), (slot["x"], slot["y"]))
+
+    for slot in slots:
+        if slot.get("layer") != "over":
+            paste(slot)
     canvas.alpha_composite(template)
+    for slot in slots:
+        if slot.get("layer") == "over":
+            paste(slot)
     return canvas.convert("RGB")
 
 

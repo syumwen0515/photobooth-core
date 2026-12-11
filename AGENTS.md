@@ -226,6 +226,7 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 | 2026-11-14 | 後台「列印」改為管理員瀏覽器端列印（部分推翻 2026-06-02 移除 printer）：照片卡片的列印按鈕將圖片載入隱藏 `#printArea`，以 `@media print` 僅顯示該圖並呼叫 `window.print()` | 原設計由伺服器直接列印且僅限本機，經 ngrok 的管理員無法使用；使用者決定直接開啟該管理員自己系統的列印視窗；因此移除 `print_service.py`、`print_config.json` 與相關 API，無新增伺服器端點或常數；圖片經已受保護的 `/static/incoming/` 載入，需管理員登入 |
 | 2026-11-14 | 後台「相機拍照」採 USB 網路攝影機模式（Sony USB Streaming / Imaging Edge Webcam、Canon EOS Webcam Utility），以瀏覽器 `getUserMedia` 擷取並推入既有上傳佇列 | digiCamControl 對 Sony 僅支援舊 Wi-Fi API；不引入相機 SDK、後端零新依賴；解析度受 UVC 限制；需 localhost 或 HTTPS。**現行程式狀態：** `Permissions-Policy` 僅 `/app` 設為 `camera=(self)`，`/admin` 目前為 `camera=()`；此列原先記載的 `/admin` 放寬已不符合目前實作。**後台相機拍照功能其後已移除**（commit `9f61109`），本列僅為歷史紀錄 |
 | 2026-12-07 | 管理員可在後台上傳或移除 ICO 網站圖示；未設定時 `/favicon.ico` 回傳 204 | 圖示固定儲存於 `storage/favicon.ico`，上傳時驗證 ICO 格式與 1 MiB 大小上限，管理端狀態變更沿用 Session／CSRF／Origin 保護；favicon 是公開資源，系統重置會一併移除 |
+| 2026-12-11 | 模板編輯器改為獨立編輯畫面（使用者選方案 A）：模板卡片可改名；編輯器可拖曳／縮放相片框、吸附對齊、對齊／平均分佈／同尺寸、比例鎖定、拍攝順序、預覽合成、更換底圖；沒有透明區的 PNG 也能上傳 | 槽位新增兩個選填欄位：`layer`（`under` 預設，照片墊在模板下；`over` 照片在模板疊上後才貼，給畫在不透明處的框）與 `photo`（第幾張照片，從 1 起算，同號共用一張）。`photo_groups()` 有 `photo` 時以它分組排序，舊資料沒有時沿用 `mirror_rows`，舊模板行為不變；`mirror_rows` 現在只記錄編輯器的「同一列共用一張」選項。0 個框的模板不會出現在客戶端。更換底圖走 `POST /templates/replace-image`（固定路徑才能套用上傳大小限制），尺寸不同時框依比例縮放，`image_version` +1 讓圖片網址換新避開快取 |
 | 2026-11-14 | 槽位偵測過濾邊緣透明區 | 模板外圍透明留白會被誤判為槽位；若透明區碰到影像邊緣且存在內部透明區則捨棄，全部皆碰邊（滿版槽位）則保留；取捨：混合版型中刻意貼邊的槽位會被丟棄，需調整模板 |
 | 2026-11-13 | `/app` 路徑的 `Permissions-Policy` 為 `camera=(self)`，其餘路徑維持 `camera=()` | `getUserMedia` 需要相機權限，原全站 `camera=()` 會直接封鎖；僅對 `SELFIE_PAGE_ROUTE` 放寬到同源，其餘頁面不變；CSP 未改動（`/app` 與其他公開頁一樣 `style-src` nonce-only） |
 | 2026-06-03 | 深/淺色模式用 CSS variables + `data-theme` | 無建置工具環境下最輕量；不依賴 Tailwind dark class purge；全域狀態一個 attribute 搞定 |
@@ -339,7 +340,7 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 - **不得**在 `customer_composite` 移除活動開關檢查、`_check_selfie_rate_limit`、單張大小上限或 `_composite_semaphore` — 該端點無認證且為 CPU 密集操作，這些是唯一的資源濫用防線
 - **不得**為合成結果新增公開靜態目錄（`/static/exports`、`/static/qr` 等）— 結果必須寫入 `incoming/` 並以取件碼交付，否則繞過取件碼機制
 - **不得**讓客戶端傳入 LINE userId 觸發 push — 任何人可填他人 ID 濫用 bot；LINE 交付維持「客戶輸入取件碼」流程
-- **不得**繞過 `template_service.photo_groups()` 自行以槽位數計算所需照片數 — 左右對稱模板（`mirror_rows`）的照片數是「列數」而非槽位數；前後端與 `customer_composite` 必須一致
+- **不得**繞過 `template_service.photo_groups()` 自行以槽位數計算所需照片數 — 槽位的 `photo` 欄位（或舊資料的 `mirror_rows`）決定幾個框共用一張照片；前後端與 `customer_composite` 必須一致
 - **不得**在 `/app` 相簿上傳於瀏覽器端依槽位比例裁切 — 裁切（`ImageOps.fit`）只在 `composite_service.compose` 進行
 - **不得**將 `Permissions-Policy: camera=(self)` 擴展到 `/app` 以外的路徑；目前 middleware 只對 `/app` 放行同源相機，其餘路徑（包括 `/admin`）為 `camera=()`
 - **不得**把列印改回由伺服器直接驅動印表機（子程序 / `os.startfile`）— 目前列印為管理員瀏覽器端 `window.print()`，經 ngrok 遠端也能用，且無伺服器端攻擊面；列印圖片僅透過受 `protect_static_incoming` 保護的 `/static/incoming/` 載入

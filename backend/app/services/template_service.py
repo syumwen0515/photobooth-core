@@ -39,11 +39,33 @@ def looks_mirrored(slots: List[Dict[str, int]]) -> bool:
 
 
 def photo_groups(tpl: Dict) -> List[List[Dict[str, int]]]:
-    """每個元素代表一張需要的照片及其要填入的所有槽位。"""
+    """每個元素代表一張需要的照片（依拍攝順序）及其要填入的所有槽位。
+
+    後台編輯器儲存的槽位帶有 photo（第幾張照片，從 1 起算）；舊資料沒有這個欄位時，
+    沿用 mirror_rows：同一列共用一張，否則每個槽位一張。
+    """
     slots = tpl["slots"]
+    if slots and all(isinstance(s.get("photo"), int) for s in slots):
+        groups: Dict[int, List[Dict[str, int]]] = {}
+        for s in sorted(slots, key=lambda s: s["slot_id"]):
+            groups.setdefault(s["photo"], []).append(s)
+        return [groups[k] for k in sorted(groups)]
     if tpl.get("mirror_rows"):
         return group_rows(slots)
     return [[s] for s in slots]
+
+
+def scale_slots(slots: List[Dict], old_size: Tuple[int, int], new_size: Tuple[int, int]) -> List[Dict]:
+    """更換底圖時把槽位依新尺寸等比例縮放，並夾在新圖範圍內。"""
+    (ow, oh), (nw, nh) = old_size, new_size
+    out = []
+    for s in slots:
+        x = min(max(0, round(s["x"] * nw / ow)), nw - 1)
+        y = min(max(0, round(s["y"] * nh / oh)), nh - 1)
+        w = max(1, min(round(s["width"] * nw / ow), nw - x))
+        h = max(1, min(round(s["height"] * nh / oh), nh - y))
+        out.append({**s, "x": x, "y": y, "width": w, "height": h})
+    return out
 
 
 def open_template(image_bytes: bytes) -> Image.Image:
