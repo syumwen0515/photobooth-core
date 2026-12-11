@@ -435,18 +435,28 @@
         .logs-empty { text-align: center; font-size: 0.75rem; color: var(--wa-blue, #b8c5d6); padding: 1.5rem 0; }
         #auditRefreshBtn, #auditDownloadBtn { font-size: 0.75rem; padding: 6px 16px; }
         .audit-viewer { max-height: 32rem; overflow: auto; border: 1px solid var(--border); border-radius: 0.5rem; background: var(--bg-input); }
-        .audit-row { display: grid; grid-template-columns: 9.5rem 6.5rem minmax(8rem, 1fr) 9rem 4.5rem; gap: 0.25rem 0.75rem; align-items: baseline; padding: 0.45rem 0.75rem; font-size: 0.75rem; line-height: 1.45; color: var(--text-main); border-bottom: 1px solid var(--border); border-left: 3px solid transparent; }
+        .audit-row { display: grid; grid-template-columns: 9.5rem 6.5rem minmax(8rem, 1fr) 11rem 4.5rem; gap: 0.25rem 0.75rem; align-items: baseline; padding: 0.45rem 0.75rem; font-size: 0.75rem; line-height: 1.45; color: var(--text-main); border-bottom: 1px solid var(--border); border-left: 3px solid transparent; }
         .audit-row:last-child { border-bottom: none; }
         .audit-row.audit-head { position: sticky; top: 0; z-index: 1; background: var(--bg-card); color: var(--wa-blue, #b8c5d6); font-size: 0.7rem; }
         .audit-row.res-denied { border-left-color: #e0b354; background: rgba(224,179,84,0.08); }
         .audit-row.res-failed { border-left-color: #f87171; background: rgba(248,113,113,0.08); }
         .audit-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.7rem; word-break: break-all; }
         .audit-detail { grid-column: 3 / -1; font-size: 0.68rem; opacity: 0.75; word-break: break-all; }
+        /* 時間不斷行；帳號、操作只在字詞間換行；IP 固定欄寬，過長（IPv6）就換行 */
+        .audit-row .audit-time { white-space: nowrap; word-break: normal; }
+        .audit-actor, .audit-action { min-width: 0; overflow-wrap: anywhere; }
+        .audit-row .audit-ip { min-width: 0; word-break: normal; overflow-wrap: break-word; }
         .audit-result { font-size: 0.7rem; white-space: nowrap; }
         @media (max-width: 640px) {
-            .audit-row { grid-template-columns: 1fr auto; }
+            /* 手機：第一行 時間 … 結果；第二行 帳號 · 操作；第三行 IP（過長換行） */
+            .audit-row { grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "time time result" "actor action action" "ip ip ip" "detail detail detail"; }
             .audit-row.audit-head { display: none; }
-            .audit-detail { grid-column: 1 / -1; }
+            .audit-row .audit-time { grid-area: time; }
+            .audit-row .audit-result { grid-area: result; text-align: right; }
+            .audit-row .audit-actor { grid-area: actor; }
+            .audit-row .audit-action { grid-area: action; }
+            .audit-row .audit-ip { grid-area: ip; opacity: 0.8; }
+            .audit-detail { grid-area: detail; grid-column: auto; }
         }
         #saveAnnouncementBtn { font-size: 0.75rem; padding: 6px 16px; }
         #announcementContent { min-height: 150px; resize: vertical; white-space: pre-wrap; }
@@ -628,6 +638,11 @@
         .ov-row:last-child { border-bottom: none; }
         .ov-row-value { color: #9aa8ba; white-space: nowrap; }
         .ov-row-warn .ov-row-text { color: #f87171; }
+        .ov-recent-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; }
+        .ov-recent-row .ov-row-text { min-width: 0; overflow-wrap: anywhere; }
+        .ov-recent-meta { display: flex; align-items: baseline; justify-content: flex-end; gap: 0.6rem; color: #9aa8ba; }
+        .ov-recent-time { white-space: nowrap; }
+        .ov-recent-ip { width: 11rem; text-align: right; overflow-wrap: break-word; }
         .ov-link { flex: none; padding: 0; border: none; background: none; color: #7f93ad; font: 300 0.72rem/1.5 'Noto Sans JP', sans-serif; cursor: pointer; white-space: nowrap; }
         .ov-link:hover { color: var(--text-main); text-decoration: underline; text-underline-offset: 2px; }
 
@@ -649,6 +664,10 @@
             .admin-main { padding: 1.25rem 0.75rem 3rem; }
             .page-title { font-size: 1.25rem; }
             .ov-columns { grid-template-columns: minmax(0, 1fr); }
+            /* 手機：最近操作改成兩行，第二行 時間 · IP，IP 過長就換行 */
+            .ov-recent-row { grid-template-columns: minmax(0, 1fr); gap: 0.15rem; }
+            .ov-recent-meta { justify-content: flex-start; font-size: 0.72rem; }
+            .ov-recent-ip { width: auto; min-width: 0; text-align: left; }
             .card-head { padding: 0.8rem 1rem; }
         }
         @media (max-width: 600px) {
@@ -3008,8 +3027,13 @@
         recentCard.classList.toggle('hidden', !_logsIsSuperAdmin);
         if (_logsIsSuperAdmin) {
             const rows = (_ov.recent || []).map(entry => {
-                const row = _ovRow(`${entry.actor} · ${entry.action}`,
-                    `${_formatAuditTime(entry).slice(5, 16)} · ${entry.ip}`);
+                // 時間不斷行；IP 固定欄寬、太長就換行，不擠壓左邊的帳號與操作
+                const row = _ovEl('div', 'ov-row ov-recent-row');
+                row.appendChild(_ovEl('span', 'ov-row-text', `${entry.actor} · ${entry.action}`));
+                const meta = _ovEl('span', 'ov-recent-meta');
+                meta.append(_ovEl('span', 'ov-recent-time', _formatAuditTime(entry).slice(5, 16)),
+                    _ipBreakable(_ovEl('span', 'ov-recent-ip'), entry.ip));
+                row.appendChild(meta);
                 if (entry.result !== 'ok') row.classList.add('ov-row-warn');
                 return row;
             });
@@ -3266,6 +3290,16 @@
         return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
     }
 
+    // IPv6 很長：在每個冒號後面允許換行（<wbr> 不影響複製），避免從數字中間斷開
+    function _ipBreakable(el, ip) {
+        el.replaceChildren();
+        String(ip || '').split(':').forEach((part, i, parts) => {
+            el.append(part + (i < parts.length - 1 ? ':' : ''));
+            if (i < parts.length - 1) el.appendChild(document.createElement('wbr'));
+        });
+        return el;
+    }
+
     function _auditCell(text, className = '') {
         const el = document.createElement('span');
         if (className) el.className = className;
@@ -3278,10 +3312,10 @@
         row.className = `audit-row res-${entry.result}`;
         row.setAttribute('role', 'row');
         row.title = `${entry.method} ${entry.path} → ${entry.status}`;
-        row.appendChild(_auditCell(_formatAuditTime(entry), 'audit-mono'));
-        row.appendChild(_auditCell(entry.actor));
-        row.appendChild(_auditCell(entry.action));
-        row.appendChild(_auditCell(entry.ip, 'audit-mono'));
+        row.appendChild(_auditCell(_formatAuditTime(entry), 'audit-time audit-mono'));
+        row.appendChild(_auditCell(entry.actor, 'audit-actor'));
+        row.appendChild(_auditCell(entry.action, 'audit-action'));
+        row.appendChild(_ipBreakable(_auditCell('', 'audit-ip audit-mono'), entry.ip));
         row.appendChild(_auditCell(`${t('audit.res.' + entry.result)} ${entry.status}`, 'audit-result'));
         const detail = Object.entries(entry.detail || {})
             .map(([k, v]) => `${k}: ${Array.isArray(v) ? (v.length ? v.join(', ') : '—') : v}`)
