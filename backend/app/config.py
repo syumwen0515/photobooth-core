@@ -346,6 +346,7 @@ TEMPLATE_ID_PREFIX = "tpl_"
 TEMPLATE_MAX_BYTES = 20 * 1024 * 1024     # 模板 PNG 大小上限
 TEMPLATE_MAX_PIXELS = 36_000_000          # 模板像素上限（防 decompression bomb）
 TEMPLATE_MAX_SLOTS = 12                   # 單一模板槽位數上限
+TEMPLATE_NAME_MAX_LENGTH = 40             # 模板名稱長度上限
 TEMPLATE_ALPHA_THRESHOLD = 10             # alpha <= 此值視為透明
 TEMPLATE_MAX_RUNS = 200_000               # 透明連續區段上限（防止紋理型 alpha 拖垮偵測）
 TEMPLATE_MIN_SLOT_AREA = 400              # 小於此面積（px）的透明區域視為雜訊
@@ -554,6 +555,8 @@ AUDIT_ACTION_LABELS = {
     ("POST", f"{API_ADMIN_PREFIX}/selfie-settings"): "修改自拍活動設定",
     ("POST", f"{API_ADMIN_PREFIX}/templates"): "上傳模板",
     ("POST", f"{API_ADMIN_PREFIX}/templates/{{template_id}}/slots"): "修改模板槽位",
+    ("PUT", f"{API_ADMIN_PREFIX}/templates/{{template_id}}"): "編輯模板",
+    ("POST", f"{API_ADMIN_PREFIX}/templates/replace-image"): "更換模板底圖",
     ("DELETE", f"{API_ADMIN_PREFIX}/templates/{{template_id}}"): "刪除模板",
     ("PUT", API_ADMIN_SYSTEM_SETTINGS_ROUTE): "修改系統參數",
     ("GET", API_ADMIN_LOGS_DOWNLOAD_ROUTE): "下載系統日誌",

@@ -283,3 +283,109 @@ class SelfieFlowTests(unittest.TestCase):
     def test_index_selfie_button_links_to_app(self):
         res = self.client.get("/")
         self.assertIn('href="/app" class="btn-ghost" data-i18n="idx.selfie"', res.text)
+
+
+def _png(size=(300, 400), holes=()) -> bytes:
+    img = Image.new("RGBA", size, (10, 20, 30, 255))
+    draw = ImageDraw.Draw(img)
+    for x, y, w, h in holes:
+        draw.rectangle([x, y, x + w - 1, y + h - 1], fill=(0, 0, 0, 0))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+@unittest.skipIf(TestClient is None, "需要 httpx 才能使用 TestClient")
+class TemplateEditorApiTests(unittest.TestCase):
+    setUp = SelfieFlowTests.setUp
+    tearDown = SelfieFlowTests.tearDown
+
+    def _upload(self, content, name="demo"):
+        res = self.client.post(
+            f"{main.API_ADMIN_PREFIX}/templates",
+            files={"file": ("tpl.png", content, "image/png")},
+            data={"name": name},
+        )
+        self.assertEqual(res.status_code, 200, res.text)
+        return res.json()
+
+    def _customer_templates(self):
+        self.client.post(f"{main.API_ADMIN_PREFIX}/selfie-settings", json={"enabled": True})
+        return self.client.get(f"{main.API_CUSTOMER_PREFIX}/templates").json()["templates"]
+
+    def test_rename_keeps_chinese_and_strips_markup(self):
+        tpl = self._upload(_png(holes=[(20, 30, 100, 100)]))
+        res = self.client.put(f"{main.API_ADMIN_PREFIX}/templates/{tpl['id']}", json={"name": " 婚禮（雙排）<b>& 1 "})
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertEqual(res.json()["name"], "婚禮（雙排）b& 1")
+        self.assertEqual(res.json()["slots"], tpl["slots"])
+        empty = self.client.put(f"{main.API_ADMIN_PREFIX}/templates/{tpl['id']}", json={"name": " <> "})
+        self.assertEqual(empty.status_code, 400)
+
+    def test_png_without_transparency_is_accepted_but_hidden_until_framed(self):
+        tpl = self._upload(_png())
+        self.assertEqual(tpl["slots"], [])
+        self.assertEqual(self._customer_templates(), [])
+        res = self.client.put(f"{main.API_ADMIN_PREFIX}/templates/{tpl['id']}", json={"slots": [
+            {"slot_id": 1, "x": 10, "y": 10, "width": 100, "height": 80, "layer": "over", "photo": 1},
+        ]})
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertEqual(len(self._customer_templates()), 1)
+        ok = self.client.post(
+            f"{main.API_CUSTOMER_PREFIX}/composite",
+            data={"template_id": tpl["id"]},
+            files=[("files", ("0.jpg", _jpeg(), "image/jpeg"))],
+        )
+        self.assertEqual(ok.status_code, 200, ok.text)
+        saved = next(iter((Path(self.tmp.name) / "incoming").glob("*.jpg")))
+        self.assertGreater(Image.open(saved).convert("RGB").getpixel((50, 50))[0], 150)  # 紅色照片蓋在深色模板上
+
+    def test_photo_order_and_shared_frames_reach_customer(self):
+        tpl = self._upload(_png(holes=[(10, 10, 100, 80), (150, 10, 100, 80), (10, 200, 100, 80)]))
+        slots = [
+            {"slot_id": 1, "x": 10, "y": 10, "width": 100, "height": 80, "photo": 2},
+            {"slot_id": 2, "x": 150, "y": 10, "width": 100, "height": 80, "photo": 2},
+            {"slot_id": 3, "x": 10, "y": 200, "width": 120, "height": 60, "photo": 1},
+        ]
+        res = self.client.put(f"{main.API_ADMIN_PREFIX}/templates/{tpl['id']}", json={"slots": slots})
+        self.assertEqual(res.json()["photo_count"], 2)
+        listed = self._customer_templates()[0]["slots"]
+        self.assertEqual([s["slot_id"] for s in listed], [3, 1])
+        self.assertEqual(set(listed[0]), {"slot_id", "x", "y", "width", "height"})
+
+    def test_rejects_gapped_photo_numbers_and_empty_frames(self):
+        tpl = self._upload(_png(holes=[(10, 10, 100, 80)]))
+        url = f"{main.API_ADMIN_PREFIX}/templates/{tpl['id']}"
+        gap = self.client.put(url, json={"slots": [
+            {"slot_id": 1, "x": 0, "y": 0, "width": 10, "height": 10, "photo": 1},
+            {"slot_id": 2, "x": 20, "y": 0, "width": 10, "height": 10, "photo": 3},
+        ]})
+        self.assertEqual(gap.status_code, 400)
+        partial = self.client.put(url, json={"slots": [
+            {"slot_id": 1, "x": 0, "y": 0, "width": 10, "height": 10, "photo": 1},
+            {"slot_id": 2, "x": 20, "y": 0, "width": 10, "height": 10},
+        ]})
+        self.assertEqual(partial.status_code, 400)
+        self.assertEqual(self.client.put(url, json={"slots": []}).status_code, 400)
+        bad_layer = self.client.put(url, json={"slots": [{"slot_id": 1, "x": 0, "y": 0, "width": 10, "height": 10, "layer": "top"}]})
+        self.assertEqual(bad_layer.status_code, 422)
+
+    def test_replace_image_scales_frames_and_bumps_version(self):
+        tpl = self._upload(_png(size=(300, 400), holes=[(30, 40, 120, 80)]))
+        res = self.client.post(
+            f"{main.API_ADMIN_PREFIX}/templates/replace-image",
+            data={"template_id": tpl["id"]},
+            files={"file": ("new.png", _png(size=(600, 800)), "image/png")},
+        )
+        self.assertEqual(res.status_code, 200, res.text)
+        body = res.json()
+        self.assertEqual((body["width"], body["height"]), (600, 800))
+        self.assertEqual(body["slots"][0]["x"], 60)
+        self.assertEqual(body["slots"][0]["width"], 240)
+        self.assertEqual(body["image_version"], tpl["image_version"] + 1)
+        missing = self.client.post(
+            f"{main.API_ADMIN_PREFIX}/templates/replace-image",
+            data={"template_id": "tpl_000000000000"},
+            files={"file": ("new.png", _png(), "image/png")},
+        )
+        self.assertEqual(missing.status_code, 404)

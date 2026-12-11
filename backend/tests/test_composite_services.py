@@ -160,3 +160,41 @@ class DecodeMemoryTests(unittest.TestCase):
         peak_mb = int(out.strip().splitlines()[-1])
         self.assertLess(peak_mb, 250, f"peak RSS {peak_mb} MB")
 
+
+
+class TemplateEditorModelTests(unittest.TestCase):
+    def test_over_layer_photo_is_drawn_on_top_of_opaque_template(self):
+        tpl = template_service.open_template(_template_png())
+        slots = [
+            {"slot_id": 1, "x": 20, "y": 30, "width": 120, "height": 90},
+            {"slot_id": 2, "x": 200, "y": 400, "width": 50, "height": 50, "layer": "over"},
+        ]
+        red, blue = Image.new("RGB", (10, 10), (255, 0, 0)), Image.new("RGB", (10, 10), (0, 0, 255))
+        out = composite_service.compose(tpl, slots, {1: red, 2: blue})
+        self.assertEqual(out.getpixel((30, 40)), (255, 0, 0))
+        self.assertEqual(out.getpixel((220, 420)), (0, 0, 255))   # 不透明處，但照片蓋在模板上
+        self.assertEqual(out.getpixel((5, 5)), (10, 20, 30))
+
+    def test_photo_numbers_define_groups_and_order(self):
+        tpl = {"slots": [
+            {"slot_id": 1, "x": 0, "y": 0, "width": 10, "height": 10, "photo": 2},
+            {"slot_id": 2, "x": 20, "y": 0, "width": 10, "height": 10, "photo": 1},
+            {"slot_id": 3, "x": 40, "y": 0, "width": 10, "height": 10, "photo": 2},
+        ], "mirror_rows": False}
+        groups = template_service.photo_groups(tpl)
+        self.assertEqual([[s["slot_id"] for s in g] for g in groups], [[2], [1, 3]])
+
+    def test_legacy_slots_without_photo_keep_mirror_behaviour(self):
+        slots = [
+            {"slot_id": 1, "x": 0, "y": 0, "width": 10, "height": 10},
+            {"slot_id": 2, "x": 20, "y": 0, "width": 10, "height": 10},
+        ]
+        self.assertEqual(len(template_service.photo_groups({"slots": slots, "mirror_rows": True})), 1)
+        self.assertEqual(len(template_service.photo_groups({"slots": slots, "mirror_rows": False})), 2)
+
+    def test_scale_slots_follows_new_size_and_stays_inside(self):
+        slots = [{"slot_id": 1, "x": 100, "y": 50, "width": 200, "height": 100, "layer": "over", "photo": 1}]
+        scaled = template_service.scale_slots(slots, (400, 200), (200, 100))
+        self.assertEqual(scaled, [{"slot_id": 1, "x": 50, "y": 25, "width": 100, "height": 50, "layer": "over", "photo": 1}])
+        clamped = template_service.scale_slots([{"slot_id": 1, "x": 390, "y": 0, "width": 10, "height": 10}], (400, 200), (401, 200))
+        self.assertLessEqual(clamped[0]["x"] + clamped[0]["width"], 401)

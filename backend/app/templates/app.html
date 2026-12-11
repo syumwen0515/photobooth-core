@@ -327,12 +327,12 @@
             btn.appendChild(img);
             btn.appendChild(label);
             box.appendChild(btn);
-            loadTemplateImage(tpl.id, img, _templateGeneration);
+            loadTemplateImage(tpl.id, tpl.image_version || 0, img, _templateGeneration);
         }
     }
 
-    function loadTemplateImage(id, img, generation) {
-        fetch(API + '/templates/' + id + '/image', { headers: IMAGE_HEADERS })
+    function loadTemplateImage(id, version, img, generation) {
+        fetch(API + '/templates/' + id + '/image?v=' + version, { headers: IMAGE_HEADERS })
             .then(function (r) { if (!r.ok) throw new Error(); return r.blob(); })
             .then(function (blob) {
                 if (generation !== _templateGeneration) return;

@@ -102,7 +102,7 @@ from app.config import (
     PERF_SAMPLE_INTERVAL, PERF_HISTORY_SIZE,
     TEMPLATES_DIR, TEMPLATES_META_FILE, SELFIE_CONFIG_FILE, SELFIE_CONFIG_DEFAULTS,
     API_CUSTOMER_PREFIX, SELFIE_PAGE_ROUTE, TEMPLATE_ID_PREFIX,
-    TEMPLATE_MAX_BYTES, TEMPLATE_MAX_SLOTS,
+    TEMPLATE_MAX_BYTES, TEMPLATE_MAX_SLOTS, TEMPLATE_NAME_MAX_LENGTH,
     COMPOSITE_MAX_UPLOAD_BYTES, COMPOSITE_MAX_CONCURRENCY, COMPOSITE_MAX_REQUEST_PIXELS, COMPOSITE_SLOT_OVERSAMPLE,
     SELFIE_RATE_WINDOW,
     WEBP_FORMAT, WEBP_MEDIA_TYPE, WEBP_EXTENSION, WEBP_METHOD,
@@ -1293,6 +1293,7 @@ app.add_middleware(
         ("POST", f"{API_ADMIN_PREFIX}/upload-incoming"): MAX_STANDARD_UPLOAD_REQUEST_BYTES,
         ("POST", f"{API_ADMIN_PREFIX}/fonts"): MAX_FONT_BATCH_REQUEST_BYTES,
         ("POST", f"{API_ADMIN_PREFIX}/templates"): MAX_TEMPLATE_REQUEST_BYTES,
+        ("POST", f"{API_ADMIN_PREFIX}/templates/replace-image"): MAX_TEMPLATE_REQUEST_BYTES,
         ("POST", f"{API_CUSTOMER_PREFIX}/composite"): MAX_COMPOSITE_REQUEST_BYTES,
         ("POST", API_ADMIN_RESTORE_UPLOAD_ROUTE): BACKUP_RESTORE_MAX_UPLOAD_BYTES,
     },
@@ -1658,10 +1659,20 @@ class SlotItem(BaseModel):
     y: int
     width: int
     height: int
+    # under：照片墊在模板下方（從透明處露出）；over：照片蓋在模板上方
+    layer: Optional[Literal["under", "over"]] = None
+    # 第幾張照片（拍攝順序，從 1 起算）；同一個數字的槽位共用同一張照片
+    photo: Optional[int] = None
 
 
 class TemplateSlotsRequest(BaseModel):
     slots: List[SlotItem]
+    mirror_rows: Optional[bool] = None
+
+
+class TemplateUpdateRequest(BaseModel):
+    name: Optional[str] = None
+    slots: Optional[List[SlotItem]] = None
     mirror_rows: Optional[bool] = None
 
 
@@ -3426,14 +3437,47 @@ async def serve_photo_thumb(code: str, request: Request) -> Response:
 def _template_view(tpl: Dict[str, Any]) -> Dict[str, Any]:
     view = {k: tpl[k] for k in ("id", "name", "width", "height", "slots")}
     view["mirror_rows"] = bool(tpl.get("mirror_rows"))
+    view["photo_count"] = len(template_service.photo_groups(tpl))
+    view["image_version"] = int(tpl.get("image_version", 0))
     return view
 
 
 def _customer_template_view(tpl: Dict[str, Any]) -> Dict[str, Any]:
-    """客戶端只看到「每張照片」一個代表槽位（左右對稱版型同列只算一張）。"""
+    """客戶端只看到「每張照片」一個代表槽位（共用照片的槽位只算一張），依拍攝順序排列。"""
     view = {k: tpl[k] for k in ("id", "name", "width", "height")}
-    view["slots"] = [group[0] for group in template_service.photo_groups(tpl)]
+    view["image_version"] = int(tpl.get("image_version", 0))
+    view["slots"] = [
+        {k: group[0][k] for k in ("slot_id", "x", "y", "width", "height")}
+        for group in template_service.photo_groups(tpl)
+    ]
     return view
+
+
+_TEMPLATE_NAME_FORBIDDEN = re.compile(r"[\x00-\x1f\x7f<>\"'`\\/]")
+
+
+def _clean_template_name(raw: str) -> str:
+    """模板名稱可用中文、空白與一般標點；去掉控制字元與 HTML/路徑相關符號。"""
+    return re.sub(r"\s+", " ", _TEMPLATE_NAME_FORBIDDEN.sub("", raw or "")).strip()[:TEMPLATE_NAME_MAX_LENGTH]
+
+
+def _validated_slots(slots: List["SlotItem"], width: int, height: int) -> List[Dict[str, Any]]:
+    if not 1 <= len(slots) <= TEMPLATE_MAX_SLOTS:
+        raise HTTPException(status_code=400, detail=f"相片框數量必須介於 1 到 {TEMPLATE_MAX_SLOTS}")
+    if len({s.slot_id for s in slots}) != len(slots) or any(s.slot_id < 1 for s in slots):
+        raise HTTPException(status_code=400, detail="slot_id 必須為不重複的正整數")
+    for s in slots:
+        if s.x < 0 or s.y < 0 or s.width < 1 or s.height < 1 \
+                or s.x + s.width > width or s.y + s.height > height:
+            raise HTTPException(status_code=400, detail=f"相片框 {s.slot_id} 超出模板範圍")
+    photos = [s.photo for s in slots]
+    if any(p is not None for p in photos):
+        if any(p is None for p in photos) or sorted(set(photos)) != list(range(1, len(set(photos)) + 1)):
+            raise HTTPException(status_code=400, detail="拍攝順序必須是從 1 開始的連續數字")
+    return [
+        s.model_dump(exclude_none=True)
+        for s in sorted(slots, key=lambda s: s.slot_id)
+    ]
 
 
 @app.get(f"{API_ADMIN_PREFIX}/selfie-settings", tags=["Selfie"])
@@ -3458,13 +3502,7 @@ async def list_templates(pb_session: Optional[str] = Cookie(default=None)) -> Di
     return {"templates": [_template_view(t) for t in _load_templates().values()]}
 
 
-@app.post(f"{API_ADMIN_PREFIX}/templates", tags=["Templates"], summary="上傳模板並自動偵測透明槽位")
-async def upload_template(
-    file: UploadFile = File(...),
-    name: str = Form(default=""),
-    pb_session: Optional[str] = Cookie(default=None),
-) -> Dict[str, Any]:
-    _require_auth(pb_session)
+async def _read_template_upload(file: UploadFile) -> Tuple[bytes, int, int, List[Dict[str, int]]]:
     content = await file.read(TEMPLATE_MAX_BYTES + 1)
     if len(content) > TEMPLATE_MAX_BYTES:
         raise HTTPException(status_code=413, detail="模板檔案過大")
@@ -3473,24 +3511,54 @@ async def upload_template(
         width, height, slots = await loop.run_in_executor(None, template_service.analyze_template, content)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    if not slots:
-        raise HTTPException(status_code=400, detail="未偵測到透明槽位，請確認模板有透明（Alpha）區域")
-    if len(slots) > TEMPLATE_MAX_SLOTS:
-        raise HTTPException(status_code=400, detail=f"槽位數超過上限（{TEMPLATE_MAX_SLOTS}）")
+    return content, width, height, slots[:TEMPLATE_MAX_SLOTS]
+
+
+@app.post(f"{API_ADMIN_PREFIX}/templates", tags=["Templates"], summary="上傳模板並自動偵測透明槽位")
+async def upload_template(
+    file: UploadFile = File(...),
+    name: str = Form(default=""),
+    pb_session: Optional[str] = Cookie(default=None),
+) -> Dict[str, Any]:
+    """沒有透明區域的 PNG 也接受（相片框數為 0），之後在編輯器自己畫框；0 個框的模板不會出現在客戶端。"""
+    _require_auth(pb_session)
+    content, width, height, slots = await _read_template_upload(file)
     templates = _load_templates()
     template_id = f"{TEMPLATE_ID_PREFIX}{secrets.token_hex(6)}"
-    safe_name = re.sub(r'[^\w\- ]', '', name or Path(file.filename or "").stem).strip()[:40] or "template"
+    safe_name = _clean_template_name(name or Path(file.filename or "").stem) or "template"
     try:
         _template_path(template_id).write_bytes(content)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"儲存失敗: {e}")
     tpl = {
         "id": template_id, "name": safe_name, "width": width, "height": height, "slots": slots,
-        "mirror_rows": template_service.looks_mirrored(slots),
+        "mirror_rows": template_service.looks_mirrored(slots) if slots else False,
     }
     _save_templates({**templates, template_id: tpl})
     logger.info(f"✓ 模板已上傳: {template_id}（{len(slots)} 個槽位）")
     return _template_view(tpl)
+
+
+@app.put(f"{API_ADMIN_PREFIX}/templates/{{template_id}}", tags=["Templates"], summary="編輯模板名稱與相片框")
+async def update_template(
+    template_id: str,
+    request: TemplateUpdateRequest,
+    pb_session: Optional[str] = Cookie(default=None),
+) -> Dict[str, Any]:
+    _require_auth(pb_session)
+    tpl = _get_template_or_404(template_id)
+    updated = dict(tpl)
+    if request.name is not None:
+        name = _clean_template_name(request.name)
+        if not name:
+            raise HTTPException(status_code=400, detail="模板名稱不可空白")
+        updated["name"] = name
+    if request.slots is not None:
+        updated["slots"] = _validated_slots(request.slots, tpl["width"], tpl["height"])
+    if request.mirror_rows is not None:
+        updated["mirror_rows"] = request.mirror_rows
+    _save_templates({**_load_templates(), template_id: updated})
+    return _template_view(updated)
 
 
 @app.post(f"{API_ADMIN_PREFIX}/templates/{{template_id}}/slots", tags=["Templates"], summary="微調模板槽位")
@@ -3501,18 +3569,37 @@ async def update_template_slots(
 ) -> Dict[str, Any]:
     _require_auth(pb_session)
     tpl = _get_template_or_404(template_id)
-    slots = request.slots
-    if not 1 <= len(slots) <= TEMPLATE_MAX_SLOTS:
-        raise HTTPException(status_code=400, detail=f"槽位數必須介於 1 到 {TEMPLATE_MAX_SLOTS}")
-    if len({s.slot_id for s in slots}) != len(slots) or any(s.slot_id < 1 for s in slots):
-        raise HTTPException(status_code=400, detail="slot_id 必須為不重複的正整數")
-    for s in slots:
-        if s.x < 0 or s.y < 0 or s.width < 1 or s.height < 1 \
-                or s.x + s.width > tpl["width"] or s.y + s.height > tpl["height"]:
-            raise HTTPException(status_code=400, detail=f"槽位 {s.slot_id} 超出模板範圍")
-    updated = {**tpl, "slots": [s.model_dump() for s in sorted(slots, key=lambda s: s.slot_id)]}
+    updated = {**tpl, "slots": _validated_slots(request.slots, tpl["width"], tpl["height"])}
     if request.mirror_rows is not None:
         updated["mirror_rows"] = request.mirror_rows
+    _save_templates({**_load_templates(), template_id: updated})
+    return _template_view(updated)
+
+
+@app.post(f"{API_ADMIN_PREFIX}/templates/replace-image", tags=["Templates"], summary="更換模板底圖（保留相片框）")
+async def replace_template_image(
+    template_id: str = Form(...),
+    file: UploadFile = File(...),
+    pb_session: Optional[str] = Cookie(default=None),
+) -> Dict[str, Any]:
+    """換上新的 PNG；尺寸不同時相片框依比例縮放。原本沒有框的模板會改用新圖偵測到的框。"""
+    _require_auth(pb_session)
+    tpl = _get_template_or_404(template_id)
+    content, width, height, detected = await _read_template_upload(file)
+    if tpl["slots"]:
+        slots = template_service.scale_slots(tpl["slots"], (tpl["width"], tpl["height"]), (width, height))
+    else:
+        slots = detected
+    try:
+        _template_path(template_id).write_bytes(content)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"儲存失敗: {e}")
+    _template_webp_path(template_id).unlink(missing_ok=True)
+    updated = {
+        **tpl, "width": width, "height": height, "slots": slots,
+        # 圖片網址帶上版本號，瀏覽器才不會沿用快取裡的舊底圖
+        "image_version": int(tpl.get("image_version", 0)) + 1,
+    }
     _save_templates({**_load_templates(), template_id: updated})
     return _template_view(updated)
 
@@ -3544,7 +3631,10 @@ async def customer_list_templates(request: Request) -> Dict[str, Any]:
         raise HTTPException(status_code=429, detail="請求過於頻繁，請稍後再試")
     if not _load_selfie_config()["enabled"]:
         return {"enabled": False, "templates": []}
-    return {"enabled": True, "templates": [_customer_template_view(t) for t in _load_templates().values()]}
+    return {
+        "enabled": True,
+        "templates": [_customer_template_view(t) for t in _load_templates().values() if t["slots"]],
+    }
 
 
 @app.get(f"{API_CUSTOMER_PREFIX}/templates/{{template_id}}/image", tags=["Selfie"])
