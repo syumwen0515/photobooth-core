@@ -291,6 +291,7 @@
             'dl.mobileHint': '下載後請至「檔案」App 長按照片，選擇「加入照片圖庫」',
             'dl.loadError':  '照片載入失敗，請重新整理',
             'dl.failed':     '下載失敗，請再試一次',
+            'dl.saveReady':  '照片已備妥，點此存到相簿',
         },
         'en': {
             'dl.vertLabel':  'Photo Pickup · PHOTO PICKUP',
@@ -300,6 +301,7 @@
             'dl.mobileHint': 'After downloading, long-press the photo in your Files app and choose "Save to Photos".',
             'dl.loadError':  'Failed to load photo, please refresh',
             'dl.failed':     'Download failed, please try again',
+            'dl.saveReady':  'Photo ready, tap to save',
         }
     };
     const _browserLang = (navigator.language || '').toLowerCase().startsWith('zh') ? 'zh-TW' : 'en';
@@ -392,12 +394,77 @@
     }
 
     /* ── Download button — always fetches full-resolution original ── */
+    /* iPhone／Android「存到相簿」靠 Web Share API（分享選單 → 儲存影像）。
+       iOS 只在點擊後短時間內允許 navigator.share()；若先等原圖下載完才呼叫，
+       下載一慢就會被拒（NotAllowedError），以前會退回 <a download> → 存到「檔案」。
+       因此支援分享的觸控裝置在頁面載入時就先背景下載原圖，點擊時立刻開分享選單；
+       萬一仍被拒，按鈕改成「存到相簿」讓使用者再點一次（新的點擊、照片已就緒）。 */
+    var _canShareFiles = (function () {
+        try {
+            return window.matchMedia('(pointer: coarse)').matches && !!navigator.canShare &&
+                navigator.canShare({ files: [new File([new Blob(['x'], { type: 'image/jpeg' })], 'x.jpg', { type: 'image/jpeg' })] });
+        } catch (e) { return false; }
+    })();
+    var _photoFile = null;      /* 已下載好的原圖 File */
+    var _photoPromise = null;   /* 進行中的下載 */
+    var _onProgress = null;     /* 使用者按下按鈕後才顯示進度 */
+
+    function _loadPhoto() {
+        if (_photoFile) return Promise.resolve(_photoFile);
+        if (_photoPromise) return _photoPromise;
+        _photoPromise = _fetchWithProgress('/api/photo/{code}?dl=1', function (ratio, received) {
+            if (_onProgress) _onProgress(ratio, received);
+        }).then(function (blob) {
+            var extMap = { 'image/png': 'png', 'image/gif': 'gif', 'image/webp': 'webp' };
+            var type = (blob.type || 'image/jpeg').split(';')[0].trim();
+            var filename = 'photo_{code}.' + (extMap[type] || 'jpg');
+            _photoFile = new File([blob], filename, { type: type });
+            return _photoFile;
+        }).catch(function (err) {
+            _photoPromise = null;   /* 失敗可重試 */
+            throw err;
+        });
+        return _photoPromise;
+    }
+    if (_canShareFiles) _loadPhoto().catch(function () {});
+
+    function _saveViaDownload(file) {
+        var url = URL.createObjectURL(file);
+        var a = document.createElement('a');
+        a.href = url;
+        a.download = file.name;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(function () { URL.revokeObjectURL(url); }, 5000);
+    }
+
     document.getElementById('btn-dl').addEventListener('click', async function () {
         var btn  = this;
-        var orig = btn.textContent;
         var wrap  = document.getElementById('dl-progress-wrap');
         var fill  = document.getElementById('dl-progress-fill');
         var label = document.getElementById('dl-progress-text');
+        document.getElementById('dl-error').style.display = 'none';
+
+        function restoreBtn() {
+            btn.dataset.i18n = 'dl.btn';
+            btn.textContent = t('dl.btn');
+            btn.disabled = false;
+        }
+
+        /* 照片已就緒：在這次點擊內直接開分享選單，不經過任何 await */
+        if (_canShareFiles && _photoFile) {
+            try {
+                await navigator.share({ files: [_photoFile] });
+                restoreBtn();
+            } catch (err) {
+                if (err && err.name === 'AbortError') { restoreBtn(); return; }  /* 使用者取消 */
+                if (err && err.name === 'NotAllowedError') { restoreBtn(); return; }
+                _saveViaDownload(_photoFile);  /* 分享選單無法使用時才退回下載 */
+                restoreBtn();
+            }
+            return;
+        }
 
         function setProgress(ratio, received) {
             if (ratio < 0) {
@@ -410,7 +477,6 @@
                 label.textContent = pct + '%';
             }
         }
-
         function resetProgress(delay) {
             setTimeout(function () {
                 wrap.style.display = 'none';
@@ -420,69 +486,56 @@
             }, delay);
         }
 
-        document.getElementById('dl-error').style.display = 'none';
         btn.disabled = true;
         btn.textContent = '...';
         fill.classList.remove('indeterminate');
         fill.style.width = '0%';
         label.textContent = '0%';
         wrap.style.display = 'block';
+        _onProgress = setProgress;
 
+        var file;
         try {
-            var blob = await _fetchWithProgress('/api/photo/{code}?dl=1', setProgress);
-
-            /* Show 100% briefly */
-            fill.classList.remove('indeterminate');
-            fill.style.width = '100%';
-            label.textContent = '100%';
-
-            var extMap = { 'image/png': 'png', 'image/gif': 'gif', 'image/webp': 'webp' };
-            var ext  = extMap[blob.type] || 'jpg';
-            var filename = 'photo_{code}.' + ext;
-
-            /* Web Share API — mobile only (pointer: coarse); desktop goes straight to blob download */
-            var shared = false;
-            var isTouchDevice = window.matchMedia('(pointer: coarse)').matches;
-            if (isTouchDevice && navigator.canShare) {
-                var file = new File([blob], filename, { type: blob.type });
-                if (navigator.canShare({ files: [file] })) {
-                    resetProgress(600);
-                    btn.textContent = orig;
-                    btn.disabled = false;
-                    try {
-                        await navigator.share({ files: [file] });
-                        shared = true;
-                    } catch (err) {
-                        shared = (err.name === 'AbortError'); /* cancelled = handled */
-                    }
-                }
-            }
-            if (shared) return;
-
-            /* Fallback: trigger browser download via blob URL */
-            var url = URL.createObjectURL(blob);
-            var a = document.createElement('a');
-            a.href = url;
-            a.download = filename;
-            document.body.appendChild(a);
-            a.click();
-            document.body.removeChild(a);
-            setTimeout(function () { URL.revokeObjectURL(url); }, 5000);
-            resetProgress(800);
-
+            file = await _loadPhoto();
         } catch (err) {
+            _onProgress = null;
             wrap.style.display = 'none';
             document.getElementById('dl-error').style.display = 'block';
-        } finally {
-            btn.textContent = orig;
-            btn.disabled = false;
+            restoreBtn();
+            return;
+        }
+        _onProgress = null;
+        fill.classList.remove('indeterminate');
+        fill.style.width = '100%';
+        label.textContent = '100%';
+        resetProgress(600);
+
+        if (!_canShareFiles) {
+            _saveViaDownload(file);
+            restoreBtn();
+            return;
+        }
+        try {
+            await navigator.share({ files: [file] });
+            restoreBtn();
+        } catch (err) {
+            if (err && err.name === 'AbortError') { restoreBtn(); return; }
+            if (err && err.name === 'NotAllowedError') {
+                /* 等下載太久，iOS 不再視為使用者點擊：請使用者再點一次（照片已就緒，會立刻開分享選單） */
+                btn.dataset.i18n = 'dl.saveReady';
+                btn.textContent = t('dl.saveReady');
+                btn.disabled = false;
+                return;
+            }
+            _saveViaDownload(file);
+            restoreBtn();
         }
     });
 
     /* ── Hide mobile hint when Web Share API is available ── */
     (function () {
         var hint = document.getElementById('mobile-hint');
-        if (hint && navigator.canShare) hint.style.display = 'none';
+        if (hint && _canShareFiles) hint.style.display = 'none';
     })();
 </script>
 </body>
