@@ -681,14 +681,13 @@
         /* ── 手機版（≤760px）：觸控尺寸、整排按鈕、欄位上下排列 ──
            掛勾 class：.card-head-actions 標題列按鈕群、.btn-row 一排等寬按鈕、
            .m-full 單獨一顆時撐滿、.m-stack 文字與按鈕改上下排、.field-row 標籤在上、
-           .m-one-col 兩欄表單改單欄、.modal-actions 視窗按鈕 */
+           .m-one-col 兩欄表單改單欄；確認／改密碼視窗維持置中，不改成底部彈出 */
         @media (max-width: 760px) {
             .admin-main .px-5 { padding-left: 1rem; padding-right: 1rem; }
             .admin-main .p-5 { padding: 1rem; }
 
             /* 觸控目標至少 44px；輸入框 16px 字級，iPhone 點進去才不會自動放大畫面 */
-            .admin-main .btn-primary, .admin-main .btn-secondary, .admin-main .btn-danger,
-            .modal-actions > button {
+            .admin-main .btn-primary, .admin-main .btn-secondary, .admin-main .btn-danger {
                 display: inline-flex; align-items: center; justify-content: center;
                 min-height: 44px; padding: 0 16px; font-size: 0.8rem;
             }
@@ -753,13 +752,6 @@
             .logs-query { flex: 1 1 100%; min-width: 0; }
             .logs-check { min-height: 32px; }
 
-            /* 確認視窗改為底部彈出，按鈕平分 */
-            .confirm-overlay, #pwModal { align-items: flex-end; padding: 0; }
-            .confirm-dialog, #pwForm {
-                width: 100%; max-width: none; margin: 0; border-radius: 1rem 1rem 0 0;
-                padding: 1.25rem 1rem calc(1rem + env(safe-area-inset-bottom));
-            }
-            .modal-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; }
             .toast { left: 0.75rem; right: 0.75rem; bottom: calc(0.75rem + env(safe-area-inset-bottom)); max-width: none; }
         }
     </style>
@@ -1661,7 +1653,7 @@
             </div>
             <p id="pwModalErr" class="hidden text-xs text-red-400 font-light"></p>
         </div>
-        <div class="flex justify-end gap-2 pt-1 modal-actions">
+        <div class="flex justify-end gap-2 pt-1">
             <button id="pwCancelBtn" type="button" class="btn-secondary" data-i18n="btn.cancel">取消</button>
             <button id="pwSubmitBtn" type="submit" class="btn-primary" data-i18n="pw.submit">確認變更</button>
         </div>
@@ -5856,7 +5848,7 @@
             <label for="confirmPassword" class="block text-xs text-wa-blue font-light mb-1" data-i18n="confirm.passwordLabel">請輸入你的密碼以確認</label>
             <input type="password" id="confirmPassword" class="wa-input w-full" autocomplete="current-password">
         </div>
-        <div class="flex justify-end gap-2 modal-actions">
+        <div class="flex justify-end gap-2">
             <button id="confirmCancelBtn" type="button" class="btn-secondary" data-i18n="btn.cancel">取消</button>
             <button id="confirmAcceptBtn" type="button" class="btn-primary" data-i18n="btn.continue">繼續</button>
         </div>
