@@ -1656,9 +1656,9 @@
                         <div id="restoreUploadForm" class="space-y-3">
                             <p id="restoreWindowHint" class="text-xs text-wa-blue font-light"></p>
                             <label class="block text-xs text-wa-blue font-light" for="restoreFile" data-i18n="restore.backupFileLabel">備份檔（.pbbak）</label>
-                            <input type="file" id="restoreFile" accept=".pbbak" class="wa-input">
+                            <input type="file" id="restoreFile" class="wa-input">
                             <label class="block text-xs text-wa-blue font-light" for="restoreKeyFile" data-i18n="restore.keyFileLabel">同一組的金鑰檔（.pbkey）</label>
-                            <input type="file" id="restoreKeyFile" accept=".pbkey,application/json" class="wa-input">
+                            <input type="file" id="restoreKeyFile" class="wa-input">
                             <button id="restoreUploadBtn" class="btn-secondary m-full" data-i18n="restore.upload">上傳並驗證</button>
                         </div>
                         <div id="restoreKeyRetry" class="hidden space-y-3">
@@ -1667,7 +1667,7 @@
                                 <p id="restoreKeyRetryError" class="text-xs text-red-400 font-light"></p>
                                 <p id="restoreKeyDeadline" class="text-xs text-red-400 font-light"></p>
                             </div>
-                            <input type="file" id="restoreRetryKeyFile" accept=".pbkey,application/json" class="wa-input">
+                            <input type="file" id="restoreRetryKeyFile" class="wa-input">
                             <div class="flex items-center gap-3 btn-row">
                                 <button id="restoreRetryKeyBtn" class="btn-secondary" data-i18n="restore.verifyWithKey">用這個金鑰檔驗證</button>
                                 <button id="restoreRetryCancelBtn" class="btn-secondary" data-i18n="restore.cancel">取消</button>
@@ -2163,6 +2163,9 @@
             'restore.verifyWithKey': '用這個金鑰檔驗證',
             'restore.upload':      '上傳並驗證',
             'restore.chooseFile':  '請先選擇 .pbbak 備份檔',
+            'restore.notBackup':   '「{v}」不是拍貼機的加密備份檔（.pbbak），請重新選擇',
+            'restore.notKey':      '「{v}」不是拍貼機的金鑰檔（.pbkey），請重新選擇',
+            'restore.swapped':     '備份檔和金鑰檔好像放反了，請對調後再上傳',
             'restore.uploading':   '上傳中',
             'restore.verifying':   '正在解密並驗證備份…',
             'restore.verified':    '備份驗證通過，內容如下：',
@@ -2618,6 +2621,9 @@
             'restore.verifyWithKey': 'Verify with this key file',
             'restore.upload':      'Upload & Verify',
             'restore.chooseFile':  'Please choose a .pbbak backup file first',
+            'restore.notBackup':   '"{v}" is not a photobooth encrypted backup (.pbbak). Please choose again',
+            'restore.notKey':      '"{v}" is not a photobooth key file (.pbkey). Please choose again',
+            'restore.swapped':     'The backup file and key file seem to be swapped. Swap them and upload again',
             'restore.uploading':   'Uploading',
             'restore.verifying':   'Decrypting and verifying backup…',
             'restore.verified':    'Backup verified. It contains:',
@@ -6521,6 +6527,27 @@
         }
     }
 
+    // 備份檔開頭固定是 PBBAKENC（見 backup_crypto.MAGIC）
+    async function _looksLikeBackupFile(file) {
+        try {
+            const head = new Uint8Array(await file.slice(0, 8).arrayBuffer());
+            return String.fromCharCode(...head) === 'PBBAKENC';
+        } catch (_) {
+            return false;
+        }
+    }
+
+    // 金鑰檔是小型 JSON，format 固定（見 backup_keys.KEY_FILE_FORMAT）
+    async function _looksLikeKeyFile(file) {
+        if (!file || file.size > 4096) return false;
+        try {
+            const data = JSON.parse((await file.text()).replace(/^\uFEFF/, ''));
+            return data?.format === 'photobooth-backup-key';
+        } catch (_) {
+            return false;
+        }
+    }
+
     async function uploadRestoreBackup() {
         const file = document.getElementById('restoreFile').files[0];
         const keyFile = document.getElementById('restoreKeyFile').files[0];
@@ -6530,6 +6557,18 @@
         }
         if (!keyFile) {
             showToast(t('restore.chooseKey'), 'error');
+            return;
+        }
+        // 不用 accept 限制副檔名（iPhone/iPad 會把 .pbbak/.pbkey 變成灰色無法點選），改在這裡先檢查內容；
+        // 伺服器仍會完整驗證。
+        const backupIsKey = await _looksLikeKeyFile(file);
+        if (!(await _looksLikeBackupFile(file))) {
+            const swapped = backupIsKey && await _looksLikeBackupFile(keyFile);
+            showToast(swapped ? t('restore.swapped') : _fill('restore.notBackup', { v: file.name }), 'error');
+            return;
+        }
+        if (!(await _looksLikeKeyFile(keyFile))) {
+            showToast(_fill('restore.notKey', { v: keyFile.name }), 'error');
             return;
         }
         // 伺服器上限 4096，超過一定不是有效金鑰檔
@@ -6577,6 +6616,10 @@
         const keyFile = input.files[0];
         if (!keyFile || !_restorePendingId) {
             showToast(t('restore.chooseKey'), 'error');
+            return;
+        }
+        if (!(await _looksLikeKeyFile(keyFile))) {
+            showToast(_fill('restore.notKey', { v: keyFile.name }), 'error');
             return;
         }
         const btn = document.getElementById('restoreRetryKeyBtn');
