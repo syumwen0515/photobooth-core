@@ -418,6 +418,7 @@
         .access-reset { font-size: 0.7rem; color: var(--wa-blue, #b8c5d6); text-decoration: underline; text-underline-offset: 2px; background: none; border: none; padding: 0; cursor: pointer; margin-left: 8px; }
         .access-ip { font-size: 0.8rem; }
         .access-warning { color: #b45309; }
+        #cfWarning { white-space: pre-line; }
         .policy-editor { width: 100%; min-height: 16rem; resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.8rem; line-height: 1.5; tab-size: 2; white-space: pre; overflow-wrap: normal; overflow-x: auto; }
         .policy-status { font-size: 0.8rem; white-space: pre-wrap; }
         .policy-status.policy-error { color: #b91c1c; }
@@ -469,7 +470,7 @@
 
         /* Misc elements */
         #bgImg              { max-height: 160px; object-fit: cover; }
-        #lineDot, #ngrokDot { background: var(--wa-light); }
+        #lineDot, #ngrokDot, #cfDot { background: var(--wa-light); }
         #gallerySettingsMsg, #selfieSettingsMsg { display: none; }
         #saveSelfieBtn    { font-size: 0.75rem; padding: 6px 16px; }
         /* ── 模板列表 ── */
@@ -779,7 +780,8 @@
             .field-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.35rem 0.5rem; align-items: center; }
             .field-row > span:first-child { grid-column: 1 / -1; }
             .field-row > .wa-input { width: 100%; }
-            .field-row > #ngrokTokenSaved { grid-column: 1 / -1; grid-row: 3; }
+            .field-row > #ngrokTokenSaved, .field-row > #cfTokenSaved { grid-column: 1 / -1; grid-row: 3; }
+            #cfModeRow > select, #cfHostnameRow > input { grid-column: 1 / -1; }
             .field-row > a { max-width: none; }
             .field-row > button { margin-left: 0; }
 
@@ -858,6 +860,7 @@
             <a href="#content" class="nav-item" data-page="content"><span data-i18n="nav.content">首頁內容</span></a>
             <p class="nav-group" data-i18n="nav.group.connect">連線</p>
             <a href="#ngrok" class="nav-item" data-page="ngrok"><span data-i18n="nav.ngrok">外網 ngrok</span><span class="nav-dot" id="navDot-ngrok" aria-hidden="true"></span></a>
+            <a href="#cloudflare" class="nav-item" data-page="cloudflare"><span data-i18n="nav.cloudflare">Cloudflare Tunnel</span><span class="nav-dot" id="navDot-cloudflare" aria-hidden="true"></span></a>
             <a href="#line" class="nav-item" data-page="line"><span data-i18n="nav.line">LINE BOT</span><span class="nav-dot" id="navDot-line" aria-hidden="true"></span></a>
             <p class="nav-group" data-i18n="nav.group.security">安全</p>
             <a href="#accounts" class="nav-item" data-page="accounts"><span data-i18n="nav.accounts">帳號</span></a>
@@ -885,6 +888,7 @@
             </optgroup>
             <optgroup data-i18n-optgroup="nav.group.connect" label="連線">
                 <option value="ngrok" data-i18n="nav.ngrok">外網 ngrok</option>
+                <option value="cloudflare" data-i18n="nav.cloudflare">Cloudflare Tunnel</option>
                 <option value="line" data-i18n="nav.line">LINE BOT</option>
             </optgroup>
             <optgroup data-i18n-optgroup="nav.group.security" label="安全">
@@ -1413,6 +1417,65 @@
         </div>
     </section>
 
+    <section id="page-cloudflare" class="admin-page" data-page="cloudflare" data-group="connect">
+        <!-- ▸ Cloudflare Tunnel（cloudflared） -->
+        <div id="cloudflareCard" class="wa-card">
+            <div class="card-head">
+                <div class="card-title-group">
+                    <span class="card-title" data-i18n="cf.title">Cloudflare Tunnel</span>
+                    <span id="cfBadge" class="card-desc"></span>
+                </div>
+            </div>
+            <div>
+                <div class="px-5 pb-5 space-y-3">
+                    <div class="pt-4 space-y-3">
+                        <div class="flex items-center justify-between flex-wrap gap-3">
+                            <div class="flex items-center gap-2">
+                                <span id="cfDot" class="inline-block w-2 h-2 rounded-full"></span>
+                                <span id="cfStatus" class="text-sm font-light text-wa-blue">未啟動</span>
+                            </div>
+                            <div class="flex items-center gap-2">
+                                <button id="cfStartBtn" class="btn-primary" data-i18n="cf.start">啟動 Cloudflare</button>
+                                <button id="cfStopBtn" class="hidden btn-danger" data-i18n="cf.stop">停止</button>
+                            </div>
+                        </div>
+                        <div id="cfBinaryRow" class="flex items-center gap-2 field-row">
+                            <span class="text-xs text-wa-blue font-light whitespace-nowrap">cloudflared</span>
+                            <span id="cfBinaryStatus" class="text-xs text-wa-gray font-light flex-1"></span>
+                            <button id="cfInstallBtn" class="hidden btn-secondary whitespace-nowrap" data-i18n="cf.install">下載 cloudflared</button>
+                        </div>
+                        <div id="cfModeRow" class="flex items-center gap-2 field-row cf-admin-row">
+                            <span class="text-xs text-wa-blue font-light whitespace-nowrap" data-i18n="cf.mode">通道類型</span>
+                            <select id="cfModeSelect" class="wa-select flex-1">
+                                <option value="quick" data-i18n="cf.modeQuick">快速通道（免帳號，每次網址不同）</option>
+                                <option value="token" data-i18n="cf.modeToken">具名通道（自己的網域，網址固定）</option>
+                            </select>
+                        </div>
+                        <div id="cfTokenRow" class="flex items-center gap-2 field-row cf-admin-row cf-token-row">
+                            <span class="text-xs text-wa-blue font-light whitespace-nowrap">Tunnel Token</span>
+                            <input id="cfTokenInput" type="password" class="wa-input flex-1" autocomplete="off" data-i18n-placeholder="cf.tokenPlaceholder">
+                            <span id="cfTokenSaved" class="text-xs text-wa-blue/70 font-light hidden" data-i18n="cf.tokenSaved">✓ Token 已儲存</span>
+                            <button id="cfTokenToggle" class="btn-secondary whitespace-nowrap">顯示</button>
+                        </div>
+                        <div id="cfHostnameRow" class="flex items-center gap-2 field-row cf-admin-row cf-token-row">
+                            <span class="text-xs text-wa-blue font-light whitespace-nowrap" data-i18n="cf.hostname">公開網域</span>
+                            <input id="cfHostnameInput" type="text" class="wa-input flex-1" autocomplete="off" data-i18n-placeholder="cf.hostnamePlaceholder">
+                        </div>
+                        <div id="cfUrlRow" class="hidden flex items-center gap-2 field-row">
+                            <span class="text-xs text-wa-blue font-light whitespace-nowrap" data-i18n="cf.publicUrl">公開網址</span>
+                            <a id="cfUrlLink" href="#" target="_blank" rel="noopener noreferrer"
+                               class="text-xs font-light text-wa-gray underline underline-offset-2 truncate max-w-xs"></a>
+                            <button id="copyCfUrlBtn" class="ml-1 btn-secondary" data-i18n="btn.copy">複製</button>
+                        </div>
+                        <p id="cfWarning" class="access-warning text-xs font-light hidden"></p>
+                        <p id="cfError" class="policy-status policy-error font-light hidden"></p>
+                        <p id="cfHint" class="text-xs text-wa-blue/70 font-light"></p>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </section>
+
     <section id="page-line" class="admin-page" data-page="line" data-group="connect">
         <!-- ▸ LINE BOT -->
         <div id="lineCard" class="wa-card">
@@ -1612,7 +1675,7 @@
                             <div class="flex items-center justify-between">
                                 <div>
                                     <span class="text-sm font-light text-wa-gray" data-i18n="backup.includeSensitive">包含高敏感資料</span>
-                                    <span class="block text-xs text-wa-blue font-light mt-0.5" data-i18n="backup.includeSensitiveHint">帳號密碼雜湊、LINE 憑證、ngrok token、網域與 Traffic Policy。不包含時，還原會沿用伺服器目前的帳號與憑證。</span>
+                                    <span class="block text-xs text-wa-blue font-light mt-0.5" data-i18n="backup.includeSensitiveHint">帳號密碼雜湊、LINE 憑證、ngrok token、網域與 Traffic Policy、Cloudflare Tunnel Token。不包含時，還原會沿用伺服器目前的帳號與憑證。</span>
                                 </div>
                                 <label class="toggle-switch">
                                     <input type="checkbox" id="backupIncludeSensitive">
@@ -1731,7 +1794,7 @@
             </div>
             <div>
                 <div class="px-5 pb-5 space-y-3">
-                    <p class="text-xs text-wa-blue font-light pt-4" data-i18n="logs.intro">密碼、Token、Cookie、LINE／ngrok 憑證與網址中的取件碼一律以 *** 遮蔽。記錄的詳細程度由「安全 → 系統參數」的日誌等級決定。</p>
+                    <p class="text-xs text-wa-blue font-light pt-4" data-i18n="logs.intro">密碼、Token、Cookie、LINE／ngrok／Cloudflare 憑證與網址中的取件碼一律以 *** 遮蔽。記錄的詳細程度由「安全 → 系統參數」的日誌等級決定。</p>
                     <div class="logs-toolbar">
                         <select id="logsLevel" class="wa-select" aria-label="level">
                             <option value="DEBUG" data-i18n="logs.levelAll">全部等級</option>
@@ -1785,7 +1848,7 @@
                                 <li data-i18n="reset.item4">首頁文字設定</li>
                                 <li data-i18n="reset.item5">系統公告設定</li>
                                 <li data-i18n="reset.item6">網站圖示</li>
-                                <li data-i18n="reset.item7">ngrok 設定</li>
+                                <li data-i18n="reset.item7">ngrok 與 Cloudflare Tunnel 設定</li>
                                 <li data-i18n="reset.item8">Gallery 設定</li>
                                 <li data-i18n="reset.item9">自拍活動設定與所有模板</li>
                                 <li data-i18n="reset.item10">所有自訂字型</li>
@@ -1873,6 +1936,36 @@
             'nav.look': '首頁外觀',
             'nav.content': '首頁內容',
             'nav.ngrok': '外網 ngrok',
+            'nav.cloudflare': 'Cloudflare Tunnel',
+            'ov.tunnel':           '外網發布',
+            'cf.title':            'Cloudflare Tunnel',
+            'cf.start':            '啟動 Cloudflare',
+            'cf.stop':             '停止',
+            'cf.install':          '下載 cloudflared',
+            'cf.binaryFound':      '已安裝 {0}',
+            'cf.binaryMissing':    '尚未安裝，按右邊按鈕從官方 GitHub 下載',
+            'cf.binaryMissingSub': '尚未安裝，請 admin 下載或在伺服器安裝',
+            'cf.binaryManual':     '尚未安裝，請在伺服器安裝 cloudflared（例如 brew install cloudflared）',
+            'cf.mode':             '通道類型',
+            'cf.modeQuick':        '快速通道（免帳號，每次網址不同）',
+            'cf.modeToken':        '具名通道（自己的網域，網址固定）',
+            'cf.tokenPlaceholder': '貼上 Token 或整段安裝指令',
+            'cf.tokenEnv':         '使用環境變數 CLOUDFLARE_TUNNEL_TOKEN',
+            'cf.tokenSaved':       '✓ Token 已儲存',
+            'cf.hostname':         '公開網域',
+            'cf.hostnamePlaceholder': '例如 photo.example.com（可留空）',
+            'cf.hostnameEnv':      '使用環境變數 CLOUDFLARE_TUNNEL_HOSTNAME',
+            'cf.publicUrl':        '公開網址',
+            'cf.modeRunning':      '{0}執行中',
+            'cf.hintQuick':        '快速通道不需要 Cloudflare 帳號，適合測試；網址每次啟動都會改變、同時連線數有限，正式活動請用具名通道。啟動後 QR Code 與 LINE BOT Webhook 會自動改用這個網址；客人的真實 IP 由 Cloudflare 送來，不需另外設定。',
+            'cf.hintToken':        '在 Cloudflare 後台（Zero Trust → Networks → Tunnels）建立通道，Public Hostname 的服務填 http://localhost:{0}，再把畫面上的安裝指令（或其中的 Token）貼到這裡；公開網域留空時會自動使用 Cloudflare 後台設定的網域。啟動後 QR Code 與 LINE BOT Webhook 會自動改用這個網域；客人的真實 IP 由 Cloudflare 送來，不需另外設定。',
+            'cf.warnNgrok':        '⚠ ngrok 執行中。兩者不能同時使用，請先到「外網 ngrok」停止。',
+            'cf.warnIngress':      '⚠ Cloudflare 後台設定的服務是 {0}，不是這台伺服器的 http://localhost:{1}，客人可能連不到。',
+            'cf.warnNoUrl':        '⚠ 已連上 Cloudflare，但不知道公開網域：請停止後在「公開網域」填入 Cloudflare 後台設定的網域再啟動。',
+            'cf.lastError':        '上次執行意外停止：{0}',
+            'err.cfStartFail':     'Cloudflare Tunnel 啟動失敗: ',
+            'err.cfStopFail':      '停止失敗: ',
+            'err.cfInstallFail':   'cloudflared 下載失敗: ',
             'nav.line': 'LINE BOT',
             'nav.accounts': '帳號',
             'nav.access': '存取限制',
@@ -1887,7 +1980,7 @@
             'unsaved.count': '有 {0} 項變更尚未儲存',
             'ops.title': '維運參數',
             'backup.confirm': '建立加密備份（不含高敏感資料）。請輸入目前的密碼確認。',
-            'backup.confirmSensitive': '建立包含帳號密碼雜湊與 LINE／ngrok 憑證的加密備份。請輸入目前的密碼確認。',
+            'backup.confirmSensitive': '建立包含帳號密碼雜湊與 LINE／ngrok／Cloudflare 憑證的加密備份。請輸入目前的密碼確認。',
             'announcement.enable': '顯示公告',
             'ov.loading': '載入中…',
             'ov.on': '開啟',
@@ -2082,16 +2175,16 @@
             'access.intro':        '每行一項，空白代表不限制。儲存前會確認你目前的連線仍然可以進入後台。萬一被擋在外面：用 SSH 登入伺服器執行 python -m app.settings_cli reset-access，幾秒內會清除白名單與信任網址；或用 SSH 通道（ssh -L）從本機開啟後台。有設定環境變數的項目以環境變數為準，這裡只能查看。',
             'access.saveConfirm':  '變更後台存取限制：設定錯誤可能讓你無法進入後台（可用 SSH 還原）。請輸入目前密碼確認。',
             'access.clientIp':     '你目前的連線 IP：{0}',
-            'access.proxyIgnored': '⚠ 這個連線經本機的 ngrok 或反向代理轉送，但伺服器沒有信任它的 X-Forwarded-For，所有訪客都會被當成 127.0.0.1（共用速率限制，一個掃描機器人就會擋住全部人；IP 白名單也無法使用）。請在環境變數檔設定 TRUSTED_PROXY_IPS=127.0.0.1,::1 並重啟服務。',
+            'access.proxyIgnored': '⚠ 這個連線經本機的 ngrok、cloudflared 或反向代理轉送，但伺服器沒有信任它的 X-Forwarded-For，所有訪客都會被當成 127.0.0.1（共用速率限制，一個掃描機器人就會擋住全部人；IP 白名單也無法使用）。請在環境變數檔設定 TRUSTED_PROXY_IPS=127.0.0.1,::1 並重啟服務。',
             'access.clientLocal':  '你目前的連線 IP：{0}（在伺服器本機或經 SSH 通道直接連線，白名單不會擋住這個連線）',
             'access.group.admin':  '後台存取',
             'access.group.scan':   '掃描偵測路徑',
             'access.resetOne':     '恢復預設',
             'access.empty':        '（空白：不限制）',
             'access.admin_allowed_networks': '管理員 IP 白名單',
-            'access.admin_allowed_networks.hint': '只有這些 IP 或網段可以進入後台與登入頁，例如 192.168.1.0/24。經過 ngrok 或反向代理時，需要另外設定 TRUSTED_PROXY_IPS 才能看到真實 IP。',
+            'access.admin_allowed_networks.hint': '只有這些 IP 或網段可以進入後台與登入頁，例如 192.168.1.0/24。從後台啟動的 ngrok 或 Cloudflare Tunnel 會自動看到真實 IP；其他反向代理需要另外設定 TRUSTED_PROXY_IPS。',
             'access.csrf_trusted_origins': '額外信任的後台網址',
-            'access.csrf_trusted_origins.hint': '從這些網址操作後台時才接受（公開網址與目前的 ngrok 網址已自動信任），例如 https://photo.example.com。',
+            'access.csrf_trusted_origins.hint': '從這些網址操作後台時才接受（公開網址與目前的 ngrok／Cloudflare 網址已自動信任），例如 https://photo.example.com。',
             'access.cors_origins': '允許跨來源讀取的網址（CORS）',
             'access.cors_origins.hint': '只有需要讓其他網站的網頁呼叫本系統 API 時才填寫；一般使用請保持空白。',
             'access.scan_sensitive_paths': '敏感路徑',
@@ -2174,8 +2267,8 @@
             'restore.createdAt':   '建立時間：{v}',
             'restore.photos':      '照片：{v} 張',
             'restore.files':       '檔案數：{v}（共 {size}）',
-            'restore.withSensitive': '此備份包含帳號與憑證：還原後的帳號密碼、LINE 與 ngrok 設定會換成備份中的版本，請用備份當時的密碼登入。',
-            'restore.withoutSensitive': '此備份不含帳號與憑證：還原後會沿用目前的帳號密碼、LINE 與 ngrok 設定。',
+            'restore.withSensitive': '此備份包含帳號與憑證：還原後的帳號密碼、LINE、ngrok 與 Cloudflare Tunnel 設定會換成備份中的版本，請用備份當時的密碼登入。',
+            'restore.withoutSensitive': '此備份不含帳號與憑證：還原後會沿用目前的帳號密碼、LINE、ngrok 與 Cloudflare Tunnel 設定。',
             'restore.confirm':     '確認還原',
             'restore.cancel':      '取消',
             'restore.confirmDialog': '確定要還原嗎？目前所有照片與設定會被取代（原資料會保留在伺服器上），網站會暫停服務，完成後所有人都需要重新登入。',
@@ -2192,7 +2285,7 @@
             'restore.previousDeleted': '已刪除',
             'restore.failedAction': '操作失敗：',
             'logs.title':          '系統日誌',
-            'logs.intro':          '密碼、Token、Cookie、LINE／ngrok 憑證與網址中的取件碼一律以 *** 遮蔽。記錄的詳細程度由「安全 → 系統參數」的日誌等級決定。',
+            'logs.intro':          '密碼、Token、Cookie、LINE／ngrok／Cloudflare 憑證與網址中的取件碼一律以 *** 遮蔽。記錄的詳細程度由「安全 → 系統參數」的日誌等級決定。',
             'logs.levelAll':       '全部等級',
             'logs.search':         '搜尋文字',
             'logs.hideIps':        '遮蔽 IP',
@@ -2229,7 +2322,7 @@
             'backup.title':        '加密備份',
             'backup.intro':        '備份包含所有照片、取件碼、模板、字型與網站設定（不含縮圖快取）。每份備份都用一把新產生的專屬金鑰加密（AES-256-GCM），伺服器不保存金鑰；只有同一組的備份檔與金鑰檔才能還原，檔案被修改、解壓縮後重新壓縮都會無法還原。',
             'backup.includeSensitive': '包含高敏感資料',
-            'backup.includeSensitiveHint': '帳號密碼雜湊、LINE 憑證、ngrok token、網域與 Traffic Policy。不包含時，還原會沿用伺服器目前的帳號與憑證。',
+            'backup.includeSensitiveHint': '帳號密碼雜湊、LINE 憑證、ngrok token、網域與 Traffic Policy、Cloudflare Tunnel Token。不包含時，還原會沿用伺服器目前的帳號與憑證。',
             'backup.create':       '建立備份',
             'backup.download':     '② 下載備份檔',
             'backup.keyWarning':   '每份備份都有專屬的金鑰檔（.pbkey），還原時兩個檔案缺一不可，而且必須是同一組。請把金鑰檔與備份檔分開保存：遺失金鑰檔就無法還原那份備份；兩個放在一起的話，拿到的人就能解開備份。',
@@ -2255,7 +2348,7 @@
             'reset.item4':         '首頁文字設定',
             'reset.item5':         '系統公告設定',
             'reset.item6':         '網站圖示',
-            'reset.item7':         'ngrok 設定',
+            'reset.item7':         'ngrok 與 Cloudflare Tunnel 設定',
             'reset.item8':         'Gallery 設定',
             'reset.item9':         '自拍活動設定與所有模板',
             'reset.item10':        '所有自訂字型',
@@ -2294,7 +2387,7 @@
             'confirm.deleteBg':    '確定要移除底圖嗎？',
             'confirm.deleteFavicon': '確定要移除網站圖示嗎？',
             'confirm.deletePhoto': '確定要刪除這張照片嗎？',
-            'confirm.reset':       '確定要重置系統？這將清除 ngrok 與 LINE BOT 設定、所有照片與取件碼、底圖、網站圖示、首頁文字、系統公告、Gallery 設定、自拍活動與模板，以及所有自訂字型。帳號資料不受影響。此操作無法復原。',
+            'confirm.reset':       '確定要重置系統？這將清除 ngrok、Cloudflare Tunnel 與 LINE BOT 設定、所有照片與取件碼、底圖、網站圖示、首頁文字、系統公告、Gallery 設定、自拍活動與模板，以及所有自訂字型。帳號資料不受影響。此操作無法復原。',
             'err.fillFields':      '請填寫帳號與密碼',
             'err.fillLine':        '請填寫 Channel Secret 與 Access Token',
             'err.pwEmpty':         '請輸入新密碼',
@@ -2331,6 +2424,36 @@
             'nav.look': 'Homepage Look',
             'nav.content': 'Homepage Content',
             'nav.ngrok': 'ngrok Tunnel',
+            'nav.cloudflare': 'Cloudflare Tunnel',
+            'ov.tunnel':           'Public access',
+            'cf.title':            'Cloudflare Tunnel',
+            'cf.start':            'Start Cloudflare',
+            'cf.stop':             'Stop',
+            'cf.install':          'Download cloudflared',
+            'cf.binaryFound':      'Installed {0}',
+            'cf.binaryMissing':    'Not installed; download it from the official GitHub with the button',
+            'cf.binaryMissingSub': 'Not installed; ask admin to download it or install it on the server',
+            'cf.binaryManual':     'Not installed; install cloudflared on the server (e.g. brew install cloudflared)',
+            'cf.mode':             'Tunnel type',
+            'cf.modeQuick':        'Quick tunnel (no account, new URL each time)',
+            'cf.modeToken':        'Named tunnel (your domain, fixed URL)',
+            'cf.tokenPlaceholder': 'Paste the token or the whole install command',
+            'cf.tokenEnv':         'Using env var CLOUDFLARE_TUNNEL_TOKEN',
+            'cf.tokenSaved':       '✓ Token saved',
+            'cf.hostname':         'Public hostname',
+            'cf.hostnamePlaceholder': 'e.g. photo.example.com (optional)',
+            'cf.hostnameEnv':      'Using env var CLOUDFLARE_TUNNEL_HOSTNAME',
+            'cf.publicUrl':        'Public URL',
+            'cf.modeRunning':      '{0} running',
+            'cf.hintQuick':        'A quick tunnel needs no Cloudflare account and is good for testing; the URL changes on every start and concurrent connections are limited, so use a named tunnel for real events. While running, QR codes and the LINE BOT webhook use this URL; real visitor IPs come from Cloudflare with no extra setup.',
+            'cf.hintToken':        'Create a tunnel in Cloudflare (Zero Trust → Networks → Tunnels), set the Public Hostname service to http://localhost:{0}, then paste the install command (or just its token) here; leave the hostname blank to use the one set in Cloudflare. While running, QR codes and the LINE BOT webhook use this hostname; real visitor IPs come from Cloudflare with no extra setup.',
+            'cf.warnNgrok':        '⚠ ngrok is running. They cannot run together; stop it under ngrok Tunnel first.',
+            'cf.warnIngress':      '⚠ The service set in Cloudflare is {0}, not http://localhost:{1} on this server, so visitors may not get through.',
+            'cf.warnNoUrl':        '⚠ Connected to Cloudflare but the public hostname is unknown: stop, enter the hostname set in Cloudflare, then start again.',
+            'cf.lastError':        'Stopped unexpectedly last time: {0}',
+            'err.cfStartFail':     'Cloudflare Tunnel failed to start: ',
+            'err.cfStopFail':      'Stop failed: ',
+            'err.cfInstallFail':   'cloudflared download failed: ',
             'nav.line': 'LINE BOT',
             'nav.accounts': 'Accounts',
             'nav.access': 'Access Control',
@@ -2345,7 +2468,7 @@
             'unsaved.count': '{0} unsaved change(s)',
             'ops.title': 'Operations',
             'backup.confirm': 'Create an encrypted backup (without sensitive data). Enter your current password to confirm.',
-            'backup.confirmSensitive': 'Create an encrypted backup that includes password hashes and LINE / ngrok credentials. Enter your current password to confirm.',
+            'backup.confirmSensitive': 'Create an encrypted backup that includes password hashes and LINE / ngrok / Cloudflare credentials. Enter your current password to confirm.',
             'announcement.enable': 'Show announcement',
             'ov.loading': 'Loading…',
             'ov.on': 'On',
@@ -2540,16 +2663,16 @@
             'access.intro':        'One entry per line; empty means no restriction. Before saving, the server checks that your current connection can still reach the admin page. If you get locked out, SSH into the server and run python -m app.settings_cli reset-access (applied within seconds), or open the admin page through an SSH tunnel (ssh -L). Items set by an environment variable are read-only here.',
             'access.saveConfirm':  'Change admin access restrictions? A mistake can lock you out of the admin page (fixable over SSH). Enter your current password to confirm.',
             'access.clientIp':     'Your current IP: {0}',
-            'access.proxyIgnored': '⚠ This connection came through a local ngrok or reverse proxy, but the server does not trust its X-Forwarded-For, so every visitor is seen as 127.0.0.1 (shared rate limits, one scanner blocks everyone, IP allowlist unusable). Set TRUSTED_PROXY_IPS=127.0.0.1,::1 in the environment file and restart the service.',
+            'access.proxyIgnored': '⚠ This connection came through a local ngrok, cloudflared or reverse proxy, but the server does not trust its X-Forwarded-For, so every visitor is seen as 127.0.0.1 (shared rate limits, one scanner blocks everyone, IP allowlist unusable). Set TRUSTED_PROXY_IPS=127.0.0.1,::1 in the environment file and restart the service.',
             'access.clientLocal':  'Your current IP: {0} (direct local or SSH-tunnel connection, never blocked by the allowlist)',
             'access.group.admin':  'Admin access',
             'access.group.scan':   'Scan detection paths',
             'access.resetOne':     'Restore default',
             'access.empty':        '(empty: no restriction)',
             'access.admin_allowed_networks': 'Admin IP allowlist',
-            'access.admin_allowed_networks.hint': 'Only these IPs or ranges may open the admin and login pages, e.g. 192.168.1.0/24. Behind ngrok or a reverse proxy, set TRUSTED_PROXY_IPS to see real client IPs.',
+            'access.admin_allowed_networks.hint': 'Only these IPs or ranges may open the admin and login pages, e.g. 192.168.1.0/24. ngrok or Cloudflare Tunnel started here see real client IPs automatically; other reverse proxies need TRUSTED_PROXY_IPS.',
             'access.csrf_trusted_origins': 'Extra trusted admin URLs',
-            'access.csrf_trusted_origins.hint': 'Admin actions are accepted from these origins (the public URL and current ngrok URL are trusted automatically), e.g. https://photo.example.com.',
+            'access.csrf_trusted_origins.hint': 'Admin actions are accepted from these origins (the public URL and current ngrok / Cloudflare URL are trusted automatically), e.g. https://photo.example.com.',
             'access.cors_origins': 'Cross-origin readers (CORS)',
             'access.cors_origins.hint': 'Only needed when pages on another site call this API; leave empty for normal use.',
             'access.scan_sensitive_paths': 'Sensitive paths',
@@ -2632,8 +2755,8 @@
             'restore.createdAt':   'Created: {v}',
             'restore.photos':      'Photos: {v}',
             'restore.files':       'Files: {v} ({size} total)',
-            'restore.withSensitive': 'This backup includes accounts and credentials: passwords, LINE and ngrok settings will be replaced by the backup versions. Sign in with the password from when the backup was made.',
-            'restore.withoutSensitive': 'This backup excludes accounts and credentials: the current passwords, LINE and ngrok settings are kept.',
+            'restore.withSensitive': 'This backup includes accounts and credentials: passwords, LINE, ngrok and Cloudflare Tunnel settings will be replaced by the backup versions. Sign in with the password from when the backup was made.',
+            'restore.withoutSensitive': 'This backup excludes accounts and credentials: the current passwords, LINE, ngrok and Cloudflare Tunnel settings are kept.',
             'restore.confirm':     'Restore Now',
             'restore.cancel':      'Cancel',
             'restore.confirmDialog': 'Restore this backup? All current photos and settings will be replaced (the current data is kept on the server), the site will pause, and everyone must sign in again.',
@@ -2650,7 +2773,7 @@
             'restore.previousDeleted': 'Deleted',
             'restore.failedAction': 'Action failed: ',
             'logs.title':          'System Logs',
-            'logs.intro':          'Passwords, tokens, cookies, LINE/ngrok credentials and pickup codes in URLs are always masked as ***. How much is recorded depends on the log level under Security → System Settings.',
+            'logs.intro':          'Passwords, tokens, cookies, LINE/ngrok/Cloudflare credentials and pickup codes in URLs are always masked as ***. How much is recorded depends on the log level under Security → System Settings.',
             'logs.levelAll':       'All levels',
             'logs.search':         'Search text',
             'logs.hideIps':        'Mask IPs',
@@ -2687,7 +2810,7 @@
             'backup.title':        'Encrypted Backup',
             'backup.intro':        'Includes all photos, pickup codes, templates, fonts and site settings (thumbnail cache excluded). Each backup is encrypted (AES-256-GCM) with a freshly generated key of its own, which the server does not keep; only the matching backup and key file can restore it, and any modification, or unzipping and re-zipping, makes it unrestorable.',
             'backup.includeSensitive': 'Include high-sensitivity data',
-            'backup.includeSensitiveHint': 'Account password hashes, LINE credentials, ngrok token, domain and Traffic Policy. When excluded, restore keeps the server\'s current accounts and credentials.',
+            'backup.includeSensitiveHint': 'Account password hashes, LINE credentials, ngrok token, domain and Traffic Policy, Cloudflare Tunnel token. When excluded, restore keeps the server\'s current accounts and credentials.',
             'backup.create':       'Create Backup',
             'backup.download':     '② Download backup file',
             'backup.keyWarning':   'Every backup has its own key file (.pbkey). Restoring needs both files, and they must be a matching pair. Store the key file apart from the backup: without it that backup cannot be restored, and anyone holding both can decrypt it.',
@@ -2713,7 +2836,7 @@
             'reset.item4':         'Homepage text settings',
             'reset.item5':         'System announcement settings',
             'reset.item6':         'Website icon',
-            'reset.item7':         'ngrok settings',
+            'reset.item7':         'ngrok and Cloudflare Tunnel settings',
             'reset.item8':         'Gallery settings',
             'reset.item9':         'Selfie event settings and all templates',
             'reset.item10':        'All custom fonts',
@@ -2752,7 +2875,7 @@
             'confirm.deleteBg':    'Remove the background image?',
             'confirm.deleteFavicon': 'Remove the website icon?',
             'confirm.deletePhoto': 'Delete this photo?',
-            'confirm.reset':       'Reset system? This will clear ngrok and LINE BOT settings, all photos and pickup codes, background image, website icon, homepage text, announcement and Gallery settings, selfie event settings and templates, and all custom fonts. Account data is not affected. This cannot be undone.',
+            'confirm.reset':       'Reset system? This will clear ngrok, Cloudflare Tunnel and LINE BOT settings, all photos and pickup codes, background image, website icon, homepage text, announcement and Gallery settings, selfie event settings and templates, and all custom fonts. Account data is not affected. This cannot be undone.',
             'err.fillFields':      'Please enter username and password',
             'err.fillLine':        'Please enter Channel Secret and Access Token',
             'err.pwEmpty':         'Please enter a new password',
@@ -3116,6 +3239,7 @@
         if (pageId === 'audit' && _logsIsSuperAdmin) loadAudit();
         if (pageId === 'logs' && _logsIsSuperAdmin) loadLogs();
         if (pageId === 'overview') refreshOverview();
+        if (pageId === 'cloudflare') loadCloudflareStatus();
     }
 
     // 頁面的卡片全部對目前帳號隱藏（例如子帳號的「系統」頁）時，連選單項目一起隱藏
@@ -3188,7 +3312,8 @@
     // 總覽：從各頁已載入的資料彙整，不另外打 API（最近操作除外）
     // ═══════════════════════════════════════════════
     const _ov = {
-        photos: null, selfie: null, templates: null, ngrok: null, ngrokUrl: '', line: null, lineWebhook: '',
+        photos: null, selfie: null, templates: null, ngrok: null, ngrokUrl: '', cloudflare: null, cloudflareUrl: '',
+        line: null, lineWebhook: '',
         gallery: null, announcement: null, snow: null, proxyWarning: false, recent: null,
     };
     let _ovRenderQueued = false;
@@ -3259,9 +3384,13 @@
             _ovTile('selfie', t('ov.selfie'), _ov.selfie === null ? null : (_ov.selfie ? 'ok' : 'off'),
                 _ov.selfie === null ? loading : t(_ov.selfie ? 'ov.open' : 'ov.closed'),
                 _ov.templates === null ? '' : t('ov.templateCount', _ov.templates)),
-            _ovTile('ngrok', t('nav.ngrok'), _ov.ngrok === null ? null : (_ov.ngrok ? 'ok' : 'off'),
-                _ov.ngrok === null ? loading : t(_ov.ngrok ? 'status.running' : 'status.stopped'),
-                _ov.ngrok ? _ov.ngrokUrl : ''),
+            // 外網發布：ngrok 與 Cloudflare Tunnel 同時只會有一個執行
+            _ovTile(_ov.cloudflare && !_ov.ngrok ? 'cloudflare' : 'ngrok', t('ov.tunnel'),
+                _ov.ngrok === null ? null : ((_ov.ngrok || _ov.cloudflare) ? 'ok' : 'off'),
+                _ov.ngrok === null ? loading
+                    : _ov.ngrok ? `ngrok · ${t('status.running')}`
+                    : _ov.cloudflare ? `Cloudflare · ${t('status.running')}` : t('status.stopped'),
+                _ov.ngrok ? _ov.ngrokUrl : (_ov.cloudflare ? _ov.cloudflareUrl : '')),
             _ovTile('line', t('nav.line'), _ov.line === null ? null : (_ov.line ? 'ok' : 'off'),
                 _ov.line === null ? loading : t(_ov.line ? 'status.configured' : 'status.notset'),
                 ''),
@@ -3271,6 +3400,7 @@
         const attention = [];
         if (_ov.selfie && _ov.templates === 0) attention.push(_ovRow(t('ov.warn.noTemplates'), t('ov.fix'), 'selfie'));
         if (_ov.line && !_ov.lineWebhook) attention.push(_ovRow(t('ov.warn.lineNoUrl'), t('ov.fix'), 'ngrok'));
+        if (_ov.cloudflare && !_ov.cloudflareUrl) attention.push(_ovRow(t('cf.warnNoUrl'), t('ov.fix'), 'cloudflare'));
         if (_ov.gallery) attention.push(_ovRow(t('ov.warn.galleryPublic'), t('ov.check'), 'content'));
         if (_ov.proxyWarning) attention.push(_ovRow(t('ov.warn.proxy'), t('ov.check'), 'access'));
         if (!attention.length) attention.push(_ovRow(t('ov.allGood')));
@@ -3307,6 +3437,7 @@
 
         if (_ov.selfie !== null) _setNavDot('selfie', _ov.selfie ? 'ok' : 'off');
         if (_ov.ngrok !== null) _setNavDot('ngrok', _ov.ngrok ? 'ok' : 'off');
+        if (_ov.cloudflare !== null) _setNavDot('cloudflare', _ov.cloudflare ? (_ov.cloudflareUrl ? 'ok' : 'warn') : 'off');
         if (_ov.line !== null) _setNavDot('line', _ov.line ? (_ov.lineWebhook ? 'ok' : 'warn') : 'off');
     }
 
@@ -5279,6 +5410,8 @@
         applyNgrokUI(_ngrokUiState.active, _ngrokUiState.url, _ngrokUiState.hasToken);
         applyLineUI(_lineUiState.configured, _lineUiState.webhookUrl);
         toggleTokenVisibility(false);
+        if (_cf) applyCloudflareUI();
+        toggleCfTokenVisibility(false);
     }
 
     async function startNgrok() {
@@ -5298,6 +5431,7 @@
             saveFormSnapshot('ngrok');
             if (res.data.message) showToast(res.data.message);
             loadLineConfig();
+            loadCloudflareStatus();
         } catch (err) {
             showToast(t('err.ngrokStartFail') + (err.response?.data?.detail || ''), 'error');
         } finally {
@@ -5314,6 +5448,7 @@
             await axios.post(`${API_URL}/api/admin/ngrok/stop`);
             applyNgrokUI(false, null);
             loadLineConfig();
+            loadCloudflareStatus();
         } catch (err) {
             showToast(t('err.ngrokStopFail') + (err.response?.data?.detail || ''), 'error');
         } finally {
@@ -5332,6 +5467,155 @@
     function copyNgrokUrl() {
         const url = document.getElementById('ngrokUrlLink').href;
         if (url && url !== location.href) navigator.clipboard.writeText(url);
+    }
+
+    // ═══════════════════════════════════════════════
+    // Cloudflare Tunnel（cloudflared）
+    // ═══════════════════════════════════════════════
+    const CF_API = `${API_URL}/api/admin/cloudflare`;
+    let _cf = null;   // 最近一次 /cloudflare/status 的結果
+
+    function _cfModeLabel(mode) {
+        return t(mode === 'token' ? 'cf.modeToken' : 'cf.modeQuick').replace(/（.*$|\s*\(.*$/, '');
+    }
+
+    function updateCloudflareFormRows() {
+        const isAdmin = _logsIsSuperAdmin;
+        const running = Boolean(_cf && (_cf.active || _cf.starting));
+        const mode = document.getElementById('cfModeSelect').value;
+        document.querySelectorAll('#cloudflareCard .cf-admin-row').forEach(row => {
+            const tokenOnly = row.classList.contains('cf-token-row');
+            row.classList.toggle('hidden', !isAdmin || running || (tokenOnly && mode !== 'token'));
+        });
+        const port = _cf?.port || location.port || '8000';
+        document.getElementById('cfHint').textContent =
+            (running ? _cf.mode : mode) === 'token' ? t('cf.hintToken', port) : t('cf.hintQuick');
+    }
+
+    function applyCloudflareUI(data) {
+        if (data) _cf = data;
+        const cf = _cf || {};
+        const active = Boolean(cf.active);
+        const url = cf.public_url || '';
+        setOverview({ cloudflare: active, cloudflareUrl: url });
+        const dot = document.getElementById('cfDot');
+        dot.style.background = active ? (url ? '#4ade80' : '#f59e0b') : 'var(--wa-light)';
+        document.getElementById('cfStatus').textContent = active ? t('cf.modeRunning', _cfModeLabel(cf.mode)) : t('status.stopped');
+        document.getElementById('cfBadge').textContent = active ? t('status.connected') : '';
+        document.getElementById('cfStartBtn').classList.toggle('hidden', active);
+        document.getElementById('cfStopBtn').classList.toggle('hidden', !active);
+
+        const binaryStatus = document.getElementById('cfBinaryStatus');
+        const installBtn = document.getElementById('cfInstallBtn');
+        if (cf.binary_found) {
+            binaryStatus.textContent = t('cf.binaryFound', cf.binary_version || '');
+        } else if (!cf.can_download) {
+            binaryStatus.textContent = t('cf.binaryManual');
+        } else {
+            binaryStatus.textContent = t(_logsIsSuperAdmin ? 'cf.binaryMissing' : 'cf.binaryMissingSub');
+        }
+        installBtn.classList.toggle('hidden', Boolean(cf.binary_found) || !cf.can_download || !_logsIsSuperAdmin);
+        document.getElementById('cfBinaryRow').classList.toggle('hidden', active && cf.binary_found);
+
+        const urlRow = document.getElementById('cfUrlRow');
+        urlRow.classList.toggle('hidden', !(active && url));
+        const link = document.getElementById('cfUrlLink');
+        link.href = url || '#';
+        link.textContent = url;
+
+        const tokenInput = document.getElementById('cfTokenInput');
+        tokenInput.disabled = Boolean(cf.token_from_env);
+        tokenInput.placeholder = t(cf.token_from_env ? 'cf.tokenEnv' : 'cf.tokenPlaceholder');
+        document.getElementById('cfTokenSaved').classList.toggle('hidden', !cf.has_token || Boolean(cf.token_from_env));
+        const hostInput = document.getElementById('cfHostnameInput');
+        hostInput.disabled = Boolean(cf.hostname_from_env);
+        hostInput.placeholder = t(cf.hostname_from_env ? 'cf.hostnameEnv' : 'cf.hostnamePlaceholder');
+
+        const warnings = [];
+        if (!active && cf.ngrok_active) warnings.push(t('cf.warnNgrok'));
+        if (active && !url) warnings.push(t('cf.warnNoUrl'));
+        if (active && cf.ingress_mismatch) warnings.push(t('cf.warnIngress', cf.ingress_mismatch, cf.port));
+        const warn = document.getElementById('cfWarning');
+        warn.textContent = warnings.join('\n');
+        warn.classList.toggle('hidden', !warnings.length);
+        const error = document.getElementById('cfError');
+        error.textContent = cf.last_error ? t('cf.lastError', cf.last_error) : '';
+        error.classList.toggle('hidden', !cf.last_error);
+        updateCloudflareFormRows();
+    }
+
+    async function loadCloudflareStatus() {
+        try {
+            const res = await axios.get(`${CF_API}/status`);
+            const modeSelect = document.getElementById('cfModeSelect');
+            const hostInput = document.getElementById('cfHostnameInput');
+            if (!res.data.active && document.activeElement !== hostInput && document.activeElement !== modeSelect) {
+                modeSelect.value = res.data.configured_mode || 'quick';
+                hostInput.value = res.data.hostname || '';
+                document.getElementById('cfTokenInput').value = '';
+                saveFormSnapshot('cloudflare');
+            }
+            applyCloudflareUI(res.data);
+        } catch (_) {}
+    }
+
+    async function startCloudflare() {
+        const btn = document.getElementById('cfStartBtn');
+        btn.disabled = true;
+        btn.textContent = t('loading');
+        try {
+            if (_logsIsSuperAdmin) {
+                await axios.post(`${CF_API}/config`, {
+                    mode: document.getElementById('cfModeSelect').value,
+                    token: document.getElementById('cfTokenInput').value.trim(),
+                    hostname: document.getElementById('cfHostnameInput').value.trim(),
+                });
+                document.getElementById('cfTokenInput').value = '';
+                saveFormSnapshot('cloudflare');
+            }
+            const res = await axios.post(`${CF_API}/start`);
+            applyCloudflareUI(res.data);
+            showToast(res.data.message, res.data.public_url ? 'success' : 'error');
+            loadLineConfig();
+        } catch (err) {
+            showToast(t('err.cfStartFail') + (err.response?.data?.detail || ''), 'error');
+            loadCloudflareStatus();
+        } finally {
+            btn.disabled = false;
+            btn.textContent = t('cf.start');
+        }
+    }
+
+    async function stopCloudflare() {
+        const btn = document.getElementById('cfStopBtn');
+        btn.disabled = true;
+        btn.textContent = t('loading');
+        try {
+            await axios.post(`${CF_API}/stop`);
+            await loadCloudflareStatus();
+            loadLineConfig();
+        } catch (err) {
+            showToast(t('err.cfStopFail') + (err.response?.data?.detail || ''), 'error');
+        } finally {
+            btn.disabled = false;
+            btn.textContent = t('cf.stop');
+        }
+    }
+
+    async function installCloudflared() {
+        try {
+            const res = await axios.post(`${CF_API}/install`);
+            showToast(res.data.message);
+            await loadCloudflareStatus();
+        } catch (err) {
+            showToast(t('err.cfInstallFail') + (err.response?.data?.detail || ''), 'error');
+        }
+    }
+
+    function toggleCfTokenVisibility(shouldToggle = true) {
+        const input = document.getElementById('cfTokenInput');
+        if (shouldToggle) input.type = input.type === 'password' ? 'text' : 'password';
+        document.getElementById('cfTokenToggle').textContent = input.type === 'password' ? t('btn.show') : t('btn.hide');
     }
 
     // ── ngrok 防護規則（Traffic Policy，僅 admin） ──
@@ -5671,6 +5955,7 @@
             document.getElementById('ngrokPolicyCard').classList.toggle('hidden', !isSuperAdmin);
             document.getElementById('opsSettingsCard').classList.toggle('hidden', !isSuperAdmin);
             _logsIsSuperAdmin = isSuperAdmin;
+            if (_cf) applyCloudflareUI();
             document.getElementById('sidebarUser').textContent =
                 t(isSuperAdmin ? 'nav.roleAdmin' : 'nav.roleSub', res.data.current);
             updateNavVisibility();
@@ -6736,6 +7021,7 @@
             loadSelfieSettings();
             loadTemplates();
             loadNgrokStatus();
+            loadCloudflareStatus();
             loadLineConfig();
             loadBgStatus();
             loadFaviconStatus();
@@ -6790,6 +7076,7 @@
         trackFormGroup('gallery', ['galleryEnabled', 'galleryWatermark']);
         trackFormGroup('selfie', ['selfieEnabled']);
         trackFormGroup('ngrok', ['ngrokTokenInput', 'ngrokDomainInput']);
+        trackFormGroup('cloudflare', ['cfModeSelect', 'cfTokenInput', 'cfHostnameInput']);
         trackFormGroup('ngrokPolicy', ['ngrokPolicyEditor']);
         trackFormGroup('line', ['lineChannelSecret', 'lineAccessToken']);
         trackFormGroup('homeText', ['idxMainTitle', 'idxSubtitle', 'idxMiddleText', 'idxFont', 'idxSnowEffect']);
@@ -6802,6 +7089,7 @@
         loadSelfieSettings();
         loadTemplates();
         loadNgrokStatus();
+        loadCloudflareStatus();
         loadLineConfig();
         loadBgStatus();
         loadFaviconStatus();
@@ -6835,6 +7123,15 @@
         document.getElementById('ngrokStopBtn').addEventListener('click', stopNgrok);
         document.getElementById('ngrokTokenToggle').addEventListener('click', toggleTokenVisibility);
         document.getElementById('copyNgrokUrlBtn').addEventListener('click', copyNgrokUrl);
+        document.getElementById('cfStartBtn').addEventListener('click', startCloudflare);
+        document.getElementById('cfStopBtn').addEventListener('click', stopCloudflare);
+        bindLoadingAction('cfInstallBtn', 'cf.install', installCloudflared);
+        document.getElementById('cfModeSelect').addEventListener('change', updateCloudflareFormRows);
+        document.getElementById('cfTokenToggle').addEventListener('click', toggleCfTokenVisibility);
+        document.getElementById('copyCfUrlBtn').addEventListener('click', () => {
+            const url = _cf?.public_url;
+            if (url) navigator.clipboard.writeText(url);
+        });
         bindLoadingAction('saveGalleryBtn', 'btn.saveApply', saveGallerySettings);
         SYSTEM_SETTING_LAYOUT.forEach(({ group, save, reset }) => {
             bindLoadingAction(save, 'btn.saveApply', () => saveSystemSettings(group));

@@ -13,6 +13,8 @@ backend/storage
 backend/.storage-pre-restore-*/
 *.photobooth-backup.zip
 backend/backup_work/
+# 後台下載的 cloudflared 執行檔
+backend/bin/
 *.pbbak
 
 # 環境變數設定檔

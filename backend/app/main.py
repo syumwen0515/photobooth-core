@@ -42,6 +42,7 @@ from datetime import datetime
 from app.watcher import start_watcher
 from app.ngrok_manager import start_tunnel, stop_tunnel, normalize_domain, get_tunnel_url, is_active as ngrok_is_active, update_traffic_policy
 from app import ngrok_policy
+from app import cloudflared_manager
 from app import auth, line_bot, photo_metadata
 from app.log_store import LogStore, Redactor, LEVEL_ORDER as LOG_LEVEL_ORDER
 from app.audit_log import AuditLog, RESULTS as AUDIT_RESULTS
@@ -81,6 +82,8 @@ from app.config import (
     SESSION_COOKIE_MAX_AGE_SECONDS,
     LINE_CONFIG_FILE, PHOTO_CODES_FILE, PUBLIC_BASE_URL,
     NGROK_CONFIG_FILE,
+    CLOUDFLARE_CONFIG_FILE, CLOUDFLARED_BIN_DIR, CLOUDFLARE_TUNNEL_MODES, CLOUDFLARE_CLIENT_IP_HEADER,
+    CLOUDFLARE_TOKEN_INPUT_MAX_LENGTH, CLOUDFLARE_HOSTNAME_INPUT_MAX_LENGTH,
     NGROK_TRAFFIC_POLICY_FILE, NGROK_TRAFFIC_POLICY_MAX_BYTES,
     THUMB_DIR,
     INDEX_TEXT_FILE, INDEX_TEXT_DEFAULTS, SNOW_EFFECT_MODES,
@@ -133,10 +136,11 @@ def _log_secret_values() -> List[str]:
     """日誌中要遮蔽的已知憑證值（環境變數與 storage 中的 LINE／ngrok 設定）。不得在此寫日誌。"""
     values = [os.getenv(name, "") for name in (
         "NGROK_AUTHTOKEN", "NGROK_AUTH_TOKEN", "LINE_CHANNEL_SECRET", "LINE_CHANNEL_ACCESS_TOKEN",
-        "PB_INITIAL_ADMIN_PASSWORD",
+        "PB_INITIAL_ADMIN_PASSWORD", "CLOUDFLARE_TUNNEL_TOKEN",
     )]
     for path, keys in ((LINE_CONFIG_FILE, ("channel_secret", "channel_access_token")),
-                       (NGROK_CONFIG_FILE, ("auth_token",))):
+                       (NGROK_CONFIG_FILE, ("auth_token",)),
+                       (CLOUDFLARE_CONFIG_FILE, ("token",))):
         try:
             cfg = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -247,10 +251,23 @@ def _is_loopback(host: str) -> bool:
         return False
 
 
+def _tunnel_running() -> bool:
+    """後台啟動的 ngrok 或 Cloudflare Tunnel 正在執行（兩者都從本機 loopback 轉送）。"""
+    return ngrok_is_active() or cloudflared_manager.is_running()
+
+
+def _active_tunnel_url() -> Optional[str]:
+    """目前執行中通道的公開網址（ngrok 與 Cloudflare Tunnel 不會同時執行）。"""
+    if ngrok_is_active():
+        return get_tunnel_url()
+    return cloudflared_manager.get_tunnel_url()
+
+
 def _is_trusted_proxy(host: str) -> bool:
-    # 後台啟動的 ngrok 從本機 loopback 轉送，並且一定會在 X-Forwarded-For 最後「附加」客人真實 IP
-    # （ngrok 官方文件），所以隧道啟動期間自動信任 loopback，不必另外設定 TRUSTED_PROXY_IPS。
-    if ngrok_is_active() and _is_loopback(host):
+    # 後台啟動的 ngrok／cloudflared 從本機 loopback 轉送，並且一定會在 X-Forwarded-For 最後「附加」
+    # 客人真實 IP（ngrok 官方文件；Cloudflare 文件與 cloudflared 實測相同），所以通道執行期間
+    # 自動信任 loopback，不必另外設定 TRUSTED_PROXY_IPS。
+    if _tunnel_running() and _is_loopback(host):
         return True
     if not TRUSTED_PROXY_IPS:
         return False
@@ -279,6 +296,14 @@ def _get_client_ip(request: Request | WebSocket) -> str:
                 return hop
         if hops:
             return hops[0]
+        # Cloudflare 一定會送 Cf-Connecting-Ip；X-Forwarded-For 被移除時（例如 Cloudflare 的
+        # 「Remove visitor IP headers」轉換規則或中間代理只保留 CF 標頭）才改用它。
+        # 有 X-Forwarded-For 時不看它：同一台機器上的 ngrok 會原樣轉送訪客自己填的 Cf-Connecting-Ip。
+        cf_ip = request.headers.get(CLOUDFLARE_CLIENT_IP_HEADER, "").strip()
+        try:
+            return str(ipaddress.ip_address(cf_ip))
+        except ValueError:
+            pass
     return client_host or "unknown"
 
 
@@ -317,7 +342,7 @@ def _forwarded_ip_ignored(request: Request | WebSocket) -> bool:
     client_host = request.client.host if request.client else ""
     return (
         _is_loopback(client_host)
-        and "x-forwarded-for" in request.headers
+        and ("x-forwarded-for" in request.headers or CLOUDFLARE_CLIENT_IP_HEADER in request.headers)
         and not _is_trusted_proxy(client_host)
     )
 
@@ -331,9 +356,9 @@ def _warn_if_forwarded_ip_ignored(request: Request | WebSocket) -> None:
         return
     _forwarded_ip_warning_logged = True
     logger.warning(
-        "收到經本機代理或 ngrok 轉送的請求，但 TRUSTED_PROXY_IPS 未包含 loopback，"
+        "收到經本機代理、ngrok 或 cloudflared 轉送的請求，但 TRUSTED_PROXY_IPS 未包含 loopback，"
         "所有訪客都會被當成 127.0.0.1（共用速率限制與掃描封鎖）。"
-        "若 ngrok 或反向代理跑在同一台機器，請設定 TRUSTED_PROXY_IPS=127.0.0.1,::1"
+        "若另外執行的 ngrok、cloudflared 或反向代理跑在同一台機器，請設定 TRUSTED_PROXY_IPS=127.0.0.1,::1"
     )
 
 
@@ -362,7 +387,7 @@ def _origin_allowed(request: Request | WebSocket, trusted_origins: Optional[List
     if trusted_origins is None:
         trusted_origins = _setting("csrf_trusted_origins")
     allowed = set(trusted_origins)
-    for base_url in (PUBLIC_BASE_URL, get_tunnel_url()):
+    for base_url in (PUBLIC_BASE_URL, _active_tunnel_url()):
         parsed = urlsplit(base_url or "")
         if parsed.scheme in ("http", "https") and parsed.netloc:
             allowed.add(f"{parsed.scheme}://{parsed.netloc}")
@@ -749,6 +774,58 @@ def _save_ngrok_domain(domain: Optional[str]) -> None:
     _write_ngrok_config(cfg)
 
 
+# ── Cloudflare Tunnel 設定（Token 優先序低於環境變數 CLOUDFLARE_TUNNEL_TOKEN）────
+def _read_cloudflare_config() -> Dict[str, Any]:
+    try:
+        cfg = json.loads(CLOUDFLARE_CONFIG_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return cfg if isinstance(cfg, dict) else {}
+
+
+def _write_cloudflare_config(cfg: Dict[str, Any]) -> None:
+    atomic_write_json(CLOUDFLARE_CONFIG_FILE, cfg, indent=None)
+    _log_redactor.invalidate_secrets()
+
+
+def _cloudflare_env_token() -> Optional[str]:
+    try:
+        return cloudflared_manager.normalize_token(os.getenv("CLOUDFLARE_TUNNEL_TOKEN"))
+    except ValueError:
+        logger.warning("⚠️ CLOUDFLARE_TUNNEL_TOKEN 格式不正確，已忽略")
+        return None
+
+
+def _cloudflare_env_hostname() -> Optional[str]:
+    try:
+        return cloudflared_manager.normalize_hostname(os.getenv("CLOUDFLARE_TUNNEL_HOSTNAME"))
+    except ValueError:
+        logger.warning("⚠️ CLOUDFLARE_TUNNEL_HOSTNAME 格式不正確，已忽略")
+        return None
+
+
+def _cloudflare_settings() -> Tuple[str, Optional[str], Optional[str]]:
+    """(模式, Token, 公開網域)；環境變數優先。有 Token 環境變數時預設為具名通道。"""
+    cfg = _read_cloudflare_config()
+    env_token = _cloudflare_env_token()
+    token = env_token
+    if token is None:
+        try:
+            token = cloudflared_manager.normalize_token(cfg.get("token"))
+        except ValueError:
+            token = None
+    hostname = _cloudflare_env_hostname()
+    if hostname is None:
+        try:
+            hostname = cloudflared_manager.normalize_hostname(cfg.get("hostname"))
+        except ValueError:
+            hostname = None
+    mode = cfg.get("mode")
+    if mode not in CLOUDFLARE_TUNNEL_MODES:
+        mode = "token" if env_token else "quick"
+    return mode, token, hostname
+
+
 # ── LINE BOT 設定儲存 ────────────────────────────────────────
 def _load_line_config() -> Optional[Dict[str, str]]:
     # 環境變數優先序高於 JSON 檔案（適合生產部署，避免 token 明文落盤）
@@ -1017,10 +1094,9 @@ def _save_index_text(data: Dict[str, str]) -> None:
 
 
 def _get_public_base_url() -> str:
-    if ngrok_is_active():
-        url = get_tunnel_url()
-        if url:
-            return url.rstrip("/")
+    url = _active_tunnel_url()
+    if url:
+        return url.rstrip("/")
     url = PUBLIC_BASE_URL.rstrip("/") if PUBLIC_BASE_URL else ""
     if url.startswith("http://"):
         url = "https://" + url[7:]
@@ -1271,6 +1347,8 @@ async def lifespan(app: FastAPI):
         logger.info("🛑 資料夾監聽服務已安全關閉")
     if ngrok_is_active():
         stop_tunnel()
+    if cloudflared_manager.is_running():
+        cloudflared_manager.stop()
 
 
 # ==================== FastAPI 初始化 ====================
@@ -1881,7 +1959,8 @@ async def health_ready() -> JSONResponse:
 
 @app.get("/api/ngrok-url", tags=["Public"], summary="取得 ngrok 公開網址（公開）")
 async def get_ngrok_url_public() -> Dict[str, Any]:
-    return {"public_url": get_tunnel_url() if ngrok_is_active() else None}
+    # 名稱沿用舊版；Cloudflare Tunnel 執行中時回傳它的網址
+    return {"public_url": _active_tunnel_url()}
 
 
 # ==================== Auth API ====================
@@ -2390,6 +2469,7 @@ async def _run_restore(pending, encryption_key: bytes, username: str, request: O
             await asyncio.wait(pending_thumbs, timeout=BACKUP_RESTORE_DRAIN_SECONDS)
         previous_access = _current_access_settings()
         previous_ngrok = (_load_ngrok_domain(), _load_ngrok_token())
+        previous_cloudflare = _cloudflare_settings()
         previous = await loop.run_in_executor(None, functools.partial(
             restore_backup, pending.path, STORAGE_DIR,
             encryption_key=encryption_key, require_encrypted=True,
@@ -2397,6 +2477,8 @@ async def _run_restore(pending, encryption_key: bytes, username: str, request: O
         result["warnings"] = _reload_state_after_restore()
         result["warnings"] += _keep_access_if_restore_locks_out(request, previous_access)
         result["warnings"] += await _reapply_ngrok_after_restore(previous_ngrok)
+        if cloudflared_manager.is_running() and _cloudflare_settings() != previous_cloudflare:
+            result["warnings"].append("Cloudflare Tunnel 設定已換成備份中的版本，請停止後重新啟動 Cloudflare Tunnel 才會生效")
         result["previous"] = previous.name if previous else None
         result["state"] = "done"
         logger.warning(f"✓ 備份還原完成，原資料保留於 {result['previous']}")
@@ -3313,6 +3395,8 @@ async def start_ngrok(request: NgrokStartRequest, http_request: Request, pb_sess
     # 優先使用 uvicorn 實際監聽的 port，避免與 PORT 設定不一致
     server = http_request.scope.get("server")
     port = server[1] if server and server[1] else (request.port or NGROK_DEFAULT_PORT)
+    if cloudflared_manager.is_running():
+        raise HTTPException(status_code=409, detail="Cloudflare Tunnel 執行中，請先停止再啟動 ngrok")
     token = _load_ngrok_token()
     if token is None:
         raise HTTPException(status_code=400, detail="請先設定 ngrok Auth Token，或透過環境變數 NGROK_AUTHTOKEN 注入")
@@ -3342,6 +3426,116 @@ async def stop_ngrok(pb_session: Optional[str] = Cookie(default=None)) -> Dict[s
     loop = asyncio.get_running_loop()
     await loop.run_in_executor(None, stop_tunnel)
     return {"active": False, "public_url": None, "message": "ngrok 隧道已關閉"}
+
+
+# ==================== Cloudflare Tunnel 外網發布 API ====================
+
+def _server_port(http_request: Request) -> int:
+    # 優先使用 uvicorn 實際監聽的 port，避免與 PORT 設定不一致
+    server = http_request.scope.get("server")
+    return server[1] if server and server[1] else NGROK_DEFAULT_PORT
+
+
+def _cloudflare_status_payload(port: int) -> Dict[str, Any]:
+    mode, token, hostname = _cloudflare_settings()
+    binary = cloudflared_manager.find_binary(CLOUDFLARED_BIN_DIR)
+    state = cloudflared_manager.status()
+    return {
+        **state,
+        "configured_mode": mode,
+        "has_token": token is not None,
+        "token_from_env": _cloudflare_env_token() is not None,
+        "hostname": hostname,
+        "hostname_from_env": _cloudflare_env_hostname() is not None,
+        "binary_found": binary is not None,
+        "binary_version": cloudflared_manager.binary_version(binary) if binary else None,
+        "can_download": cloudflared_manager.download_asset_name() is not None,
+        "port": port,
+        "ingress_mismatch": cloudflared_manager.ingress_port_mismatch(port) if state["active"] else None,
+        "ngrok_active": ngrok_is_active(),
+    }
+
+
+@app.get(f"{API_ADMIN_PREFIX}/cloudflare/status", tags=["Cloudflare"])
+async def get_cloudflare_status(http_request: Request, pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, Any]:
+    _require_auth(pb_session)
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(None, _cloudflare_status_payload, _server_port(http_request))
+
+
+class CloudflareConfigRequest(BaseModel):
+    mode: Literal["quick", "token"] = "quick"
+    token: str = Field(default="", max_length=CLOUDFLARE_TOKEN_INPUT_MAX_LENGTH)   # 空字串 = 沿用已儲存的 Token
+    hostname: str = Field(default="", max_length=CLOUDFLARE_HOSTNAME_INPUT_MAX_LENGTH)
+
+
+@app.post(f"{API_ADMIN_PREFIX}/cloudflare/config", tags=["Cloudflare"])
+async def save_cloudflare_config(request: CloudflareConfigRequest, pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, Any]:
+    _require_super_admin(pb_session, "僅 admin 可修改 Cloudflare Tunnel 設定")
+    try:
+        token = cloudflared_manager.normalize_token(request.token)
+        hostname = cloudflared_manager.normalize_hostname(request.hostname)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    cfg = _read_cloudflare_config()
+    cfg["mode"] = request.mode
+    if token:
+        cfg["token"] = token
+    if hostname:
+        cfg["hostname"] = hostname
+    else:
+        cfg.pop("hostname", None)
+    try:
+        _write_cloudflare_config(cfg)
+    except OSError as e:
+        logger.error(f"Cloudflare Tunnel 設定儲存失敗: {e}")
+        raise HTTPException(status_code=500, detail="Cloudflare Tunnel 設定儲存失敗")
+    mode, saved_token, saved_hostname = _cloudflare_settings()
+    return {"mode": mode, "has_token": saved_token is not None, "hostname": saved_hostname,
+            "message": "Cloudflare Tunnel 設定已儲存"}
+
+
+@app.post(f"{API_ADMIN_PREFIX}/cloudflare/install", tags=["Cloudflare"])
+async def install_cloudflared(pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, Any]:
+    username = _require_super_admin(pb_session, "僅 admin 可下載 cloudflared")
+    loop = asyncio.get_running_loop()
+    try:
+        path = await loop.run_in_executor(None, cloudflared_manager.install_binary, CLOUDFLARED_BIN_DIR)
+    except cloudflared_manager.CloudflaredError as e:
+        raise HTTPException(status_code=500, detail=str(e))
+    version = await loop.run_in_executor(None, cloudflared_manager.binary_version, path)
+    logger.warning(f"⚠ {username} 下載 cloudflared {version or ''}")
+    return {"binary_found": True, "binary_version": version, "message": f"cloudflared {version or ''} 已下載"}
+
+
+@app.post(f"{API_ADMIN_PREFIX}/cloudflare/start", tags=["Cloudflare"])
+async def start_cloudflare(http_request: Request, pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, Any]:
+    _require_auth(pb_session)
+    if ngrok_is_active():
+        raise HTTPException(status_code=409, detail="ngrok 執行中，請先停止 ngrok 再啟動 Cloudflare Tunnel")
+    port = _server_port(http_request)
+    mode, token, hostname = _cloudflare_settings()
+    if mode == "token" and token is None:
+        raise HTTPException(status_code=400, detail="請先設定 Tunnel Token，或透過環境變數 CLOUDFLARE_TUNNEL_TOKEN 注入")
+    loop = asyncio.get_running_loop()
+    try:
+        await loop.run_in_executor(None, functools.partial(
+            cloudflared_manager.start, port, mode, token, hostname, CLOUDFLARED_BIN_DIR,
+        ))
+    except cloudflared_manager.CloudflaredError as e:
+        raise HTTPException(status_code=500, detail=str(e))
+    payload = await loop.run_in_executor(None, _cloudflare_status_payload, port)
+    payload["message"] = "Cloudflare Tunnel 啟動成功" if payload["public_url"] else \
+        "Cloudflare Tunnel 已連線，但沒有取得公開網域：請在設定填入 Cloudflare 後台設定的網域"
+    return payload
+
+
+@app.post(f"{API_ADMIN_PREFIX}/cloudflare/stop", tags=["Cloudflare"])
+async def stop_cloudflare(pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, Any]:
+    _require_auth(pb_session)
+    loop = asyncio.get_running_loop()
+    await loop.run_in_executor(None, cloudflared_manager.stop)
+    return {"active": False, "public_url": None, "message": "Cloudflare Tunnel 已關閉"}
 
 
 # ==================== LINE BOT API ====================
@@ -3999,6 +4193,16 @@ async def reset_system(
         results["ngrok_config"] = "已清除"
     except Exception as e:
         results["ngrok_config"] = f"失敗: {e}"
+
+    # 停止並清除 Cloudflare Tunnel 設定（下載的 cloudflared 執行檔在 storage 外，保留）
+    try:
+        if cloudflared_manager.is_running():
+            cloudflared_manager.stop()
+        CLOUDFLARE_CONFIG_FILE.unlink(missing_ok=True)
+        _log_redactor.invalidate_secrets()
+        results["cloudflare_config"] = "已清除"
+    except Exception as e:
+        results["cloudflare_config"] = f"失敗: {e}"
 
     # 清除 LINE BOT 設定
     try:
