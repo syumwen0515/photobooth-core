@@ -146,6 +146,15 @@ NGROK_TRAFFIC_POLICY_MAX_RULES = 200
 # ngrok 依連線類型使用的階段；HTTP endpoint 三個都能用
 NGROK_TRAFFIC_POLICY_PHASES = ("on_tcp_connect", "on_http_request", "on_http_response")
 
+# Cloudflare Tunnel（cloudflared）設定：模式、Tunnel Token、公開網域。
+# Token 優先序低於環境變數 CLOUDFLARE_TUNNEL_TOKEN；公開網域可用 CLOUDFLARE_TUNNEL_HOSTNAME 鎖定。
+CLOUDFLARE_CONFIG_FILE = STORAGE_DIR / "cloudflare_tunnel.json"
+# 後台「下載 cloudflared」存放處（storage 以外，不進備份）；PATH 或 CLOUDFLARED_PATH 有就不需下載
+CLOUDFLARED_BIN_DIR = Path(os.getenv("CLOUDFLARED_BIN_DIR", str(BASE_DIR / "bin"))).resolve()
+CLOUDFLARE_TUNNEL_MODES = ("quick", "token")
+CLOUDFLARE_TOKEN_INPUT_MAX_LENGTH = 8192   # 可貼整段 cloudflared 安裝指令，只取最後的 Token
+CLOUDFLARE_HOSTNAME_INPUT_MAX_LENGTH = 300
+
 THUMB_DIR = STORAGE_DIR / "thumbs"
 FONTS_DIR  = STORAGE_DIR / "fonts"
 FONTS_META_FILE = STORAGE_DIR / "fonts_meta.json"
@@ -404,11 +413,12 @@ BACKUP_FILE_EXTENSION = ".pbbak"
 BACKUP_FILENAME_PREFIX = "photobooth-backup"
 BACKUP_DOWNLOAD_TTL_SECONDS = 30 * 60   # 建好的備份檔保留多久等待下載
 BACKUP_FREE_SPACE_MARGIN_BYTES = 256 * 1024 * 1024
-# 高敏感資料：帳號密碼雜湊、LINE 憑證、ngrok token / 網域設定與 Traffic Policy
+# 高敏感資料：帳號密碼雜湊、LINE 憑證、ngrok token / 網域設定與 Traffic Policy、Cloudflare Tunnel Token
 # （Traffic Policy 可放 basic-auth 帳密、OAuth client secret 等明文憑證，與 ngrok 設定視為同一組）
 BACKUP_SENSITIVE_FILES = tuple(
     path.relative_to(STORAGE_DIR).as_posix()
-    for path in (ACCOUNTS_FILE, LINE_CONFIG_FILE, NGROK_CONFIG_FILE, NGROK_TRAFFIC_POLICY_FILE)
+    for path in (ACCOUNTS_FILE, LINE_CONFIG_FILE, NGROK_CONFIG_FILE, NGROK_TRAFFIC_POLICY_FILE,
+                 CLOUDFLARE_CONFIG_FILE)
 )
 API_ADMIN_BACKUP_ROUTE = f"{API_ADMIN_PREFIX}/backup"
 BACKUP_PASSWORD_MAX_LENGTH = 256
@@ -422,6 +432,9 @@ BACKUP_GUARD_EXEMPT_PREFIXES = (
     f"{API_ADMIN_PREFIX}/ngrok/start",
     f"{API_ADMIN_PREFIX}/ngrok/stop",
     f"{API_ADMIN_PREFIX}/ngrok/traffic-policy/validate",  # 只檢查內容，不寫入 storage
+    f"{API_ADMIN_PREFIX}/cloudflare/start",
+    f"{API_ADMIN_PREFIX}/cloudflare/stop",
+    f"{API_ADMIN_PREFIX}/cloudflare/install",  # 下載到 CLOUDFLARED_BIN_DIR（storage 以外）
     f"{API_ADMIN_PREFIX}/open-incoming-folder",
 )
 BACKUP_HOUSEKEEPING_INTERVAL_SECONDS = 60   # 逾時備份與待還原檔的背景清除間隔
@@ -486,8 +499,12 @@ SYSTEM_SETTING_SPECS = (
 SYSTEM_SETTINGS_RELOAD_INTERVAL_SECONDS = 5   # 偵測設定檔被外部修改（settings_cli）的間隔
 # 後台存取相關設定：設錯被擋在後台外時，可在伺服器上以 python -m app.settings_cli reset-access 清除
 SYSTEM_ACCESS_SETTING_KEYS = ("admin_allowed_networks", "csrf_trusted_origins", "cors_origins")
-# 這些標頭代表請求經過反向代理或通道（含 ngrok）；有任何一個就不算「在伺服器本機直接開啟」
-DIRECT_LOCAL_PROXY_HEADERS = ("x-forwarded-for", "forwarded", "x-real-ip", "x-forwarded-host")
+# 這些標頭代表請求經過反向代理或通道（含 ngrok、Cloudflare Tunnel）；有任何一個就不算「在伺服器本機直接開啟」
+DIRECT_LOCAL_PROXY_HEADERS = (
+    "x-forwarded-for", "forwarded", "x-real-ip", "x-forwarded-host", "cf-connecting-ip", "cf-ray",
+)
+# Cloudflare 邊緣送給 origin 的訪客 IP（只有一個值）；只在連線來自可信代理且沒有 X-Forwarded-For 時採用
+CLOUDFLARE_CLIENT_IP_HEADER = "cf-connecting-ip"
 # 經 ssh -L 通道或在伺服器本機開啟後台時，瀏覽器網址列使用的主機名稱
 LOOPBACK_HOSTNAMES = frozenset({"localhost", "127.0.0.1", "::1"})
 
@@ -555,6 +572,10 @@ AUDIT_ACTION_LABELS = {
     ("PUT", f"{API_ADMIN_PREFIX}/ngrok/traffic-policy"): "修改 ngrok 防護規則",
     ("POST", f"{API_ADMIN_PREFIX}/ngrok/start"): "啟動 ngrok",
     ("POST", f"{API_ADMIN_PREFIX}/ngrok/stop"): "停止 ngrok",
+    ("POST", f"{API_ADMIN_PREFIX}/cloudflare/config"): "修改 Cloudflare Tunnel 設定",
+    ("POST", f"{API_ADMIN_PREFIX}/cloudflare/install"): "下載 cloudflared",
+    ("POST", f"{API_ADMIN_PREFIX}/cloudflare/start"): "啟動 Cloudflare Tunnel",
+    ("POST", f"{API_ADMIN_PREFIX}/cloudflare/stop"): "停止 Cloudflare Tunnel",
     ("POST", f"{API_ADMIN_PREFIX}/line/config"): "修改 LINE 設定",
     ("POST", f"{API_ADMIN_PREFIX}/selfie-settings"): "修改自拍活動設定",
     ("POST", f"{API_ADMIN_PREFIX}/templates"): "上傳模板",

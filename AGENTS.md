@@ -33,7 +33,7 @@
 | 即時通訊 | WebSocket（FastAPI 原生）|
 | 檔案監聽 | Watchdog |
 | 圖片處理 | Pillow + numpy（Pillow 操作必須用 `run_in_executor` 非同步化；numpy 僅用於模板透明槽位偵測）|
-| 外網穿透 | pyngrok |
+| 外網穿透 | pyngrok；Cloudflare Tunnel（cloudflared 子程序）|
 | LINE 整合 | line-bot-sdk v3 |
 | 前端 | 純 HTML + Axios CDN（無建置工具）；各頁樣式以頁面內 CSS 維護 |
 
@@ -110,6 +110,7 @@ backend/app/
 │   └── composite_service.py  ← 照片裁切、貼槽位、模板疊合、JPEG 輸出
 ├── ngrok_manager.py ← pyngrok 隧道生命週期（含 Traffic Policy 即時更新）
 ├── ngrok_policy.py  ← 後台編輯的 ngrok Traffic Policy YAML：驗證、儲存、範本
+├── cloudflared_manager.py ← Cloudflare Tunnel：cloudflared 子程序、輸出解析（網址／ingress）、下載驗證
 └── templates/       ← 純靜態 HTML，啟動時載入並快取於記憶體
     ├── app.html     ← 客戶自拍頁（/app）
     ├── index.html   ← 公開首頁（Hero + Gallery 雙區塊 scroll-snap + 系統公告浮窗）
@@ -182,6 +183,7 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 
 | 日期 | 決策 | 原因 |
 |------|------|------|
+| 2026-12-12 | 後台「連線 → Cloudflare Tunnel」：與 ngrok 並列的對外發布方式，快速通道（trycloudflare，免帳號）或具名通道（Token），admin 可從官方 GitHub 下載 cloudflared；與 ngrok 互斥 | 使用者要求可像 ngrok 一樣在網頁設定，且系統要讀到客人真實 IP（不能像修正前的 ngrok 全部是 127.0.0.1）。`cloudflared_manager` 以子程序執行 `cloudflared tunnel --no-autoupdate`，Token 經環境變數 `TUNNEL_TOKEN` 傳入（不在 argv／ps），讀輸出判斷「Registered tunnel connection」、快速通道網址與具名通道下發的 ingress（取公開網域、檢查服務是否指向本機埠）。真實 IP：cloudflared 從 loopback 連入，`X-Forwarded-For` 最後附加客人 IP（Cloudflare 文件、cloudflared issue #1426），所以子程序執行期間 `_is_trusted_proxy()` 信任 loopback，沿用右邊取值；`Cf-Connecting-Ip` 只在可信代理且**沒有** `X-Forwarded-For` 時採用——同機的 ngrok 等轉送者會原樣帶上客人自填的 `Cf-Connecting-Ip`，但一定也帶 `X-Forwarded-For`。`cf-connecting-ip`／`cf-ray` 列入 `DIRECT_LOCAL_PROXY_HEADERS`，經通道的請求不會被當成本機救援。兩個通道同時跑時 QR／Webhook 網址不明確，因此互斥（409）。設定存 `storage/cloudflare_tunnel.json`（列入 `BACKUP_SENSITIVE_FILES`、日誌遮蔽、重置清除；還原後設定變動提示重啟）；下載的執行檔在 `CLOUDFLARED_BIN_DIR`（storage 外），以 GitHub release asset 的 `digest` 驗 SHA-256 |
 | 2026-12-11 | 備份範圍檢查：storage 整個目錄都進備份（縮圖除外），後來新增的功能資料都已包含；補三個缺口：① `ngrok_traffic_policy.yml` 列入 `BACKUP_SENSITIVE_FILES`（不含敏感資料的備份不帶它，還原時沿用伺服器目前的版本）② 還原後若 ngrok 執行中，`_reapply_ngrok_after_restore()` 即時套用還原後的 Traffic Policy，網域／Token 改變則提示重啟 ③ 還原的存取限制會擋住執行還原的連線時，`_keep_access_if_restore_locks_out()` 保留還原前的白名單／信任來源／CORS（比照 `_system_settings_guard()`），其餘照備份 | 使用者要求檢查後來的功能是否漏在備份外。Traffic Policy 可放 basic-auth 帳密、OAuth secret 等明文憑證，與 ngrok Token 同組較一致；執行中的隧道原本會繼續用還原前的規則，後台卻顯示還原後的版本；從別的網路做的備份可能把管理員直接鎖在外面，而還原會清除 Session、結果也看不到。日誌、操作紀錄、初始密碼檔、備份工作目錄刻意在 storage 外（不進備份）；前台／後台深淺色與語系偏好只存在瀏覽器 localStorage；取件猜錯暫停、掃描封鎖等是記憶體暫時狀態。`tests/test_backup_scope.py` 會檢查 config 中所有位於 storage 內的路徑都進備份 |
 | 2026-12-10 | 後台改為左側選單 + 總覽頁與 15 個單一主題頁面，卡片統一為標題列／內容／動作列，系統參數拆成「防護參數」（安全）與「維運參數」（系統），備份／還原／刪除還原前資料的密碼改用確認視窗 | 使用者反映後台功能越加越多、越來越雜亂。比較過「左側選單 + 總覽」與「上方兩層分頁」，使用者選左側選單：項目變多也不擠，活動當天在總覽一眼看到 ngrok、LINE、自拍狀態。兩組系統參數共用同一支 API，各自儲存時保留另一張卡片尚未儲存的輸入 |
 | 2026-12-10 | 後台「安全 → 操作紀錄」：記錄誰、何時、從哪個 IP 做了哪個後台操作，admin 可篩選、翻頁、下載 CSV | 使用者要求。由最外層（GZip 以內）的 `audit_admin_actions` middleware 統一記錄 `/api/admin`、`/api/auth` 底下的非 GET 請求與 `AUDIT_GET_ROUTES`（下載備份／金鑰／日誌／操作紀錄），不必在每條路由加程式碼；操作名稱查 `AUDIT_ACTION_LABELS`（`tests/test_audit_log.py` 檢查每條後台路由都有名稱，**新增後台路由必須補上名稱或列入 `AUDIT_SKIP_ROUTES`**）。操作者在 `call_next` 之前由 Session 取得（登出、改密碼、還原後 Session 會失效）；登入由路由以 `_audit_note(actor=…)` 補上輸入的帳號。路由補充說明用 `_audit_note()`，它改的是 contextvar 裡的同一個 dict（BaseHTTPMiddleware 在子工作執行路由，重新 set 傳不回來）。被 middleware 擋下、沒進路由的請求自行比對路由以取得名稱與路徑參數。只記已登入者的成功、401／403 與 5xx（維護 503 除外），其餘 4xx 沒有實際執行；未登入請求只記登入。**不記錄 request body**。檔案 `LOG_DIR/audit.log`（JSON Lines，storage 以外：不進備份、不被還原覆蓋或重置清除，因此不需加入 `_reload_state_after_restore()`），依大小輪替，每筆遞增 id（重啟從檔案最後一筆接續），翻頁游標用 id。來自請求的字串去控制字元並截斷；CSV 對 `= + - @` 開頭加 `'` 防公式注入。僅 `SUPER_ADMIN_USERNAME` 可讀；`settings_cli` 等伺服器端指令不經 HTTP，不會出現在操作紀錄 |
@@ -295,6 +297,7 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 - **不得**讓後台備份端點略過 `SUPER_ADMIN_USERNAME` 檢查、密碼再確認或既有 Session／CSRF／Origin 保護；**不得**在後台流程將備份金鑰寫入 `storage/`、備份檔、伺服器磁碟或日誌（伺服器只在記憶體保留，逾時清除；只有 CLI `--encrypt` 會依使用者指定把 `.pbkey` 寫到 storage 外，且拒絕覆蓋）、讓多份備份共用同一把金鑰、在伺服器保留明文備份、或在工作目錄位於 storage 內時建立備份；後台下載的備份必須經 `EncryptingWriter` 加密；新增會改動 storage 的管理端狀態變更路由時，不得加入 `BACKUP_GUARD_EXEMPT_PREFIXES`（建立中的備份必須先警告並取消）
 - **不得**讓後台還原接受未加密 ZIP、在未提供同一組金鑰檔前驗證或還原、略過完整解密驗證或密碼再確認、在維護模式外替換 storage、或在還原後保留舊 Session；**不得**移除還原上傳時限（`BACKUP_RESTORE_WINDOW_SECONDS`）或其背景清除；**不得**自動刪除 `.storage-pre-restore-*`；新增任何記憶體快取或從 storage 載入的狀態時，必須同步加入 `_reload_state_after_restore()`
 - **不得**移除後台存取設定的防鎖死檢查（`_system_settings_guard()`）或密碼再確認；**不得**放寬 `_is_direct_local_request()` 為「TCP 來源是 loopback 即可」——ngrok 與本機反向代理的連線也來自 loopback，必須同時確認沒有轉送標頭；`_origin_allowed()` 對本機連線放行自身 Origin 時，不得移除 `LOOPBACK_HOSTNAMES` 主機名稱限制；後台 CORS 不得接受 `*`
+- **不得**在 `_get_client_ip()` 讓 `Cf-Connecting-Ip` 優先於 `X-Forwarded-For`，或在連線不是來自可信代理（含執行中的後台通道之 loopback）時採用它；**不得**把 Cloudflare Tunnel Token 放進 cloudflared 的命令列參數（用 `TUNNEL_TOKEN` 環境變數）；後台下載 cloudflared 必須維持官方 GitHub 來源與 SHA-256 驗證，且只有 admin 可執行
 - **不得**讓 ngrok Traffic Policy 端點略過 `SUPER_ADMIN_USERNAME` 檢查或儲存時的密碼再確認；**不得**改用 `yaml.load`／`unsafe_load` 或允許 YAML 錨點別名；已儲存的 policy 無法解析時**不得**略過它直接啟動 ngrok
 - **不得**讓操作紀錄端點略過 `SUPER_ADMIN_USERNAME` 檢查、在紀錄中寫入 request body，或把 `audit.log` 移進 storage（會被備份、還原覆蓋、重置清除）；新增後台路由須在 `AUDIT_ACTION_LABELS` 補操作名稱
 - **不得**讓系統日誌端點略過 `SUPER_ADMIN_USERNAME` 檢查，或移除日誌檔寫入時的 `Redactor` 遮蔽；新增會寫入憑證、Token 或取件碼的日誌時，確認格式能被遮蔽（`key=value` 或已知憑證值），新增憑證來源時加到 `_log_secret_values()`；不得把日誌目錄放進 storage（會進入備份）

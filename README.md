@@ -35,6 +35,7 @@ photobooth-core/
 │   │   ├── watcher.py             # incoming/ 資料夾監聽 → WebSocket 廣播
 │   │   ├── auth.py                # Session 管理、PBKDF2 密碼雜湊
 │   │   ├── ngrok_manager.py       # pyngrok 隧道控制
+│   │   ├── cloudflared_manager.py # Cloudflare Tunnel（cloudflared 子程序、下載與驗證）
 │   │   ├── backup.py              # storage 備份 / 驗證 / 還原 CLI
 │   │   ├── backup_crypto.py       # 備份串流加密（AES-256-GCM 分段）
 │   │   ├── backup_jobs.py         # 後台建立／下載加密備份的工作管理
@@ -136,6 +137,16 @@ ngrok 隧道會自動使用伺服器實際監聽的 port，無須手動填寫。
 
 若已訂閱 ngrok 並設定自訂網域（Domains），可在後台「外網穿透」填入「自訂網域」（如 `photo.example.com`），或以 `NGROK_DOMAIN` 環境變數指定；留空則使用 ngrok 免費隨機網域。
 
+### Cloudflare Tunnel（ngrok 以外的另一種對外發布方式）
+
+後台「連線 → Cloudflare Tunnel」可以啟動／停止本機的 `cloudflared`，與 ngrok 擇一使用（兩者不能同時執行）：
+
+- **快速通道**：不需 Cloudflare 帳號，按啟動就得到 `https://<隨機>.trycloudflare.com`，每次啟動都會換網址、有同時連線數限制，適合測試。
+- **具名通道**：在 Cloudflare 後台（Zero Trust → Networks → Tunnels）建立通道，Public Hostname 的服務填 `http://localhost:8000`（實際埠號後台會顯示），再把畫面上的安裝指令（或其中的 Token）貼到後台。公開網域可留空，服務會從 cloudflared 收到的設定自動取得；Token 以環境變數 `TUNNEL_TOKEN` 交給 cloudflared，不會出現在程序列表。
+- 找不到 `cloudflared` 時（依序找 `CLOUDFLARED_PATH`、`PATH`、`backend/bin/`），admin 可在後台按「下載 cloudflared」，從官方 GitHub Releases 下載最新版並以 GitHub 提供的 SHA-256 驗證（Linux、Windows；macOS 請 `brew install cloudflared`）。
+- 執行中時取件 QR Code、LINE Webhook 與信任來源都改用這個網址。
+- **客人真實 IP**：cloudflared 從本機連進服務，並在 `X-Forwarded-For` 最後附加客人 IP、另送 `Cf-Connecting-Ip`。後台啟動的通道執行期間服務自動信任本機轉送（同 ngrok），從右邊取 `X-Forwarded-For`；只有沒有 `X-Forwarded-For` 時才用 `Cf-Connecting-Ip`，所以同機的其他轉送者無法用偽造的 `Cf-Connecting-Ip` 冒充。通道停止後這兩個標頭都不再被採信。
+
 ### 訪問應用
 - **公開首頁**: http://localhost:8000
 - **管理後台**: http://localhost:8000/admin（帳號 `admin`；初始密碼存放於 `backend/logs/initial-admin-password.txt`，或由 `PB_INITIAL_ADMIN_PASSWORD` 指定）
@@ -197,7 +208,7 @@ python -m app.backup restore /secure/backups/photobooth-2026-12-01.zip
 3. 還原時兩個檔案缺一不可，而且必須是同一組；拿別份備份的金鑰檔會被拒絕。
 
 - 備份以 AES-256-GCM 分段加密（每個檔案以 HKDF 衍生獨立金鑰，分段序號與「最後一段」標記都納入驗證）。檔案的任何位元被修改、被截斷、或解開後重新壓縮，還原時都會被拒絕。ZIP 直接串流進加密器，伺服器上不會留下明文備份。
-- 可選擇是否包含**高敏感資料**（`accounts.json` 帳號密碼雜湊、`line_config.json`、`ngrok_config.json`、`ngrok_traffic_policy.yml`），預設不包含。不包含時，還原會沿用伺服器目前的帳號與憑證。
+- 可選擇是否包含**高敏感資料**（`accounts.json` 帳號密碼雜湊、`line_config.json`、`ngrok_config.json`、`ngrok_traffic_policy.yml`、`cloudflare_tunnel.json`），預設不包含。不包含時，還原會沿用伺服器目前的帳號與憑證。
 - 備份檔建立在 `BACKUP_WORK_DIR`（預設 `backend/backup_work/`，必須在 storage 之外），備份檔只能下載一次，下載後或 30 分鐘未下載即刪除；金鑰檔在 30 分鐘內可重複下載。同時只能有一個備份在建立中。
 - 建立中會顯示進度條，可按「取消備份」停止；取消後檔案與金鑰立即清除。
 - 建立期間若在後台執行會改動資料的操作（上傳／刪除照片、儲存設定、重置、改密碼、還原上傳等），伺服器會先回 409 並在畫面上提醒；按確認後會**先停止這份備份**再執行該操作。查詢狀態、ngrok 啟停、開啟資料夾與刪除還原前資料不受影響。
@@ -221,7 +232,7 @@ python -m app.backup restore /secure/backups/photobooth-2026-12-01.zip
 3. **確認**：重新輸入密碼後開始還原。網站進入維護模式（其他請求回 503，頁面顯示維護中並自動重新整理），中斷 WebSocket、等待進行中的請求、停止 Watchdog，再完整解密、逐檔驗證 SHA-256 後替換 storage。
 4. **完成**：重新載入取件碼、Gallery／公告／自拍／模板快取、浮水印快取、帳號與 LINE 設定，重新啟動 Watchdog，所有人需重新登入。失敗時 storage 維持原狀。
 
-- 備份不含高敏感資料時，還原會沿用目前的帳號密碼、LINE 與 ngrok 設定；含的話會換成備份中的版本，需用備份當時的密碼登入。執行中的 ngrok 隧道不會中斷：還原後的 Traffic Policy 會立即套用，網域或 Token 改變則需重新啟動隧道。若備份中的存取限制（IP 白名單、信任來源、CORS）會擋住正在執行還原的連線，會保留還原前的存取限制並在結果中提示。日誌、操作紀錄與初始密碼檔在 storage 外，不進備份。
+- 備份不含高敏感資料時，還原會沿用目前的帳號密碼、LINE、ngrok 與 Cloudflare Tunnel 設定；含的話會換成備份中的版本，需用備份當時的密碼登入。執行中的 ngrok 隧道不會中斷：還原後的 Traffic Policy 會立即套用，網域或 Token 改變則需重新啟動隧道；執行中的 Cloudflare Tunnel 設定改變時同樣提示重新啟動。若備份中的存取限制（IP 白名單、信任來源、CORS）會擋住正在執行還原的連線，會保留還原前的存取限制並在結果中提示。日誌、操作紀錄與初始密碼檔在 storage 外，不進備份。
 - 原 storage 保留為 `backend/.storage-pre-restore-*`，**不會自動刪除**；可在同一頁按「刪除」並在確認視窗輸入密碼後手動永久刪除。
 - Windows 上若 storage 內仍有開啟中的檔案導致整個目錄無法改名，會重試數次後改為逐項搬移；任一項搬移失敗即全部復原。
 - 需要的磁碟空間約為備份大小的三倍（上傳檔、解密暫存、解壓後的資料）。
@@ -288,7 +299,8 @@ HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/�
 - [x] 縮圖快取系統（480px WebP，`storage/thumbs/`，新照片預先生成、缺少時按需生成；以 `FileResponse` 串流回傳；刪除/清除照片時同步移除管理端與公開縮圖兩份快取）
 - [x] LINE BOT 整合（Webhook / 輸入取件碼查詢）
 - [x] ngrok 外網穿透（API + 管理 UI）
-- [x] 系統一鍵重置（僅 `admin`；清除所有照片與縮圖、取件碼、底圖、首頁文字、公告、Gallery／自拍設定與模板、自訂字型、網站圖示、LINE 與 ngrok 設定；帳號不受影響）
+- [x] Cloudflare Tunnel 對外發布（快速／具名通道、後台下載 cloudflared、真實客人 IP）
+- [x] 系統一鍵重置（僅 `admin`；清除所有照片與縮圖、取件碼、底圖、首頁文字、公告、Gallery／自拍設定與模板、自訂字型、網站圖示、LINE、ngrok 與 Cloudflare Tunnel 設定；帳號不受影響）
 - [x] 後台加密備份（僅 `admin`；每份備份配一把專屬 `.pbkey` 金鑰，伺服器不保存金鑰）與上傳還原（維護模式、完整解密驗證、保留還原前資料），詳見[備份與還原](#備份與還原)
 - [x] 管理後台「開啟資料夾」快速開啟 incoming 目錄（跨平台；僅本機存取可用，ngrok 等遠端連線自動隱藏按鈕並由後端 403 雙重封鎖）
 - [x] 管理後台重組為 5 個分類 Tab（照片 / 活動 / 首頁 / 連線 / 系統）
@@ -447,7 +459,16 @@ HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/�
 | POST | `/api/admin/ngrok/domain` | 儲存自訂網域（空字串＝清除，改用免費網域）|
 | POST | `/api/admin/ngrok/start` | 啟動隧道 |
 | POST | `/api/admin/ngrok/stop` | 停止隧道 |
-| GET | `/api/ngrok-url` | 取得公開網址（公開）|
+| GET | `/api/ngrok-url` | 取得公開網址（公開；Cloudflare Tunnel 執行中時回傳它的網址）|
+
+### Cloudflare Tunnel
+| 方法 | 路徑 | 說明 |
+|------|------|------|
+| GET | `/api/admin/cloudflare/status` | 狀態、cloudflared 版本、公開網址、設定 |
+| POST | `/api/admin/cloudflare/config` | 儲存模式、Token（空字串＝沿用）、公開網域（僅 admin）|
+| POST | `/api/admin/cloudflare/install` | 從官方 GitHub 下載 cloudflared 並驗證 SHA-256（僅 admin）|
+| POST | `/api/admin/cloudflare/start` | 啟動（ngrok 執行中回 409）|
+| POST | `/api/admin/cloudflare/stop` | 停止 |
 
 ### LINE BOT
 | 方法 | 端點 | 說明 |
@@ -520,6 +541,10 @@ LINE 交付沿用現有流程：客戶在 LINE 輸入取件碼取得 `/download/
 | `PUBLIC_BASE_URL` | 空 | 固定公開網址；正式模式必須設定 HTTPS 網址 |
 | `NGROK_AUTHTOKEN` | — | ngrok Auth Token（優先序高於後台儲存的 Token；亦接受舊名 `NGROK_AUTH_TOKEN`）|
 | `NGROK_DOMAIN` | — | ngrok 自訂網域（需付費方案；優先序高於後台儲存的網域，留空則使用免費網域）|
+| `CLOUDFLARE_TUNNEL_TOKEN` | — | Cloudflare 具名通道 Token（優先序高於後台儲存的 Token；有設定時預設為具名通道）|
+| `CLOUDFLARE_TUNNEL_HOSTNAME` | — | Cloudflare 具名通道的公開網域（留空則用 cloudflared 收到的設定）|
+| `CLOUDFLARED_PATH` | — | cloudflared 執行檔路徑（未設定時找 `PATH`，再找 `CLOUDFLARED_BIN_DIR`）|
+| `CLOUDFLARED_BIN_DIR` | `backend/bin` | 後台「下載 cloudflared」的存放目錄（storage 以外，不進備份）|
 | `LINE_CHANNEL_SECRET` | — | LINE Channel Secret（**優先序高於後台儲存的設定**，建議生產部署使用）|
 | `LINE_CHANNEL_ACCESS_TOKEN` | — | LINE Channel Access Token（同上，兩個都設定才生效）|
 | `LOG_LEVEL` | `INFO` | 日誌等級：`DEBUG` / `INFO` / `WARNING` / `ERROR`（後台可調） |

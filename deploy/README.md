@@ -8,7 +8,7 @@
 
 1. [部署前先決定：怎麼對外](#1-部署前先決定怎麼對外)
 2. [Linux 安裝步驟](#2-linux-安裝步驟)
-3. [對外連線：反向代理或 ngrok](#3-對外連線反向代理或-ngrok)
+3. [對外連線：反向代理、ngrok 或 Cloudflare Tunnel](#3-對外連線反向代理ngrok-或-cloudflare-tunnel)
 4. [上線前驗證](#4-上線前驗證)
 5. [哪些設定放環境變數、哪些在後台調](#5-哪些設定放環境變數哪些在後台調)
 6. [被擋在後台外時的救援](#6-被擋在後台外時的救援)
@@ -30,6 +30,7 @@
 |---|---|---|
 | **A. 反向代理（nginx 等）＋自己的網域** | 伺服器有公開 IP 或在可設定轉發的網路內 | 最穩定；代理覆寫 `X-Forwarded-For`，可安全設定 `TRUSTED_PROXY_IPS` |
 | **B. ngrok 固定網域** | 伺服器在 NAT 後面、沒有公開 IP | 不需開放任何連入埠；需要 ngrok 帳號的固定網域（免費帳號也有一個） |
+| **C. Cloudflare Tunnel** | 伺服器在 NAT 後面，網域已交給 Cloudflare 管理 | 不需開放任何連入埠；用自己的網域，免費方案即可 |
 
 不論哪種方式，`PUBLIC_BASE_URL` 都要設成**固定**的 HTTPS 網址（取件 QR Code、LINE Webhook 都用它）。ngrok 免費的隨機網址每次啟動都會變，不適合正式部署。
 
@@ -114,13 +115,15 @@ WEB_CONCURRENCY=1
 # 首次啟動用的 admin 密碼（至少 12 字元）；不設則隨機產生並存進 backend/logs/initial-admin-password.txt（0600）。登入改密碼後可刪掉這行
 PB_INITIAL_ADMIN_PASSWORD=請換成一組長密碼
 
-# 用 ngrok（B2 方式）或同一台機器上的 nginx 時要設定，否則所有訪客都是 127.0.0.1（可寫 IP 或 CIDR），見第 3 節
-# 後台啟動的 ngrok（B1）會自動信任本機，不必設定
+# 用 ngrok（B2）、cloudflared 系統服務（C2）或同一台機器上的 nginx 時要設定，否則所有訪客都是 127.0.0.1（可寫 IP 或 CIDR），見第 3 節
+# 後台啟動的 ngrok（B1）與 Cloudflare Tunnel（C1）會自動信任本機，不必設定
 # TRUSTED_PROXY_IPS=127.0.0.1,::1
 
 # 選用：憑證放這裡比存進 storage 安全（環境變數優先於後台設定）
 # NGROK_AUTHTOKEN=...
 # NGROK_DOMAIN=photo-example.ngrok-free.app
+# CLOUDFLARE_TUNNEL_TOKEN=...
+# CLOUDFLARE_TUNNEL_HOSTNAME=photo.example.com
 # LINE_CHANNEL_SECRET=...
 # LINE_CHANNEL_ACCESS_TOKEN=...
 ```
@@ -167,7 +170,7 @@ ssh -L 8000:127.0.0.1:8000 你的帳號@伺服器
 
 ---
 
-## 3. 對外連線：反向代理或 ngrok
+## 3. 對外連線：反向代理、ngrok 或 Cloudflare Tunnel
 
 ### 來源 IP 與 `TRUSTED_PROXY_IPS`
 
@@ -258,9 +261,23 @@ ngrok 不會覆寫 `X-Forwarded-For`，而是把客人真實 IP **附加在最�
 - B2 由你自己啟動 ngrok，這裡的設定不會套用，請改用 `ngrok http ... --traffic-policy-file=<檔案>`。
 - **規則寫錯被擋在外面**：SSH 執行 `sudo -u photobooth ../.venv/bin/python -m app.settings_cli clear-ngrok-policy`，再用下方的 SSH 通道進後台停止、重新啟動 ngrok。
 
+### 方式 C：Cloudflare Tunnel
+
+網域要先交給 Cloudflare 管理（免費方案即可）。在 Cloudflare 後台 Zero Trust → Networks → Tunnels 建立一個通道（類型 Cloudflared），Public Hostname 填 `photo.example.com`、服務填 `http://localhost:8000`，並把 `PUBLIC_BASE_URL` 設成 `https://photo.example.com`。有兩種跑法：
+
+**C1. 由後台啟動（最簡單）**：先在伺服器安裝 cloudflared（Debian／Ubuntu 依 [Cloudflare 套件庫說明](https://pkg.cloudflare.com/) `apt install cloudflared`），或設定 `CLOUDFLARED_BIN_DIR` 為服務帳號可寫的目錄（例如 `/var/lib/photobooth/bin`）後在後台按「下載 cloudflared」（預設的 `backend/bin` 在正式部署是 root 所有，服務帳號寫不進去）。再把 Cloudflare 畫面上的安裝指令（或其中的 Token）貼到後台「連線 → Cloudflare Tunnel」，或設定環境變數 `CLOUDFLARE_TUNNEL_TOKEN`，按啟動。公開網域可留空，服務會從 cloudflared 收到的設定取得；若 Cloudflare 那邊的服務不是指向這台的 `http://localhost:<埠>`，後台會提醒。**服務重啟後通道不會自動恢復**，要用 SSH 通道進後台重新按啟動。後台也有「快速通道」（`trycloudflare.com` 隨機網址，不需帳號），只適合測試。
+
+**C2. cloudflared 自己當系統服務（建議無人看管的伺服器使用）**：`sudo cloudflared service install <Token>`，通道跟著開機自動起來；後台卡片會顯示未啟動，這是正常的，網址改由 `PUBLIC_BASE_URL` 產生。
+
+cloudflared 會在 `X-Forwarded-For` 最後**附加**客人真實 IP（保留客人自己送的值），另外送只含真實 IP 的 `Cf-Connecting-Ip`（[Cloudflare 文件](https://developers.cloudflare.com/fundamentals/reference/http-headers/)）。服務從右邊取 `X-Forwarded-For`，只有它被移除時才用 `Cf-Connecting-Ip`：
+
+- **C1**：通道執行期間自動信任 loopback，不需要設定 `TRUSTED_PROXY_IPS`；ngrok 與 Cloudflare Tunnel 不能同時從後台啟動。
+- **C2**：服務不知道 cloudflared 在跑，**必須**設定 `TRUSTED_PROXY_IPS=127.0.0.1,::1` 並重啟服務，否則所有訪客都會被當成 `127.0.0.1`。
+- 不要在 Cloudflare 開啟「Remove visitor IP headers」之類的轉換規則，否則服務看不到客人 IP。
+
 ### 實測代理是否覆寫 X-Forwarded-For
 
-設定 `TRUSTED_PROXY_IPS=127.0.0.1,::1`（或啟動 B1 的後台 ngrok）並重啟後，從**外部網路**（例如手機熱點）執行：
+設定 `TRUSTED_PROXY_IPS=127.0.0.1,::1`（或啟動 B1 的後台 ngrok、C1 的後台 Cloudflare Tunnel）並重啟後，從**外部網路**（例如手機熱點）執行：
 
 ```bash
 for i in 1 2 3 4 5 6; do
@@ -298,7 +315,7 @@ curl -s -o /dev/null -w '%{http_code}\n' https://photo.example.com/health/live
 | 只能用環境變數 | `PRODUCTION_MODE`、`SECURE_COOKIES`、`PUBLIC_BASE_URL`、`WEB_CONCURRENCY`、`TRUSTED_PROXY_IPS`、`PB_INITIAL_ADMIN_PASSWORD`（只在建立 admin 時用）、`PB_INITIAL_ADMIN_PASSWORD_FILE` | 環境變數檔 | 重啟服務 |
 | 只能用環境變數（路徑與上限） | `LOG_DIR`、`LOG_FILE_ENABLED`、`LOG_FILE_MAX_BYTES`、`LOG_FILE_BACKUP_COUNT`、`BACKUP_WORK_DIR`、`BACKUP_RESTORE_MAX_UPLOAD_BYTES`；埠號改 unit 的 `--port` | 環境變數檔／unit | 重啟服務 |
 | 正式環境保持預設 | `ENABLE_API_DOCS=false`、`RELOAD_ADMIN_HTML=false` | — | — |
-| 憑證（兩邊都可，環境變數優先） | `NGROK_AUTHTOKEN`、`NGROK_DOMAIN`、`LINE_CHANNEL_SECRET`、`LINE_CHANNEL_ACCESS_TOKEN` | 建議環境變數檔；或後台「外網穿透」「LINE BOT」 | 重啟／下次啟動隧道 |
+| 憑證（兩邊都可，環境變數優先） | `NGROK_AUTHTOKEN`、`NGROK_DOMAIN`、`CLOUDFLARE_TUNNEL_TOKEN`、`CLOUDFLARE_TUNNEL_HOSTNAME`、`LINE_CHANNEL_SECRET`、`LINE_CHANNEL_ACCESS_TOKEN` | 建議環境變數檔；或後台「外網穿透」「Cloudflare Tunnel」「LINE BOT」 | 重啟／下次啟動隧道 |
 | 後台「安全 → 防護參數」／「系統 → 維運參數」 | `LOGIN_RATE_LIMIT`、`SELFIE_RATE_LIMIT`、`SCAN_DETECT_WINDOW_SECONDS`、`SCAN_BLOCK_THRESHOLD`、`SCAN_BLOCK_DURATION_SECONDS`／`MIN_FREE_STORAGE_BYTES`、`BACKUP_RESTORE_WINDOW_SECONDS`、`LOG_LEVEL` | 後台 | 立即 |
 | 後台「安全 → 存取限制」 | `ADMIN_ALLOWED_NETWORKS`、`CSRF_TRUSTED_ORIGINS`、`CORS_ORIGINS`、`SCAN_SENSITIVE_PATHS`、`SCAN_NESTED_SENSITIVE_SUFFIXES` | 後台（白名單、信任網址、CORS 需重新輸入密碼） | 立即 |
 
