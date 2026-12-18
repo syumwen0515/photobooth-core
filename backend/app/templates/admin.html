@@ -148,6 +148,10 @@
         @media (min-width: 1024px) {
             .lg\:grid-cols-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
         }
+        /* 寬螢幕照片多排幾欄（6 欄可整除每頁 24／48／96 張） */
+        @media (min-width: 1500px) {
+            .xl\:grid-cols-6 { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+        }
 
         :root { --accent: #b8c5d6; --success-text: #5a9a72; }
 
@@ -660,7 +664,8 @@
         .sidebar-home { font-size: 0.72rem; font-weight: 300; color: #9aa8ba; }
         .sidebar-home:hover { color: var(--text-main); }
         .admin-main { min-width: 0; padding: 2rem 2.5rem 4rem; outline: none; }
-        .admin-main > * { max-width: 60rem; }
+        /* 內容隨視窗寬度延展；超寬螢幕（4K、帶魚螢幕）才限制最大寬度，避免一列拉得太長難以閱讀 */
+        .admin-main > * { max-width: 120rem; }
         .page-head { margin-bottom: 1.25rem; }
         .page-crumb { font-size: 0.65rem; letter-spacing: 0.22em; color: #9aa8ba; }
         .page-title { margin: 0.2rem 0 0.15rem; font-size: 1.5rem; font-weight: 200; letter-spacing: 0.08em; color: var(--text-main); }
@@ -987,7 +992,7 @@
                     </label>
                 </div>
                 <button id="incomingNewHint" type="button" class="btn-secondary inc-new-hint hidden"></button>
-                <div id="incomingGrid" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
+                <div id="incomingGrid" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6 gap-4">
                     <div class="col-span-full text-center py-12 text-wa-blue font-light text-sm" data-i18n="photos.empty">尚無待選照片</div>
                 </div>
                 <nav id="incomingPager" class="inc-pager hidden"></nav>
