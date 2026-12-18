@@ -664,8 +664,8 @@
         .sidebar-home { font-size: 0.72rem; font-weight: 300; color: #9aa8ba; }
         .sidebar-home:hover { color: var(--text-main); }
         .admin-main { min-width: 0; padding: 2rem 2.5rem 4rem; outline: none; }
-        /* 內容隨視窗寬度延展；超寬螢幕（4K、帶魚螢幕）才限制最大寬度，避免一列拉得太長難以閱讀 */
-        .admin-main > * { max-width: 120rem; }
+        /* 內容隨視窗寬度延展；超寬螢幕（4K、帶魚螢幕）才限制最大寬度並置中，避免一列拉得太長難以閱讀 */
+        .admin-main > * { max-width: 120rem; margin-left: auto; margin-right: auto; }
         .page-head { margin-bottom: 1.25rem; }
         .page-crumb { font-size: 0.65rem; letter-spacing: 0.22em; color: #9aa8ba; }
         .page-title { margin: 0.2rem 0 0.15rem; font-size: 1.5rem; font-weight: 200; letter-spacing: 0.08em; color: var(--text-main); }
