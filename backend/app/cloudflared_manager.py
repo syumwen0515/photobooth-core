@@ -36,6 +36,15 @@ START_TIMEOUT_SECONDS = 45          # 等待第一條連線註冊成功
 HOSTNAME_WAIT_SECONDS = 5           # 具名通道連上後，再等 Cloudflare 下發 ingress 設定（含公開網域）
 STOP_TIMEOUT_SECONDS = 8
 OUTPUT_LINES_KEPT = 80
+OUTPUT_LINES_SHOWN = 25             # 後台「最近輸出」顯示的行數（只給 admin）
+# trycloudflare 拒絕建立快速通道（限流 429、5xx、回應沒有通道 ID）時 cloudflared 會立刻結束；
+# 這類暫時性錯誤自動重試，兩次之間等待的秒數
+QUICK_RETRY_DELAYS_SECONDS = (5, 10)
+_QUICK_TRANSIENT_RE = re.compile(
+    r"status (429|5\d\d)|rate limit|failed to parse quick tunnel|failed to unmarshal quick tunnel"
+    r"|failed to request quick tunnel.*(timeout|deadline|eof|connection reset|refused|temporar)",
+    re.IGNORECASE,
+)
 TOKEN_MIN_LENGTH = 20
 TOKEN_MAX_LENGTH = 4096
 RELEASE_API_URL = "https://api.github.com/repos/cloudflare/cloudflared/releases/latest"
@@ -66,6 +75,7 @@ _output: Deque[str] = deque(maxlen=OUTPUT_LINES_KEPT)
 _connected = threading.Event()
 _last_error: Optional[str] = None
 _stopping = False
+_launching: Optional[subprocess.Popen] = None   # 啟動中、由 start() 自己回報失敗的子程序
 
 
 # ── 設定值檢查 ──────────────────────────────────────────────
@@ -240,7 +250,9 @@ def _handle_line(line: str) -> None:
     if _CONNECTED_RE.search(line):
         _connected.set()
     level = _LEVEL_RE.match(line)
-    if level and level.group(1) in ("ERR", "FTL"):
+    # 沒有時間與等級的裸行是 cloudflared 結束前印出的錯誤（例如「failed to request quick Tunnel」），
+    # 要跟 ERR 一樣寫進系統日誌，無桌面的伺服器才查得到原因
+    if level is None or level.group(1) in ("ERR", "FTL"):
         logger.warning(f"cloudflared: {line}")
     else:
         logger.debug(f"cloudflared: {line}")
@@ -254,7 +266,7 @@ def _reader(proc: subprocess.Popen) -> None:
         if line:
             _handle_line(line)
     code = proc.wait()
-    if not _stopping and proc is _proc:
+    if not _stopping and proc is _proc and proc is not _launching:
         _last_error = _failure_detail() or f"cloudflared 已結束（代碼 {code}）"
         logger.warning(f"⚠ cloudflared 意外結束（代碼 {code}）：{_last_error}")
 
@@ -262,9 +274,62 @@ def _reader(proc: subprocess.Popen) -> None:
 def _failure_detail() -> Optional[str]:
     """從輸出中挑出最有用的錯誤訊息。"""
     for line in reversed(_output):
+        if _LEVEL_RE.match(line) is None and not line.startswith(("+", "|")):
+            return line[:300]  # 結束前印出的裸行錯誤
+    for line in reversed(_output):
         if " ERR " in line or " FTL " in line or "not valid" in line or "failed" in line.lower():
             return re.sub(r"^\S+\s+(ERR|FTL|INF|WRN)\s+", "", line)[:300]
     return _output[-1][:300] if _output else None
+
+
+def _launch_and_wait(binary: str, port: int, mode: str, token: Optional[str]) -> None:
+    """啟動一次 cloudflared 並等到第一條連線註冊成功；失敗時子程序已結束並拋出 CloudflaredError。"""
+    global _proc, _mode, _public_url, _stopping, _launching
+    env = dict(os.environ)
+    env.pop("TUNNEL_TOKEN", None)
+    args = [binary, "tunnel", "--no-autoupdate"]
+    if mode == "quick":
+        args += ["--url", f"http://127.0.0.1:{int(port)}"]
+    else:
+        args += ["run"]
+        env["TUNNEL_TOKEN"] = token or ""
+
+    with _lock:
+        _connected.clear()
+        _ingress_hostnames.clear()
+        _ingress_services.clear()
+        _mode, _public_url, _stopping = mode, None, False
+        try:
+            proc = subprocess.Popen(
+                args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                text=True, encoding="utf-8", errors="replace", bufsize=1, env=env,
+                **_popen_platform_kwargs(),
+            )
+        except OSError as exc:
+            raise CloudflaredError(f"無法執行 cloudflared：{exc}") from exc
+        _proc = _launching = proc
+        reader = threading.Thread(target=_reader, args=(proc,), name="cloudflared-output", daemon=True)
+        reader.start()
+
+    try:
+        _wait_until_connected(proc, reader)
+    finally:
+        _launching = None
+
+
+def _wait_until_connected(proc: subprocess.Popen, reader: threading.Thread) -> None:
+    deadline = time.monotonic() + START_TIMEOUT_SECONDS
+    while time.monotonic() < deadline:
+        if _connected.wait(0.2):
+            return
+        if proc.poll() is not None:
+            reader.join(timeout=2)  # 讓讀取執行緒收完最後的輸出
+            detail = _failure_detail() or f"代碼 {proc.returncode}"
+            _clear_process(proc)
+            raise CloudflaredError(f"cloudflared 啟動失敗：{detail}")
+    detail = _failure_detail()
+    _terminate(proc)
+    raise CloudflaredError("cloudflared 在時限內沒有連上 Cloudflare" + (f"：{detail}" if detail else ""))
 
 
 def start(port: int, mode: str = "quick", token: Optional[str] = None,
@@ -281,45 +346,26 @@ def start(port: int, mode: str = "quick", token: Optional[str] = None,
             raise CloudflaredError("找不到 cloudflared，請先在後台按「下載 cloudflared」或自行安裝")
         if mode == "token" and not token:
             raise CloudflaredError("具名通道需要 Tunnel Token")
-
-        env = dict(os.environ)
-        env.pop("TUNNEL_TOKEN", None)
-        args = [binary, "tunnel", "--no-autoupdate"]
-        if mode == "quick":
-            args += ["--url", f"http://127.0.0.1:{int(port)}"]
-        else:
-            args += ["run"]
-            env["TUNNEL_TOKEN"] = token or ""
-
         _output.clear()
-        _connected.clear()
-        _ingress_hostnames.clear()
-        _ingress_services.clear()
-        _mode, _public_url, _last_error, _stopping = mode, None, None, False
-        try:
-            proc = subprocess.Popen(
-                args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                text=True, encoding="utf-8", errors="replace", bufsize=1, env=env,
-                **_popen_platform_kwargs(),
-            )
-        except OSError as exc:
-            raise CloudflaredError(f"無法執行 cloudflared：{exc}") from exc
-        _proc = proc
-        threading.Thread(target=_reader, args=(proc,), name="cloudflared-output", daemon=True).start()
+        _last_error = None
 
-    deadline = time.monotonic() + START_TIMEOUT_SECONDS
-    while time.monotonic() < deadline:
-        if _connected.wait(0.2):
+    attempts = 1 + (len(QUICK_RETRY_DELAYS_SECONDS) if mode == "quick" else 0)
+    for attempt in range(attempts):
+        if attempt:
+            delay = QUICK_RETRY_DELAYS_SECONDS[attempt - 1]
+            logger.warning(f"⚠ Cloudflare 暫時拒絕建立快速通道，{delay} 秒後重試（第 {attempt + 1} 次）")
+            time.sleep(delay)
+        try:
+            _launch_and_wait(binary, port, mode, token)
             break
-        if proc.poll() is not None:
-            time.sleep(0.2)  # 讓讀取執行緒收完最後的輸出
-            detail = _failure_detail() or f"代碼 {proc.returncode}"
-            _clear_process(proc)
-            raise CloudflaredError(f"cloudflared 啟動失敗：{detail}")
-    else:
-        detail = _failure_detail()
-        stop()
-        raise CloudflaredError("cloudflared 在時限內沒有連上 Cloudflare" + (f"：{detail}" if detail else ""))
+        except CloudflaredError as exc:
+            transient = exc.args and exc.args[0].startswith("cloudflared 啟動失敗") and \
+                _QUICK_TRANSIENT_RE.search(str(exc))
+            if attempt + 1 < attempts and transient:
+                continue
+            _last_error = str(exc)
+            logger.warning(f"⚠ {exc}")
+            raise
 
     if mode == "token":
         if hostname:
@@ -332,7 +378,9 @@ def start(port: int, mode: str = "quick", token: Optional[str] = None,
                 _public_url = f"https://{_ingress_hostnames[0]}"
     elif _public_url is None:
         stop()
-        raise CloudflaredError("cloudflared 已連線，但沒有取得 trycloudflare.com 網址")
+        _last_error = "cloudflared 已連線，但輸出中找不到 trycloudflare.com 網址"
+        logger.warning(f"⚠ {_last_error}")
+        raise CloudflaredError(_last_error)
     logger.info(f"✓ Cloudflare Tunnel 已啟動（{'快速通道' if mode == 'quick' else '具名通道'}）：{_public_url or '未取得公開網址'}")
     return status()
 
@@ -354,6 +402,16 @@ def stop() -> None:
         _connected.clear()
     if proc is None:
         return
+    _terminate(proc)
+    logger.info("🛑 Cloudflare Tunnel 已關閉")
+
+
+def _terminate(proc: subprocess.Popen) -> None:
+    global _proc, _stopping
+    with _lock:
+        _stopping = True
+        if _proc is proc:
+            _proc = None
     if proc.poll() is None:
         proc.terminate()
         try:
@@ -361,7 +419,6 @@ def stop() -> None:
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait(timeout=STOP_TIMEOUT_SECONDS)
-    logger.info("🛑 Cloudflare Tunnel 已關閉")
 
 
 def is_running() -> bool:
@@ -401,3 +458,8 @@ def status() -> Dict[str, Any]:
         "ingress_hostnames": list(_ingress_hostnames) if running else [],
         "last_error": None if running else _last_error,
     }
+
+
+def recent_output() -> List[str]:
+    """最近的 cloudflared 輸出（Token 以環境變數傳入，不會出現在輸出中）。"""
+    return list(_output)[-OUTPUT_LINES_SHOWN:]

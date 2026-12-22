@@ -169,6 +169,20 @@ FAKE_CLOUDFLARED = textwrap.dedent('''\
     if behaviour == "bad-token":
         print("Provided Tunnel token is not valid.", flush=True)
         sys.exit(255)
+    if behaviour.startswith("refuse"):
+        # trycloudflare 拒絕：cloudflared 印出沒有時間與等級的裸行後立刻結束
+        counter = os.environ["FAKE_CF_COUNTER"]
+        count = int(open(counter).read() or 0) if os.path.exists(counter) else 0
+        open(counter, "w").write(str(count + 1))
+        if behaviour == "refuse-always" or count == 0:
+            out("INF Requesting new quick Tunnel on trycloudflare.com...")
+            print("status 429: [1015] You are being rate limited", flush=True)
+            sys.exit(1)
+    if behaviour == "dns-fail":
+        out("INF Requesting new quick Tunnel on trycloudflare.com...")
+        print('failed to request quick Tunnel: Post "https://api.trycloudflare.com/tunnel": dial tcp: '
+              'lookup api.trycloudflare.com: no such host', flush=True)
+        sys.exit(1)
     if "--url" in args:
         out("INF Requesting new quick Tunnel on trycloudflare.com...")
         out("INF |  https://quiet-snow-example.trycloudflare.com                    |")
@@ -241,6 +255,40 @@ class CloudflaredProcessTests(unittest.TestCase):
                 cloudflared_manager.start(8000, "token", token="bad")
         self.assertIn("token is not valid", str(ctx.exception))
         self.assertFalse(cloudflared_manager.is_running())
+
+    def refuse_env(self, behaviour):
+        return patch.dict(os.environ, {"FAKE_CF_BEHAVIOUR": behaviour,
+                                       "FAKE_CF_COUNTER": str(self.bin_dir / "count")})
+
+    def test_quick_tunnel_retries_when_cloudflare_rate_limits(self):
+        with self.refuse_env("refuse-once"), \
+                patch.object(cloudflared_manager, "QUICK_RETRY_DELAYS_SECONDS", (0.1, 0.1)), \
+                self.assertLogs(cloudflared_manager.logger, "WARNING") as logs:
+            state = cloudflared_manager.start(8000, "quick")
+        self.assertEqual(state["public_url"], "https://quiet-snow-example.trycloudflare.com")
+        self.assertEqual((self.bin_dir / "count").read_text(), "2")
+        self.assertTrue(any("rate limited" in line for line in logs.output))
+
+    def test_failure_is_kept_for_the_admin_page_and_system_log(self):
+        with self.refuse_env("refuse-always"), \
+                patch.object(cloudflared_manager, "QUICK_RETRY_DELAYS_SECONDS", (0.1, 0.1)), \
+                self.assertLogs(cloudflared_manager.logger, "WARNING") as logs:
+            with self.assertRaises(cloudflared_manager.CloudflaredError) as ctx:
+                cloudflared_manager.start(8000, "quick")
+        self.assertIn("rate limited", str(ctx.exception))
+        self.assertEqual((self.bin_dir / "count").read_text(), "3")  # 共試 3 次
+        state = cloudflared_manager.status()
+        self.assertFalse(state["active"])
+        self.assertIn("rate limited", state["last_error"])
+        self.assertIn("status 429: [1015] You are being rate limited", cloudflared_manager.recent_output())
+        self.assertTrue(any("cloudflared: status 429" in line for line in logs.output))
+
+    def test_network_error_is_not_retried(self):
+        with self.refuse_env("dns-fail"):
+            with self.assertRaises(cloudflared_manager.CloudflaredError) as ctx:
+                cloudflared_manager.start(8000, "quick")
+        self.assertIn("no such host", str(ctx.exception))
+        self.assertIn("no such host", cloudflared_manager.status()["last_error"])
 
     def test_missing_binary(self):
         with patch.dict(os.environ, {"CLOUDFLARED_PATH": str(self.bin_dir / "nope")}):

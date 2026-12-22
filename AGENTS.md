@@ -233,6 +233,7 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 
 | 日期 | 決策 | 原因 |
 |------|------|------|
+| 2026-12-22 | Cloudflare 快速通道失敗時看得到原因並自動重試：cloudflared 結束前印出的裸行（沒有時間與等級，例如 `failed to request quick Tunnel`、`status 429`）以 WARNING 寫進系統日誌；啟動失敗的原因留在 `last_error`，admin 在卡片上可展開「cloudflared 最近輸出」（`recent_output()`，Token 以環境變數傳入不會出現）；trycloudflare 暫時拒絕（429、5xx、回應沒有通道 ID）時等 5、10 秒重試，共 3 次，DNS／網路錯誤不重試 | 使用者在伺服器上啟動快速通道拿不到網址，但原本失敗訊息只出現在幾秒就消失的提示，裸行錯誤也只記在 DEBUG，無桌面的伺服器查不到原因；trycloudflare 對同一出口 IP 有限流，重試能解決偶發拒絕 |
 | 2026-12-22 | axios 改放 `templates/vendor/` 隨頁面送出，CSP 移除 `cdn.jsdelivr.net`；Google Fonts 樣式改由腳本加入，不阻擋頁面顯示 | 使用者選定。實測 CDN 連不到時，登入按鈕沒有反應也沒有錯誤訊息 |
 | 2026-12-22 | 總覽在空間低於 `LOW_STORAGE_WARNING_BYTES`（預設 2 GiB）時提醒，判斷集中到 `storage_space.status()` | 使用者選定。原本只有 `/health/ready` 看得到，現場要等到自拍失敗才知道 |
 | 2026-12-22 | 首頁相簿可逐張隱藏，名單存 `gallery_hidden.json`；名單讀不出來時公開相簿回 503 | 使用者選定。客人要求不公開時，原本只能刪照片或關掉整個相簿；名單損壞時寧可不顯示，也不公開已隱藏的照片 |
