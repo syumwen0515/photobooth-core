@@ -11,11 +11,15 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from app import auth, backup, config, line_bot, main, ngrok_manager
+from app import (
+    app_state, auth, backup, config, connection_settings, line_bot, main, middleware, ngrok_manager,
+    pickup_codes, rate_limits, realtime, scan_guard, web,
+)
 from app.log_store import Redactor
 from app.photo_events import PhotoAnnouncer
 
 REPO = Path(__file__).resolve().parents[2]
+STORAGE_DIR = config.STORAGE_DIR
 ADMIN = config.API_ADMIN_PREFIX
 
 
@@ -29,19 +33,19 @@ def _jpeg() -> bytes:
 def client(tmp_path, monkeypatch):
     for name in ("incoming", "thumbs", "templates"):
         (tmp_path / name).mkdir()
-    monkeypatch.setattr(main, "INCOMING_DIR", tmp_path / "incoming")
-    monkeypatch.setattr(main, "THUMB_DIR", tmp_path / "thumbs")
-    monkeypatch.setattr(main, "PHOTO_CODES_FILE", tmp_path / "codes.json")
-    monkeypatch.setattr(main, "TRUSTED_PROXY_IPS", set())
-    monkeypatch.setattr(main, "_photo_codes", {})
-    monkeypatch.setattr(main, "_code_to_file", {})
-    for log in ("_code_request_log", "_template_request_log", "_login_request_log"):
-        monkeypatch.setattr(main, log, defaultdict(list))
-    main._photo_announcer.clear()
-    main._scan_request_log.clear()
-    main._scan_blocked_until.clear()
+    monkeypatch.setattr(config, "INCOMING_DIR", tmp_path / "incoming")
+    monkeypatch.setattr(config, "THUMB_DIR", tmp_path / "thumbs")
+    monkeypatch.setattr(config, "PHOTO_CODES_FILE", tmp_path / "codes.json")
+    monkeypatch.setattr(config, "TRUSTED_PROXY_IPS", set())
+    monkeypatch.setattr(pickup_codes, "code_by_file", {})
+    monkeypatch.setattr(pickup_codes, "code_to_file", {})
+    for log in ("code_request_log", "template_request_log", "login_request_log"):
+        monkeypatch.setattr(rate_limits, log, defaultdict(list))
+    realtime.photo_announcer.clear()
+    scan_guard._scan_request_log.clear()
+    scan_guard._scan_blocked_until.clear()
     monkeypatch.setattr(auth, "validate_session", lambda token, touch=True: "admin")
-    with patch.dict(main._runtime_settings._values, {"min_free_storage_bytes": 0}):
+    with patch.dict(app_state.runtime_settings._values, {"min_free_storage_bytes": 0}):
         client = TestClient(main.app)
         client.headers["X-CSRF-Token"] = client.get("/api/auth/csrf").json()["token"]
         yield client
@@ -54,7 +58,7 @@ def broadcasts(monkeypatch):
     async def broadcast(message):
         sent.append(message)
 
-    monkeypatch.setattr(main._photo_announcer, "_broadcast", broadcast)
+    monkeypatch.setattr(realtime.photo_announcer, "_broadcast", broadcast)
     return sent
 
 
@@ -65,8 +69,8 @@ def _upload(client, content, name="photo.jpg"):
 # ── 同一個場地網路 ──
 
 def test_many_guests_on_one_network_can_pick_up(client):
-    (main.INCOMING_DIR / "a.jpg").write_bytes(_jpeg())
-    main._code_to_file["ABCDEF"] = "a.jpg"
+    (config.INCOMING_DIR / "a.jpg").write_bytes(_jpeg())
+    pickup_codes.code_to_file["ABCDEF"] = "a.jpg"
     for _ in range(40):  # 每位客人：查詢、下載頁、縮圖、下載
         assert client.post("/api/pickup", json={"code": "ABCDEF"}).status_code == 200
         assert client.get("/download/ABCDEF").status_code == 200
@@ -75,11 +79,11 @@ def test_many_guests_on_one_network_can_pick_up(client):
 
 
 def test_templates_do_not_use_up_the_pickup_allowance():
-    with patch.dict(main._runtime_settings._values, {"public_rate_limit": 2}), \
-            patch.object(main, "_code_request_log", defaultdict(list)), \
-            patch.object(main, "_template_request_log", defaultdict(list)):
-        assert [main._check_template_rate_limit("192.0.2.1") for _ in range(3)] == [True, True, False]
-        assert [main._check_code_rate_limit("192.0.2.1") for _ in range(3)] == [True, True, False]
+    with patch.dict(app_state.runtime_settings._values, {"public_rate_limit": 2}), \
+            patch.object(rate_limits, "code_request_log", defaultdict(list)), \
+            patch.object(rate_limits, "template_request_log", defaultdict(list)):
+        assert [rate_limits.check_template_rate_limit("192.0.2.1") for _ in range(3)] == [True, True, False]
+        assert [rate_limits.check_code_rate_limit("192.0.2.1") for _ in range(3)] == [True, True, False]
 
 
 # ── 每張照片只通知一次 ──
@@ -113,15 +117,15 @@ def test_dedup_outlasts_the_wait_for_slow_writes():
 def test_upload_rejects_files_that_are_not_photos(client, broadcasts):
     response = _upload(client, b"this is not a photo")
     assert response.status_code == 400
-    assert list(main.INCOMING_DIR.iterdir()) == []
-    assert broadcasts == [] and main._photo_codes == {}
+    assert list(config.INCOMING_DIR.iterdir()) == []
+    assert broadcasts == [] and pickup_codes.code_by_file == {}
     ok = _upload(client, _jpeg())
     assert ok.status_code == 200 and len(broadcasts) == 1
 
 
 def test_damaged_photo_is_not_a_server_error(client):
-    (main.INCOMING_DIR / "bad.jpg").write_bytes(b"broken")
-    main._code_to_file["ABCDEF"] = "bad.jpg"
+    (config.INCOMING_DIR / "bad.jpg").write_bytes(b"broken")
+    pickup_codes.code_to_file["ABCDEF"] = "bad.jpg"
     response = client.get("/api/photo/ABCDEF")
     assert response.status_code == 422
     assert "現場人員" in response.json()["detail"]
@@ -146,12 +150,12 @@ def test_codes_in_old_logs_are_masked(line):
 # ── 操作紀錄不能被匿名請求灌滿 ──
 
 def test_blocked_anonymous_logins_are_recorded_once_per_source():
-    with patch.object(main, "_audit_blocked_logins", {}):
-        assert not main._audit_login_repeat("192.0.2.1", 429)
-        assert main._audit_login_repeat("192.0.2.1", 429)
-        assert not main._audit_login_repeat("192.0.2.2", 429)
-        assert not main._audit_login_repeat("192.0.2.1", 401)
-        assert not main._audit_login_repeat("192.0.2.1", 401)
+    with patch.object(middleware, "_audit_blocked_logins", {}):
+        assert not middleware._audit_login_repeat("192.0.2.1", 429)
+        assert middleware._audit_login_repeat("192.0.2.1", 429)
+        assert not middleware._audit_login_repeat("192.0.2.2", 429)
+        assert not middleware._audit_login_repeat("192.0.2.1", 401)
+        assert not middleware._audit_login_repeat("192.0.2.1", 401)
 
 
 # ── 登入檢查不延長閒置期限 ──
@@ -169,14 +173,14 @@ def test_checking_login_does_not_extend_the_session(client, monkeypatch):
 def reset_env(client, tmp_path, monkeypatch):
     for name in dir(config):
         value = getattr(config, name)
-        if isinstance(value, Path) and config.STORAGE_DIR in value.parents and hasattr(main, name):
-            monkeypatch.setattr(main, name, tmp_path / value.relative_to(config.STORAGE_DIR))
-    monkeypatch.setattr(main._runtime_settings, "_path", tmp_path / "system_settings.json", raising=False)
+        if isinstance(value, Path) and STORAGE_DIR in value.parents:
+            monkeypatch.setattr(config, name, tmp_path / value.relative_to(STORAGE_DIR))
+    monkeypatch.setattr(app_state.runtime_settings, "_path", tmp_path / "system_settings.json", raising=False)
 
     async def confirmed(*args, **kwargs):
         return None
 
-    monkeypatch.setattr(main, "_confirm_password", confirmed)
+    monkeypatch.setattr(web, "confirm_password", confirmed)
     monkeypatch.setattr(line_bot, "reset", lambda: None)
     return client
 
@@ -195,8 +199,8 @@ def test_reset_reports_what_failed(reset_env, monkeypatch):
 def test_reset_keeps_line_credentials_from_the_environment(reset_env, monkeypatch):
     env = {"channel_secret": "s", "channel_access_token": "t"}
     started = []
-    monkeypatch.setattr(main, "_load_line_config", lambda: env)
-    monkeypatch.setattr(main, "_init_line_bot", started.append)
+    monkeypatch.setattr(connection_settings, "load_line_config", lambda: env)
+    monkeypatch.setattr(connection_settings, "init_line_bot", started.append)
     body = reset_env.post(f"{ADMIN}/reset", json={"password": "x"}).json()
     assert started == [env], body
 

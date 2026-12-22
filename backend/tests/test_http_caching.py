@@ -3,14 +3,14 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from app import auth, main
+from app import auth, config, main
 
 
 @pytest.fixture
 def admin_client():
     token = auth.create_session("staff")
     client = TestClient(main.app)
-    client.cookies.set(main.SESSION_COOKIE_NAME, token)
+    client.cookies.set(config.SESSION_COOKIE_NAME, token)
     yield client
     client.close()
     auth.destroy_session(token)
@@ -22,8 +22,8 @@ def photo(tmp_path, monkeypatch):
     incoming.mkdir()
     thumbs.mkdir()
     Image.new("RGB", (1200, 900), "gray").save(incoming / "cache.jpg")
-    monkeypatch.setattr(main, "INCOMING_DIR", incoming)
-    monkeypatch.setattr(main, "THUMB_DIR", thumbs)
+    monkeypatch.setattr(config, "INCOMING_DIR", incoming)
+    monkeypatch.setattr(config, "THUMB_DIR", thumbs)
     return "cache.jpg"
 
 
@@ -31,7 +31,7 @@ def test_admin_thumbnail_is_private_and_revalidates_with_304(admin_client, photo
     url = f"/api/admin/incoming/thumb/{photo}"
     first = admin_client.get(url, headers={"Accept": "image/webp"})
     assert first.status_code == 200
-    assert first.headers["cache-control"] == main.THUMB_CACHE_CONTROL
+    assert first.headers["cache-control"] == config.THUMB_CACHE_CONTROL
     assert first.headers["cache-control"].startswith("private")
     assert "Accept" in first.headers["vary"]
 
@@ -39,7 +39,7 @@ def test_admin_thumbnail_is_private_and_revalidates_with_304(admin_client, photo
     assert again.status_code == 304
     assert again.content == b""
     assert again.headers["etag"] == first.headers["etag"]
-    assert again.headers["cache-control"] == main.THUMB_CACHE_CONTROL
+    assert again.headers["cache-control"] == config.THUMB_CACHE_CONTROL
 
     stale = admin_client.get(url, headers={"Accept": "image/webp", "If-None-Match": '"other"'})
     assert stale.status_code == 200 and stale.content == first.content
@@ -52,11 +52,11 @@ def test_thumbnail_still_requires_login(photo):
 
 
 def test_original_photo_is_private_no_cache(admin_client):
-    path = main.INCOMING_DIR / "cache_original_test.jpg"
+    path = config.INCOMING_DIR / "cache_original_test.jpg"
     path.parent.mkdir(parents=True, exist_ok=True)
     Image.new("RGB", (40, 30), "gray").save(path)
     try:
-        url = f"{main.STATIC_INCOMING_ROUTE}/{path.name}"
+        url = f"{config.STATIC_INCOMING_ROUTE}/{path.name}"
         first = admin_client.get(url)
         assert first.status_code == 200
         assert first.headers["cache-control"] == "private, no-cache"
@@ -91,7 +91,7 @@ def test_images_are_not_gzipped(admin_client, photo):
 def test_logout_clears_browser_cache():
     token = auth.create_session("staff")
     client = TestClient(main.app)
-    client.cookies.set(main.SESSION_COOKIE_NAME, token)
+    client.cookies.set(config.SESSION_COOKIE_NAME, token)
     csrf = client.get("/api/auth/csrf").json()["token"]
     response = client.post("/api/auth/logout", headers={"X-CSRF-Token": csrf})
     assert response.status_code == 200
@@ -100,7 +100,7 @@ def test_logout_clears_browser_cache():
 
 
 def test_background_status_version_changes_when_file_changes(admin_client, tmp_path, monkeypatch):
-    monkeypatch.setattr(main, "BG_DIR", tmp_path)
+    monkeypatch.setattr(config, "BG_DIR", tmp_path)
     assert admin_client.get("/api/admin/bg-status").json() == {"exists": False, "url": None, "version": None}
     (tmp_path / "bg.jpg").write_bytes(b"one")
     first = admin_client.get("/api/admin/bg-status").json()

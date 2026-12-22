@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-from app import main
+from app import main, pickup_codes, scan_guard
 from app.config import PUBLIC_THEME_PLACEHOLDER
 
 
@@ -14,13 +14,13 @@ class PublicThemeTests(unittest.TestCase):
 
     def setUp(self):
         self.patches = [
-            patch.dict(main._code_to_file, {self.CODE: "photo.jpg"}, clear=True),
-            patch.object(main, "_resolve_pickup_code", lambda request, code: (self.CODE, "photo.jpg")),
+            patch.dict(pickup_codes.code_to_file, {self.CODE: "photo.jpg"}, clear=True),
+            patch.object(pickup_codes, "resolve_pickup_code", lambda request, code: (self.CODE, "photo.jpg")),
         ]
         for item in self.patches:
             item.start()
-        main._scan_request_log.clear()
-        main._scan_blocked_until.clear()
+        scan_guard._scan_request_log.clear()
+        scan_guard._scan_blocked_until.clear()
         self.client = TestClient(main.app)
 
     def tearDown(self):

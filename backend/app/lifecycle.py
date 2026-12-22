@@ -1,0 +1,187 @@
+"""服務的啟動與關閉、背景工作與資料夾監聽。"""
+
+import asyncio
+import logging
+import os
+import threading
+import time
+from collections import deque
+from contextlib import asynccontextmanager
+from typing import Any, Dict, Optional
+from urllib.parse import urlsplit
+
+from fastapi import FastAPI
+
+from app import (
+    app_state, auth, backup, cloudflared_manager, config, connection_settings, ngrok_manager, pickup_codes,
+    rate_limits, realtime, scan_guard, thumbnails,
+)
+from app.watcher import start_watcher
+
+logger = logging.getLogger(__name__)
+
+
+async def _session_cleanup_task() -> None:
+    """每小時清理一次過期 session 與速率限制紀錄，防止記憶體無限成長。"""
+    while True:
+        await asyncio.sleep(3600)
+        removed = auth.cleanup_expired_sessions()
+        if removed:
+            logger.info(f"✓ 已清理 {removed} 個過期 session")
+        now = time.monotonic()
+        for log, window in (
+            (rate_limits.code_request_log, config.PUBLIC_RATE_WINDOW),
+            (rate_limits.template_request_log, config.PUBLIC_RATE_WINDOW),
+            (rate_limits.login_request_log, config.LOGIN_RATE_WINDOW),
+            (rate_limits.selfie_request_log, config.SELFIE_RATE_WINDOW),
+        ):
+            for ip in [ip for ip, times in log.items() if not any(t > now - window for t in times)]:
+                del log[ip]
+        pickup_codes.cleanup_pickup_records(now)
+        scan_guard.cleanup_scan_records(now)
+        auth.cleanup_failed_logins()
+        app_state.backup_jobs.expire()
+
+
+perf_history: "deque[Dict[str, Any]]" = deque(maxlen=config.PERF_HISTORY_SIZE)
+
+
+async def _backup_housekeeping_task() -> None:
+    """定期刪除逾時未下載的備份與逾時未完成的待還原備份（不必等管理員開啟後台）。"""
+    while True:
+        await asyncio.sleep(config.BACKUP_HOUSEKEEPING_INTERVAL_SECONDS)
+        try:
+            app_state.backup_jobs.expire()
+            app_state.restore_jobs.expire()
+        except Exception:  # noqa: BLE001 — 清除失敗不可讓背景工作停止
+            logger.exception("✗ 備份暫存檔清除失敗")
+
+
+async def _system_settings_watch_task() -> None:
+    """設定檔被外部修改時（例如透過 SSH 執行 python -m app.settings_cli）自動套用，不需重新啟動。"""
+    while True:
+        await asyncio.sleep(config.SYSTEM_SETTINGS_RELOAD_INTERVAL_SECONDS)
+        try:
+            if app_state.runtime_settings.reload_if_changed():
+                app_state.apply_runtime_settings()
+                logger.warning("系統參數設定檔已在伺服器上被修改，已重新載入")
+        except Exception:  # noqa: BLE001 — 讀取失敗不可讓背景工作停止
+            logger.exception("✗ 系統參數設定檔重新載入失敗")
+
+
+def _process_rss_mb() -> Optional[float]:
+    try:
+        import psutil
+        return round(psutil.Process().memory_info().rss / 1048576, 1)
+    except ImportError:
+        pass
+    try:
+        with open("/proc/self/statm") as f:
+            return round(int(f.read().split()[1]) * os.sysconf("SC_PAGE_SIZE") / 1048576, 1)
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+async def _perf_sampler_task() -> None:
+    """定期取樣 CPU / 記憶體 / 事件迴圈延遲，供後台效能面板顯示。"""
+    last_cpu, last_wall = time.process_time(), time.monotonic()
+    while True:
+        await asyncio.sleep(config.PERF_SAMPLE_INTERVAL)
+        now_cpu, now_wall = time.process_time(), time.monotonic()
+        elapsed = max(now_wall - last_wall, 1e-6)
+        perf_history.append({
+            "ts": time.time(),
+            "cpu": round((now_cpu - last_cpu) / elapsed * 100, 1),
+            "rss_mb": _process_rss_mb(),
+            "loop_lag_ms": round(max(elapsed - config.PERF_SAMPLE_INTERVAL, 0) * 1000, 1),
+            "ws": len(realtime.manager.active_connections),
+            "threads": threading.active_count(),
+            "thumb_inflight": len(thumbnails.thumb_inflight),
+        })
+        last_cpu, last_wall = now_cpu, now_wall
+
+
+def _validate_production_config() -> None:
+    if not config.PRODUCTION_MODE:
+        return
+    parsed = urlsplit(config.PUBLIC_BASE_URL)
+    if (
+        not config.SECURE_COOKIES
+        or parsed.scheme != "https"
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or any(character.isspace() for character in parsed.netloc)
+        or parsed.path not in ("", "/")
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise RuntimeError("正式環境需要 SECURE_COOKIES=true 與有效的 HTTPS PUBLIC_BASE_URL")
+    try:
+        parsed.port
+        workers = int(os.getenv("WEB_CONCURRENCY", "1"))
+    except ValueError as exc:
+        raise RuntimeError("正式環境 URL 的埠號或 WEB_CONCURRENCY 無效") from exc
+    if workers != 1:
+        raise RuntimeError("正式環境只支援單一 worker")
+
+
+# 執行中的 Watchdog 與背景工作（/health/ready 檢查它們是否還活著）
+incoming_observer: Any = None
+cleanup_task: Optional["asyncio.Task[None]"] = None
+perf_task: Optional["asyncio.Task[None]"] = None
+
+
+def start_incoming_watcher(loop: asyncio.AbstractEventLoop) -> None:
+    global incoming_observer
+    incoming_observer = start_watcher(
+        config.INCOMING_DIR, realtime.photo_announcer.announce, loop, code_assigner=pickup_codes.assign_code, on_ready=thumbnails.schedule_prewarm,
+    )
+
+
+def stop_incoming_watcher() -> None:
+    global incoming_observer
+    observer, incoming_observer = incoming_observer, None
+    if observer:
+        observer.stop()
+        observer.join()
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    global cleanup_task, perf_task
+    _validate_production_config()
+    auth.init(config.ACCOUNTS_FILE)
+    try:
+        app_state.backup_jobs.reset_work_dir()
+    except (OSError, ValueError) as exc:
+        if config.PRODUCTION_MODE:
+            raise RuntimeError(f"備份工作目錄設定錯誤：{exc}") from exc
+        logger.warning(f"⚠ 備份工作目錄無法使用：{exc}")
+    if problem := backup.restore_location_problem(config.STORAGE_DIR):
+        logger.warning(f"⚠ {problem}")
+    thumbnails.sync_wm_font_cache()
+    pickup_codes.load_photo_codes()
+    pickup_codes.assign_codes_for_existing_incoming()
+    line_cfg = connection_settings.load_line_config()
+    if line_cfg:
+        connection_settings.init_line_bot(line_cfg)
+    loop = asyncio.get_running_loop()
+    start_incoming_watcher(loop)
+    cleanup_task = loop.create_task(_session_cleanup_task())
+    perf_task = loop.create_task(_perf_sampler_task())
+    tasks = [
+        cleanup_task, perf_task,
+        loop.create_task(_backup_housekeeping_task()), loop.create_task(_system_settings_watch_task()),
+    ]
+    logger.info("✓ 拍貼機服務啟動完成")
+    yield
+    for task in tasks:
+        task.cancel()
+    if incoming_observer:
+        stop_incoming_watcher()
+        logger.info("🛑 資料夾監聽服務已安全關閉")
+    if ngrok_manager.is_active():
+        ngrok_manager.stop_tunnel()
+    if cloudflared_manager.is_running():
+        cloudflared_manager.stop()

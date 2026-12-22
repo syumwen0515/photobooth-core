@@ -10,16 +10,16 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from app import main
+from app import app_state, config, main, middleware, pickup_codes, rate_limits, scan_guard
 
 
 class NormalizePickupCodeTests(unittest.TestCase):
     def test_accepts_standard_and_tolerant_input(self):
-        self.assertEqual(main._normalize_pickup_code("ABCDEF"), "ABCDEF")
-        self.assertEqual(main._normalize_pickup_code(" abc def "), "ABCDEF")
-        self.assertEqual(main._normalize_pickup_code("abc-def"), "ABCDEF")
-        self.assertEqual(main._normalize_pickup_code("ＡＢＣ２３４"), "ABC234")   # 全形
-        self.assertEqual(main._normalize_pickup_code("abcd2345"), "ABCD2345")     # 8 碼
+        self.assertEqual(pickup_codes._normalize_pickup_code("ABCDEF"), "ABCDEF")
+        self.assertEqual(pickup_codes._normalize_pickup_code(" abc def "), "ABCDEF")
+        self.assertEqual(pickup_codes._normalize_pickup_code("abc-def"), "ABCDEF")
+        self.assertEqual(pickup_codes._normalize_pickup_code("ＡＢＣ２３４"), "ABC234")   # 全形
+        self.assertEqual(pickup_codes._normalize_pickup_code("abcd2345"), "ABCD2345")     # 8 碼
 
     def test_rejects_everything_outside_allowlist(self):
         for value in (
@@ -29,14 +29,14 @@ class NormalizePickupCodeTests(unittest.TestCase):
             "ABCDEＩ",           # 全形 I 轉半形後是易混淆字元
             "A" * 33, None, 123, ["ABCDEF"],
         ):
-            self.assertIsNone(main._normalize_pickup_code(value), repr(value))
+            self.assertIsNone(pickup_codes._normalize_pickup_code(value), repr(value))
 
     def test_line_lookup_stays_strict(self):
-        with patch.dict(main._code_to_file, {"ABCDEF": "photo.jpg"}, clear=True):
-            self.assertEqual(main._lookup_code(" abcdef "), "photo.jpg")
+        with patch.dict(pickup_codes.code_to_file, {"ABCDEF": "photo.jpg"}, clear=True):
+            self.assertEqual(pickup_codes.lookup_code(" abcdef "), "photo.jpg")
             # LINE 會把輸入原樣放進網址，所以不接受需要正規化的寫法
-            self.assertIsNone(main._lookup_code("abc def"))
-            self.assertIsNone(main._lookup_code("<b>ABCDEF"))
+            self.assertIsNone(pickup_codes.lookup_code("abc def"))
+            self.assertIsNone(pickup_codes.lookup_code("<b>ABCDEF"))
 
 
 class WebPickupTests(unittest.TestCase):
@@ -54,26 +54,25 @@ class WebPickupTests(unittest.TestCase):
         (self.incoming / "photo.jpg").write_bytes(buf.getvalue())
         self.clock = 1000.0
         self.patches = [
-            patch.dict(main._runtime_settings._values, {
+            patch.dict(app_state.runtime_settings._values, {
                 "pickup_fail_limit": 3,
                 "pickup_fail_window_seconds": 600,
                 "pickup_block_duration_seconds": 900,
             }),
-            patch.object(main, "INCOMING_DIR", self.incoming),
-            patch.object(main, "THUMB_DIR", self.thumbs),
-            patch.object(main, "TRUSTED_PROXY_IPS", set()),
-            patch.object(main, "_code_request_log", defaultdict(list)),
-            patch.object(main, "_pickup_fail_log", {}),
-            patch.object(main, "_pickup_blocked_until", {}),
-            patch.dict(main._code_to_file, {self.CODE: "photo.jpg"}, clear=True),
-            patch.object(main, "time", SimpleNamespace(
-                monotonic=lambda: self.clock, time=time.time, process_time=time.process_time,
-            )),
+            patch.object(config, "INCOMING_DIR", self.incoming),
+            patch.object(config, "THUMB_DIR", self.thumbs),
+            patch.object(config, "TRUSTED_PROXY_IPS", set()),
+            patch.object(rate_limits, "code_request_log", defaultdict(list)),
+            patch.object(pickup_codes, "_pickup_fail_log", {}),
+            patch.object(pickup_codes, "_pickup_blocked_until", {}),
+            patch.dict(pickup_codes.code_to_file, {self.CODE: "photo.jpg"}, clear=True),
+            *(patch.object(module, "time", SimpleNamespace(monotonic=lambda: self.clock, time=time.time))
+              for module in (middleware, pickup_codes, rate_limits)),
         ]
         for item in self.patches:
             item.start()
-        main._scan_request_log.clear()
-        main._scan_blocked_until.clear()
+        scan_guard._scan_request_log.clear()
+        scan_guard._scan_blocked_until.clear()
         self.client = TestClient(main.app)
 
     def tearDown(self):
@@ -111,7 +110,7 @@ class WebPickupTests(unittest.TestCase):
         self.assertEqual(self.lookup(self.CODE).json(), self.lookup("ZZZZZZ").json())
 
     def test_injection_payloads_are_rejected_without_echo(self):
-        main._runtime_settings._values["pickup_fail_limit"] = 100
+        app_state.runtime_settings._values["pickup_fail_limit"] = 100
         for payload in ("' OR '1'='1", "../../etc/passwd", "ABC%2FEF", "${7*7}", "\"><img src=x>"):
             response = self.lookup(payload)
             self.assertEqual(response.status_code, 404, payload)
@@ -137,7 +136,7 @@ class WebPickupTests(unittest.TestCase):
     def test_too_many_wrong_codes_pause_all_pickup_lookups(self):
         for _ in range(2):
             self.assertEqual(self.lookup("ZZZZZZ").status_code, 404)
-        with self.assertLogs(main.logger, level="WARNING") as logs:
+        with self.assertLogs("app", level="WARNING") as logs:
             self.assertEqual(self.lookup("YYYYYY").status_code, 404)
         self.assertNotIn("testclient", logs.output[0])
 
@@ -190,11 +189,11 @@ class WebPickupTests(unittest.TestCase):
         self.assertNotIn("abc-def", response.text)
 
     def test_cleanup_removes_expired_records(self):
-        main._pickup_fail_log["1.2.3.4"] = [self.clock - 601]
-        main._pickup_blocked_until["5.6.7.8"] = self.clock - 1
-        main._cleanup_pickup_records(self.clock)
-        self.assertEqual(main._pickup_fail_log, {})
-        self.assertEqual(main._pickup_blocked_until, {})
+        pickup_codes._pickup_fail_log["1.2.3.4"] = [self.clock - 601]
+        pickup_codes._pickup_blocked_until["5.6.7.8"] = self.clock - 1
+        pickup_codes.cleanup_pickup_records(self.clock)
+        self.assertEqual(pickup_codes._pickup_fail_log, {})
+        self.assertEqual(pickup_codes._pickup_blocked_until, {})
 
 
 if __name__ == "__main__":

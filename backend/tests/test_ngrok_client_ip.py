@@ -11,7 +11,9 @@ import time
 
 from fastapi.testclient import TestClient
 
-from app import auth, main
+from app import (
+    app_state, auth, config, main, middleware, ngrok_manager, pickup_codes, rate_limits, request_security, scan_guard,
+)
 
 VISITOR = "198.51.100.4"
 OTHER_VISITOR = "198.51.100.5"
@@ -29,23 +31,22 @@ def ngrok_headers(visitor, spoofed=None):
 
 class NgrokClientIpTests(unittest.TestCase):
     def setUp(self):
-        main._scan_request_log.clear()
-        main._scan_blocked_until.clear()
+        scan_guard._scan_request_log.clear()
+        scan_guard._scan_blocked_until.clear()
         self.clock = 1000.0
         self.tunnel_active = False
         self.patches = [
-            patch.dict(main._runtime_settings._values, {
+            patch.dict(app_state.runtime_settings._values, {
                 "scan_block_threshold": 3,
                 "scan_detect_window_seconds": 60,
                 "scan_block_duration_seconds": 300,
             }),
-            patch.object(main, "TRUSTED_PROXY_IPS", set()),
-            patch.object(main, "ngrok_is_active", lambda: self.tunnel_active),
-            patch.object(main, "_code_request_log", defaultdict(list)),
-            patch.object(main, "_forwarded_ip_warning_logged", False),
-            patch.object(main, "time", SimpleNamespace(
-                monotonic=lambda: self.clock, time=time.time, process_time=time.process_time,
-            )),
+            patch.object(config, "TRUSTED_PROXY_IPS", set()),
+            patch.object(ngrok_manager, "is_active", lambda: self.tunnel_active),
+            patch.object(rate_limits, "code_request_log", defaultdict(list)),
+            patch.object(request_security, "_forwarded_ip_warning_logged", False),
+            *(patch.object(module, "time", SimpleNamespace(monotonic=lambda: self.clock, time=time.time))
+              for module in (middleware, pickup_codes, rate_limits)),
         ]
         for item in self.patches:
             item.start()
@@ -58,14 +59,14 @@ class NgrokClientIpTests(unittest.TestCase):
             auth.destroy_session(token)
         for item in reversed(self.patches):
             item.stop()
-        main._scan_request_log.clear()
-        main._scan_blocked_until.clear()
+        scan_guard._scan_request_log.clear()
+        scan_guard._scan_blocked_until.clear()
 
     def admin_view(self, headers):
         token = auth.create_session("admin")
         self.tokens.append(token)
-        self.client.cookies.set(main.SESSION_COOKIE_NAME, token)
-        response = self.client.get(main.API_ADMIN_SYSTEM_SETTINGS_ROUTE, headers=headers)
+        self.client.cookies.set(config.SESSION_COOKIE_NAME, token)
+        response = self.client.get(config.API_ADMIN_SYSTEM_SETTINGS_ROUTE, headers=headers)
         self.assertEqual(response.status_code, 200)
         return response.json()
 
@@ -75,7 +76,7 @@ class NgrokClientIpTests(unittest.TestCase):
         self.assertEqual(response.status_code, 429)
 
     def test_without_trust_every_visitor_is_loopback_and_admin_is_warned(self):
-        with self.assertLogs(main.logger, "WARNING") as logs:
+        with self.assertLogs("app", "WARNING") as logs:
             data = self.admin_view(ngrok_headers(VISITOR))
         self.assertEqual(data["client_ip"], "127.0.0.1")
         self.assertFalse(data["direct_local"])
@@ -87,7 +88,7 @@ class NgrokClientIpTests(unittest.TestCase):
         self.assertEqual(self.client.get("/", headers=ngrok_headers(OTHER_VISITOR)).status_code, 429)
 
     def test_trusted_loopback_uses_ngrok_appended_ip_and_ignores_spoofed_value(self):
-        with patch.object(main, "TRUSTED_PROXY_IPS", {"127.0.0.1", "::1"}):
+        with patch.object(config, "TRUSTED_PROXY_IPS", {"127.0.0.1", "::1"}):
             data = self.admin_view(ngrok_headers(VISITOR, spoofed="10.0.0.1"))
             self.assertEqual(data["client_ip"], VISITOR)
             self.assertFalse(data["forwarded_ip_ignored"])
@@ -96,7 +97,7 @@ class NgrokClientIpTests(unittest.TestCase):
 
             self.scan_until_blocked(VISITOR)
             self.assertEqual(self.client.get("/", headers=ngrok_headers(OTHER_VISITOR)).status_code, 200)
-            self.assertEqual(set(main._scan_blocked_until), {VISITOR})
+            self.assertEqual(set(scan_guard._scan_blocked_until), {VISITOR})
 
     def test_app_managed_tunnel_trusts_loopback_automatically(self):
         self.tunnel_active = True
@@ -124,8 +125,8 @@ class NgrokClientIpTests(unittest.TestCase):
         client = TestClient(main.app, client=("203.0.113.5", 50000))
         token = auth.create_session("admin")
         self.tokens.append(token)
-        client.cookies.set(main.SESSION_COOKIE_NAME, token)
-        data = client.get(main.API_ADMIN_SYSTEM_SETTINGS_ROUTE, headers=ngrok_headers(VISITOR)).json()
+        client.cookies.set(config.SESSION_COOKIE_NAME, token)
+        data = client.get(config.API_ADMIN_SYSTEM_SETTINGS_ROUTE, headers=ngrok_headers(VISITOR)).json()
         client.close()
         self.assertEqual(data["client_ip"], "203.0.113.5")
         self.assertFalse(data["forwarded_ip_ignored"])

@@ -6,20 +6,20 @@ from unittest.mock import patch
 import pytest
 from fastapi.testclient import TestClient
 
-from app import auth, line_bot, main
+from app import app_state, auth, config, line_bot, main, rate_limits, request_security
 
 
 @pytest.fixture
 def accounts(tmp_path):
     auth._sessions.clear()
     auth._failed_logins.clear()
-    main._login_request_log.clear()
+    rate_limits.login_request_log.clear()
     with patch.object(auth, "_ACCOUNTS_FILE", tmp_path / "accounts.json"):
         auth.add_account("admin", "admin-password-123")
         yield
     auth._sessions.clear()
     auth._failed_logins.clear()
-    main._login_request_log.clear()
+    rate_limits.login_request_log.clear()
 
 
 def _login(ip: str, password: str) -> int:
@@ -61,34 +61,34 @@ def _request(client_host: str, *forwarded: str):
 
 
 def test_forwarded_for_uses_rightmost_untrusted_hop():
-    with patch.object(main, "TRUSTED_PROXY_IPS", {"127.0.0.1"}):
+    with patch.object(config, "TRUSTED_PROXY_IPS", {"127.0.0.1"}):
         # 代理附加模式：客人自己填的 1.2.3.4 在最左邊，不能被採用
-        assert main._get_client_ip(_request("127.0.0.1", "1.2.3.4, 198.51.100.9")) == "198.51.100.9"
+        assert request_security.get_client_ip(_request("127.0.0.1", "1.2.3.4, 198.51.100.9")) == "198.51.100.9"
         # 代理覆寫模式
-        assert main._get_client_ip(_request("127.0.0.1", "198.51.100.9")) == "198.51.100.9"
+        assert request_security.get_client_ip(_request("127.0.0.1", "198.51.100.9")) == "198.51.100.9"
         # 多個 X-Forwarded-For 標頭行視為同一串
-        assert main._get_client_ip(_request("127.0.0.1", "1.2.3.4", "198.51.100.9")) == "198.51.100.9"
+        assert request_security.get_client_ip(_request("127.0.0.1", "1.2.3.4", "198.51.100.9")) == "198.51.100.9"
         # 不是從可信代理來的連線，一律忽略標頭
-        assert main._get_client_ip(_request("203.0.113.5", "198.51.100.9")) == "203.0.113.5"
+        assert request_security.get_client_ip(_request("203.0.113.5", "198.51.100.9")) == "203.0.113.5"
 
 
 def test_trusted_proxies_accept_cidr_and_skip_inner_proxies():
-    with patch.object(main, "TRUSTED_PROXY_IPS", {"10.0.0.0/8"}):
-        assert main._get_client_ip(_request("10.0.0.1", "1.2.3.4, 198.51.100.9, 10.0.0.2")) == "198.51.100.9"
+    with patch.object(config, "TRUSTED_PROXY_IPS", {"10.0.0.0/8"}):
+        assert request_security.get_client_ip(_request("10.0.0.1", "1.2.3.4, 198.51.100.9, 10.0.0.2")) == "198.51.100.9"
 
 
 def test_ipv6_rate_limits_count_the_whole_64():
-    assert main._rate_limit_key("2001:db8:1:2:aaaa::1") == main._rate_limit_key("2001:db8:1:2:bbbb::2")
-    assert main._rate_limit_key("2001:db8:1:2::1") != main._rate_limit_key("2001:db8:1:3::1")
-    assert main._rate_limit_key("::ffff:192.0.2.1") == "192.0.2.1"
-    assert main._rate_limit_key("192.0.2.1") == "192.0.2.1"
-    main._code_request_log.clear()
-    with patch.dict(main._runtime_settings._values, {"public_rate_limit": 2}):
-        assert main._check_code_rate_limit("2001:db8:1:2::1")
-        assert main._check_code_rate_limit("2001:db8:1:2::2")
-        assert not main._check_code_rate_limit("2001:db8:1:2::3")
-        assert main._check_code_rate_limit("2001:db8:9:9::1")
-    main._code_request_log.clear()
+    assert rate_limits.rate_limit_key("2001:db8:1:2:aaaa::1") == rate_limits.rate_limit_key("2001:db8:1:2:bbbb::2")
+    assert rate_limits.rate_limit_key("2001:db8:1:2::1") != rate_limits.rate_limit_key("2001:db8:1:3::1")
+    assert rate_limits.rate_limit_key("::ffff:192.0.2.1") == "192.0.2.1"
+    assert rate_limits.rate_limit_key("192.0.2.1") == "192.0.2.1"
+    rate_limits.code_request_log.clear()
+    with patch.dict(app_state.runtime_settings._values, {"public_rate_limit": 2}):
+        assert rate_limits.check_code_rate_limit("2001:db8:1:2::1")
+        assert rate_limits.check_code_rate_limit("2001:db8:1:2::2")
+        assert not rate_limits.check_code_rate_limit("2001:db8:1:2::3")
+        assert rate_limits.check_code_rate_limit("2001:db8:9:9::1")
+    rate_limits.code_request_log.clear()
 
 
 def test_line_lookups_are_rate_limited_per_user():

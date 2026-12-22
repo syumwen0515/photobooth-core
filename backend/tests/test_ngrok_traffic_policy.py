@@ -6,7 +6,8 @@ from unittest.mock import patch
 
 from fastapi import HTTPException
 
-from app import auth, main, ngrok_manager, ngrok_policy, settings_cli
+from app import auth, config, connection_settings, ngrok_manager, ngrok_policy, schemas, settings_cli
+from app.routes import ngrok as ngrok_routes
 from app.ngrok_policy import PolicyValidationError, parse_policy
 
 VALID = """# 註解會保留
@@ -190,7 +191,7 @@ class TrafficPolicyApiTests(unittest.IsolatedAsyncioTestCase):
             auth.add_account(name, "password1234")
         self.tokens = {n: auth.create_session(n) for n in ("admin", "alice")}
         auth._failed_logins.clear()
-        self.patches = [patch.object(main, "NGROK_TRAFFIC_POLICY_FILE", self.policy_file)]
+        self.patches = [patch.object(config, "NGROK_TRAFFIC_POLICY_FILE", self.policy_file)]
         for p in self.patches:
             p.start()
 
@@ -202,11 +203,11 @@ class TrafficPolicyApiTests(unittest.IsolatedAsyncioTestCase):
         self.temp_dir.cleanup()
 
     async def test_admin_only(self):
-        req = main.NgrokTrafficPolicySaveRequest(yaml=VALID, password="password1234")
+        req = schemas.NgrokTrafficPolicySaveRequest(yaml=VALID, password="password1234")
         for call in (
-            main.get_ngrok_traffic_policy(pb_session=self.tokens["alice"]),
-            main.validate_ngrok_traffic_policy(req, pb_session=self.tokens["alice"]),
-            main.save_ngrok_traffic_policy(req, pb_session=self.tokens["alice"]),
+            ngrok_routes.get_ngrok_traffic_policy(pb_session=self.tokens["alice"]),
+            ngrok_routes.validate_ngrok_traffic_policy(req, pb_session=self.tokens["alice"]),
+            ngrok_routes.save_ngrok_traffic_policy(req, pb_session=self.tokens["alice"]),
         ):
             with self.assertRaises(HTTPException) as ctx:
                 await call
@@ -215,43 +216,43 @@ class TrafficPolicyApiTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_save_requires_password_and_valid_yaml(self):
         with self.assertRaises(HTTPException) as ctx:
-            await main.save_ngrok_traffic_policy(
-                main.NgrokTrafficPolicySaveRequest(yaml=VALID, password="wrong-password"), pb_session=self.tokens["admin"])
+            await ngrok_routes.save_ngrok_traffic_policy(
+                schemas.NgrokTrafficPolicySaveRequest(yaml=VALID, password="wrong-password"), pb_session=self.tokens["admin"])
         self.assertEqual(ctx.exception.status_code, 403)
         with self.assertRaises(HTTPException) as ctx:
-            await main.save_ngrok_traffic_policy(
-                main.NgrokTrafficPolicySaveRequest(yaml=VALID), pb_session=self.tokens["admin"])
+            await ngrok_routes.save_ngrok_traffic_policy(
+                schemas.NgrokTrafficPolicySaveRequest(yaml=VALID), pb_session=self.tokens["admin"])
         self.assertEqual(ctx.exception.status_code, 400)
         with self.assertRaises(HTTPException) as ctx:
-            await main.save_ngrok_traffic_policy(
-                main.NgrokTrafficPolicySaveRequest(yaml="on_x: []", password="password1234"), pb_session=self.tokens["admin"])
+            await ngrok_routes.save_ngrok_traffic_policy(
+                schemas.NgrokTrafficPolicySaveRequest(yaml="on_x: []", password="password1234"), pb_session=self.tokens["admin"])
         self.assertEqual(ctx.exception.status_code, 400)
         self.assertFalse(self.policy_file.exists())
 
     async def test_save_while_stopped_and_read_back(self):
-        with patch.object(main, "ngrok_is_active", return_value=False):
-            res = await main.save_ngrok_traffic_policy(
-                main.NgrokTrafficPolicySaveRequest(yaml=VALID, password="password1234"), pb_session=self.tokens["admin"])
+        with patch.object(ngrok_manager, "is_active", return_value=False):
+            res = await ngrok_routes.save_ngrok_traffic_policy(
+                schemas.NgrokTrafficPolicySaveRequest(yaml=VALID, password="password1234"), pb_session=self.tokens["admin"])
             self.assertIsNone(res["applied"])
             self.assertEqual(res["summary"], {"enabled": True, "rules": 1, "actions": ["deny"]})
-            got = await main.get_ngrok_traffic_policy(pb_session=self.tokens["admin"])
+            got = await ngrok_routes.get_ngrok_traffic_policy(pb_session=self.tokens["admin"])
         self.assertEqual(got["yaml"], VALID)
         self.assertIsNone(got["error"])
         self.assertTrue(got["templates"])
 
     async def test_save_while_running_applies_live(self):
-        with patch.object(main, "ngrok_is_active", return_value=True), \
-                patch.object(main, "update_traffic_policy") as update:
-            res = await main.save_ngrok_traffic_policy(
-                main.NgrokTrafficPolicySaveRequest(yaml=VALID, password="password1234"), pb_session=self.tokens["admin"])
+        with patch.object(ngrok_manager, "is_active", return_value=True), \
+                patch.object(ngrok_manager, "update_traffic_policy") as update:
+            res = await ngrok_routes.save_ngrok_traffic_policy(
+                schemas.NgrokTrafficPolicySaveRequest(yaml=VALID, password="password1234"), pb_session=self.tokens["admin"])
         self.assertTrue(res["applied"])
         update.assert_called_once_with(parse_policy(VALID))
 
     async def test_live_failure_still_saves(self):
-        with patch.object(main, "ngrok_is_active", return_value=True), \
-                patch.object(main, "update_traffic_policy", side_effect=RuntimeError("ngrok 拒絕更新: plan")):
-            res = await main.save_ngrok_traffic_policy(
-                main.NgrokTrafficPolicySaveRequest(yaml=VALID, password="password1234"), pb_session=self.tokens["admin"])
+        with patch.object(ngrok_manager, "is_active", return_value=True), \
+                patch.object(ngrok_manager, "update_traffic_policy", side_effect=RuntimeError("ngrok 拒絕更新: plan")):
+            res = await ngrok_routes.save_ngrok_traffic_policy(
+                schemas.NgrokTrafficPolicySaveRequest(yaml=VALID, password="password1234"), pb_session=self.tokens["admin"])
         self.assertIs(res["applied"], False)
         self.assertIn("plan", res["apply_error"])
         self.assertTrue(self.policy_file.exists())
@@ -259,20 +260,20 @@ class TrafficPolicyApiTests(unittest.IsolatedAsyncioTestCase):
     async def test_start_refuses_broken_saved_policy(self):
         self.policy_file.write_text("on_x: []\n", encoding="utf-8")
         req = SimpleNamespace(scope={"server": ("127.0.0.1", 8000)})
-        with patch.object(main, "_load_ngrok_token", return_value="tok"), \
-                patch.object(main, "start_tunnel") as start:
+        with patch.object(connection_settings, "load_ngrok_token", return_value="tok"), \
+                patch.object(ngrok_manager, "start_tunnel") as start:
             with self.assertRaises(HTTPException) as ctx:
-                await main.start_ngrok(main.NgrokStartRequest(), req, pb_session=self.tokens["admin"])
+                await ngrok_routes.start_ngrok(schemas.NgrokStartRequest(), req, pb_session=self.tokens["admin"])
         self.assertEqual(ctx.exception.status_code, 400)
         start.assert_not_called()
 
     async def test_start_passes_saved_policy(self):
         self.policy_file.write_text(VALID, encoding="utf-8")
         req = SimpleNamespace(scope={"server": ("127.0.0.1", 8000)})
-        with patch.object(main, "_load_ngrok_token", return_value="tok"), \
-                patch.object(main, "_load_ngrok_domain", return_value=None), \
-                patch.object(main, "start_tunnel", return_value="https://x.ngrok.app") as start:
-            res = await main.start_ngrok(main.NgrokStartRequest(), req, pb_session=self.tokens["admin"])
+        with patch.object(connection_settings, "load_ngrok_token", return_value="tok"), \
+                patch.object(connection_settings, "load_ngrok_domain", return_value=None), \
+                patch.object(ngrok_manager, "start_tunnel", return_value="https://x.ngrok.app") as start:
+            res = await ngrok_routes.start_ngrok(schemas.NgrokStartRequest(), req, pb_session=self.tokens["admin"])
         self.assertTrue(res["traffic_policy"])
         start.assert_called_once_with(8000, "tok", None, parse_policy(VALID))
 

@@ -7,7 +7,7 @@ from unittest.mock import patch
 import pytest
 from starlette.requests import Request
 
-from app import config, main
+from app import app_state, config, connection_settings, ngrok_manager, restore_flow
 from app.backup import collect_backup_files, create_backup, restore_backup
 from app.config import BACKUP_SENSITIVE_FILES, STORAGE_DIR, SYSTEM_SETTING_SPECS
 from app.runtime_settings import RuntimeSettings
@@ -88,18 +88,18 @@ def _request(ip="203.0.113.5"):
 @pytest.fixture
 def settings(tmp_path):
     runtime = RuntimeSettings(SYSTEM_SETTING_SPECS, tmp_path / "system_settings.json", environ={})
-    with patch.object(main, "_runtime_settings", runtime):
+    with patch.object(app_state, "runtime_settings", runtime):
         yield runtime
 
 
 def test_restored_allowlist_that_locks_out_admin_is_reverted(settings):
     settings.update({"admin_allowed_networks": ["203.0.113.0/24"]})
-    previous = main._current_access_settings()
+    previous = restore_flow._current_access_settings()
     # 備份來自活動現場網路：白名單不含目前管理員的 IP
     settings._path.write_text(json.dumps({"admin_allowed_networks": ["10.0.0.0/8"], "login_rate_limit": 20}))
     settings.load()
 
-    warnings = main._keep_access_if_restore_locks_out(_request(), previous)
+    warnings = restore_flow._keep_access_if_restore_locks_out(_request(), previous)
     assert len(warnings) == 1 and "保留了還原前的存取限制" in warnings[0]
     assert settings.get("admin_allowed_networks") == ["203.0.113.0/24"]
     # 其他參數仍照備份
@@ -108,12 +108,12 @@ def test_restored_allowlist_that_locks_out_admin_is_reverted(settings):
 
 
 def test_restored_allowlist_that_still_allows_admin_is_kept(settings):
-    previous = main._current_access_settings()
+    previous = restore_flow._current_access_settings()
     settings._path.write_text(json.dumps({"admin_allowed_networks": ["203.0.113.0/24"]}))
     settings.load()
-    assert main._keep_access_if_restore_locks_out(_request(), previous) == []
+    assert restore_flow._keep_access_if_restore_locks_out(_request(), previous) == []
     assert settings.get("admin_allowed_networks") == ["203.0.113.0/24"]
-    assert main._keep_access_if_restore_locks_out(None, previous) == []
+    assert restore_flow._keep_access_if_restore_locks_out(None, previous) == []
 
 
 def _reapply(tmp_path, *, active=True, update=None, before=("a.ngrok.app", "tok"), after=("a.ngrok.app", "tok"),
@@ -127,12 +127,12 @@ def _reapply(tmp_path, *, active=True, update=None, before=("a.ngrok.app", "tok"
         if update:
             raise update
 
-    with patch.object(main, "ngrok_is_active", lambda: active), \
-         patch.object(main, "update_traffic_policy", fake_update), \
-         patch.object(main, "NGROK_TRAFFIC_POLICY_FILE", policy_file), \
-         patch.object(main, "_load_ngrok_domain", lambda: after[0]), \
-         patch.object(main, "_load_ngrok_token", lambda: after[1]):
-        warnings = asyncio.run(main._reapply_ngrok_after_restore(before))
+    with patch.object(ngrok_manager, "is_active", lambda: active), \
+         patch.object(ngrok_manager, "update_traffic_policy", fake_update), \
+         patch.object(config, "NGROK_TRAFFIC_POLICY_FILE", policy_file), \
+         patch.object(connection_settings, "load_ngrok_domain", lambda: after[0]), \
+         patch.object(connection_settings, "load_ngrok_token", lambda: after[1]):
+        warnings = asyncio.run(restore_flow._reapply_ngrok_after_restore(before))
     return warnings, calls
 
 

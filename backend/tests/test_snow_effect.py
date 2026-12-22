@@ -6,14 +6,14 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-from app import auth, main
+from app import auth, config, main
 
 
 class SnowEffectSettingTests(unittest.TestCase):
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()
         self.path = Path(self.temp_dir.name) / "index_text.json"
-        self.path_patch = patch.object(main, "INDEX_TEXT_FILE", self.path)
+        self.path_patch = patch.object(config, "INDEX_TEXT_FILE", self.path)
         self.path_patch.start()
         self.client = TestClient(main.app)
 
@@ -23,7 +23,7 @@ class SnowEffectSettingTests(unittest.TestCase):
 
     def _login(self):
         token = auth.create_session("admin")
-        self.client.cookies.set(main.SESSION_COOKIE_NAME, token)
+        self.client.cookies.set(config.SESSION_COOKIE_NAME, token)
         return token, self.client.get("/api/auth/csrf").json()["token"]
 
     def _save(self, csrf, **extra):

@@ -7,12 +7,12 @@ from unittest.mock import patch
 import pytest
 from fastapi.testclient import TestClient
 
-from app import auth, main
+from app import app_state, auth, config, main, site_settings
 from app.backup_crypto import BackupKeyError, decrypt_stream
-from app.backup_jobs import BackupJobManager
+from app.backup_jobs import BackupBusyError, BackupJobManager
 from app.backup_keys import parse_key_file
 
-ROUTE = main.API_ADMIN_BACKUP_ROUTE
+ROUTE = config.API_ADMIN_BACKUP_ROUTE
 
 
 @pytest.fixture
@@ -27,14 +27,14 @@ def env(tmp_path):
         filename_prefix="photobooth-backup", extension=".pbbak",
     )
     auth._sessions.clear()
-    with patch.object(main, "_backup_jobs", manager):
+    with patch.object(app_state, "backup_jobs", manager):
         yield tmp_path, manager
     auth._sessions.clear()
 
 
 def _client(username="admin"):
     client = TestClient(main.app)
-    client.cookies.set(main.SESSION_COOKIE_NAME, auth.create_session(username))
+    client.cookies.set(config.SESSION_COOKIE_NAME, auth.create_session(username))
     csrf = client.get("/api/auth/csrf").json()["token"]
     return client, {"X-CSRF-Token": csrf}
 
@@ -152,7 +152,7 @@ def test_other_user_cannot_download_and_unknown_job_is_404(env):
 def test_only_one_running_job_and_expiry_removes_file(env):
     _, manager = env
     first = manager.prepare("admin", False)
-    with pytest.raises(main.BackupBusyError):
+    with pytest.raises(BackupBusyError):
         manager.prepare("admin", False)
     manager.run(first)
     assert first.path.is_file()
@@ -214,14 +214,14 @@ def test_storage_changes_during_backup_warn_then_cancel(env):
     client, headers = _client()
     job = manager.prepare("admin", False)
     body = {"main_title": "a", "subtitle": "b", "middle_text": "c", "font": "Noto Sans JP"}
-    with patch.object(main, "_save_index_text") as save:
+    with patch.object(site_settings, "save_index_text") as save:
         response = client.post("/api/admin/index-text", json=body, headers=headers)
         assert response.status_code == 409
         assert response.json()["backup_running"] is True
         assert job.state == "running" and not save.called
         response = client.post(
             "/api/admin/index-text", json=body,
-            headers={**headers, main.BACKUP_CANCEL_CONFIRM_HEADER: "1"},
+            headers={**headers, config.BACKUP_CANCEL_CONFIRM_HEADER: "1"},
         )
         assert response.status_code == 200
         assert save.called
@@ -234,7 +234,7 @@ def test_backup_guard_ignores_exempt_and_unauthenticated_requests(env):
     anonymous = TestClient(main.app)
     csrf = anonymous.get("/api/auth/csrf").json()["token"]
     response = anonymous.post(
-        "/api/admin/reset", headers={"X-CSRF-Token": csrf, main.BACKUP_CANCEL_CONFIRM_HEADER: "1"},
+        "/api/admin/reset", headers={"X-CSRF-Token": csrf, config.BACKUP_CANCEL_CONFIRM_HEADER: "1"},
     )
     assert response.status_code == 401
     assert job.state == "running"

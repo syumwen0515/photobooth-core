@@ -5,15 +5,15 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-from app import auth, main
+from app import auth, config, main, site_settings
 
 
 class AnnouncementTests(unittest.TestCase):
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()
         self.settings_path = Path(self.temp_dir.name) / "announcement_config.json"
-        self.path_patch = patch.object(main, "ANNOUNCEMENT_CONFIG_FILE", self.settings_path)
-        self.cache_patch = patch.object(main, "_announcement_config_cache", None)
+        self.path_patch = patch.object(config, "ANNOUNCEMENT_CONFIG_FILE", self.settings_path)
+        self.cache_patch = patch.object(site_settings, "announcement_config_cache", None)
         self.path_patch.start()
         self.cache_patch.start()
         self.client = TestClient(main.app)
@@ -27,7 +27,7 @@ class AnnouncementTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/admin/announcement-settings").status_code, 401)
 
         token = auth.create_session("admin")
-        self.client.cookies.set(main.SESSION_COOKIE_NAME, token)
+        self.client.cookies.set(config.SESSION_COOKIE_NAME, token)
         try:
             csrf = self.client.get("/api/auth/csrf").json()["token"]
             response = self.client.post(

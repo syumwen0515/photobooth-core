@@ -13,25 +13,24 @@ from fastapi.testclient import TestClient
 from fastapi.staticfiles import StaticFiles
 from uvicorn import Config
 
-from app import main
+from app import app_state, config, main, middleware, pickup_codes, rate_limits, scan_guard
 
 
 class ScanDetectionTests(unittest.TestCase):
     def setUp(self):
-        main._scan_request_log.clear()
-        main._scan_blocked_until.clear()
+        scan_guard._scan_request_log.clear()
+        scan_guard._scan_blocked_until.clear()
         self.clock = 1000.0
         self.patches = [
-            patch.dict(main._runtime_settings._values, {
+            patch.dict(app_state.runtime_settings._values, {
                 "scan_block_threshold": 3,
                 "scan_detect_window_seconds": 60,
                 "scan_block_duration_seconds": 300,
             }),
-            patch.object(main, "TRUSTED_PROXY_IPS", set()),
-            patch.object(main, "_code_request_log", defaultdict(list)),
-            patch.object(main, "time", SimpleNamespace(
-                monotonic=lambda: self.clock, time=time.time, process_time=time.process_time,
-            )),
+            patch.object(config, "TRUSTED_PROXY_IPS", set()),
+            patch.object(rate_limits, "code_request_log", defaultdict(list)),
+            *(patch.object(module, "time", SimpleNamespace(monotonic=lambda: self.clock, time=time.time))
+              for module in (middleware, pickup_codes, rate_limits)),
         ]
         for item in self.patches:
             item.start()
@@ -41,13 +40,13 @@ class ScanDetectionTests(unittest.TestCase):
         self.client.close()
         for item in reversed(self.patches):
             item.stop()
-        main._scan_request_log.clear()
-        main._scan_blocked_until.clear()
+        scan_guard._scan_request_log.clear()
+        scan_guard._scan_blocked_until.clear()
 
     def test_favicon_request_returns_no_content_without_scan_probe(self):
         with tempfile.TemporaryDirectory() as directory:
-            with patch.object(main, "FAVICON_FILE", Path(directory) / "missing.ico"), \
-                 patch.object(main, "_record_scan_probe", wraps=main._record_scan_probe) as record:
+            with patch.object(config, "FAVICON_FILE", Path(directory) / "missing.ico"), \
+                 patch.object(scan_guard, "record_scan_probe", wraps=scan_guard.record_scan_probe) as record:
                 response = self.client.get("/favicon.ico")
 
         self.assertEqual(response.status_code, 204)
@@ -55,7 +54,7 @@ class ScanDetectionTests(unittest.TestCase):
         record.assert_not_called()
 
     def test_sensitive_paths_normalize_and_keep_normal_requests_working(self):
-        with patch.object(main, "_record_scan_probe", wraps=main._record_scan_probe) as record:
+        with patch.object(scan_guard, "record_scan_probe", wraps=scan_guard.record_scan_probe) as record:
             for path in ("/.ENV", "/%2F.GiT//config"):
                 response = self.client.get(path)
                 self.assertEqual(response.status_code, 404)
@@ -63,7 +62,7 @@ class ScanDetectionTests(unittest.TestCase):
                 self.assertEqual(self.client.get("/").status_code, 200)
             self.assertEqual([call.args[1] for call in record.call_args_list], ["/.env", "/.git/config"])
 
-        with self.assertLogs(main.logger, level="WARNING") as logs:
+        with self.assertLogs("app", level="WARNING") as logs:
             response = self.client.get("/.env.production")
         self.assertEqual(response.status_code, 429)
         self.assertEqual(response.headers["retry-after"], "300")
@@ -84,7 +83,7 @@ class ScanDetectionTests(unittest.TestCase):
             self.assertEqual(self.client.get("/api/photo/NOTACODE").status_code, 404)
             self.assertEqual(self.client.get("/.well-known/acme-challenge/missing").status_code, 404)
             self.assertEqual(self.client.get("/static/bg/missing.jpg").status_code, 404)
-        self.assertEqual(main._scan_request_log, {})
+        self.assertEqual(scan_guard._scan_request_log, {})
         self.assertEqual(self.client.get("/nonexistent-one").status_code, 404)
         self.assertEqual(self.client.get("/nonexistent-two").status_code, 404)
         self.assertEqual(self.client.get("/nonexistent-three").status_code, 429)
@@ -95,57 +94,57 @@ class ScanDetectionTests(unittest.TestCase):
             self.assertEqual(self.client.get(path).status_code, 200, path)
         response = self.client.get("/static/incoming/example.jpg")
         self.assertEqual(response.status_code, 401)
-        self.assertEqual(len(main._scan_request_log["testclient"]), 1)
+        self.assertEqual(len(scan_guard._scan_request_log["testclient"]), 1)
 
     def test_low_frequency_and_cleanup_preserve_active_blocks(self):
         self.assertEqual(self.client.get("/.git/config").status_code, 404)
         self.clock += 61
         self.assertEqual(self.client.get("/.git/config").status_code, 404)
-        self.assertEqual(len(main._scan_request_log["testclient"]), 1)
-        main._scan_request_log["orphan"] = [self.clock - 60]
-        main._scan_blocked_until["expired"] = self.clock
-        main._scan_blocked_until["active"] = self.clock + 1
-        main._cleanup_scan_records(self.clock)
-        self.assertNotIn("orphan", main._scan_request_log)
-        self.assertNotIn("expired", main._scan_blocked_until)
-        self.assertIn("active", main._scan_blocked_until)
+        self.assertEqual(len(scan_guard._scan_request_log["testclient"]), 1)
+        scan_guard._scan_request_log["orphan"] = [self.clock - 60]
+        scan_guard._scan_blocked_until["expired"] = self.clock
+        scan_guard._scan_blocked_until["active"] = self.clock + 1
+        scan_guard.cleanup_scan_records(self.clock)
+        self.assertNotIn("orphan", scan_guard._scan_request_log)
+        self.assertNotIn("expired", scan_guard._scan_blocked_until)
+        self.assertIn("active", scan_guard._scan_blocked_until)
         self.clock += 61
-        main._cleanup_scan_records(self.clock)
-        self.assertEqual(main._scan_request_log, {})
-        self.assertEqual(main._scan_blocked_until, {})
+        scan_guard.cleanup_scan_records(self.clock)
+        self.assertEqual(scan_guard._scan_request_log, {})
+        self.assertEqual(scan_guard._scan_blocked_until, {})
 
     def test_forwarded_for_only_used_for_trusted_proxy(self):
         for ip in ("192.0.2.1", "192.0.2.2", "192.0.2.3"):
             response = self.client.get("/debug", headers={"X-Forwarded-For": ip})
         self.assertEqual(response.status_code, 429)
-        self.assertEqual(set(main._scan_blocked_until), {"testclient"})
-        main._scan_request_log.clear()
-        main._scan_blocked_until.clear()
+        self.assertEqual(set(scan_guard._scan_blocked_until), {"testclient"})
+        scan_guard._scan_request_log.clear()
+        scan_guard._scan_blocked_until.clear()
 
-        with patch.object(main, "TRUSTED_PROXY_IPS", {"testclient"}):
+        with patch.object(config, "TRUSTED_PROXY_IPS", {"testclient"}):
             for _ in range(3):
                 response = self.client.get("/debug", headers={"X-Forwarded-For": "192.0.2.1"})
             self.assertEqual(response.status_code, 429)
             self.assertEqual(self.client.get("/", headers={"X-Forwarded-For": "192.0.2.2"}).status_code, 200)
-            self.assertEqual(set(main._scan_blocked_until), {"192.0.2.1"})
+            self.assertEqual(set(scan_guard._scan_blocked_until), {"192.0.2.1"})
 
     def test_sensitive_prefix_requires_path_boundary(self):
-        self.assertTrue(main._is_sensitive_scan_path(main._normalize_scan_path("/ACTUATOR//health")))
-        self.assertFalse(main._is_sensitive_scan_path(main._normalize_scan_path("/debugger")))
-        self.assertFalse(main._is_sensitive_scan_path(main._normalize_scan_path("/.well-known/security.txt")))
+        self.assertTrue(scan_guard.is_sensitive_scan_path(scan_guard.normalize_scan_path("/ACTUATOR//health")))
+        self.assertFalse(scan_guard.is_sensitive_scan_path(scan_guard.normalize_scan_path("/debugger")))
+        self.assertFalse(scan_guard.is_sensitive_scan_path(scan_guard.normalize_scan_path("/.well-known/security.txt")))
 
     def test_nested_sensitive_paths_are_blocked_before_routing(self):
         paths = ("/backend///%2eenv", "/backend/.GiT/config", "/backend/.git/HEAD")
         nested_results = []
-        original_check = main._is_nested_sensitive_scan_path
+        original_check = scan_guard.is_nested_sensitive_scan_path
 
         def capture(path, request):
             result = original_check(path, request)
             nested_results.append(result)
             return result
 
-        with patch.object(main, "_record_scan_probe", wraps=main._record_scan_probe) as record, \
-             patch.object(main, "_is_nested_sensitive_scan_path", side_effect=capture):
+        with patch.object(scan_guard, "record_scan_probe", wraps=scan_guard.record_scan_probe) as record, \
+             patch.object(scan_guard, "is_nested_sensitive_scan_path", side_effect=capture):
             for index, path in enumerate(paths):
                 response = self.client.get(path)
                 self.assertEqual(response.status_code, 429 if index == len(paths) - 1 else 404)
@@ -159,21 +158,21 @@ class ScanDetectionTests(unittest.TestCase):
         for path in ("/.well-known/acme/.env", "/static/bg/.env",
                      "/static/fonts/.git/config", "/download/.env",
                      "/api/photo/.env", "/static/incoming/.git/head"):
-            with patch.object(main, "_record_scan_probe", wraps=main._record_scan_probe) as record:
+            with patch.object(scan_guard, "record_scan_probe", wraps=scan_guard.record_scan_probe) as record:
                 response = self.client.get(path)
                 self.assertIn(response.status_code, (401, 404), path)
                 record.assert_not_called()
-        self.assertEqual(main._scan_request_log, {})
+        self.assertEqual(scan_guard._scan_request_log, {})
         for path in ("/backend/.env.local", "/backend/.git/config.bak"):
             results = []
-            original_check = main._is_nested_sensitive_scan_path
+            original_check = scan_guard.is_nested_sensitive_scan_path
 
             def capture(normalized_path, request):
                 result = original_check(normalized_path, request)
                 results.append(result)
                 return result
 
-            with patch.object(main, "_is_nested_sensitive_scan_path", side_effect=capture):
+            with patch.object(scan_guard, "is_nested_sensitive_scan_path", side_effect=capture):
                 self.assertEqual(self.client.get(path).status_code, 404)
             self.assertEqual(results, [False])
 
@@ -186,25 +185,25 @@ class ScanDetectionTests(unittest.TestCase):
                 response = self.client.get("/test-static/.env")
                 self.assertEqual(response.status_code, 200)
                 self.assertEqual(response.text, "static content")
-                self.assertEqual(main._scan_request_log, {})
+                self.assertEqual(scan_guard._scan_request_log, {})
             finally:
                 main.app.router.routes.remove(mount)
 
     def test_uvicorn_proxy_headers_are_disabled(self):
-        config = Config(main.app, proxy_headers=False, forwarded_allow_ips="testclient")
-        config.load()
-        client = TestClient(config.loaded_app)
+        server = Config(main.app, proxy_headers=False, forwarded_allow_ips="testclient")
+        server.load()
+        client = TestClient(server.loaded_app)
         try:
             for ip in ("192.0.2.1", "192.0.2.2", "192.0.2.3"):
                 response = client.get("/debug", headers={"X-Forwarded-For": ip})
             self.assertEqual(response.status_code, 429)
-            self.assertEqual(set(main._scan_blocked_until), {"testclient"})
-            main._scan_blocked_until.clear()
-            with patch.object(main, "TRUSTED_PROXY_IPS", {"testclient"}):
+            self.assertEqual(set(scan_guard._scan_blocked_until), {"testclient"})
+            scan_guard._scan_blocked_until.clear()
+            with patch.object(config, "TRUSTED_PROXY_IPS", {"testclient"}):
                 for _ in range(3):
                     response = client.get("/debug", headers={"X-Forwarded-For": "192.0.2.1"})
                 self.assertEqual(response.status_code, 429)
-                self.assertEqual(set(main._scan_blocked_until), {"192.0.2.1"})
+                self.assertEqual(set(scan_guard._scan_blocked_until), {"192.0.2.1"})
         finally:
             client.close()
 

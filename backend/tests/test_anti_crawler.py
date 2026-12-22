@@ -2,7 +2,7 @@
 import pytest
 from fastapi.testclient import TestClient
 
-from app import main, ngrok_policy
+from app import config, main, ngrok_policy
 
 
 @pytest.fixture
@@ -27,13 +27,13 @@ def test_robots_txt_is_not_counted_as_scan_probe(client):
 @pytest.mark.parametrize("path", ["/", "/login", "/download/ABCDEF", "/api/announcement", "/health/live"])
 def test_every_response_carries_noindex_header(client, path):
     resp = client.get(path)
-    assert resp.headers["X-Robots-Tag"] == main.X_ROBOTS_TAG
+    assert resp.headers["X-Robots-Tag"] == config.X_ROBOTS_TAG
     assert "noindex" in resp.headers["X-Robots-Tag"]
 
 
 def test_html_pages_have_robots_meta():
     for name in ("index.html", "download.html", "app.html", "admin.html", "login.html"):
-        html = (main.Path(main.TEMPLATE_DIR) / name).read_text(encoding="utf-8")
+        html = (config.TEMPLATE_DIR / name).read_text(encoding="utf-8")
         assert '<meta name="robots" content="noindex' in html, name
 
 
