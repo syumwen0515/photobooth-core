@@ -5,26 +5,26 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from watchdog.events import DirMovedEvent, FileMovedEvent
+
 from app import watcher
 
 
 class WatcherFileStabilityTests(unittest.TestCase):
     def test_handler_broadcasts_stable_photo_by_filename(self):
-        class RecordingManager:
-            def __init__(self):
-                self.messages = []
+        messages = []
 
-            async def broadcast(self, message):
-                self.messages.append(message)
+        async def announce(filename, code):
+            messages.append((filename, code))
+            return True
 
         with tempfile.TemporaryDirectory() as temp_dir:
             photo = Path(temp_dir) / "photo.jpg"
             photo.write_bytes(b"complete")
-            manager = RecordingManager()
 
             async def exercise():
                 handler = watcher.PhotoHandler(
-                    manager,
+                    announce,
                     asyncio.get_running_loop(),
                     code_assigner=lambda filename: f"code-for-{filename}",
                 )
@@ -35,9 +35,15 @@ class WatcherFileStabilityTests(unittest.TestCase):
                  patch.object(watcher, "WATCHER_STABILITY_TIMEOUT", 0.5):
                 asyncio.run(exercise())
 
-        self.assertEqual(len(manager.messages), 1)
-        self.assertEqual(manager.messages[0]["filename"], "photo.jpg")
-        self.assertEqual(manager.messages[0]["code"], "code-for-photo.jpg")
+        self.assertEqual(messages, [("photo.jpg", "code-for-photo.jpg")])
+
+    def test_renamed_temporary_file_is_handled_like_a_new_photo(self):
+        handled = []
+        handler = watcher.PhotoHandler(None, None)
+        handler._handle_new_file = lambda path: handled.append(path.name)
+        handler.on_moved(FileMovedEvent("/incoming/IMG_1.tmp", "/incoming/IMG_1.jpg"))
+        handler.on_moved(DirMovedEvent("/incoming/a", "/incoming/b.jpg"))
+        self.assertEqual(handled, ["IMG_1.jpg"])
 
     def test_waits_until_file_size_stops_changing(self):
         with tempfile.TemporaryDirectory() as temp_dir:

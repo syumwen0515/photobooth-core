@@ -180,7 +180,9 @@ def install_binary(bin_dir: Path) -> str:
     if not asset or not str(asset.get("browser_download_url", "")).startswith("https://github.com/cloudflare/cloudflared/"):
         raise CloudflaredError(f"最新版本中找不到 {asset_name}")
     digest = str(asset.get("digest") or "")
-    expected = digest.split(":", 1)[1].lower() if digest.startswith("sha256:") else None
+    if not digest.startswith("sha256:"):
+        raise CloudflaredError("GitHub 沒有提供這個版本的 SHA-256，無法驗證下載內容，已取消；請稍後再試或自行安裝 cloudflared")
+    expected = digest.split(":", 1)[1].lower()
 
     bin_dir = Path(bin_dir)
     try:
@@ -200,7 +202,7 @@ def install_binary(bin_dir: Path) -> str:
                     raise CloudflaredError("下載檔案過大，已中止")
                 sha.update(chunk)
                 out.write(chunk)
-        if expected and sha.hexdigest() != expected:
+        if sha.hexdigest() != expected:
             raise CloudflaredError("下載的 cloudflared 雜湊值與官方發行不符，已刪除")
         os.chmod(partial, 0o755)
         os.replace(partial, target)
@@ -213,7 +215,7 @@ def install_binary(bin_dir: Path) -> str:
             except OSError:
                 pass
     logger.info(f"✓ 已下載 cloudflared {release.get('tag_name', '')} 至 {target}"
-                + ("（SHA-256 已驗證）" if expected else ""))
+                + "（SHA-256 已驗證）")
     return str(target)
 
 

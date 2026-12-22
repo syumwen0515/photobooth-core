@@ -172,7 +172,7 @@ ngrok 隧道會自動使用伺服器實際監聽的 port，無須手動填寫。
 
 ### 正式部署檢查
 - 對外服務必須使用 HTTPS；設定 `PRODUCTION_MODE=true`、`SECURE_COOKIES=true` 和實際的 HTTPS `PUBLIC_BASE_URL`。啟動檢查不能取代外部 TLS／連通性驗證；不可在明文 HTTP 上登入管理後台。
-- 若經反向代理，依下方來源 IP 說明設定 `TRUSTED_PROXY_IPS`；代理須覆寫用戶端提供的 `X-Forwarded-For`，並停用 Uvicorn proxy headers。
+- 若經反向代理，依下方來源 IP 說明設定 `TRUSTED_PROXY_IPS`；代理須在 `X-Forwarded-For` 覆寫或附加客人的真實 IP，並停用 Uvicorn proxy headers。
 - 啟動程式使用 `backend/requirements.lock.txt` 鎖定的套件。升級依賴時先更新鎖檔並通過 CI，再部署同一組鎖定版本。
 - 將服務交由 OS service manager / process supervisor 常駐並自動重啟；將 stdout/stderr 收集至受控、有輪替與容量限制的日誌系統。部署監控應輪詢 `/health/live` 和 `/health/ready`，並對非 200 與磁碟空間告警。
 - 定期備份整個 `backend/storage/`（後台「系統 → 備份與還原」或 CLI，見下節），並在正式使用前演練還原；完整備份含帳號雜湊、LINE/ngrok 憑證及照片，應儲存在 repository 外的受限或加密位置。加密備份的 `.pbkey` 金鑰檔須與備份檔分開保存。
@@ -277,7 +277,7 @@ HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/�
 | `SCAN_SENSITIVE_PATHS` | 見 `backend/app/config.py` | 逗號分隔的敏感路徑；一般項目同時比對自身與子路徑，結尾 `*` 則比對字首。設定為空只停用直接清單比對，不影響巢狀後綴或未匹配路由的 404 計數（後台可調） |
 | `SCAN_NESTED_SENSITIVE_SUFFIXES` | `/.env,/.git/config,/.git/head` | 巢狀敏感路徑結尾，逗號分隔；設定為空可停用此比對，不影響其他偵測（後台可調） |
 
-來源 IP 採用既有 `TRUSTED_PROXY_IPS` 規則：只有直接連線來自可信代理時才讀取 `X-Forwarded-For` 的第一個值。啟動腳本及手動 Uvicorn 命令使用 `--no-proxy-headers`，避免 Uvicorn 先改寫 `request.client`；其他部署方式也必須停用上游對 ASGI client 的改寫，並只將確定可信的直接代理 IP 加入 `TRUSTED_PROXY_IPS`。代理必須以已驗證的真實客戶端 IP **覆寫**來自客戶端的 `X-Forwarded-For`，不可只附加至不可信的既有值；多層代理需確保整條鏈的來源可信。否則會產生 IP 偽造或所有客戶共用代理 IP 的風險。
+來源 IP 採用既有 `TRUSTED_PROXY_IPS` 規則：只有直接連線來自可信代理時才讀取 `X-Forwarded-For`，並從**右邊**往左取第一個不是可信代理的位址（最左邊的值客人可以自己填，不採用）。啟動腳本及手動 Uvicorn 命令使用 `--no-proxy-headers`，避免 Uvicorn 先改寫 `request.client`；其他部署方式也必須停用上游對 ASGI client 的改寫，並只將確定可信的直接代理 IP 加入 `TRUSTED_PROXY_IPS`。代理覆寫或附加客人 IP 都可以，但不能原樣轉送客人送來的值，否則 IP 可被偽造；多層代理須把每一層都列入 `TRUSTED_PROXY_IPS`，否則所有客人會共用內層代理的 IP。
 
 `--no-proxy-headers` 也會停用 Uvicorn 對 `X-Forwarded-Proto` 的處理：TLS 由代理終止時，應確認代理正確處理應用程式的絕對 URL／轉址（例如必要時改寫 `Location`），並設定 `SECURE_COOKIES=true`。觸發封鎖時僅記錄一次來源識別碼、路徑和封鎖時間；到期狀態由定期清理任務移除。
 
@@ -303,7 +303,7 @@ HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/�
 - [x] 系統一鍵重置（僅 `admin`；清除所有照片與縮圖、取件碼、底圖、首頁文字、公告、Gallery／自拍設定與模板、自訂字型、網站圖示、LINE、ngrok 與 Cloudflare Tunnel 設定；帳號不受影響）
 - [x] 後台加密備份（僅 `admin`；每份備份配一把專屬 `.pbkey` 金鑰，伺服器不保存金鑰）與上傳還原（維護模式、完整解密驗證、保留還原前資料），詳見[備份與還原](#備份與還原)
 - [x] 管理後台「開啟資料夾」快速開啟 incoming 目錄（跨平台；僅本機存取可用，ngrok 等遠端連線自動隱藏按鈕並由後端 403 雙重封鎖）
-- [x] 管理後台重組為 5 個分類 Tab（照片 / 活動 / 首頁 / 連線 / 系統）
+- [x] 管理後台為左側選單 + 總覽頁，功能分 5 組（活動現場 / 網站 / 連線 / 安全 / 系統）
 - [x] 管理後台深/淺色模式切換（CSS variables + `data-theme`，偏好存 `localStorage`）
 - [x] 管理後台多語系（正體中文 / 英文，`data-i18n` 屬性 + `TRANSLATIONS` 物件，偏好存 `localStorage`）
 - [x] **全頁面多語系擴展**（login / index / download 全部支援 zh-TW / en；自動偵測 `navigator.language`，`zh` 開頭→繁中，其餘→英文；`localStorage('pb-lang')` 跨頁持久化，admin.html 手動切換後其他頁面跟隨）
@@ -323,7 +323,7 @@ HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/�
 - [x] 浮水印字型備援強化（`_wm_font()` 新增 `msyh.ttc` / `simsun.ttc`，確保無日文語言包環境仍可渲染中文）
 - [x] 浮水印字型支援 Linux 繁體中文（字型候選清單移至 `config.py` 的 `WM_FONT_CANDIDATES`，新增 Noto Sans CJK / WenQuanYi / Droid Fallback 與 `fc-match :lang=zh-tw` 動態備援；`_wm_font()` 加 `lru_cache`）
 - [x] 浮水印字型變更自動清除公開縮圖快取（啟動時比對 `storage/thumbs/wm_font.marker`；`wm_version` 改含字型路徑，瀏覽器快取同步失效；修正安裝 CJK 字型後重存相同文字仍顯示方塊的問題）
-- [x] IP 速率限制記憶體清理（`_session_cleanup_task` 每小時一併清理 `_code_request_log` 孤兒鍵）
+- [x] IP 速率限制記憶體清理（`_session_cleanup_task` 每小時一併清理取件、版型、登入與自拍的孤兒鍵）
 - [x] 登入以 Axios `application/json` POST 提交；表單不使用原生 `method` / `action`
 - [x] CSP header 全面強化（補齊 `default-src`、`script-src`、`style-src`、`font-src`、`img-src`、`connect-src`、`form-action`，消除 ZAP 的 4 個 Medium CSP 警告）
 - [x] Axios CDN 加 SRI（`integrity="sha384-..."` + 固定版本 `axios@1.16.1`，防止 CDN 供應鏈攻擊）
@@ -516,7 +516,7 @@ LINE 交付沿用現有流程：客戶在 LINE 輸入取件碼取得 `/download/
 |------|------|------|
 | GET | `/pickup` | 網頁取件：輸入取件碼的頁面 |
 | POST | `/api/pickup` | 查詢取件碼（JSON `{"code": "..."}`，成功回傳 `download_url`；格式不符與查無照片一律 404 同一訊息）|
-| GET | `/download/{code}` | 取件頁面（速率限制：30 次/分/IP）|
+| GET | `/download/{code}` | 取件頁面（速率限制：`PUBLIC_RATE_LIMIT`/分/IP）|
 | GET | `/api/photo/{code}` | 取得照片原檔（`?dl=1` 強制下載；速率限制同上）|
 | GET | `/api/photo/{code}/thumb` | 取件頁預覽縮圖（480px，依 `Accept` 回傳 WebP 或 JPEG，無浮水印；速率限制同上；有快取）|
 
@@ -556,7 +556,11 @@ LINE 交付沿用現有流程：客戶在 LINE 輸入取件碼取得 `/download/
 | `AUDIT_LOG_BACKUP_COUNT` | `9` | 保留的舊操作紀錄檔份數（1–50） |
 | `RELOAD_ADMIN_HTML` | `false` | 設為 `true` 停用 HTML 快取（開發用）|
 | `LOGIN_RATE_LIMIT` | `10` | 每個 IP 每分鐘最多幾次登入嘗試（可調高，建議不低於 5）（後台可調） |
-| `SELFIE_RATE_LIMIT` | `6` | 客戶自拍合成端點每個 IP 每分鐘最多幾次（後台可調） |
+| `SELFIE_RATE_LIMIT` | `20` | 客戶自拍合成端點每個 IP 每分鐘最多幾次（後台可調） |
+| `PUBLIC_RATE_LIMIT` | `300` | 每個 IP 每分鐘最多幾次取件查詢與照片下載；自拍頁讀取版型另外計數、上限相同。同一場地 Wi-Fi 的客人通常共用一個 IP，一位客人完整取件約 4 次請求（後台可調，30–5000） |
+| `PICKUP_FAIL_LIMIT` | `30` | 同一 IP 在時間窗內輸入錯誤取件碼幾次後暫停取件查詢（後台可調） |
+| `PICKUP_FAIL_WINDOW_SECONDS` | `600` | 上述錯誤次數的計算時間窗（後台可調） |
+| `PICKUP_BLOCK_DURATION_SECONDS` | `900` | 暫停取件查詢多久（後台可調） |
 | `BACKUP_RESTORE_WINDOW_SECONDS` | `3600`（60 分鐘） | 後台還原從開始上傳起，上傳完備份檔並送出金鑰檔的時限；網路慢或備份很大時調高（後台可調） |
 | `BACKUP_RESTORE_MAX_UPLOAD_BYTES` | `53687091200`（50 GiB） | 後台上傳還原的備份檔大小上限 |
 | `BACKUP_WORK_DIR` | `backend/backup_work` | 後台建立備份與還原上傳（`restore/` 子目錄）的暫存目錄，必須在 storage 之外；啟動時會清空。需有足夠空間容納一份完整備份，還原約需備份大小的三倍 |
@@ -593,8 +597,8 @@ cd /path/to/photobooth-core/backend
 | 管理端 CSRF | 狀態變更及登入需要 session／登入前 Cookie 綁定的 `X-CSRF-Token`；有 Origin 時一併驗證 |
 | 帳號鎖定 | 同一帳號 10 分鐘內失敗 5 次 → 鎖定 10 分鐘（防止單一帳號枚舉）|
 | 登入 IP 速率限制 | 每個 IP 每分鐘最多 10 次登入嘗試（`LOGIN_RATE_LIMIT`，可透過環境變數調整）；阻擋分散式帳號噴灑攻擊 |
-| 取件碼速率限制 | 取件碼端點（`/api/pickup`、`/download/{code}`、`/api/photo/{code}`）每個 IP 每分鐘最多 30 次，超過回傳 429 |
-| 取件碼猜錯暫停 | 同一 IP（IPv6 以 /64 計）10 分鐘內輸入錯誤取件碼 10 次，暫停該 IP 所有取件查詢 15 分鐘（429 + `Retry-After`）；網頁輸入與取件連結共用計數，正確取件不累計也不重設；可在後台「安全 → 防護參數」或 `PICKUP_FAIL_LIMIT`／`PICKUP_FAIL_WINDOW_SECONDS`／`PICKUP_BLOCK_DURATION_SECONDS` 調整 |
+| 取件碼速率限制 | 取件碼端點（`/api/pickup`、`/download/{code}`、`/api/photo/{code}`）每個 IP 每分鐘最多 300 次（`PUBLIC_RATE_LIMIT`，後台可調），超過回傳 429；自拍頁讀取版型另外計數，不佔用取件額度 |
+| 取件碼猜錯暫停 | 同一 IP（IPv6 以 /64 計）10 分鐘內輸入錯誤取件碼 30 次，暫停該 IP 所有取件查詢 15 分鐘（429 + `Retry-After`）；網頁輸入與取件連結共用計數，正確取件不累計也不重設；可在後台「安全 → 防護參數」或 `PICKUP_FAIL_LIMIT`／`PICKUP_FAIL_WINDOW_SECONDS`／`PICKUP_BLOCK_DURATION_SECONDS` 調整 |
 | 取件碼格式白名單 | 所有取件入口先以 `_normalize_pickup_code()` 檢查：只接受取件碼字元表（無 0/O/1/I）的 6 或 8 碼，容許空白、連字號與全形；其他字元一律拒絕，因此查表、網址與 HTML 中只會出現取件碼字元 |
 | 原始照片存取保護 | `/static/incoming/` 目錄受 middleware 保護，需有效管理員 session 才能存取原始高解析度照片；公開訪客只能透過 `/api/photo/{code}`（需取件碼）或 `/api/gallery/thumb/{filename}`（含浮水印縮圖）存取 |
 | X-Forwarded-For 防偽 | 僅在連線來源 IP 屬於 `TRUSTED_PROXY_IPS`（環境變數）時才信任 `X-Forwarded-For` 標頭；預設不信任，防止攻擊者偽造 IP 規避速率限制 |

@@ -56,10 +56,11 @@ echo   Select Y if you are setting up a new PC
 echo   and want to start fresh. This will clear:
 echo     - LINE BOT settings
 echo     - All photos, thumbnails and pickup codes
-echo     - Background image and homepage text settings
-echo     - Gallery config (enable/watermark)
+echo     - Background image, site icon, homepage text and announcement
+echo     - Gallery and selfie settings, all photo templates
 echo     - Custom uploaded fonts
-echo     - ngrok Auth Token
+echo     - ngrok token/domain/Traffic Policy and Cloudflare Tunnel settings
+echo     - System settings (rate limits, IP allowlist, log level)
 echo     - Admin accounts (a one-time password is generated on first launch)
 echo.
 echo   Select N to keep existing data.
@@ -81,6 +82,13 @@ if exist "backend\storage\accounts.json"       del /f /q "backend\storage\accoun
 if exist "backend\storage\gallery_config.json" del /f /q "backend\storage\gallery_config.json"
 if exist "backend\storage\index_text.json"     del /f /q "backend\storage\index_text.json"
 if exist "backend\storage\fonts_meta.json"     del /f /q "backend\storage\fonts_meta.json"
+if exist "backend\storage\announcement_config.json"del /f /q "backend\storage\announcement_config.json"
+if exist "backend\storage\selfie_config.json"  del /f /q "backend\storage\selfie_config.json"
+if exist "backend\storage\templates.json"      del /f /q "backend\storage\templates.json"
+if exist "backend\storage\system_settings.json"del /f /q "backend\storage\system_settings.json"
+if exist "backend\storage\cloudflare_tunnel.json"del /f /q "backend\storage\cloudflare_tunnel.json"
+if exist "backend\storage\ngrok_traffic_policy.yml"del /f /q "backend\storage\ngrok_traffic_policy.yml"
+if exist "backend\storage\favicon.ico"         del /f /q "backend\storage\favicon.ico"
 if exist "backend\storage\bg\bg.jpg"           del /f /q "backend\storage\bg\bg.jpg"
 if exist "backend\storage\bg\bg.webp"          del /f /q "backend\storage\bg\bg.webp"
 del /f /q "backend\storage\incoming\*.jpg"     2>nul
@@ -88,6 +96,7 @@ del /f /q "backend\storage\incoming\*.jpeg"    2>nul
 del /f /q "backend\storage\incoming\*.png"     2>nul
 del /f /q "backend\storage\thumbs\*"           2>nul
 del /f /q "backend\storage\fonts\*"            2>nul
+del /f /q "backend\storage\templates\*"        2>nul
 powershell -NoProfile -Command "[IO.File]::WriteAllText([IO.Path]::GetFullPath('backend\storage\photo_codes.json'), '{}')"
 echo   Done. Set PB_INITIAL_ADMIN_PASSWORD before first launch, or read the one-time password from backend\logs\initial-admin-password.txt.
 

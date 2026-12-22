@@ -3,14 +3,13 @@ import asyncio
 import logging
 from pathlib import Path
 from watchdog.observers import Observer
-from watchdog.events import FileSystemEventHandler, FileCreatedEvent
+from watchdog.events import FileSystemEventHandler, FileCreatedEvent, FileMovedEvent
 
 from app.config import (
     SUPPORTED_IMAGE_FORMATS,
     WATCHER_STABILITY_INTERVAL,
     WATCHER_STABILITY_CHECKS,
     WATCHER_STABILITY_TIMEOUT,
-    WS_MESSAGE_TYPE_NEW_INCOMING,
 )
 
 logger = logging.getLogger(__name__)
@@ -42,20 +41,24 @@ async def _wait_for_stable_file(filepath: Path) -> bool:
 class PhotoHandler(FileSystemEventHandler):
     """監聽 incoming 資料夾，偵測到新照片時產生取件碼並透過 WebSocket 通知前端。"""
 
-    def __init__(self, manager, loop: asyncio.AbstractEventLoop, code_assigner=None, on_ready=None):
-        self.manager = manager
+    def __init__(self, announce, loop: asyncio.AbstractEventLoop, code_assigner=None, on_ready=None):
+        self.announce = announce  # async callable: (filename, code) -> 是否真的通知（重複時略過）
         self.loop = loop
         self.code_assigner = code_assigner  # callable: filename -> code str
         self.on_ready = on_ready  # callable: filename -> None（檔案寫入完成後）
 
     def on_created(self, event: FileCreatedEvent) -> None:
-        if event.is_directory:
-            return
+        if not event.is_directory:
+            self._handle_new_file(Path(event.src_path))
 
-        filepath = Path(event.src_path)
+    def on_moved(self, event: FileMovedEvent) -> None:
+        """相機或同步軟體常先寫暫存檔（例如 .tmp）再改名成 .jpg，只有改名事件會帶最後的檔名。"""
+        if not event.is_directory:
+            self._handle_new_file(Path(event.dest_path))
+
+    def _handle_new_file(self, filepath: Path) -> None:
         filename = filepath.name
-
-        if not any(filename.lower().endswith(fmt) for fmt in SUPPORTED_IMAGE_FORMATS):
+        if not filename.lower().endswith(SUPPORTED_IMAGE_FORMATS):
             return
 
         logger.info(f"📸 偵測到新照片: {filename}")
@@ -74,22 +77,16 @@ class PhotoHandler(FileSystemEventHandler):
             self.on_ready(filepath.name)
         try:
             code = self.code_assigner(filepath.name) if self.code_assigner else None
-            await self.manager.broadcast({
-                "type": WS_MESSAGE_TYPE_NEW_INCOMING,
-                "filename": filepath.name,
-                "url": f"/static/incoming/{filepath.name}",
-                "code": code,
-                "timestamp": time.time(),
-            })
-            if code:
-                logger.info(f"🎫 取件碼已指派: {filename} → {code}")
+            # 取件碼等於照片的下載權限，不寫進日誌
+            if await self.announce(filepath.name, code) and code:
+                logger.info(f"🎫 取件碼已指派: {filepath.name}")
         except Exception as e:
             logger.error(f"WebSocket 廣播失敗: {e}")
 
 
 def start_watcher(
     incoming_dir: str | Path,
-    manager,
+    announce,
     loop: asyncio.AbstractEventLoop,
     code_assigner=None,
     on_ready=None,
@@ -99,11 +96,11 @@ def start_watcher(
 
     Args:
         incoming_dir: 相片來源資料夾
-        manager: WebSocket 連接管理器
+        announce: async callable (filename, code)，通知後台有新照片
         loop: FastAPI 的 asyncio event loop
     """
     incoming_dir = Path(incoming_dir)
-    event_handler = PhotoHandler(manager, loop, code_assigner=code_assigner, on_ready=on_ready)
+    event_handler = PhotoHandler(announce, loop, code_assigner=code_assigner, on_ready=on_ready)
     observer = Observer()
     observer.schedule(event_handler, path=str(incoming_dir), recursive=False)
     observer.start()

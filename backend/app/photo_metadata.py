@@ -183,6 +183,16 @@ def _merge_ranges(parts: List[Part]) -> List[Part]:
     return merged
 
 
+def is_supported_photo(content: bytes) -> bool:
+    """上傳前確認內容真的是可讀的影像（副檔名正確但內容不是照片時，取件會失敗）。"""
+    try:
+        with Image.open(io.BytesIO(content)) as img:
+            img.verify()
+    except Exception:  # Pillow 對損壞檔案會拋出多種例外
+        return False
+    return True
+
+
 def _reencode_without_metadata(path: Path) -> bytes:
     with Image.open(io.BytesIO(path.read_bytes())) as img:
         img.load()

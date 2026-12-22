@@ -75,7 +75,7 @@ $env:LINE_CHANNEL_ACCESS_TOKEN="your_line_token"
 
 `PRODUCTION_MODE=true` 時啟動必須設定 `SECURE_COOKIES=true`、HTTPS `PUBLIC_BASE_URL` 和單一 worker；此檢查不驗證代理 TLS、公開網路或 CLI 指定的 worker 數量。`deploy/` 是 Linux／Windows 服務與營運範本，實際監控、告警、加密備份及定期還原演練須由營運方設定。以 CLI 備份與還原前須停止服務與照片寫入（後台備份／還原會自行處理）；不自動刪照。
 
-啟動必須停用 Uvicorn 代理標頭處理（`--no-proxy-headers`），以保留原始連線來源供 `_get_client_ip()` 判斷；其他部署框架亦不得先改寫 ASGI client。`TRUSTED_PROXY_IPS` 只列明確可信的直接反向代理 IP，代理必須覆寫用戶提供的 `X-Forwarded-For`，使第一個值為已驗證的真實來源；多層代理必須確認整條鏈的可信性。此選項亦停用 `X-Forwarded-Proto`：TLS 終止於代理時應確認絕對 URL／轉址（必要時由代理改寫 `Location`），並啟用 `SECURE_COOKIES`。
+啟動必須停用 Uvicorn 代理標頭處理（`--no-proxy-headers`），以保留原始連線來源供 `_get_client_ip()` 判斷；其他部署框架亦不得先改寫 ASGI client。`TRUSTED_PROXY_IPS` 只列明確可信的直接反向代理 IP，代理必須在 `X-Forwarded-For` 覆寫或附加真實來源，服務從右邊往左取第一個非可信代理的位址；多層代理須全部列入 `TRUSTED_PROXY_IPS`。此選項亦停用 `X-Forwarded-Proto`：TLS 終止於代理時應確認絕對 URL／轉址（必要時由代理改寫 `Location`），並啟用 `SECURE_COOKIES`。
 
 語法檢查（不執行應用，只做靜態分析）：
 ```bash
@@ -97,6 +97,7 @@ backend/app/
 ├── backup_keys.py   ← 每份備份專屬的 .pbkey 金鑰檔格式（伺服器不保存金鑰）
 ├── restore_jobs.py  ← 後台上傳、驗證待還原備份的狀態管理（還原流程本身在 main.py）
 ├── persistence.py   ← JSON 原子寫入
+├── photo_events.py  ← 新照片通知：同一張照片只通知後台一次（路由與 Watchdog 共用）
 ├── photo_metadata.py ← 取件下載前移除照片中繼資料（不重新編碼，只重組檔頭）
 ├── log_store.py     ← 系統日誌檔：寫入前遮蔽敏感值、輪替、後台篩選／分頁／匯出
 ├── audit_log.py     ← 後台操作紀錄（JSON Lines、輪替、id 游標分頁、CSV 匯出）
@@ -104,7 +105,7 @@ backend/app/
 ├── settings_cli.py  ← 伺服器上查看／重設系統參數（被擋在後台外時 reset-access）
 ├── request_limits.py ← HTTP request body 限制
 ├── line_bot.py      ← LINE Webhook handler（stateless，透過 init() 注入依賴）
-├── watcher.py       ← Watchdog 監聽 incoming/，廣播 WebSocket 事件
+├── watcher.py       ← Watchdog 監聽 incoming/（新增與改名），指派取件碼並通知後台
 ├── services/        ← 同步 CPU 工作（由路由以 run_in_executor 呼叫）
 │   ├── template_service.py   ← 模板 Alpha 透明槽位偵測
 │   └── composite_service.py  ← 照片裁切、貼槽位、模板疊合、JPEG 輸出
@@ -132,7 +133,7 @@ backend/app/
 - 新照片寫入完成後由 watcher 的 `on_ready` 觸發 `_prewarm_thumbs()`（一次一張）；縮圖一律經 `_write_thumb()` 原子寫入。首頁底圖用 `Cache-Control: no-cache` + ETag，網址不加時間戳
 
 **Gallery 設定：**
-- `storage/gallery_config.json` — `{"enabled": true, "watermark_text": "..."}` （預設值定義在 `config.py` 的 `GALLERY_CONFIG_DEFAULTS`）
+- `storage/gallery_config.json` — `{"enabled": false, "watermark_text": "..."}` （預設值定義在 `config.py` 的 `GALLERY_CONFIG_DEFAULTS`）
 - 浮水印文字變更時，呼叫 `_invalidate_public_thumbs()` 刪除所有 `pub_*.webp`；啟動時 `_sync_wm_font_cache()` 比對 `THUMB_DIR/wm_font.marker`，浮水印字型改變也會清快取；`/api/gallery` 回應帶 `wm_version`（`md5(浮水印文字|字型路徑)` 前 8 碼），前端縮圖 URL 帶 `?v={wm_version}` 使瀏覽器快取同步失效
 
 **系統公告：**
@@ -183,6 +184,10 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 
 | 日期 | 決策 | 原因 |
 |------|------|------|
+| 2026-12-22 | 公開速率限制改為 `PUBLIC_RATE_LIMIT`（預設 300／分／IP、後台可調），取件與自拍頁版型分開計數；猜錯暫停 10→30 次、自拍合成 6→20 次 | 原本 30 次／分由取件頁、縮圖、下載與每張版型圖片共用；同一個場地 Wi-Fi 的客人共用 IP，實測每分鐘第 8 位取件就被擋、6 個版型的自拍頁開第 5 次就失敗。提高後仍無法暴力猜碼：錯誤另計，30 次即暫停 |
+| 2026-12-22 | 後台 WebSocket 斷線會顯示提示，重連後重新載入照片列表；握手被拒時查 `/api/auth/me`（不延長閒置期限），登入已失效就轉到登入頁 | 原本重連後不補抓斷線期間的照片；伺服器重啟後 Session 消失，瀏覽器只拿到 1006，會無止盡重試且畫面沒有任何提示 |
+| 2026-12-22 | 新照片通知集中到 `photo_events.PhotoAnnouncer`，同一檔名只通知一次；watcher 加上 `on_moved` | 上傳路由與 Watchdog 各廣播一次，後台張數重複計算；先寫 `.tmp` 再改名的軟體不會觸發 `on_created`，照片直到重啟才有取件碼 |
+| 2026-12-22 | 系統重置回傳 `ok`／`failed`，部分失敗時不再顯示完成；未登入者被擋下的登入（403／429）每個來源每分鐘只記一筆操作紀錄；GitHub 沒提供 SHA-256 時拒絕安裝 cloudflared；ngrok 程序意外結束時狀態改為未啟動 | 原本這些情況會顯示錯誤的成功狀態，或讓匿名請求把真正的操作紀錄擠掉 |
 | 2026-12-12 | 後台「連線 → Cloudflare Tunnel」：與 ngrok 並列的對外發布方式，快速通道（trycloudflare，免帳號）或具名通道（Token），admin 可從官方 GitHub 下載 cloudflared；與 ngrok 互斥 | 使用者要求可像 ngrok 一樣在網頁設定，且系統要讀到客人真實 IP（不能像修正前的 ngrok 全部是 127.0.0.1）。`cloudflared_manager` 以子程序執行 `cloudflared tunnel --no-autoupdate`，Token 經環境變數 `TUNNEL_TOKEN` 傳入（不在 argv／ps），讀輸出判斷「Registered tunnel connection」、快速通道網址與具名通道下發的 ingress（取公開網域、檢查服務是否指向本機埠）。真實 IP：cloudflared 從 loopback 連入，`X-Forwarded-For` 最後附加客人 IP（Cloudflare 文件、cloudflared issue #1426），所以子程序執行期間 `_is_trusted_proxy()` 信任 loopback，沿用右邊取值；`Cf-Connecting-Ip` 只在可信代理且**沒有** `X-Forwarded-For` 時採用——同機的 ngrok 等轉送者會原樣帶上客人自填的 `Cf-Connecting-Ip`，但一定也帶 `X-Forwarded-For`。`cf-connecting-ip`／`cf-ray` 列入 `DIRECT_LOCAL_PROXY_HEADERS`，經通道的請求不會被當成本機救援。兩個通道同時跑時 QR／Webhook 網址不明確，因此互斥（409）。設定存 `storage/cloudflare_tunnel.json`（列入 `BACKUP_SENSITIVE_FILES`、日誌遮蔽、重置清除；還原後設定變動提示重啟）；下載的執行檔在 `CLOUDFLARED_BIN_DIR`（storage 外），以 GitHub release asset 的 `digest` 驗 SHA-256 |
 | 2026-12-11 | 備份範圍檢查：storage 整個目錄都進備份（縮圖除外），後來新增的功能資料都已包含；補三個缺口：① `ngrok_traffic_policy.yml` 列入 `BACKUP_SENSITIVE_FILES`（不含敏感資料的備份不帶它，還原時沿用伺服器目前的版本）② 還原後若 ngrok 執行中，`_reapply_ngrok_after_restore()` 即時套用還原後的 Traffic Policy，網域／Token 改變則提示重啟 ③ 還原的存取限制會擋住執行還原的連線時，`_keep_access_if_restore_locks_out()` 保留還原前的白名單／信任來源／CORS（比照 `_system_settings_guard()`），其餘照備份 | 使用者要求檢查後來的功能是否漏在備份外。Traffic Policy 可放 basic-auth 帳密、OAuth secret 等明文憑證，與 ngrok Token 同組較一致；執行中的隧道原本會繼續用還原前的規則，後台卻顯示還原後的版本；從別的網路做的備份可能把管理員直接鎖在外面，而還原會清除 Session、結果也看不到。日誌、操作紀錄、初始密碼檔、備份工作目錄刻意在 storage 外（不進備份）；前台／後台深淺色與語系偏好只存在瀏覽器 localStorage；取件猜錯暫停、掃描封鎖等是記憶體暫時狀態。`tests/test_backup_scope.py` 會檢查 config 中所有位於 storage 內的路徑都進備份 |
 | 2026-12-10 | 後台改為左側選單 + 總覽頁與 15 個單一主題頁面，卡片統一為標題列／內容／動作列，系統參數拆成「防護參數」（安全）與「維運參數」（系統），備份／還原／刪除還原前資料的密碼改用確認視窗 | 使用者反映後台功能越加越多、越來越雜亂。比較過「左側選單 + 總覽」與「上方兩層分頁」，使用者選左側選單：項目變多也不擠，活動當天在總覽一眼看到 ngrok、LINE、自拍狀態。兩組系統參數共用同一支 API，各自儲存時保留另一張卡片尚未儲存的輸入 |
@@ -288,6 +293,8 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 
 - **不得**使用 SHA-256 / MD5 / SHA-1 做密碼雜湊；必須用 `_hash_password_pbkdf2()`
 - **不得**在取件碼或照片端點跳過速率限制（`_check_code_rate_limit`）
+- **不得**讓取件與版型圖片共用同一個計數，或把 `public_rate_limit` 調回單一客人的尺度 — 場地 Wi-Fi 的客人共用一個 IP；防猜碼靠 `_pickup_fail_log` 的錯誤計數
+- **不得**直接 `manager.broadcast` 新照片 — 一律經 `_photo_announcer.announce()`，否則後台會重複計數；日誌不得寫出取件碼
 - **不得**在不驗證路徑的情況下讀取或刪除用戶端提供的 filename
 - **不得**在 WebSocket endpoint 跳過 Session 驗證
 - **不得**在 HTML 模板中直接插入未驗證的用戶輸入（經 `_normalize_pickup_code()` 白名單且查表成功的取件碼除外）
@@ -322,7 +329,7 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 - **不得**在 `_load_gallery_config()` 移除快取機制 — 此函數是公開 `/api/gallery` 熱點路徑，快取消除了每次請求的磁碟 I/O；修改 gallery 設定時必須透過 `_save_gallery_config()` 寫入以同步更新快取，不可繞過直接寫檔
 - **不得**移除 `protect_static_incoming` middleware — 此 middleware 是防止「/api/gallery 枚舉檔名 → /static/incoming/ 直接下載全解析度照片」攻擊鏈的關鍵；移除後攻擊者不需任何取件碼即可取得所有照片原檔
 - **不得**在 `_get_client_ip()` 恢復無條件信任 `X-Forwarded-For` 的寫法 — 此 header 可被任何用戶端偽造；必須透過 `TRUSTED_PROXY_IPS` 環境變數明確設定可信代理後才信任；否則攻擊者可輪換假 IP 規避所有速率限制
-- **不得**啟用 Uvicorn 代理標頭處理或允許其他上游任意改寫 ASGI client 後再依 `_get_client_ip()` 判斷來源 — 啟動使用 `--no-proxy-headers`；可信代理必須覆寫不可信的 `X-Forwarded-For` 並正確設定 `TRUSTED_PROXY_IPS`
+- **不得**啟用 Uvicorn 代理標頭處理或允許其他上游任意改寫 ASGI client 後再依 `_get_client_ip()` 判斷來源 — 啟動使用 `--no-proxy-headers`；可信代理必須覆寫或附加真實來源（不可原樣轉送），並正確設定 `TRUSTED_PROXY_IPS`；取值必須維持從右邊往左
 - **不得**讓掃描偵測繞過既有來源 IP 白名單、CSP、`protect_static_incoming`、WebSocket 認證或既有速率限制；新增巢狀判定須維持精確後綴與已匹配路由、靜態掛載及 `/.well-known` 的例外，並保持過期紀錄與封鎖的背景清理
 - **不得**在 `login()` 端點移除 `_check_login_rate_limit(client_ip)` 呼叫 — 帳號維度的鎖定（`is_account_locked`）無法防止帳號噴灑攻擊（攻擊者輪流嘗試大量帳號各試 4 次，永遠不觸發鎖定）；IP 維度速率限制是必要的補充防線
 - **不得**恢復 `admin/admin` 預設密碼 — 新安裝必須使用 `PB_INITIAL_ADMIN_PASSWORD`（至少 12 字元）或由 `secrets.token_urlsafe()` 產生一次性密碼；舊的 `admin/admin` 帳號在啟動時必須輪替

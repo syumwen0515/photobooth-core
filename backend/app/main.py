@@ -40,6 +40,7 @@ from pydantic import BaseModel, Field
 from datetime import datetime
 
 from app.watcher import start_watcher
+from app.photo_events import PhotoAnnouncer
 from app.ngrok_manager import start_tunnel, stop_tunnel, normalize_domain, get_tunnel_url, is_active as ngrok_is_active, update_traffic_policy
 from app import ngrok_policy
 from app import cloudflared_manager
@@ -76,7 +77,7 @@ from app.config import (
     ACCOUNT_PASSWORD_MIN_LENGTH,
     STATIC_INCOMING_ROUTE, STATIC_BG_ROUTE, STATIC_FONTS_ROUTE,
     API_ADMIN_PREFIX, API_AUTH_PREFIX, ADMIN_PAGE_ROUTES,
-    SUPER_ADMIN_USERNAME, WS_PHOTO_ROUTE, WS_MESSAGE_TYPE_NEW_INCOMING,
+    SUPER_ADMIN_USERNAME, WS_PHOTO_ROUTE, RESET_FAILURE_PREFIX, AUDIT_BLOCKED_LOGIN_INTERVAL_SECONDS,
     LOG_LEVEL, LOG_FORMAT,
     SESSION_COOKIE_NAME,
     SESSION_COOKIE_MAX_AGE_SECONDS,
@@ -95,7 +96,7 @@ from app.config import (
     GALLERY_CONFIG_FILE, GALLERY_CONFIG_DEFAULTS,
     ANNOUNCEMENT_CONFIG_FILE, ANNOUNCEMENT_CONFIG_DEFAULTS, MAX_ANNOUNCEMENT_TEXT_LENGTH,
     WM_FONT_CANDIDATES, WM_FONT_MARKER_NAME,
-    LOGIN_RATE_WINDOW, CODE_RATE_LIMIT, CODE_RATE_WINDOW, TRUSTED_PROXY_IPS,
+    LOGIN_RATE_WINDOW, PUBLIC_RATE_WINDOW, TRUSTED_PROXY_IPS,
     PICKUP_PAGE_ROUTE, API_PICKUP_ROUTE, PICKUP_CODE_CHARS, PICKUP_CODE_LENGTHS, PICKUP_CODE_INPUT_MAX_LENGTH,
     PICKUP_CODE_SEPARATORS, PICKUP_NOT_FOUND_DETAIL,
     SCAN_LOG_PATH_MAX_LENGTH, SCAN_LOG_KEY_BYTES,
@@ -187,12 +188,12 @@ def _setting(key: str) -> Any:
 def _apply_runtime_settings() -> None:
     """把需要額外套用的參數同步到對應元件（啟動、儲存、還原與重置後呼叫）。"""
     logging.getLogger().setLevel(getattr(logging, _setting("log_level")))
-    if "_restore_jobs" in globals():
-        _restore_jobs.window_seconds = _setting("backup_restore_window_seconds")
+    _restore_jobs.window_seconds = _setting("backup_restore_window_seconds")
 
 
-# ── IP 速率限制（防止暴力枚舉取件碼）───────────────────────────
+# ── IP 速率限制（取件查詢與照片；自拍頁版型）：分開計數，互不佔用 ─────
 _code_request_log: Dict[str, List[float]] = defaultdict(list)
+_template_request_log: Dict[str, List[float]] = defaultdict(list)
 # 取件碼輸入錯誤紀錄與暫停查詢（來源 IP → 時間戳 / 解除時間）
 _pickup_fail_log: Dict[str, List[float]] = {}
 _pickup_blocked_until: Dict[str, float] = {}
@@ -506,39 +507,32 @@ def _scan_block_response(ip: str, now: float) -> JSONResponse:
     )
 
 
-def _check_login_rate_limit(ip: str) -> bool:
-    ip = _rate_limit_key(ip)
+def _allow_request(log: Dict[str, List[float]], ip: str, limit: int, window: float) -> bool:
+    """滑動視窗速率限制：window 秒內未達 limit 次就記一次並放行。"""
+    key = _rate_limit_key(ip)
     now = time.monotonic()
-    cutoff = now - LOGIN_RATE_WINDOW
-    _login_request_log[ip] = [t for t in _login_request_log[ip] if t > cutoff]
-    if len(_login_request_log[ip]) >= _setting("login_rate_limit"):
-        return False
-    _login_request_log[ip].append(now)
-    return True
+    recent = [t for t in log.get(key, ()) if t > now - window]
+    allowed = len(recent) < limit
+    if allowed:
+        recent.append(now)
+    log[key] = recent
+    return allowed
+
+
+def _check_login_rate_limit(ip: str) -> bool:
+    return _allow_request(_login_request_log, ip, _setting("login_rate_limit"), LOGIN_RATE_WINDOW)
 
 
 def _check_selfie_rate_limit(ip: str) -> bool:
-    ip = _rate_limit_key(ip)
-    now = time.monotonic()
-    cutoff = now - SELFIE_RATE_WINDOW
-    _selfie_request_log[ip] = [t for t in _selfie_request_log[ip] if t > cutoff]
-    if len(_selfie_request_log[ip]) >= _setting("selfie_rate_limit"):
-        return False
-    _selfie_request_log[ip].append(now)
-    return True
+    return _allow_request(_selfie_request_log, ip, _setting("selfie_rate_limit"), SELFIE_RATE_WINDOW)
 
 
 def _check_code_rate_limit(ip: str) -> bool:
-    ip = _rate_limit_key(ip)
-    now = time.monotonic()
-    cutoff = now - CODE_RATE_WINDOW
-    log = _code_request_log[ip]
-    # 清理舊紀錄
-    _code_request_log[ip] = [t for t in log if t > cutoff]
-    if len(_code_request_log[ip]) >= CODE_RATE_LIMIT:
-        return False
-    _code_request_log[ip].append(now)
-    return True
+    return _allow_request(_code_request_log, ip, _setting("public_rate_limit"), PUBLIC_RATE_WINDOW)
+
+
+def _check_template_rate_limit(ip: str) -> bool:
+    return _allow_request(_template_request_log, ip, _setting("public_rate_limit"), PUBLIC_RATE_WINDOW)
 
 
 # ── 取件碼字元表（移除易混淆字元 0/O/1/I）───────────────────
@@ -1181,6 +1175,7 @@ class ConnectionManager:
 
 
 manager = ConnectionManager()
+_photo_announcer = PhotoAnnouncer(manager.broadcast)
 
 
 # ==================== 應用程式生命週期 ====================
@@ -1193,23 +1188,15 @@ async def _session_cleanup_task() -> None:
         if removed:
             logger.info(f"✓ 已清理 {removed} 個過期 session")
         now = time.monotonic()
-        cutoff = now - CODE_RATE_WINDOW
-        stale_ips = [ip for ip, log in _code_request_log.items() if not any(t > cutoff for t in log)]
-        for ip in stale_ips:
-            del _code_request_log[ip]
-        if stale_ips:
-            logger.debug(f"✓ 已清理 {len(stale_ips)} 個過期 IP 速率限制記錄（取件碼）")
+        for log, window in (
+            (_code_request_log, PUBLIC_RATE_WINDOW),
+            (_template_request_log, PUBLIC_RATE_WINDOW),
+            (_login_request_log, LOGIN_RATE_WINDOW),
+            (_selfie_request_log, SELFIE_RATE_WINDOW),
+        ):
+            for ip in [ip for ip, times in log.items() if not any(t > now - window for t in times)]:
+                del log[ip]
         _cleanup_pickup_records(now)
-        login_cutoff = now - LOGIN_RATE_WINDOW
-        stale_login_ips = [ip for ip, log in _login_request_log.items() if not any(t > login_cutoff for t in log)]
-        for ip in stale_login_ips:
-            del _login_request_log[ip]
-        if stale_login_ips:
-            logger.debug(f"✓ 已清理 {len(stale_login_ips)} 個過期 IP 速率限制記錄（登入）")
-        selfie_cutoff = now - SELFIE_RATE_WINDOW
-        stale_selfie_ips = [ip for ip, log in _selfie_request_log.items() if not any(t > selfie_cutoff for t in log)]
-        for ip in stale_selfie_ips:
-            del _selfie_request_log[ip]
         _cleanup_scan_records(now)
         auth.cleanup_failed_logins()
         _backup_jobs.expire()
@@ -1300,7 +1287,7 @@ def _validate_production_config() -> None:
 
 def _start_watcher(loop: asyncio.AbstractEventLoop) -> None:
     app.state.observer = start_watcher(
-        INCOMING_DIR, manager, loop, code_assigner=_assign_code, on_ready=_schedule_prewarm,
+        INCOMING_DIR, _photo_announcer.announce, loop, code_assigner=_assign_code, on_ready=_schedule_prewarm,
     )
 
 
@@ -1600,6 +1587,24 @@ def _audit_should_record(method: str, route_path: str, status: int, has_actor: b
     return status < 400 or status in (401, 403) or status >= 500
 
 
+# 未登入者被擋下（429／403）的登入嘗試：同一來源每分鐘只記第一筆，避免灌滿操作紀錄把真正的紀錄擠掉。
+# 密碼錯誤（401）本身受登入速率限制約束，逐筆記錄。
+_audit_blocked_logins: Dict[str, float] = {}
+
+
+def _audit_login_repeat(ip: str, status: int) -> bool:
+    if status not in (403, 429):
+        return False
+    now = time.monotonic()
+    key = f"{_rate_limit_key(ip)}|{status}"
+    for stale in [k for k, at in _audit_blocked_logins.items() if now - at >= AUDIT_BLOCKED_LOGIN_INTERVAL_SECONDS]:
+        del _audit_blocked_logins[stale]
+    if key in _audit_blocked_logins:
+        return True
+    _audit_blocked_logins[key] = now
+    return False
+
+
 @app.middleware("http")
 async def audit_admin_actions(request: Request, call_next):
     """把後台會改變狀態的操作（與下載備份、日誌等）寫進操作紀錄。
@@ -1613,6 +1618,7 @@ async def audit_admin_actions(request: Request, call_next):
         return await call_next(request)
     # 先記下操作者：登出、改密碼、還原後 Session 會失效
     actor = auth.validate_session(request.cookies.get(SESSION_COOKIE_NAME), touch=False) or ""
+    has_session = bool(actor)
     note: Dict[str, Any] = {}
     token = _audit_ctx.set(note)
     status = 500
@@ -1624,11 +1630,15 @@ async def audit_admin_actions(request: Request, call_next):
         _audit_ctx.reset(token)
         route_path, path_params = _audit_route_path(request)
         actor = note.get("actor") or actor
-        if _audit_should_record(method, route_path, status, bool(actor)):
+        ip = _get_client_ip(request)
+        if (
+            _audit_should_record(method, route_path, status, bool(actor))
+            and (has_session or not _audit_login_repeat(ip, status))
+        ):
             detail = {key: str(value) for key, value in path_params.items()}
             detail.update(note.get("detail") or {})
             _audit_log.record(
-                actor=actor or "(未登入)", ip=_get_client_ip(request), method=method, path=path,
+                actor=actor or "(未登入)", ip=ip, method=method, path=path,
                 route=route_path,
                 action=AUDIT_ACTION_LABELS.get((method, route_path), f"{method} {route_path}"),
                 status=status, detail=detail,
@@ -2019,7 +2029,8 @@ async def logout(response: Response, pb_session: Optional[str] = Cookie(default=
 
 @app.get("/api/auth/me", tags=["Auth"], summary="取得目前登入帳號")
 async def get_me(pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, Any]:
-    username = auth.validate_session(pb_session)
+    # 後台斷線重連時會在背景反覆查詢登入是否仍有效，不能因此延長閒置期限
+    username = auth.validate_session(pb_session, touch=False)
     if not username:
         raise HTTPException(status_code=401, detail="尚未登入")
     return {"username": username}
@@ -2360,6 +2371,7 @@ def _reload_state_after_restore() -> List[str]:
     _templates_cache = None
     _log_redactor.invalidate_secrets()
     _gallery_list_cache.clear()
+    _photo_announcer.clear()
     try:
         _runtime_settings.load()
         _apply_runtime_settings()
@@ -3151,6 +3163,7 @@ async def delete_incoming(filename: str, pb_session: Optional[str] = Cookie(defa
     except ValueError:
         raise HTTPException(status_code=400, detail="檔案路徑驗證失敗")
     file_path.unlink()
+    _photo_announcer.forget(filename)
     for thumb_path in (
         THUMB_DIR / f"{filename}.thumb{WEBP_EXTENSION}",
         THUMB_DIR / f"{filename}.thumb{JPEG_EXTENSION}",
@@ -3181,6 +3194,7 @@ async def clear_incoming(
         if p.suffix.lower() in SUPPORTED_IMAGE_FORMATS:
             try:
                 p.unlink()
+                _photo_announcer.forget(p.name)
                 deleted.append(p.name)
                 for thumb_path in [
                     THUMB_DIR / f"{p.name}.thumb{WEBP_EXTENSION}",
@@ -3216,6 +3230,9 @@ async def upload_incoming(
     if ext not in SUPPORTED_IMAGE_FORMATS:
         raise HTTPException(status_code=400, detail=f"不支援的格式（{ext}）")
     content = await _read_upload_limited(file, MAX_FILE_SIZE_BYTES, "檔案超過 50MB 限制")
+    loop = asyncio.get_running_loop()
+    if not await loop.run_in_executor(None, photo_metadata.is_supported_photo, content):
+        raise HTTPException(status_code=400, detail="檔案不是有效的 JPG／PNG 照片")
     raw_stem = re.sub(r'[^\w\-]', '', Path(file.filename).stem)[:32] or 'photo'
     ts = int(time.time() * 1000)
     safe_name = f"{ts}_{raw_stem}{ext}"
@@ -3226,18 +3243,12 @@ async def upload_incoming(
         safe_name = f"{ts}_{raw_stem}_{suffix}{ext}"
         dest = INCOMING_DIR / safe_name
     try:
-        dest.write_bytes(content)
+        await loop.run_in_executor(None, dest.write_bytes, content)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"儲存失敗: {e}")
     code = _assign_code(safe_name)
-    await manager.broadcast({
-        "type": WS_MESSAGE_TYPE_NEW_INCOMING,
-        "filename": safe_name,
-        "url": f"{STATIC_INCOMING_ROUTE}/{safe_name}",
-        "code": code,
-        "timestamp": time.time(),
-    })
-    logger.info(f"✓ 管理員上傳照片: {safe_name} → {code}")
+    await _photo_announcer.announce(safe_name, code)
+    logger.info(f"✓ 管理員上傳照片: {safe_name}")
     return {"filename": safe_name, "code": code}
 
 
@@ -3640,7 +3651,7 @@ async def serve_photo(code: str, request: Request, dl: int = 0) -> StreamingResp
         )
     except Exception as e:
         logger.error(f"取件照片中繼資料移除失敗 {file_path.name}: {e}")
-        raise HTTPException(status_code=500, detail="照片處理失敗")
+        raise HTTPException(status_code=422, detail="照片檔案已損壞，請洽現場人員")
     filename = file_path.name
     ext = file_path.suffix.lower()
     media_type = {"png": "image/png", "gif": "image/gif", "webp": "image/webp"}.get(ext.lstrip("."), "image/jpeg")
@@ -3877,7 +3888,7 @@ async def get_template_image_admin(
 
 @app.get(f"{API_CUSTOMER_PREFIX}/templates", tags=["Selfie"], summary="客戶端：可用模板列表")
 async def customer_list_templates(request: Request) -> Dict[str, Any]:
-    if not _check_code_rate_limit(_get_client_ip(request)):
+    if not _check_template_rate_limit(_get_client_ip(request)):
         raise HTTPException(status_code=429, detail="請求過於頻繁，請稍後再試")
     if not _load_selfie_config()["enabled"]:
         return {"enabled": False, "templates": []}
@@ -3889,7 +3900,7 @@ async def customer_list_templates(request: Request) -> Dict[str, Any]:
 
 @app.get(f"{API_CUSTOMER_PREFIX}/templates/{{template_id}}/image", tags=["Selfie"])
 async def customer_template_image(template_id: str, request: Request) -> Response:
-    if not _check_code_rate_limit(_get_client_ip(request)):
+    if not _check_template_rate_limit(_get_client_ip(request)):
         raise HTTPException(status_code=429, detail="請求過於頻繁，請稍後再試")
     if not _load_selfie_config()["enabled"]:
         raise HTTPException(status_code=403, detail="自拍活動尚未開放")
@@ -3950,14 +3961,8 @@ async def customer_composite(
     except ValueError:
         raise HTTPException(status_code=400, detail="照片格式不支援或尺寸過大")
     code = _assign_code(filename)
-    await manager.broadcast({
-        "type": WS_MESSAGE_TYPE_NEW_INCOMING,
-        "filename": filename,
-        "url": f"{STATIC_INCOMING_ROUTE}/{filename}",
-        "code": code,
-        "timestamp": time.time(),
-    })
-    logger.info(f"✓ 客戶自拍合成: {filename} → {code}")
+    await _photo_announcer.announce(filename, code)
+    logger.info(f"✓ 客戶自拍合成: {filename}")
     return {"code": code, "download_url": f"/download/{code}"}
 
 
@@ -4192,7 +4197,7 @@ async def reset_system(
             pass
         results["ngrok_config"] = "已清除"
     except Exception as e:
-        results["ngrok_config"] = f"失敗: {e}"
+        results["ngrok_config"] = f"{RESET_FAILURE_PREFIX}{e}"
 
     # 停止並清除 Cloudflare Tunnel 設定（下載的 cloudflared 執行檔在 storage 外，保留）
     try:
@@ -4202,16 +4207,21 @@ async def reset_system(
         _log_redactor.invalidate_secrets()
         results["cloudflare_config"] = "已清除"
     except Exception as e:
-        results["cloudflare_config"] = f"失敗: {e}"
+        results["cloudflare_config"] = f"{RESET_FAILURE_PREFIX}{e}"
 
     # 清除 LINE BOT 設定
     try:
         if LINE_CONFIG_FILE.exists():
             LINE_CONFIG_FILE.unlink()
+        _log_redactor.invalidate_secrets()
         line_bot.reset()
-        results["line_config"] = "已清除"
+        # 憑證由環境變數提供時不受重置影響，要接回去，否則 LINE BOT 會停到下次重啟
+        line_cfg = _load_line_config()
+        if line_cfg:
+            _init_line_bot(line_cfg)
+        results["line_config"] = "已清除（繼續使用環境變數的憑證）" if line_cfg else "已清除"
     except Exception as e:
-        results["line_config"] = f"失敗: {e}"
+        results["line_config"] = f"{RESET_FAILURE_PREFIX}{e}"
 
     # 清除取件碼
     try:
@@ -4220,7 +4230,7 @@ async def reset_system(
         _code_to_file.clear()
         results["photo_codes"] = "已清除"
     except Exception as e:
-        results["photo_codes"] = f"失敗: {e}"
+        results["photo_codes"] = f"{RESET_FAILURE_PREFIX}{e}"
 
     # 刪除拍攝照片與縮圖快取
     try:
@@ -4229,12 +4239,13 @@ async def reset_system(
             if p.is_file():
                 p.unlink()
                 deleted += 1
+        _photo_announcer.clear()
         for t in list(THUMB_DIR.iterdir()):
             if t.is_file():
                 t.unlink()
         results["incoming_photos"] = f"已刪除 {deleted} 張"
     except Exception as e:
-        results["incoming_photos"] = f"失敗: {e}"
+        results["incoming_photos"] = f"{RESET_FAILURE_PREFIX}{e}"
 
     # 移除底圖
     try:
@@ -4246,7 +4257,7 @@ async def reset_system(
                 cleared = True
         results["background"] = "已清除" if cleared else "無底圖，略過"
     except Exception as e:
-        results["background"] = f"失敗: {e}"
+        results["background"] = f"{RESET_FAILURE_PREFIX}{e}"
 
     # 系統參數恢復預設值（環境變數仍優先）
     try:
@@ -4254,14 +4265,14 @@ async def reset_system(
         _apply_runtime_settings()
         results["system_settings"] = "已重置為預設值"
     except Exception as e:
-        results["system_settings"] = f"失敗: {e}"
+        results["system_settings"] = f"{RESET_FAILURE_PREFIX}{e}"
 
     # 移除 favicon
     try:
         FAVICON_FILE.unlink(missing_ok=True)
         results["favicon"] = "已清除"
     except Exception as e:
-        results["favicon"] = f"失敗: {e}"
+        results["favicon"] = f"{RESET_FAILURE_PREFIX}{e}"
 
     # 重置首頁文字
     try:
@@ -4269,7 +4280,7 @@ async def reset_system(
             INDEX_TEXT_FILE.unlink()
         results["index_text"] = "已重置為預設值"
     except Exception as e:
-        results["index_text"] = f"失敗: {e}"
+        results["index_text"] = f"{RESET_FAILURE_PREFIX}{e}"
 
     # 重置系統公告設定
     try:
@@ -4278,7 +4289,7 @@ async def reset_system(
         _announcement_config_cache = None
         results["announcement_config"] = "已重置為預設值"
     except Exception as e:
-        results["announcement_config"] = f"失敗: {e}"
+        results["announcement_config"] = f"{RESET_FAILURE_PREFIX}{e}"
 
     # 重置 Gallery 設定（含清除 in-memory 快取）
     try:
@@ -4289,7 +4300,7 @@ async def reset_system(
         _invalidate_public_thumbs()
         results["gallery_config"] = "已重置為預設值"
     except Exception as e:
-        results["gallery_config"] = f"失敗: {e}"
+        results["gallery_config"] = f"{RESET_FAILURE_PREFIX}{e}"
 
     # 重置自拍活動設定與模板
     try:
@@ -4305,7 +4316,7 @@ async def reset_system(
         _templates_cache = None
         results["selfie"] = f"已重置，刪除 {removed} 個模板" if removed else "已重置為預設值"
     except Exception as e:
-        results["selfie"] = f"失敗: {e}"
+        results["selfie"] = f"{RESET_FAILURE_PREFIX}{e}"
 
     # 清除自訂字型
     try:
@@ -4318,10 +4329,17 @@ async def reset_system(
             FONTS_META_FILE.unlink()
         results["custom_fonts"] = f"已刪除 {cleared} 個字型" if cleared else "無自訂字型，略過"
     except Exception as e:
-        results["custom_fonts"] = f"失敗: {e}"
+        results["custom_fonts"] = f"{RESET_FAILURE_PREFIX}{e}"
 
-    logger.warning("⚠ %s 已執行系統重置", username)
-    return {"message": "系統已重置完成", "details": results}
+    failed = [name for name, outcome in results.items() if outcome.startswith(RESET_FAILURE_PREFIX)]
+    if failed:
+        _audit_note(failed=failed)
+        logger.error("⚠ %s 已執行系統重置，但有 %d 項失敗: %s", username, len(failed), ", ".join(failed))
+        message = f"系統重置未完成：{len(failed)} 個項目失敗，請查看下方明細後再試一次"
+    else:
+        logger.warning("⚠ %s 已執行系統重置", username)
+        message = "系統已重置完成"
+    return {"ok": not failed, "message": message, "failed": failed, "details": results}
 
 
 @app.post("/api/line/webhook", tags=["LINE"])
