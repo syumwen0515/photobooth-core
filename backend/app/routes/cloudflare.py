@@ -35,9 +35,12 @@ def _cloudflare_status_payload(port: int) -> Dict[str, Any]:
 
 @router.get(f"{config.API_ADMIN_PREFIX}/cloudflare/status", tags=["Cloudflare"])
 async def get_cloudflare_status(http_request: Request, pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, Any]:
-    web.require_auth(pb_session)
+    username = web.require_auth(pb_session)
     loop = asyncio.get_running_loop()
-    return await loop.run_in_executor(None, _cloudflare_status_payload, connection_settings.server_port(http_request))
+    payload = await loop.run_in_executor(None, _cloudflare_status_payload, connection_settings.server_port(http_request))
+    # 啟動失敗時看原因用；輸出含網域與連線位置，只給 admin
+    payload["recent_output"] = cloudflared_manager.recent_output() if username == config.SUPER_ADMIN_USERNAME else []
+    return payload
 
 
 @router.post(f"{config.API_ADMIN_PREFIX}/cloudflare/config", tags=["Cloudflare"])

@@ -70,6 +70,11 @@
         const error = document.getElementById('cfError');
         error.textContent = cf.last_error ? t('cf.lastError', cf.last_error) : '';
         error.classList.toggle('hidden', !cf.last_error);
+        const output = cf.recent_output || [];
+        document.getElementById('cfOutput').textContent = output.join('\n');
+        const outputBox = document.getElementById('cfOutputBox');
+        outputBox.classList.toggle('hidden', !output.length);
+        if (cf.last_error && output.length) outputBox.open = true;
         updateCloudflareFormRows();
     }
 

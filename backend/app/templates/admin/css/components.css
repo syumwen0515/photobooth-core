@@ -266,6 +266,10 @@
         .access-ip { font-size: 0.8rem; }
         .access-warning { color: #b45309; }
         #cfWarning { white-space: pre-line; }
+        .cf-output-box summary { cursor: pointer; }
+        .cf-output { margin-top: 0.5rem; max-height: 16rem; overflow: auto; padding: 0.6rem 0.75rem; font-size: 0.72rem;
+                     line-height: 1.5; white-space: pre-wrap; word-break: break-all; background: var(--bg-input);
+                     border: 1px solid var(--border); border-radius: 4px; color: var(--text-main); }
         .policy-editor { width: 100%; min-height: 16rem; resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.8rem; line-height: 1.5; tab-size: 2; white-space: pre; overflow-wrap: normal; overflow-x: auto; }
         .policy-status { font-size: 0.8rem; white-space: pre-wrap; }
         .policy-status.policy-error { color: #b91c1c; }
