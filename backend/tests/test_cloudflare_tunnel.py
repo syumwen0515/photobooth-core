@@ -372,5 +372,11 @@ class InstallBinaryTests(unittest.TestCase):
         self.assertIsInstance(result, cloudflared_manager.CloudflaredError)
         self.assertEqual(list(bin_dir.iterdir()), [])  # 不留下半成品
 
+    def test_missing_digest_is_refused(self):
+        bin_dir, result = self.run_install(b"unverified", None)
+        self.assertIsInstance(result, cloudflared_manager.CloudflaredError)
+        self.assertFalse(bin_dir.exists())
+
+
 if __name__ == "__main__":
     unittest.main()

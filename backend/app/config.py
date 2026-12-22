@@ -49,6 +49,8 @@ MAX_FILE_SIZE_BYTES = 50 * 1024 * 1024  # 50 MB
 WATCHER_STABILITY_INTERVAL = 0.5  # 檢查照片檔案大小的間隔（秒）
 WATCHER_STABILITY_CHECKS = 3  # 大小連續不變的檢查次數
 WATCHER_STABILITY_TIMEOUT = 120.0  # 等待檔案寫入完成的最長時間（秒）
+# 同一個檔名在這段時間內只通知後台一次（路由與 Watchdog 都會看到同一張照片），須長於上面的等待時間
+PHOTO_ANNOUNCE_DEDUP_SECONDS = WATCHER_STABILITY_TIMEOUT + 30.0
 
 # CORS 配置
 # 若未設定環境變數則不允許任何跨來源，請透過 CORS_ORIGINS 指定允許的來源
@@ -277,9 +279,11 @@ ENABLE_API_DOCS: bool = os.getenv("ENABLE_API_DOCS", "false").lower() == "true"
 LOGIN_RATE_LIMIT: int = int(os.getenv("LOGIN_RATE_LIMIT", "10"))   # 每個 IP 每分鐘最多 N 次
 LOGIN_RATE_WINDOW: int = 60  # 秒
 
-# 取件碼端點速率限制（IP 維度，防止枚舉取件碼）
-CODE_RATE_LIMIT = 30   # 每個 IP 每分鐘最多 N 次
-CODE_RATE_WINDOW = 60  # 秒
+# 公開瀏覽速率限制（IP 維度）：取件查詢／照片、自拍頁版型各自計數，共用同一個上限。
+# 活動現場的客人常共用 Wi-Fi（同一個對外 IP），一次取件約 4 個請求、開一次自拍頁約「1 + 版型數」個請求，
+# 所以上限只用來擋異常大量請求；防止猜取件碼靠下方的 PICKUP_FAIL_*（只計錯誤次數）。
+PUBLIC_RATE_LIMIT: int = int(os.getenv("PUBLIC_RATE_LIMIT", "300"))  # 每個 IP 每分鐘最多 N 次
+PUBLIC_RATE_WINDOW = 60  # 秒
 # LINE Bot 每位使用者查詢取件碼的次數上限（LINE 通道不經過網頁端的 IP 速率限制）
 LINE_CODE_RATE_LIMIT = 10
 LINE_CODE_RATE_WINDOW = 60  # 秒
@@ -298,7 +302,7 @@ PICKUP_CODE_SEPARATORS = " \t-\u3000\uff0d\u2010\u2011\u2012\u2013\u2014"
 PICKUP_NOT_FOUND_DETAIL = "找不到照片，請確認取件碼是否正確"
 # 取件碼「猜錯」鎖定：同一來源 IP（IPv6 以 /64 計）在時間內輸入錯誤達門檻，暫停該來源的所有取件查詢。
 # 只算錯誤次數：正常客人輸入正確取件碼後載入縮圖、下載原圖都不會累計。
-PICKUP_FAIL_LIMIT = int(os.getenv("PICKUP_FAIL_LIMIT", "10"))
+PICKUP_FAIL_LIMIT = int(os.getenv("PICKUP_FAIL_LIMIT", "30"))
 PICKUP_FAIL_WINDOW_SECONDS = int(os.getenv("PICKUP_FAIL_WINDOW_SECONDS", "600"))
 PICKUP_BLOCK_DURATION_SECONDS = int(os.getenv("PICKUP_BLOCK_DURATION_SECONDS", "900"))
 
@@ -380,7 +384,7 @@ MAX_FONT_BATCH_REQUEST_BYTES = (
     MAX_FONT_UPLOAD_FILES * MAX_FONT_SIZE_BYTES + MULTIPART_OVERHEAD_LIMIT_BYTES
 )
 MAX_TEMPLATE_REQUEST_BYTES = TEMPLATE_MAX_BYTES + MULTIPART_OVERHEAD_LIMIT_BYTES
-SELFIE_RATE_LIMIT = int(os.getenv("SELFIE_RATE_LIMIT", "6"))  # 每個 IP 每分鐘最多合成 N 次
+SELFIE_RATE_LIMIT = int(os.getenv("SELFIE_RATE_LIMIT", "20"))  # 每個 IP 每分鐘最多合成 N 次
 SELFIE_RATE_WINDOW = 60  # 秒
 
 THUMB_MAX_CONCURRENCY = 2       # 同時生成縮圖的工作數（避免 CPU / 記憶體暴衝）
@@ -457,6 +461,7 @@ if BACKUP_RESTORE_WINDOW_SECONDS <= 0:
 # 後台「系統參數」：可在管理頁即時調整的設定（僅 admin）。
 # 優先序：有設定對應環境變數時以環境變數為準，後台顯示為唯讀；否則使用 SYSTEM_SETTINGS_FILE，最後才是預設值。
 # 上下限只約束後台輸入（環境變數沿用上方既有檢查）；ui_scale 是後台顯示單位換算（例如位元組 → MB）。
+RESET_FAILURE_PREFIX = "失敗: "  # 系統重置明細中代表該項目失敗的開頭
 SYSTEM_SETTINGS_FILE = STORAGE_DIR / "system_settings.json"
 API_ADMIN_SYSTEM_SETTINGS_ROUTE = f"{API_ADMIN_PREFIX}/system-settings"
 API_ADMIN_LOGS_ROUTE = f"{API_ADMIN_PREFIX}/logs"
@@ -466,6 +471,8 @@ SYSTEM_SETTING_SPECS = (
      "default": LOGIN_RATE_LIMIT, "min": 5, "max": 100, "ui_scale": 1},
     {"key": "selfie_rate_limit", "env": "SELFIE_RATE_LIMIT", "kind": "int",
      "default": SELFIE_RATE_LIMIT, "min": 1, "max": 120, "ui_scale": 1},
+    {"key": "public_rate_limit", "env": "PUBLIC_RATE_LIMIT", "kind": "int",
+     "default": PUBLIC_RATE_LIMIT, "min": 30, "max": 5000, "ui_scale": 1},
     {"key": "pickup_fail_limit", "env": "PICKUP_FAIL_LIMIT", "kind": "int",
      "default": PICKUP_FAIL_LIMIT, "min": 3, "max": 100, "ui_scale": 1},
     {"key": "pickup_fail_window_seconds", "env": "PICKUP_FAIL_WINDOW_SECONDS", "kind": "int",
@@ -519,6 +526,8 @@ if not 1 <= AUDIT_LOG_BACKUP_COUNT <= 50:
     raise ValueError("AUDIT_LOG_BACKUP_COUNT must be between 1 and 50")
 API_ADMIN_AUDIT_ROUTE = f"{API_ADMIN_PREFIX}/audit-log"
 API_ADMIN_AUDIT_DOWNLOAD_ROUTE = f"{API_ADMIN_PREFIX}/audit-log/download"
+# 未登入者被擋下的登入（403／429）：同一來源在這段時間內只記第一筆，避免灌滿操作紀錄
+AUDIT_BLOCKED_LOGIN_INTERVAL_SECONDS = 60.0
 AUDIT_VIEW_DEFAULT_LIMIT = 100
 AUDIT_VIEW_MAX_LIMIT = 500
 AUDIT_VIEW_QUERY_MAX_LENGTH = 100

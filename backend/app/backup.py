@@ -194,6 +194,10 @@ def create_backup(
     return destination
 
 
+# Windows 上「\\」是路徑分隔、「:」代表磁碟機或資料流；在 Linux 是合法檔名（例如相機的 IMG 12:30.jpg）
+_RESERVED_NAME_CHARS = "\\:" if os.name == "nt" else ""
+
+
 def _validate_member(info: zipfile.ZipInfo) -> PurePosixPath:
     name = info.filename
     path = PurePosixPath(name)
@@ -202,9 +206,8 @@ def _validate_member(info: zipfile.ZipInfo) -> PurePosixPath:
     if (
         info.is_dir()
         or not name
-        or "\\" in name
+        or any(char in name for char in _RESERVED_NAME_CHARS)
         or "\x00" in name
-        or ":" in name
         or path.is_absolute()
         or any(part in ("", ".", "..") for part in raw_parts)
         or (mode and stat.S_ISLNK(mode))

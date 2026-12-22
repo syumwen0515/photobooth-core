@@ -83,7 +83,7 @@ def test_ipv6_rate_limits_count_the_whole_64():
     assert main._rate_limit_key("::ffff:192.0.2.1") == "192.0.2.1"
     assert main._rate_limit_key("192.0.2.1") == "192.0.2.1"
     main._code_request_log.clear()
-    with patch.object(main, "CODE_RATE_LIMIT", 2):
+    with patch.dict(main._runtime_settings._values, {"public_rate_limit": 2}):
         assert main._check_code_rate_limit("2001:db8:1:2::1")
         assert main._check_code_rate_limit("2001:db8:1:2::2")
         assert not main._check_code_rate_limit("2001:db8:1:2::3")

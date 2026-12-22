@@ -620,6 +620,7 @@
         .inc-pager .btn-secondary[aria-current="page"] { border-color: #b8c5d6; color: var(--text-main); font-weight: 500; }
         .inc-pager .btn-secondary:disabled { opacity: 0.4; cursor: default; }
         .inc-pager-gap { padding: 0 0.15rem; opacity: 0.6; }
+        .inc-live-offline { margin-bottom: 1rem; padding: 0.5rem 0.75rem; border: 1px solid #f59e0b; border-radius: 0.25rem; font-size: 0.75rem; text-align: center; color: var(--text-main); }
         .inc-new-hint { display: block; width: 100%; margin-bottom: 1rem; padding: 0.5rem; text-align: center; font-size: 0.75rem; }
         #perfStats { grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); }
         .account-action, .font-delete-btn { padding: 4px 12px; }
@@ -991,6 +992,7 @@
                         </select>
                     </label>
                 </div>
+                <p id="liveOffline" class="inc-live-offline hidden" role="status" data-i18n="photos.liveOffline">即時更新已中斷，正在重新連線。恢復後會自動補上這段期間的照片。</p>
                 <button id="incomingNewHint" type="button" class="btn-secondary inc-new-hint hidden"></button>
                 <div id="incomingGrid" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6 gap-4">
                     <div class="col-span-full text-center py-12 text-wa-blue font-light text-sm" data-i18n="photos.empty">尚無待選照片</div>
@@ -1799,7 +1801,7 @@
             </div>
             <div>
                 <div class="px-5 pb-5 space-y-3">
-                    <p class="text-xs text-wa-blue font-light pt-4" data-i18n="logs.intro">密碼、Token、Cookie、LINE／ngrok／Cloudflare 憑證與網址中的取件碼一律以 *** 遮蔽。記錄的詳細程度由「安全 → 系統參數」的日誌等級決定。</p>
+                    <p class="text-xs text-wa-blue font-light pt-4" data-i18n="logs.intro">密碼、Token、Cookie、LINE／ngrok／Cloudflare 憑證與網址中的取件碼一律以 *** 遮蔽。記錄的詳細程度由「系統 → 維運參數」的日誌等級決定。</p>
                     <div class="logs-toolbar">
                         <select id="logsLevel" class="wa-select" aria-label="level">
                             <option value="DEBUG" data-i18n="logs.levelAll">全部等級</option>
@@ -2175,6 +2177,7 @@
             'photos.pageInfo':     '第 {0} / {1} 頁',
             'photos.countFiltered': '{0} / {1}',
             'photos.noMatch':      '找不到符合的照片',
+            'photos.liveOffline':  '即時更新已中斷，正在重新連線。恢復後會自動補上這段期間的照片。',
             'photos.newArrived':   '有 {0} 張新照片，按此回到第一頁',
             'access.title':        '存取與來源限制',
             'access.intro':        '每行一項，空白代表不限制。儲存前會確認你目前的連線仍然可以進入後台。萬一被擋在外面：用 SSH 登入伺服器執行 python -m app.settings_cli reset-access，幾秒內會清除白名單與信任網址；或用 SSH 通道（ssh -L）從本機開啟後台。有設定環境變數的項目以環境變數為準，這裡只能查看。',
@@ -2215,6 +2218,8 @@
             'sys.login_rate_limit.hint': '同一個 IP 每分鐘最多可嘗試登入幾次；最少 5 次，避免把自己鎖在外面。',
             'sys.selfie_rate_limit': '自拍合成速率限制',
             'sys.selfie_rate_limit.hint': '同一個 IP 每分鐘最多可在自拍頁合成幾次。',
+            'sys.public_rate_limit': '取件與自拍頁瀏覽上限',
+            'sys.public_rate_limit.hint': '同一個 IP 每分鐘最多可發出幾次取件請求，自拍頁版型另外用同樣的上限計算。一位客人取件約用 4 次；現場客人共用 Wi-Fi 時請保持寬鬆。',
             'sys.pickup_fail_limit': '取件碼錯誤上限',
             'sys.pickup_fail_limit.hint': '同一個 IP 在下面的時間內輸入錯誤取件碼達這個次數，就暫停它的取件查詢（網頁輸入與取件連結都算；輸入正確不會累計）。',
             'sys.pickup_fail_window_seconds': '取件碼錯誤計算時間',
@@ -2290,7 +2295,7 @@
             'restore.previousDeleted': '已刪除',
             'restore.failedAction': '操作失敗：',
             'logs.title':          '系統日誌',
-            'logs.intro':          '密碼、Token、Cookie、LINE／ngrok／Cloudflare 憑證與網址中的取件碼一律以 *** 遮蔽。記錄的詳細程度由「安全 → 系統參數」的日誌等級決定。',
+            'logs.intro':          '密碼、Token、Cookie、LINE／ngrok／Cloudflare 憑證與網址中的取件碼一律以 *** 遮蔽。記錄的詳細程度由「系統 → 維運參數」的日誌等級決定。',
             'logs.levelAll':       '全部等級',
             'logs.search':         '搜尋文字',
             'logs.hideIps':        '遮蔽 IP',
@@ -2404,6 +2409,8 @@
             'err.clearFail':       '清除失敗: ',
             'err.openFolderFail':  '無法開啟資料夾: ',
             'err.saveFail':        '儲存失敗: ',
+            'err.loadFail':        '目前設定讀取失敗，請檢查網路後重新整理頁面',
+            'err.reloaded':        '剛才沒有讀到目前設定，已重新讀取，請確認內容後再儲存',
             'err.uploadFail':      '上傳失敗: ',
             'err.resetFail':       '重置失敗: ',
             'err.ngrokStartFail':  'ngrok 啟動失敗: ',
@@ -2663,6 +2670,7 @@
             'photos.pageInfo':     'Page {0} / {1}',
             'photos.countFiltered': '{0} / {1}',
             'photos.noMatch':      'No matching photos',
+            'photos.liveOffline':  'Live updates are disconnected; reconnecting. Photos taken meanwhile will appear once it is back.',
             'photos.newArrived':   '{0} new photo(s). Click to go to page 1',
             'access.title':        'Access & Origins',
             'access.intro':        'One entry per line; empty means no restriction. Before saving, the server checks that your current connection can still reach the admin page. If you get locked out, SSH into the server and run python -m app.settings_cli reset-access (applied within seconds), or open the admin page through an SSH tunnel (ssh -L). Items set by an environment variable are read-only here.',
@@ -2703,6 +2711,8 @@
             'sys.login_rate_limit.hint': 'Login attempts allowed per IP per minute; at least 5 so you cannot lock yourself out.',
             'sys.selfie_rate_limit': 'Selfie rate limit',
             'sys.selfie_rate_limit.hint': 'Composites allowed per IP per minute on the selfie page.',
+            'sys.public_rate_limit': 'Pickup and selfie page view limit',
+            'sys.public_rate_limit.hint': 'Pickup requests allowed per IP each minute; selfie page templates are counted separately with the same limit. One guest picking up a photo uses about 4, so keep this generous when guests share Wi-Fi.',
             'sys.pickup_fail_limit': 'Pickup code error limit',
             'sys.pickup_fail_limit.hint': 'Wrong pickup codes allowed from one IP within the window below before its pickup lookups are paused (web form and pickup links; correct codes do not count).',
             'sys.pickup_fail_window_seconds': 'Pickup error window',
@@ -2778,7 +2788,7 @@
             'restore.previousDeleted': 'Deleted',
             'restore.failedAction': 'Action failed: ',
             'logs.title':          'System Logs',
-            'logs.intro':          'Passwords, tokens, cookies, LINE/ngrok/Cloudflare credentials and pickup codes in URLs are always masked as ***. How much is recorded depends on the log level under Security → System Settings.',
+            'logs.intro':          'Passwords, tokens, cookies, LINE/ngrok/Cloudflare credentials and pickup codes in URLs are always masked as ***. How much is recorded depends on the log level under System → Operations.',
             'logs.levelAll':       'All levels',
             'logs.search':         'Search text',
             'logs.hideIps':        'Mask IPs',
@@ -2892,6 +2902,8 @@
             'err.clearFail':       'Clear failed: ',
             'err.openFolderFail':  'Cannot open folder: ',
             'err.saveFail':        'Save failed: ',
+            'err.loadFail':        'Could not load the current settings. Check the network and refresh the page.',
+            'err.reloaded':        'The current settings had not loaded. They have been reloaded; check them and save again.',
             'err.uploadFail':      'Upload failed: ',
             'err.resetFail':       'Reset failed: ',
             'err.ngrokStartFail':  'ngrok start failed: ',
@@ -3025,6 +3037,21 @@
             delete control.dataset.dirty;
         });
         updateUnsavedHints();
+    }
+
+    // 設定讀取失敗時畫面上是空白預設值：先擋下儲存並重新讀取，避免用預設值蓋掉真正的設定
+    const _settingsLoaded = new Set();
+
+    function settingsLoadFailed(key) {
+        _settingsLoaded.delete(key);
+        showToast(t('err.loadFail'), 'error');
+    }
+
+    async function ensureSettingsLoaded(key, load) {
+        if (_settingsLoaded.has(key)) return true;
+        await load();
+        if (_settingsLoaded.has(key)) showToast(t('err.reloaded'), 'error');
+        return false;
     }
 
     function hasUnsavedChanges() {
@@ -3569,12 +3596,6 @@
         };
     }
 
-    function _formatBytes(n) {
-        if (n >= 1024 * 1024) return (n / 1024 / 1024).toFixed(1) + ' MB';
-        if (n >= 1024) return Math.round(n / 1024) + ' KB';
-        return n + ' B';
-    }
-
     function _renderLogEntry(entry) {
         const el = document.createElement('pre');
         el.className = `logs-entry lv-${entry.level}`;
@@ -3814,10 +3835,14 @@
             document.getElementById('galleryEnabled').checked = res.data.enabled !== false;
             document.getElementById('galleryWatermark').value = res.data.watermark_text || '';
             saveFormSnapshot('gallery');
-        } catch (_) {}
+            _settingsLoaded.add('gallery');
+        } catch (_) {
+            settingsLoadFailed('gallery');
+        }
     }
 
     async function saveGallerySettings() {
+        if (!(await ensureSettingsLoaded('gallery', loadGallerySettings))) return;
         try {
             await axios.post(`${API_URL}/api/admin/gallery-settings`, {
                 enabled: document.getElementById('galleryEnabled').checked,
@@ -3838,10 +3863,14 @@
             const res = await axios.get(`${API_URL}/api/admin/selfie-settings`);
             document.getElementById('selfieEnabled').checked = res.data.enabled === true;
             saveFormSnapshot('selfie');
-        } catch (_) {}
+            _settingsLoaded.add('selfie');
+        } catch (_) {
+            settingsLoadFailed('selfie');
+        }
     }
 
     async function saveSelfieSettings() {
+        if (!(await ensureSettingsLoaded('selfie', loadSelfieSettings))) return;
         try {
             await axios.post(`${API_URL}/api/admin/selfie-settings`, {
                 enabled: document.getElementById('selfieEnabled').checked,
@@ -4816,6 +4845,7 @@
         total: 0,
         pendingNew: 0,
         requestSeq: 0,
+        seen: new Set(),  // 已計入的新照片檔名：上傳完成與即時通知會各觸發一次
     };
 
     async function loadIncoming(page = _incoming.page) {
@@ -5028,7 +5058,8 @@
 
     function prependIncomingCard(filename, code) {
         const grid  = document.getElementById('incomingGrid');
-        if (findIncomingCard(filename)) return;
+        if (_incoming.seen.has(filename) || findIncomingCard(filename)) return;
+        _incoming.seen.add(filename);
         _incoming.total += 1;
         if (_incoming.page !== 1 || _incoming.query) {
             // 不在第一頁或正在搜尋：不打亂目前畫面，只提示有新照片
@@ -5058,6 +5089,7 @@
         try {
             await axios.delete(`${API_URL}/api/admin/incoming/${encodeURIComponent(filename)}`);
             findIncomingCard(filename)?.remove();
+            _incoming.seen.delete(filename);
             // 重新載入目前頁，讓下一頁的照片補上空位；伺服器會把超出範圍的頁碼夾回最後一頁
             await loadIncoming(_incoming.page);
         } catch (err) {
@@ -5070,6 +5102,7 @@
         if (!password) return;
         try {
             await axios.delete(`${API_URL}/api/admin/incoming`, { data: { password } });
+            _incoming.seen.clear();
             setIncomingNewHint(0);
             loadIncoming(1);
             showToast(t('msg.saved'));
@@ -5386,12 +5419,13 @@
             badge.textContent    = '';
             startBtn.classList.remove('hidden');
             stopBtn.classList.add('hidden');
-            tokenRow.classList.remove('hidden');
-            domainRow.classList.remove('hidden');
+            // Token 與網域只有 admin 能修改，子帳號以既有設定啟動
+            tokenRow.classList.toggle('hidden', !_logsIsSuperAdmin);
+            domainRow.classList.toggle('hidden', !_logsIsSuperAdmin);
             urlRow.classList.add('hidden');
             if (savedBadge) {
                 savedBadge.textContent = t('ngrok.tokenSaved');
-                savedBadge.classList.toggle('hidden', !hasToken);
+                savedBadge.classList.toggle('hidden', !_ngrokUiState.hasToken);
             }
         }
     }
@@ -5425,12 +5459,13 @@
         btn.disabled    = true;
         btn.textContent = t('loading');
         try {
-            if (token) {
+            const domainInput = document.getElementById('ngrokDomainInput');
+            if (_logsIsSuperAdmin && token) {
                 await axios.post(`${API_URL}/api/admin/ngrok/token`, { auth_token: token });
             }
-            await axios.post(`${API_URL}/api/admin/ngrok/domain`, {
-                domain: document.getElementById('ngrokDomainInput').value.trim()
-            });
+            if (_logsIsSuperAdmin && domainInput.dataset.dirty === 'true') {
+                await axios.post(`${API_URL}/api/admin/ngrok/domain`, { domain: domainInput.value.trim() });
+            }
             const res = await axios.post(`${API_URL}/api/admin/ngrok/start`, {});
             applyNgrokUI(res.data.active, res.data.public_url);
             saveFormSnapshot('ngrok');
@@ -5561,10 +5596,14 @@
                 saveFormSnapshot('cloudflare');
             }
             applyCloudflareUI(res.data);
-        } catch (_) {}
+            _settingsLoaded.add('cloudflare');
+        } catch (_) {
+            settingsLoadFailed('cloudflare');
+        }
     }
 
     async function startCloudflare() {
+        if (_logsIsSuperAdmin && !(await ensureSettingsLoaded('cloudflare', loadCloudflareStatus))) return;
         const btn = document.getElementById('cfStartBtn');
         btn.disabled = true;
         btn.textContent = t('loading');
@@ -5680,7 +5719,10 @@
             _applyPolicyBadge(res.data.summary);
             if (res.data.error) _setPolicyStatus(t('policy.fileError', res.data.error), true);
             else _setPolicyStatus(_policySummaryText(res.data.summary));
-        } catch (_) {}
+            _settingsLoaded.add('ngrokPolicy');
+        } catch (_) {
+            settingsLoadFailed('ngrokPolicy');
+        }
     }
 
     async function insertNgrokPolicyTemplate() {
@@ -5708,6 +5750,7 @@
     }
 
     async function saveNgrokPolicy() {
+        if (!(await ensureSettingsLoaded('ngrokPolicy', loadNgrokPolicy))) return;
         const btn = document.getElementById('ngrokPolicySaveBtn');
         const yaml = document.getElementById('ngrokPolicyEditor').value;
         if (!(await validateNgrokPolicy())) return;
@@ -5960,6 +6003,7 @@
             document.getElementById('ngrokPolicyCard').classList.toggle('hidden', !isSuperAdmin);
             document.getElementById('opsSettingsCard').classList.toggle('hidden', !isSuperAdmin);
             _logsIsSuperAdmin = isSuperAdmin;
+            applyNgrokUI(_ngrokUiState.active, _ngrokUiState.url, _ngrokUiState.hasToken);
             if (_cf) applyCloudflareUI();
             document.getElementById('sidebarUser').textContent =
                 t(isSuperAdmin ? 'nav.roleAdmin' : 'nav.roleSub', res.data.current);
@@ -6191,10 +6235,14 @@
             document.getElementById('idxFont').value       = res.data.font        || 'Noto Sans JP';
             document.getElementById('idxSnowEffect').value = res.data.snow_effect || 'auto';
             saveFormSnapshot('homeText');
-        } catch (_) {}
+            _settingsLoaded.add('homeText');
+        } catch (_) {
+            settingsLoadFailed('homeText');
+        }
     }
 
     async function saveIndexText() {
+        if (!(await ensureSettingsLoaded('homeText', loadIndexText))) return;
         try {
             await axios.post(`${API_URL}/api/admin/index-text`, {
                 main_title:  document.getElementById('idxMainTitle').value.trim(),
@@ -6226,12 +6274,15 @@
             document.getElementById('announcementContent').value = res.data.content || '';
             updateAnnouncementCharCount();
             saveFormSnapshot('announcement');
+            _settingsLoaded.add('announcement');
         } catch (err) {
+            _settingsLoaded.delete('announcement');
             showToast(t('announcement.loadFail') + (err.response?.data?.detail || ''), 'error');
         }
     }
 
     async function saveAnnouncementSettings() {
+        if (!(await ensureSettingsLoaded('announcement', loadAnnouncementSettings))) return;
         const content = document.getElementById('announcementContent').value;
         if (Array.from(content).length > 800) {
             showToast(t('announcement.tooLong'), 'error');
@@ -6337,6 +6388,7 @@
         { group: 'security', list: 'systemSettingsList', save: 'saveSystemSettingsBtn', reset: 'resetSystemSettingsBtn', keys: [
             ['login_rate_limit', 'perMinute'],
             ['selfie_rate_limit', 'perMinute'],
+            ['public_rate_limit', 'perMinute'],
             ['pickup_fail_limit', 'times'],
             ['pickup_fail_window_seconds', 'minutes'],
             ['pickup_block_duration_seconds', 'minutes'],
@@ -7020,7 +7072,9 @@
                 return row;
             }));
             resultEl.classList.remove('hidden');
-            showToast(t('msg.saved'));
+            if (res.data.ok) showToast(t('msg.saved'));
+            else showToast(res.data.message, 'error');
+            _incoming.seen.clear();
             loadIncoming();
             loadGallerySettings();
             loadSelfieSettings();
@@ -7045,22 +7099,79 @@
     // ═══════════════════════════════════════════════
     // WebSocket
     // ═══════════════════════════════════════════════
+    const WS_RETRY_MS = 3000;
     let ws = null;
+    let _wsRetryTimer = null;
+    let _wsMissedPhotos = false;  // 曾經斷線：連回來後要補抓這段期間的照片
+
     function connectWebSocket() {
+        clearTimeout(_wsRetryTimer);
         const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-        ws = new WebSocket(`${protocol}//${window.location.host}/ws/photos`);
-        ws.onmessage = (event) => {
+        const socket = new WebSocket(`${protocol}//${window.location.host}/ws/photos`);
+        let opened = false;
+        ws = socket;
+        socket.onopen = () => {
+            opened = true;
+            setLiveUpdates(true);
+            if (_wsMissedPhotos) {
+                _wsMissedPhotos = false;
+                syncMissedPhotos();
+            }
+        };
+        socket.onmessage = (event) => {
             const data = JSON.parse(event.data);
             if (data.type === 'new_incoming') {
                 prependIncomingCard(data.filename, data.code);
             }
         };
-        ws.onerror = () => ws.close();
-        ws.onclose = (event) => {
-            if (event.code === 1008) window.location.href = '/login';
-            else setTimeout(connectWebSocket, 3000);
+        socket.onerror = () => socket.close();
+        socket.onclose = async (event) => {
+            if (ws !== socket) return;
+            if (event.code === 1008) {
+                window.location.href = '/login';
+                return;
+            }
+            _wsMissedPhotos = true;
+            setLiveUpdates(false);
+            // 連線在建立前就被拒絕時瀏覽器只給 1006，看不出是登入失效（例如伺服器重啟）還是網路不通
+            if (!opened && await isLoggedOut()) {
+                window.location.href = '/login';
+                return;
+            }
+            if (ws === socket) _wsRetryTimer = setTimeout(connectWebSocket, WS_RETRY_MS);
         };
     }
+
+    async function isLoggedOut() {
+        try {
+            await axios.get(`${API_URL}/api/auth/me`);
+            return false;
+        } catch (err) {
+            return err.response?.status === 401;
+        }
+    }
+
+    function setLiveUpdates(connected) {
+        document.getElementById('liveOffline').classList.toggle('hidden', connected);
+    }
+
+    async function syncMissedPhotos() {
+        const before = _incoming.total;
+        await loadIncoming();
+        // 不在第一頁或正在搜尋時畫面看不到新照片，改用提示告知
+        const missed = _incoming.total - before;
+        if (missed > 0 && (_incoming.page !== 1 || _incoming.query)) {
+            setIncomingNewHint(_incoming.pendingNew + missed);
+        }
+    }
+
+    // 換網路時舊連線可能很久才被發現中斷：離線就先關閉，恢復連線或切回分頁時立即重連
+    function reconnectWebSocketNow() {
+        if (ws && ws.readyState === WebSocket.CLOSED) connectWebSocket();
+    }
+    window.addEventListener('offline', () => ws?.close());
+    window.addEventListener('online', reconnectWebSocketNow);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) reconnectWebSocketNow(); });
 
     // ── Modal keyboard / backdrop ──────────────────────────
     document.getElementById('pwModal').addEventListener('click', (e) => {

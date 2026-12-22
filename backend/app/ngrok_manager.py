@@ -7,11 +7,13 @@ import json
 import os
 import re
 import logging
+import threading
 from typing import Optional
 
 logger = logging.getLogger(__name__)
 
 _tunnel = None
+_start_lock = threading.Lock()  # 避免兩個人同時按啟動而建立兩條隧道
 _tunnel_options: dict = {}  # 建立隧道時送給 agent 的選項（即時更新 policy 時沿用）
 
 _DOMAIN_RE = re.compile(r"^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
@@ -56,6 +58,13 @@ def start_tunnel(
 
     ``traffic_policy`` 是已解析的 Traffic Policy（dict），agent API 要求以 JSON 物件傳入。
     """
+    with _start_lock:
+        return _start_tunnel_locked(port, auth_token, domain, traffic_policy)
+
+
+def _start_tunnel_locked(
+    port: int, auth_token: Optional[str], domain: Optional[str], traffic_policy: Optional[dict],
+) -> str:
     global _tunnel, _tunnel_options
 
     try:
@@ -63,7 +72,7 @@ def start_tunnel(
     except ImportError:
         raise RuntimeError("pyngrok 未安裝，請執行 pip install pyngrok")
 
-    if _tunnel is not None:
+    if _live_tunnel() is not None:
         return _tunnel.public_url
 
     resolved_token = auth_token or os.getenv("NGROK_AUTHTOKEN") or os.getenv("NGROK_AUTH_TOKEN")
@@ -124,7 +133,7 @@ def update_traffic_policy(traffic_policy: Optional[dict]) -> None:
     except ImportError:
         raise RuntimeError("pyngrok 未安裝，請執行 pip install pyngrok")
 
-    tunnel = _tunnel
+    tunnel = _live_tunnel()
     if tunnel is None:
         raise RuntimeError("ngrok 隧道未啟動")
     config_version = str(getattr(getattr(tunnel, "pyngrok_config", None), "config_version", "2"))
@@ -145,6 +154,27 @@ def update_traffic_policy(traffic_policy: Optional[dict]) -> None:
     except ngrok_exc.PyngrokError as e:
         raise RuntimeError(f"ngrok 拒絕更新: {_agent_error_detail(e)}") from e
     logger.info("✓ ngrok Traffic Policy 已即時更新" if traffic_policy else "✓ ngrok Traffic Policy 已移除")
+
+
+def _live_tunnel():
+    """回傳目前的隧道；ngrok 程序已意外結束時清掉狀態並回傳 None。
+
+    沒有這個檢查，後台會一直顯示「運行中」，QR Code 也會繼續用已失效的網址。
+    """
+    global _tunnel, _tunnel_options
+    tunnel = _tunnel
+    if tunnel is None:
+        return None
+    ngrok_path = getattr(getattr(tunnel, "pyngrok_config", None), "ngrok_path", None)
+    if ngrok_path is None:
+        return tunnel
+    from pyngrok import process
+    if process.is_process_running(ngrok_path):
+        return tunnel
+    logger.warning("ngrok 程序已結束，隧道不再可用；請到後台重新啟動")
+    _tunnel = None
+    _tunnel_options = {}
+    return None
 
 
 def stop_tunnel() -> None:
@@ -174,13 +204,14 @@ def stop_tunnel() -> None:
 
 def get_tunnel_url() -> Optional[str]:
     """回傳目前公開 HTTPS URL，未啟動則回傳 None。"""
-    if _tunnel is None:
+    tunnel = _live_tunnel()
+    if tunnel is None:
         return None
-    url = _tunnel.public_url
+    url = tunnel.public_url
     if url.startswith("http://"):
         url = "https://" + url[7:]
     return url
 
 
 def is_active() -> bool:
-    return _tunnel is not None
+    return _live_tunnel() is not None
