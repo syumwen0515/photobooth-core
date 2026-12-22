@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-from app import auth, main
+from app import app_state, auth, config, main
 from app.config import LOG_FORMAT, LOG_REDACT_CODE_PATH_PREFIXES
 from app.log_store import LogStore, Redactor, mask_ips
 
@@ -163,7 +163,7 @@ class SystemLogsApiTests(unittest.TestCase):
         self.logger.propagate = False
         self.store = make_store(self.temp_dir.name)
         self.store.install([self.logger])
-        self.patch = patch.object(main, "_log_store", self.store)
+        self.patch = patch.object(app_state, "log_store", self.store)
         self.patch.start()
         self.client = TestClient(main.app)
         self.tokens = []
@@ -178,20 +178,20 @@ class SystemLogsApiTests(unittest.TestCase):
     def login(self, username="admin"):
         token = auth.create_session(username)
         self.tokens.append(token)
-        self.client.cookies.set(main.SESSION_COOKIE_NAME, token)
+        self.client.cookies.set(config.SESSION_COOKIE_NAME, token)
 
     def test_requires_super_admin(self):
-        self.assertEqual(self.client.get(main.API_ADMIN_LOGS_ROUTE).status_code, 401)
-        self.assertEqual(self.client.get(main.API_ADMIN_LOGS_DOWNLOAD_ROUTE).status_code, 401)
+        self.assertEqual(self.client.get(config.API_ADMIN_LOGS_ROUTE).status_code, 401)
+        self.assertEqual(self.client.get(config.API_ADMIN_LOGS_DOWNLOAD_ROUTE).status_code, 401)
         self.login("staff")
-        self.assertEqual(self.client.get(main.API_ADMIN_LOGS_ROUTE).status_code, 403)
-        self.assertEqual(self.client.get(main.API_ADMIN_LOGS_DOWNLOAD_ROUTE).status_code, 403)
+        self.assertEqual(self.client.get(config.API_ADMIN_LOGS_ROUTE).status_code, 403)
+        self.assertEqual(self.client.get(config.API_ADMIN_LOGS_DOWNLOAD_ROUTE).status_code, 403)
 
     def test_view_and_download(self):
         self.logger.info("visitor 198.51.100.20 opened /download/QW12ER")
         self.logger.error("something failed")
         self.login()
-        response = self.client.get(main.API_ADMIN_LOGS_ROUTE)
+        response = self.client.get(config.API_ADMIN_LOGS_ROUTE)
         self.assertEqual(response.status_code, 200, response.text)
         data = response.json()
         self.assertTrue(data["enabled"])
@@ -199,13 +199,13 @@ class SystemLogsApiTests(unittest.TestCase):
         self.assertIn("198.51.x.x", data["entries"][0]["text"])
         self.assertNotIn("QW12ER", data["entries"][0]["text"])
 
-        data = self.client.get(main.API_ADMIN_LOGS_ROUTE, params={"level": "error"}).json()
+        data = self.client.get(config.API_ADMIN_LOGS_ROUTE, params={"level": "error"}).json()
         self.assertEqual([e["level"] for e in data["entries"]], ["ERROR"])
-        self.assertEqual(self.client.get(main.API_ADMIN_LOGS_ROUTE, params={"level": "TRACE"}).status_code, 400)
-        self.assertEqual(self.client.get(main.API_ADMIN_LOGS_ROUTE, params={"q": "x" * 101}).status_code, 400)
+        self.assertEqual(self.client.get(config.API_ADMIN_LOGS_ROUTE, params={"level": "TRACE"}).status_code, 400)
+        self.assertEqual(self.client.get(config.API_ADMIN_LOGS_ROUTE, params={"q": "x" * 101}).status_code, 400)
 
-        with self.assertLogs(main.logger, level="WARNING") as captured:
-            response = self.client.get(main.API_ADMIN_LOGS_DOWNLOAD_ROUTE, params={"hide_ips": "false"})
+        with self.assertLogs("app", level="WARNING") as captured:
+            response = self.client.get(config.API_ADMIN_LOGS_DOWNLOAD_ROUTE, params={"hide_ips": "false"})
         self.assertEqual(response.status_code, 200)
         self.assertIn("attachment;", response.headers["content-disposition"])
         self.assertTrue(response.headers["content-type"].startswith("text/plain"))

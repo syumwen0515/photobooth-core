@@ -9,7 +9,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 from PIL import Image, ImageChops, PngImagePlugin
 
-from app import main, photo_metadata
+from app import config, main, photo_metadata, pickup_codes, rate_limits
 
 ORIENTATION = 0x0112
 GPS_IFD = 0x8825
@@ -128,13 +128,13 @@ class PickupDownloadTests(unittest.TestCase):
         self.incoming = Path(self.tmp.name)
         (self.incoming / "camera.jpg").write_bytes(_camera_jpeg())
         self.patches = [
-            patch.object(main, "INCOMING_DIR", self.incoming),
-            patch.dict(main._code_to_file, {"ABCDEF": "camera.jpg"}, clear=True),
+            patch.object(config, "INCOMING_DIR", self.incoming),
+            patch.dict(pickup_codes.code_to_file, {"ABCDEF": "camera.jpg"}, clear=True),
         ]
         for p in self.patches:
             p.start()
-        main._code_request_log.clear()
-        main._pickup_fail_log.clear()
+        rate_limits.code_request_log.clear()
+        pickup_codes._pickup_fail_log.clear()
 
     def tearDown(self):
         for p in reversed(self.patches):

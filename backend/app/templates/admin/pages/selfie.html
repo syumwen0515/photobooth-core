@@ -1,0 +1,136 @@
+    <section id="page-selfie" class="admin-page" data-page="selfie" data-group="event">
+        <!-- ▸ 自拍活動 -->
+        <div id="selfieCard" class="wa-card">
+            <div class="card-head">
+                <div class="card-title-group">
+                    <span class="card-title" data-i18n="selfie.title">自拍活動</span>
+                </div>
+            </div>
+            <div>
+                <div class="px-5 pb-5 space-y-4">
+                    <div class="flex items-center justify-between pt-4">
+                        <div>
+                            <span class="text-sm font-light text-wa-gray" data-i18n="selfie.enable">開放客戶自拍</span>
+                            <span class="block text-xs text-wa-blue font-light mt-0.5" data-i18n="selfie.enableHint">開啟後客戶可透過 /app 自拍並合成（需 HTTPS）</span>
+                        </div>
+                        <label class="toggle-switch">
+                            <input type="checkbox" id="selfieEnabled">
+                            <span class="toggle-slider"></span>
+                        </label>
+                    </div>
+                    <div class="flex items-center gap-3 card-actions">
+                        <button id="saveSelfieBtn" class="btn-primary" data-i18n="btn.saveApply">儲存並套用</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- ▸ 模板列表 -->
+        <div id="templatesCard" class="wa-card">
+            <div class="card-head">
+                <div class="card-title-group">
+                    <span class="card-title" data-i18n="tpl.title">模板</span>
+                    <span id="templateCount" class="card-desc"></span>
+                </div>
+                <div class="card-head-actions">
+                    <label id="templateUploadLabel" class="cursor-pointer btn-primary">
+                        <span data-i18n="tpl.upload">上傳模板</span>
+                        <input type="file" id="templateUploadFile" accept=".png,image/png" class="hidden">
+                    </label>
+                </div>
+            </div>
+            <div class="px-5 pb-5 pt-4">
+                <div id="templateList" class="tpl-grid"></div>
+            </div>
+        </div>
+
+        <!-- ▸ 模板編輯器（按模板的「編輯」才顯示；此時上面兩張卡片隱藏） -->
+        <div id="templateEditorCard" class="wa-card tpl-editor hidden">
+            <div class="card-head">
+                <div class="card-title-group tpl-ed-titlebar">
+                    <button type="button" id="tplEdBack" class="btn-secondary tpl-ed-back" data-i18n="tpled.back">← 模板列表</button>
+                    <input id="tplEdName" class="wa-input tpl-ed-name" maxlength="40" data-i18n-aria="tpled.name" aria-label="模板名稱">
+                    <span id="tplEdMeta" class="card-desc"></span>
+                </div>
+                <div class="card-head-actions">
+                    <label class="cursor-pointer btn-secondary">
+                        <span data-i18n="tpled.replaceImage">更換底圖</span>
+                        <input type="file" id="tplEdReplaceFile" accept=".png,image/png" class="hidden">
+                    </label>
+                </div>
+            </div>
+            <div class="tpl-ed-tools" role="toolbar" data-i18n-aria="tpled.toolbar" aria-label="相片框工具">
+                <button type="button" class="btn-primary" data-ed-action="add" data-i18n="tpled.add">＋ 新增相片框</button>
+                <button type="button" class="btn-secondary" data-ed-action="duplicate" data-needs="1" data-i18n="tpled.duplicate">複製</button>
+                <button type="button" class="btn-secondary" data-ed-action="remove" data-needs="1" data-i18n="tpled.remove">刪除</button>
+                <span class="tpl-ed-sep"></span>
+                <button type="button" class="btn-secondary" data-ed-action="align-left" data-needs="1" data-i18n="tpled.alignLeft">靠左</button>
+                <button type="button" class="btn-secondary" data-ed-action="align-hcenter" data-needs="1" data-i18n="tpled.alignHCenter">水平置中</button>
+                <button type="button" class="btn-secondary" data-ed-action="align-right" data-needs="1" data-i18n="tpled.alignRight">靠右</button>
+                <button type="button" class="btn-secondary" data-ed-action="align-top" data-needs="1" data-i18n="tpled.alignTop">靠上</button>
+                <button type="button" class="btn-secondary" data-ed-action="align-vcenter" data-needs="1" data-i18n="tpled.alignVCenter">垂直置中</button>
+                <button type="button" class="btn-secondary" data-ed-action="align-bottom" data-needs="1" data-i18n="tpled.alignBottom">靠下</button>
+                <button type="button" class="btn-secondary" data-ed-action="distribute" data-needs="3" data-i18n="tpled.distribute">平均分佈</button>
+                <button type="button" class="btn-secondary" data-ed-action="same-size" data-needs="2" data-i18n="tpled.sameSize">同尺寸</button>
+                <span class="tpl-ed-sep"></span>
+                <button type="button" class="tpl-chip" id="tplEdSnap" aria-pressed="true" data-i18n="tpled.snap">吸附對齊</button>
+                <span class="tpl-chip tpl-zoom">
+                    <button type="button" data-ed-action="zoom-out" data-i18n-aria="tpled.zoomOut" aria-label="縮小">−</button>
+                    <span id="tplEdZoom">100%</span>
+                    <button type="button" data-ed-action="zoom-in" data-i18n-aria="tpled.zoomIn" aria-label="放大">＋</button>
+                </span>
+                <button type="button" class="tpl-chip" id="tplEdPreview" aria-pressed="false" data-i18n="tpled.preview">預覽合成</button>
+            </div>
+            <div class="tpl-ed-body">
+                <div id="tplEdStage" class="tpl-ed-stage tpl-checker">
+                    <div id="tplEdCanvas" class="tpl-ed-canvas">
+                        <img id="tplEdImg" class="tpl-ed-img" alt="" draggable="false">
+                    </div>
+                </div>
+                <aside class="tpl-ed-side">
+                    <div id="tplEdNoSel" class="tpl-ed-note" data-i18n="tpled.noSelection">點一下相片框就能調整；按住 Shift 可以多選。</div>
+                    <div id="tplEdMulti" class="tpl-ed-note hidden"></div>
+                    <div id="tplEdProps" class="tpl-ed-section hidden">
+                        <h4 id="tplEdPropsTitle" class="tpl-ed-h"></h4>
+                        <div class="tpl-ed-xywh">
+                            <label><span>X</span><input type="number" class="wa-input" data-prop="x" min="0" inputmode="numeric"></label>
+                            <label><span>Y</span><input type="number" class="wa-input" data-prop="y" min="0" inputmode="numeric"></label>
+                            <label><span data-i18n="tpled.w">寬</span><input type="number" class="wa-input" data-prop="width" min="1" inputmode="numeric"></label>
+                            <label><span data-i18n="tpled.h">高</span><input type="number" class="wa-input" data-prop="height" min="1" inputmode="numeric"></label>
+                        </div>
+                        <p class="tpl-ed-note" data-i18n="tpled.unitHint">單位是模板原始像素；方向鍵移動 1px，Shift＋方向鍵 10px。</p>
+                        <h4 class="tpl-ed-h" data-i18n="tpled.ratio">比例</h4>
+                        <div id="tplEdRatio" class="tpl-seg">
+                            <button type="button" data-ratio="free" data-i18n="tpled.ratioFree">自由</button>
+                            <button type="button" data-ratio="4:3">4:3</button>
+                            <button type="button" data-ratio="3:4">3:4</button>
+                            <button type="button" data-ratio="1:1">1:1</button>
+                            <button type="button" data-ratio="3:2">3:2</button>
+                            <button type="button" data-ratio="2:3">2:3</button>
+                        </div>
+                        <h4 class="tpl-ed-h" data-i18n="tpled.layer">照片圖層</h4>
+                        <div id="tplEdLayer" class="tpl-seg">
+                            <button type="button" data-layer="under" data-i18n="tpled.layerUnder">在模板下方</button>
+                            <button type="button" data-layer="over" data-i18n="tpled.layerOver">蓋在模板上</button>
+                        </div>
+                        <p id="tplEdLayerWarn" class="tpl-ed-warn hidden" data-i18n="tpled.layerWarn">這個框大多落在模板不透明的地方，照片會被擋住；建議改成「蓋在模板上」。</p>
+                    </div>
+                    <div class="tpl-ed-section">
+                        <h4 id="tplEdOrderTitle" class="tpl-ed-h"></h4>
+                        <div id="tplEdShare" class="tpl-seg">
+                            <button type="button" data-share="each" data-i18n="tpled.shareEach">每個框一張</button>
+                            <button type="button" data-share="rows" data-i18n="tpled.shareRows">同一列共用一張</button>
+                        </div>
+                        <ol id="tplEdOrder" class="tpl-ed-order"></ol>
+                        <p class="tpl-ed-note" data-i18n="tpled.orderHint">用 ↑ ↓ 調整客人拍照的順序。</p>
+                    </div>
+                </aside>
+            </div>
+            <div class="px-5 pb-5">
+                <div class="flex items-center gap-3 card-actions" id="tplEdActions">
+                    <button type="button" id="tplEdCancel" class="btn-secondary" data-i18n="btn.cancel">取消</button>
+                    <button type="button" id="tplEdSave" class="btn-primary" data-i18n="tpled.save">儲存</button>
+                </div>
+            </div>
+        </div>
+    </section>

@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-from app import auth, main
+from app import app_state, auth, config, connection_settings, main, rate_limits, restore_flow, scan_guard
 from app.config import SYSTEM_SETTING_SPECS
 from app.runtime_settings import RuntimeSettings, SettingsValidationError
 
@@ -89,9 +89,9 @@ class SystemSettingsApiTests(unittest.TestCase):
         self.temp_dir = tempfile.TemporaryDirectory()
         self.path = Path(self.temp_dir.name) / "system_settings.json"
         self.settings = RuntimeSettings(SYSTEM_SETTING_SPECS, self.path, environ={})
-        self.patch = patch.object(main, "_runtime_settings", self.settings)
+        self.patch = patch.object(app_state, "runtime_settings", self.settings)
         self.patch.start()
-        self.original_window = main._restore_jobs.window_seconds
+        self.original_window = app_state.restore_jobs.window_seconds
         self.original_level = logging.getLogger().level
         self.client = TestClient(main.app)
         self.tokens = []
@@ -99,38 +99,38 @@ class SystemSettingsApiTests(unittest.TestCase):
     def tearDown(self):
         for token in self.tokens:
             auth.destroy_session(token)
-        main._restore_jobs.window_seconds = self.original_window
+        app_state.restore_jobs.window_seconds = self.original_window
         logging.getLogger().setLevel(self.original_level)
-        main._login_request_log.clear()
+        rate_limits.login_request_log.clear()
         self.patch.stop()
         self.temp_dir.cleanup()
 
     def login(self, username="admin"):
         token = auth.create_session(username)
         self.tokens.append(token)
-        self.client.cookies.set(main.SESSION_COOKIE_NAME, token)
+        self.client.cookies.set(config.SESSION_COOKIE_NAME, token)
         return self.client.get("/api/auth/csrf").json()["token"]
 
     def put(self, csrf, values):
         return self.client.put(
-            main.API_ADMIN_SYSTEM_SETTINGS_ROUTE, headers={"X-CSRF-Token": csrf}, json={"values": values},
+            config.API_ADMIN_SYSTEM_SETTINGS_ROUTE, headers={"X-CSRF-Token": csrf}, json={"values": values},
         )
 
     def test_requires_super_admin(self):
-        self.assertEqual(self.client.get(main.API_ADMIN_SYSTEM_SETTINGS_ROUTE).status_code, 401)
+        self.assertEqual(self.client.get(config.API_ADMIN_SYSTEM_SETTINGS_ROUTE).status_code, 401)
         csrf = self.login("staff")
-        self.assertEqual(self.client.get(main.API_ADMIN_SYSTEM_SETTINGS_ROUTE).status_code, 403)
+        self.assertEqual(self.client.get(config.API_ADMIN_SYSTEM_SETTINGS_ROUTE).status_code, 403)
         self.assertEqual(self.put(csrf, {"login_rate_limit": 20}).status_code, 403)
         self.assertFalse(self.path.exists())
 
     def test_requires_csrf(self):
         self.login()
-        response = self.client.put(main.API_ADMIN_SYSTEM_SETTINGS_ROUTE, json={"values": {"login_rate_limit": 20}})
+        response = self.client.put(config.API_ADMIN_SYSTEM_SETTINGS_ROUTE, json={"values": {"login_rate_limit": 20}})
         self.assertEqual(response.status_code, 403)
 
     def test_update_takes_effect_immediately(self):
         csrf = self.login()
-        listing = self.client.get(main.API_ADMIN_SYSTEM_SETTINGS_ROUTE).json()["settings"]
+        listing = self.client.get(config.API_ADMIN_SYSTEM_SETTINGS_ROUTE).json()["settings"]
         self.assertEqual({item["key"] for item in listing}, {s["key"] for s in SYSTEM_SETTING_SPECS})
 
         self.assertEqual(self.put(csrf, {"login_rate_limit": 2}).status_code, 400)
@@ -141,21 +141,21 @@ class SystemSettingsApiTests(unittest.TestCase):
         })
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()["changed"], ["backup_restore_window_seconds", "log_level", "login_rate_limit"])
-        self.assertEqual(main._restore_jobs.window_seconds, 600)
+        self.assertEqual(app_state.restore_jobs.window_seconds, 600)
         self.assertEqual(logging.getLogger().level, logging.WARNING)
 
-        main._login_request_log.clear()
+        rate_limits.login_request_log.clear()
         for _ in range(5):
-            self.assertTrue(main._check_login_rate_limit("198.51.100.7"))
-        self.assertFalse(main._check_login_rate_limit("198.51.100.7"))
+            self.assertTrue(rate_limits.check_login_rate_limit("198.51.100.7"))
+        self.assertFalse(rate_limits.check_login_rate_limit("198.51.100.7"))
 
     def test_reload_after_restore_and_reset(self):
         csrf = self.login()
         self.put(csrf, {"selfie_rate_limit": 12})
         self.path.write_text(json.dumps({"selfie_rate_limit": 30}))
-        with patch.object(main.auth, "init"), patch.object(main, "_load_line_config", return_value=None):
-            main._reload_state_after_restore()
-        self.assertEqual(main._setting("selfie_rate_limit"), 30)
+        with patch.object(auth, "init"), patch.object(connection_settings, "load_line_config", return_value=None):
+            restore_flow._reload_state_after_restore()
+        self.assertEqual(app_state.setting("selfie_rate_limit"), 30)
         self.settings.reset()
         self.assertFalse(self.path.exists())
 
@@ -208,8 +208,8 @@ class AccessSettingsApiTests(unittest.TestCase):
         self.path = Path(self.temp_dir.name) / "system_settings.json"
         self.settings = RuntimeSettings(SYSTEM_SETTING_SPECS, self.path, environ={})
         self.patches = [
-            patch.object(main, "_runtime_settings", self.settings),
-            patch.object(main, "TRUSTED_PROXY_IPS", set()),
+            patch.object(app_state, "runtime_settings", self.settings),
+            patch.object(config, "TRUSTED_PROXY_IPS", set()),
             patch.object(auth, "verify_credentials", side_effect=lambda user, pw, scope="": pw == "right"),
         ]
         for item in self.patches:
@@ -227,7 +227,7 @@ class AccessSettingsApiTests(unittest.TestCase):
         client = TestClient(main.app, client=(ip, 1234))
         token = auth.create_session("admin")
         self.tokens.append(token)
-        client.cookies.set(main.SESSION_COOKIE_NAME, token)
+        client.cookies.set(config.SESSION_COOKIE_NAME, token)
         return client, client.get("/api/auth/csrf").json()["token"]
 
     def put(self, client, csrf, values, password="right", headers=None):
@@ -235,7 +235,7 @@ class AccessSettingsApiTests(unittest.TestCase):
         if password is not None:
             body["password"] = password
         return client.put(
-            main.API_ADMIN_SYSTEM_SETTINGS_ROUTE,
+            config.API_ADMIN_SYSTEM_SETTINGS_ROUTE,
             headers={"X-CSRF-Token": csrf, **(headers or {})}, json=body,
         )
 
@@ -268,7 +268,7 @@ class AccessSettingsApiTests(unittest.TestCase):
 
     def test_ssh_tunnel_localhost_origin_works_in_production(self):
         """ssh -L 8000:127.0.0.1:8000 後以 http://localhost:8000 開後台：正式模式也要能登入操作。"""
-        with patch.object(main, "PRODUCTION_MODE", True), patch.object(main, "PUBLIC_BASE_URL", "https://photo.example.com"):
+        with patch.object(config, "PRODUCTION_MODE", True), patch.object(config, "PUBLIC_BASE_URL", "https://photo.example.com"):
             local = TestClient(main.app, base_url="http://localhost:8000", client=("127.0.0.1", 1234))
             csrf = local.get("/api/auth/csrf").json()["token"]
             login = local.post(
@@ -295,7 +295,7 @@ class AccessSettingsApiTests(unittest.TestCase):
             self.assertEqual(blocked.status_code, 403)
 
     def test_trusted_origins_cannot_drop_current_origin(self):
-        with patch.object(main, "PRODUCTION_MODE", True), patch.object(main, "PUBLIC_BASE_URL", ""):
+        with patch.object(config, "PRODUCTION_MODE", True), patch.object(config, "PUBLIC_BASE_URL", ""):
             self.settings.update({"csrf_trusted_origins": ["https://admin.example.com"]})
             client, csrf = self.client("198.51.100.9")
             origin = {"Origin": "https://admin.example.com"}
@@ -325,8 +325,8 @@ class AccessSettingsApiTests(unittest.TestCase):
                 self.assertEqual(self.put(client, csrf, values).status_code, 400)
         ok = self.put(client, csrf, {"scan_sensitive_paths": ["/.env", "/wp-admin*"]})
         self.assertEqual(ok.status_code, 200, ok.text)
-        self.assertTrue(main._is_sensitive_scan_path("/wp-admin/setup.php"))
-        self.assertFalse(main._is_sensitive_scan_path("/phpinfo.php"))
+        self.assertTrue(scan_guard.is_sensitive_scan_path("/wp-admin/setup.php"))
+        self.assertFalse(scan_guard.is_sensitive_scan_path("/phpinfo.php"))
 
 
 class RecoveryTests(unittest.TestCase):

@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-from app import main
+from app import config, main, pickup_codes, scan_guard, web
 
 
 class IncomingPaginationTests(unittest.TestCase):
@@ -24,14 +24,14 @@ class IncomingPaginationTests(unittest.TestCase):
         (self.incoming / "notes.txt").write_text("ignored")
         self.codes = codes
         self.patches = [
-            patch.object(main, "INCOMING_DIR", self.incoming),
-            patch.object(main, "_require_auth", lambda _session: "admin"),
-            patch.dict(main._photo_codes, codes, clear=True),
+            patch.object(config, "INCOMING_DIR", self.incoming),
+            patch.object(web, "require_auth", lambda _session: "admin"),
+            patch.dict(pickup_codes.code_by_file, codes, clear=True),
         ]
         for item in self.patches:
             item.start()
-        main._scan_request_log.clear()
-        main._scan_blocked_until.clear()
+        scan_guard._scan_request_log.clear()
+        scan_guard._scan_blocked_until.clear()
         self.client = TestClient(main.app)
 
     def tearDown(self):
@@ -41,7 +41,7 @@ class IncomingPaginationTests(unittest.TestCase):
         self.temp_dir.cleanup()
 
     def get(self, **params):
-        res = self.client.get(f"{main.API_ADMIN_PREFIX}/incoming", params=params)
+        res = self.client.get(f"{config.API_ADMIN_PREFIX}/incoming", params=params)
         self.assertEqual(res.status_code, 200, res.text)
         return res.json()
 
@@ -50,7 +50,7 @@ class IncomingPaginationTests(unittest.TestCase):
         self.assertEqual(data["total"], 30)
         self.assertEqual(data["count"], 30)
         self.assertEqual(data["page"], 1)
-        self.assertEqual(data["page_size"], main.INCOMING_PAGE_SIZE_DEFAULT)
+        self.assertEqual(data["page_size"], config.INCOMING_PAGE_SIZE_DEFAULT)
         self.assertEqual(data["pages"], 2)
         self.assertEqual(len(data["photos"]), 24)
         self.assertEqual(data["photos"][0]["filename"], "photo_29.jpg")
@@ -94,15 +94,15 @@ class IncomingPaginationTests(unittest.TestCase):
         self.assertEqual((data["photos"], data["count"], data["total"], data["pages"]), ([], 0, 0, 1))
 
     def test_rejects_bad_parameters(self):
-        url = f"{main.API_ADMIN_PREFIX}/incoming"
-        for params in ({"page": 0}, {"page_size": 0}, {"page_size": main.INCOMING_PAGE_SIZE_MAX + 1},
+        url = f"{config.API_ADMIN_PREFIX}/incoming"
+        for params in ({"page": 0}, {"page_size": 0}, {"page_size": config.INCOMING_PAGE_SIZE_MAX + 1},
                        {"page": "x"}, {"q": "a" * 65}):
             self.assertEqual(self.client.get(url, params=params).status_code, 422, params)
 
     def test_requires_login(self):
         self.patches[1].stop()
         try:
-            res = self.client.get(f"{main.API_ADMIN_PREFIX}/incoming")
+            res = self.client.get(f"{config.API_ADMIN_PREFIX}/incoming")
             self.assertEqual(res.status_code, 401)
         finally:
             self.patches[1].start()

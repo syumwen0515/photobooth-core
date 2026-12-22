@@ -4,15 +4,15 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from app import auth, main
+from app import auth, config, main
 
 
 @pytest.fixture
 def admin_client(tmp_path, monkeypatch):
-    monkeypatch.setattr(main, "FAVICON_FILE", tmp_path / "favicon.ico")
+    monkeypatch.setattr(config, "FAVICON_FILE", tmp_path / "favicon.ico")
     token = auth.create_session("staff")
     client = TestClient(main.app)
-    client.cookies.set(main.SESSION_COOKIE_NAME, token)
+    client.cookies.set(config.SESSION_COOKIE_NAME, token)
     csrf_token = client.get("/api/auth/csrf").json()["token"]
     yield client, {"X-CSRF-Token": csrf_token}
     client.close()
@@ -80,7 +80,7 @@ def test_favicon_upload_rejects_wrong_extension_or_invalid_icon(admin_client, fi
     )
 
     assert response.status_code == 400
-    assert not main.FAVICON_FILE.exists()
+    assert not config.FAVICON_FILE.exists()
 
 
 def test_favicon_upload_requires_authentication():
@@ -98,7 +98,7 @@ def test_favicon_upload_requires_authentication():
 
 def test_favicon_upload_enforces_file_size_limit(admin_client, monkeypatch):
     client, headers = admin_client
-    monkeypatch.setattr(main, "MAX_FAVICON_SIZE_BYTES", 16)
+    monkeypatch.setattr(config, "MAX_FAVICON_SIZE_BYTES", 16)
     response = client.post(
         "/api/admin/favicon",
         files={"file": ("custom.ico", _icon_bytes(), "image/x-icon")},

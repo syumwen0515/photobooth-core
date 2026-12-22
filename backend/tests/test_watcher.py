@@ -11,31 +11,26 @@ from app import watcher
 
 
 class WatcherFileStabilityTests(unittest.TestCase):
-    def test_handler_broadcasts_stable_photo_by_filename(self):
+    def test_handler_reports_stable_photo_by_filename(self):
         messages = []
 
-        async def announce(filename, code):
-            messages.append((filename, code))
-            return True
+        async def on_photo(filename):
+            messages.append(filename)
 
         with tempfile.TemporaryDirectory() as temp_dir:
             photo = Path(temp_dir) / "photo.jpg"
             photo.write_bytes(b"complete")
 
             async def exercise():
-                handler = watcher.PhotoHandler(
-                    announce,
-                    asyncio.get_running_loop(),
-                    code_assigner=lambda filename: f"code-for-{filename}",
-                )
-                await handler._delayed_broadcast(str(photo))
+                handler = watcher.PhotoHandler(on_photo, asyncio.get_running_loop())
+                await handler._process_when_stable(photo)
 
             with patch.object(watcher, "WATCHER_STABILITY_INTERVAL", 0.01), \
                  patch.object(watcher, "WATCHER_STABILITY_CHECKS", 1), \
                  patch.object(watcher, "WATCHER_STABILITY_TIMEOUT", 0.5):
                 asyncio.run(exercise())
 
-        self.assertEqual(messages, [("photo.jpg", "code-for-photo.jpg")])
+        self.assertEqual(messages, ["photo.jpg"])
 
     def test_renamed_temporary_file_is_handled_like_a_new_photo(self):
         handled = []

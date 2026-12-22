@@ -1,0 +1,120 @@
+"""所有 API 的 request body 模型（Pydantic）。"""
+
+from typing import Any, Dict, List, Literal, Optional
+
+from pydantic import BaseModel, Field
+
+from app import config
+
+
+class NgrokStartRequest(BaseModel):
+    port: Optional[int] = None
+
+
+class LoginRequest(BaseModel):
+    username: str
+    password: str
+
+
+class AddAccountRequest(BaseModel):
+    username: str
+    password: str
+
+
+class ChangePasswordRequest(BaseModel):
+    new_password: str
+    # 操作者自己目前的密碼（改自己或 admin 重設他人密碼都需要），防止被盜用的 session 直接換掉密碼
+    current_password: str = Field(min_length=1, max_length=config.BACKUP_PASSWORD_MAX_LENGTH)
+
+
+class SystemSettingsUpdateRequest(BaseModel):
+    # 值保留原始 JSON 型別，由 RuntimeSettings 嚴格驗證（不接受 "10" 或 true 當作整數）；null 代表恢復預設
+    values: Dict[str, Any]
+    # 變更 IP 白名單、信任來源或 CORS 時必填
+    password: Optional[str] = Field(default=None, max_length=config.BACKUP_PASSWORD_MAX_LENGTH)
+
+
+class LineConfigRequest(BaseModel):
+    channel_secret: str
+    channel_access_token: str
+
+
+class IndexTextRequest(BaseModel):
+    main_title: str
+    subtitle: str
+    middle_text: str
+    font: str
+    # 舊版後台沒有這個欄位時，沿用目前已儲存的設定
+    snow_effect: Optional[Literal["auto", "on", "off"]] = None
+
+
+class GallerySettingsRequest(BaseModel):
+    enabled: bool
+    watermark_text: str
+
+
+class AnnouncementSettingsRequest(BaseModel):
+    enabled: bool
+    content: str = Field(max_length=config.MAX_ANNOUNCEMENT_TEXT_LENGTH)
+
+
+class BackupCreateRequest(BaseModel):
+    password: str = Field(min_length=1, max_length=config.BACKUP_PASSWORD_MAX_LENGTH)
+    include_sensitive: bool = False
+
+
+class PasswordConfirmRequest(BaseModel):
+    password: str = Field(min_length=1, max_length=config.BACKUP_PASSWORD_MAX_LENGTH)
+
+
+class BackupKeyFileRequest(BaseModel):
+    content: str = Field(min_length=1, max_length=config.BACKUP_KEY_FILE_MAX_BYTES)
+
+
+class SelfieSettingsRequest(BaseModel):
+    enabled: bool
+
+
+class SlotItem(BaseModel):
+    slot_id: int
+    x: int
+    y: int
+    width: int
+    height: int
+    # under：照片墊在模板下方（從透明處露出）；over：照片蓋在模板上方
+    layer: Optional[Literal["under", "over"]] = None
+    # 第幾張照片（拍攝順序，從 1 起算）；同一個數字的槽位共用同一張照片
+    photo: Optional[int] = None
+
+
+class TemplateSlotsRequest(BaseModel):
+    slots: List[SlotItem]
+    mirror_rows: Optional[bool] = None
+
+
+class TemplateUpdateRequest(BaseModel):
+    name: Optional[str] = None
+    slots: Optional[List[SlotItem]] = None
+    mirror_rows: Optional[bool] = None
+
+
+class NgrokTokenRequest(BaseModel):
+    auth_token: str
+
+
+class NgrokDomainRequest(BaseModel):
+    domain: str = ""
+
+
+class NgrokTrafficPolicyRequest(BaseModel):
+    yaml: str = Field(default="", max_length=config.NGROK_TRAFFIC_POLICY_MAX_BYTES)
+
+
+class NgrokTrafficPolicySaveRequest(NgrokTrafficPolicyRequest):
+    password: Optional[str] = Field(default=None, max_length=config.BACKUP_PASSWORD_MAX_LENGTH)
+
+
+class CloudflareConfigRequest(BaseModel):
+    mode: Literal["quick", "token"] = "quick"
+    token: str = Field(default="", max_length=config.CLOUDFLARE_TOKEN_INPUT_MAX_LENGTH)   # 空字串 = 沿用已儲存的 Token
+    hostname: str = Field(default="", max_length=config.CLOUDFLARE_HOSTNAME_INPUT_MAX_LENGTH)

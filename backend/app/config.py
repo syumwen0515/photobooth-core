@@ -157,6 +157,8 @@ CLOUDFLARE_TUNNEL_MODES = ("quick", "token")
 CLOUDFLARE_TOKEN_INPUT_MAX_LENGTH = 8192   # 可貼整段 cloudflared 安裝指令，只取最後的 Token
 CLOUDFLARE_HOSTNAME_INPUT_MAX_LENGTH = 300
 
+INCOMING_PAGE_SIZE_DEFAULT = 24  # 後台照片列表每頁張數
+INCOMING_PAGE_SIZE_MAX = 200
 THUMB_DIR = STORAGE_DIR / "thumbs"
 FONTS_DIR  = STORAGE_DIR / "fonts"
 FONTS_META_FILE = STORAGE_DIR / "fonts_meta.json"
@@ -461,7 +463,6 @@ if BACKUP_RESTORE_WINDOW_SECONDS <= 0:
 # 後台「系統參數」：可在管理頁即時調整的設定（僅 admin）。
 # 優先序：有設定對應環境變數時以環境變數為準，後台顯示為唯讀；否則使用 SYSTEM_SETTINGS_FILE，最後才是預設值。
 # 上下限只約束後台輸入（環境變數沿用上方既有檢查）；ui_scale 是後台顯示單位換算（例如位元組 → MB）。
-RESET_FAILURE_PREFIX = "失敗: "  # 系統重置明細中代表該項目失敗的開頭
 SYSTEM_SETTINGS_FILE = STORAGE_DIR / "system_settings.json"
 API_ADMIN_SYSTEM_SETTINGS_ROUTE = f"{API_ADMIN_PREFIX}/system-settings"
 API_ADMIN_LOGS_ROUTE = f"{API_ADMIN_PREFIX}/logs"

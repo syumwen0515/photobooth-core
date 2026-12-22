@@ -1,7 +1,7 @@
 import asyncio
 import time
 
-from app import main
+from app import auth, config, realtime, thumbnails
 
 
 def test_ensure_thumb_dedups_and_limits_concurrency(tmp_path):
@@ -17,18 +17,18 @@ def test_ensure_thumb_dedups_and_limits_concurrency(tmp_path):
         active["now"] -= 1
 
     async def run():
-        main._thumb_semaphore = asyncio.Semaphore(2)
+        thumbnails._thumb_semaphore = asyncio.Semaphore(2)
         same = tmp_path / "same.webp"
         others = [tmp_path / f"o{i}.webp" for i in range(5)]
         await asyncio.gather(
-            *[main._ensure_thumb(same, fake_job, same) for _ in range(5)],
-            *[main._ensure_thumb(p, fake_job, p) for p in others],
+            *[thumbnails.ensure_thumb(same, fake_job, same) for _ in range(5)],
+            *[thumbnails.ensure_thumb(p, fake_job, p) for p in others],
         )
 
     asyncio.run(run())
     assert len(calls) == 6
     assert active["max"] <= 2
-    assert not main._thumb_inflight
+    assert not thumbnails.thumb_inflight
 
 
 def test_broadcast_drops_stalled_connection():
@@ -43,19 +43,19 @@ def test_broadcast_drops_stalled_connection():
             Ok.sent = m
 
     async def run():
-        old = main.WS_SEND_TIMEOUT
-        main.WS_SEND_TIMEOUT = 0.1
+        old = config.WS_SEND_TIMEOUT
+        config.WS_SEND_TIMEOUT = 0.1
         try:
-            mgr = main.ConnectionManager()
+            mgr = realtime.ConnectionManager()
             slow, ok = Slow(), Ok()
             mgr.active_connections = {slow, ok}
-            token = main.auth.create_session("test")
+            token = auth.create_session("test")
             mgr._connection_sessions = {slow: token, ok: token}
             await mgr.broadcast({"a": 1})
-            main.auth.destroy_session(token)
+            auth.destroy_session(token)
             return mgr, ok
         finally:
-            main.WS_SEND_TIMEOUT = old
+            config.WS_SEND_TIMEOUT = old
 
     mgr, ok = asyncio.run(run())
     assert Ok.sent == {"a": 1}

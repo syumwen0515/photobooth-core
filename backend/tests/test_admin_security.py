@@ -5,12 +5,12 @@ import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from app import auth, main
+from app import app_state, auth, config, main, rate_limits
 
 
 def test_csrf_requires_token_and_rejects_untrusted_origin():
     auth._sessions.clear()
-    main._login_request_log.clear()
+    rate_limits.login_request_log.clear()
     client = TestClient(main.app)
     with patch.object(auth, "verify_credentials", return_value=True):
         assert client.post("/api/auth/login", json={"username": "admin", "password": "x"}).status_code == 403
@@ -33,11 +33,11 @@ def test_csrf_requires_token_and_rejects_untrusted_origin():
 
 def test_admin_allowlist_uses_only_trusted_proxy():
     client = TestClient(main.app, client=("192.0.2.1", 1234))
-    with patch.dict(main._runtime_settings._values, {"admin_allowed_networks": ["198.51.100.0/24"]}):
+    with patch.dict(app_state.runtime_settings._values, {"admin_allowed_networks": ["198.51.100.0/24"]}):
         headers = {"X-Forwarded-For": "198.51.100.9"}
         assert client.get("/login", headers=headers).status_code == 403
         assert client.get("/api/gallery", headers=headers).status_code == 200
-        with patch.object(main, "TRUSTED_PROXY_IPS", {"192.0.2.1"}):
+        with patch.object(config, "TRUSTED_PROXY_IPS", {"192.0.2.1"}):
             assert client.get("/login", headers=headers).status_code == 200
             assert client.get("/login", headers={"X-Forwarded-For": "not-an-ip"}).status_code == 403
 
@@ -46,11 +46,11 @@ def test_admin_allowlist_applies_to_websocket_and_ipv6():
     auth._sessions.clear()
     token = auth.create_session("staff")
     client = TestClient(main.app, client=("2001:db8::1", 1234))
-    client.cookies.set(main.SESSION_COOKIE_NAME, token)
-    with patch.dict(main._runtime_settings._values, {"admin_allowed_networks": ["2001:db8::/32"]}):
+    client.cookies.set(config.SESSION_COOKIE_NAME, token)
+    with patch.dict(app_state.runtime_settings._values, {"admin_allowed_networks": ["2001:db8::/32"]}):
         with client.websocket_connect("/ws/photos"):
             pass
-    with patch.dict(main._runtime_settings._values, {"admin_allowed_networks": ["2001:db9::/32"]}):
+    with patch.dict(app_state.runtime_settings._values, {"admin_allowed_networks": ["2001:db9::/32"]}):
         with pytest.raises(WebSocketDisconnect) as exc:
             with client.websocket_connect("/ws/photos"):
                 pass
@@ -62,7 +62,7 @@ def test_websocket_rejects_cross_origin():
     auth._sessions.clear()
     token = auth.create_session("staff")
     client = TestClient(main.app)
-    client.cookies.set(main.SESSION_COOKIE_NAME, token)
+    client.cookies.set(config.SESSION_COOKIE_NAME, token)
     with pytest.raises(WebSocketDisconnect) as exc:
         with client.websocket_connect("/ws/photos", headers={"Origin": "https://attacker.example"}):
             pass
@@ -72,8 +72,8 @@ def test_websocket_rejects_cross_origin():
 
 def test_production_origin_does_not_trust_host_header():
     client = TestClient(main.app)
-    with patch.object(main, "PRODUCTION_MODE", True), patch.object(
-        main, "PUBLIC_BASE_URL", "https://photo.example"
+    with patch.object(config, "PRODUCTION_MODE", True), patch.object(
+        config, "PUBLIC_BASE_URL", "https://photo.example"
     ):
         response = client.get(
             "/api/auth/csrf",
@@ -107,7 +107,7 @@ def test_websocket_closes_after_idle_expiry_without_refresh():
     auth._sessions.clear()
     token = auth.create_session("staff")
     client = TestClient(main.app)
-    client.cookies.set(main.SESSION_COOKIE_NAME, token)
+    client.cookies.set(config.SESSION_COOKIE_NAME, token)
     with patch.object(auth, "SESSION_IDLE_TTL_HOURS", 0.00005):
         with client.websocket_connect("/ws/photos") as ws:
             message = ws.receive()
@@ -120,7 +120,7 @@ def test_websocket_closes_on_logout():
     auth._sessions.clear()
     token = auth.create_session("staff")
     client = TestClient(main.app)
-    client.cookies.set(main.SESSION_COOKIE_NAME, token)
+    client.cookies.set(config.SESSION_COOKIE_NAME, token)
     csrf = client.get("/api/auth/csrf").json()["token"]
     with client.websocket_connect("/ws/photos") as ws:
         assert client.post("/api/auth/logout", headers={"X-CSRF-Token": csrf}).status_code == 200
@@ -140,8 +140,8 @@ def test_websocket_closes_when_admin_revokes_user(tmp_path, operation):
         staff_token = auth.create_session("staff")
         admin = TestClient(main.app)
         staff = TestClient(main.app)
-        admin.cookies.set(main.SESSION_COOKIE_NAME, admin_token)
-        staff.cookies.set(main.SESSION_COOKIE_NAME, staff_token)
+        admin.cookies.set(config.SESSION_COOKIE_NAME, admin_token)
+        staff.cookies.set(config.SESSION_COOKIE_NAME, staff_token)
         csrf = admin.get("/api/auth/csrf").json()["token"]
         headers = {"X-CSRF-Token": csrf}
         with staff.websocket_connect("/ws/photos") as ws:

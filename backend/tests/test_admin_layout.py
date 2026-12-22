@@ -1,10 +1,9 @@
 """後台版面：側欄選單、手機下拉選單與頁面區塊必須一一對應，翻譯也要齊全。"""
 import re
-from pathlib import Path
 
-from app.config import TEMPLATE_DIR
+from app import config, web
 
-HTML = (Path(TEMPLATE_DIR) / "admin.html").read_text(encoding="utf-8")
+HTML = web.get_html("admin.html")
 
 
 def _translation_keys(lang: str) -> set:
@@ -55,3 +54,12 @@ def test_admin_has_no_inline_password_fields_in_cards():
     assert 'type="password" id="backupPassword"' not in pages
     assert 'id="restorePassword"' not in pages
     assert 'id="restorePreviousPassword"' not in pages
+
+
+def test_every_admin_part_is_included_exactly_once():
+    shell = (config.TEMPLATE_DIR / "admin.html").read_text(encoding="utf-8")
+    included = re.findall(r"__PB_INCLUDE__ (\S+)", shell)
+    files = [path.relative_to(config.TEMPLATE_DIR).as_posix()
+             for path in (config.TEMPLATE_DIR / "admin").rglob("*") if path.is_file()]
+    assert sorted(included) == sorted(files)
+    assert "__PB_INCLUDE__" not in HTML

@@ -1,0 +1,84 @@
+"""後台可調整的系統參數與存取限制。"""
+
+import logging
+import re
+from typing import Any, Callable, Dict, List, Mapping, Optional
+
+from fastapi import APIRouter, Cookie, FastAPI, HTTPException, Request
+from starlette.routing import Mount
+
+from app import app_state, config, request_security, scan_guard, schemas, web
+from app.runtime_settings import SettingsValidationError
+
+logger = logging.getLogger(__name__)
+router = APIRouter()
+
+
+def _scan_route_samples(app: FastAPI) -> List[str]:
+    """現有頁面、API 與靜態目錄的代表路徑（路徑參數以 x 代入），用來避免掃描清單擋到正常網址。"""
+    samples = []
+    for route in app.router.routes:
+        path = getattr(route, "path", "") or ""
+        if not path:
+            continue
+        sample = re.sub(r"\{[^}]+\}", "x", path)
+        if isinstance(route, Mount):
+            sample = sample.rstrip("/") + "/x"
+        samples.append(scan_guard.normalize_scan_path(sample))
+    return samples
+
+
+def _system_settings_guard(request: Request) -> Callable[[Mapping[str, Any]], None]:
+    """儲存前檢查：不能讓目前這個連線被擋在後台外，也不能讓掃描清單擋到現有網址。"""
+    def check(values: Mapping[str, Any]) -> None:
+        if problem := request_security.access_lockout_problem(request, values):
+            raise SettingsValidationError(problem)
+        samples = _scan_route_samples(request.app)
+        for sample in samples:
+            if scan_guard.is_sensitive_scan_path(sample, list(values["scan_sensitive_paths"])):
+                raise SettingsValidationError(f"敏感路徑清單會擋到現有網址 {sample}，請移除對應項目")
+            for suffix in values["scan_nested_sensitive_suffixes"]:
+                if sample.endswith(suffix):
+                    raise SettingsValidationError(f"巢狀敏感路徑「{suffix}」會擋到現有網址 {sample}，請移除")
+    return check
+
+
+@router.get(config.API_ADMIN_SYSTEM_SETTINGS_ROUTE, tags=["System"], summary="系統參數（僅最高管理者）")
+async def get_system_settings(request: Request, pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, Any]:
+    web.require_super_admin(pb_session, "僅 admin 可查看系統參數")
+    return {
+        "settings": app_state.runtime_settings.describe(),
+        "client_ip": request_security.get_client_ip(request),
+        "direct_local": request_security.is_direct_local_request(request),
+        "forwarded_ip_ignored": request_security.forwarded_ip_ignored(request),
+    }
+
+
+@router.put(config.API_ADMIN_SYSTEM_SETTINGS_ROUTE, tags=["System"], summary="更新系統參數（僅最高管理者，立即生效）")
+async def update_system_settings(
+    body: schemas.SystemSettingsUpdateRequest, request: Request, pb_session: Optional[str] = Cookie(default=None),
+) -> Dict[str, Any]:
+    username = web.require_super_admin(pb_session, "僅 admin 可修改系統參數")
+    if any(app_state.runtime_settings.requires_password(key) for key in body.values):
+        if not body.password:
+            raise HTTPException(status_code=400, detail="變更後台存取限制需要輸入目前的密碼")
+        await web.confirm_password(username, body.password)
+    try:
+        changed = app_state.runtime_settings.update(body.values, check=_system_settings_guard(request))
+    except SettingsValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    app_state.apply_runtime_settings()
+    app_state.audit_note(changed=sorted(changed))
+    if changed:
+        # 安全相關設定的變更以 WARNING 記錄，避免被調低的日誌等級隱藏
+        logger.warning(
+            "系統參數已由 %s 變更：%s", username,
+            ", ".join(f"{key} {old} → {new}" for key, (old, new) in changed.items()),
+        )
+    return {
+        "settings": app_state.runtime_settings.describe(),
+        "client_ip": request_security.get_client_ip(request),
+        "direct_local": request_security.is_direct_local_request(request),
+        "forwarded_ip_ignored": request_security.forwarded_ip_ignored(request),
+        "changed": sorted(changed),
+    }

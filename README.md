@@ -22,7 +22,7 @@
 - [開發狀態與規劃](#開發狀態與規劃)
 - [自拍相機與列印](#自拍相機與列印)
 
-開發慣例與 AI 代理指引見 [`AGENTS.md`](AGENTS.md)；正式部署的完整步驟見 [`deploy/README.md`](deploy/README.md)。
+各檔案的用途、開發慣例與 AI 代理指引見 [`AGENTS.md`](AGENTS.md)；正式部署的完整步驟見 [`deploy/README.md`](deploy/README.md)。
 
 ## 專案結構
 
@@ -30,31 +30,25 @@
 photobooth-core/
 ├── backend/
 │   ├── app/
-│   │   ├── config.py              # 集中式配置管理（含字型 / 圖片 / 安全常數）
-│   │   ├── main.py                # FastAPI 主應用（全部路由）
-│   │   ├── watcher.py             # incoming/ 資料夾監聽 → WebSocket 廣播
-│   │   ├── auth.py                # Session 管理、PBKDF2 密碼雜湊
-│   │   ├── ngrok_manager.py       # pyngrok 隧道控制
-│   │   ├── cloudflared_manager.py # Cloudflare Tunnel（cloudflared 子程序、下載與驗證）
-│   │   ├── backup.py              # storage 備份 / 驗證 / 還原 CLI
-│   │   ├── backup_crypto.py       # 備份串流加密（AES-256-GCM 分段）
-│   │   ├── backup_jobs.py         # 後台建立／下載加密備份的工作管理
-│   │   ├── backup_keys.py         # 每份備份專屬的 .pbkey 金鑰檔格式
-│   │   ├── restore_jobs.py        # 後台上傳／驗證待還原備份的狀態管理
-│   │   ├── persistence.py         # JSON 原子寫入
-│   │   ├── log_store.py           # 系統日誌檔（遮蔽敏感值、後台檢視／下載）
-│   │   ├── audit_log.py           # 後台操作紀錄（誰、何時、哪個 IP、做了什麼）
-│   │   ├── request_limits.py      # HTTP body 大小限制
-│   │   ├── line_bot.py            # LINE Webhook 處理
-│   │   ├── services/
-│   │   │   ├── template_service.py   # 模板透明槽位自動偵測（Pillow + numpy）
-│   │   │   └── composite_service.py  # 照片裁切 / 貼入槽位 / 模板疊合 / JPEG 輸出
+│   │   ├── main.py                # 組裝 FastAPI app（不含功能實作）
+│   │   ├── config.py              # 所有常數與環境變數
+│   │   ├── routes/                # API 與頁面路由，一個功能一個檔案
+│   │   ├── schemas.py             # request body 模型
+│   │   ├── middleware.py          # 安全檢查、維護模式、操作紀錄等 HTTP middleware
+│   │   ├── lifecycle.py           # 啟動、關閉與背景工作
+│   │   ├── photo_library.py       # 照片發布（取件碼 + 通知）與刪除的共用流程
+│   │   ├── watcher.py             # incoming/ 資料夾監聽
+│   │   ├── auth.py  request_security.py  rate_limits.py  scan_guard.py  # 登入與防護
+│   │   ├── backup*.py  restore_*.py   # 加密備份與還原
+│   │   ├── ngrok_*.py  cloudflared_manager.py  line_bot.py  # 對外連線
+│   │   ├── services/              # 模板槽位偵測與照片合成（Pillow + numpy）
 │   │   └── templates/
-│   │       ├── admin.html         # 管理後台介面
+│   │       ├── admin.html         # 管理後台外殼
+│   │       ├── admin/             # 後台各頁面、樣式與腳本（伺服器併成一頁送出）
 │   │       ├── app.html           # 客戶自拍頁面（/app）
-│   │       ├── login.html
-│   │       ├── index.html
-│   │       ├── download.html      # 照片取件頁面
+│   │       ├── index.html  login.html
+│   │       ├── pickup.html  download.html  # 輸入取件碼／照片取件頁面
+│   │       ├── partials/          # 前台共用片段（深淺色模式）
 │   │       └── vendor/            # 本地第三方 JS（/app 產生 QR code 用）
 │   ├── requirements.txt           # 直接依賴範圍
 │   ├── requirements.lock.txt      # 生產依賴鎖版
@@ -72,6 +66,9 @@ photobooth-core/
 │       ├── gallery_config.json    # Gallery 啟用狀態 + 浮水印文字（按需生成）
 │       ├── announcement_config.json # 系統公告開關 + Markdown 文字（按需生成）
 │       ├── favicon.ico             # 管理員上傳的網站圖示（按需生成）
+│       ├── system_settings.json   # 後台調整過的系統參數（按需生成）
+│       ├── ngrok_traffic_policy.yml # ngrok 防護規則（按需生成）
+│       ├── cloudflare_tunnel.json # Cloudflare Tunnel 設定（按需生成）
 │       ├── templates/             # 合成模板 PNG（按需生成）
 │       ├── templates.json         # 模板中繼資料與槽位座標（按需生成）
 │       ├── selfie_config.json     # 自拍活動開關（預設關閉，按需生成）
@@ -319,7 +316,7 @@ HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/�
 - [x] 並發刪除防護（`list_incoming` / `get_gallery_list` 的 `stat()` 逐項 try/except，避免並發刪除導致 500）
 - [x] **管理員網頁上傳照片**（管理後台照片 tab 新增「上傳照片」按鈕；支援多選 JPG / PNG，最大 50 MB；自動產生安全檔名（timestamp + 清除特殊字元）並立即指派取件碼；上傳完成後即時插入照片卡片並廣播 WebSocket，`prependIncomingCard` 加冪等防護避免 Watchdog 重複廣播造成雙卡片）
 - [x] **全域佇列上傳 + 右下角懸浮進度視窗**（前端全域 `_uploadQueue` + `_drainUploadQueue` 最多 2 線程並發消化；第一次點擊立即啟動 2 個 worker，第二次點擊（有上傳進行中）只追加到同一佇列等待，不再開啟新的 pool；後端單檔端點讓每個請求有獨立 `onUploadProgress` 回調；右下角懸浮面板逐檔顯示即時進度條、完成打勾（綠）/ 失敗顯示重傳按鈕（紅色循環箭頭，hover 旋轉）；**有失敗未處理時不自動關閉**（`data-upload-failed` 屬性標記，重傳後清除）；全部成功或取消後 3 秒自動收起；點 ✕ 有上傳進行中時跳出確認提示，確認後清空佇列並透過 `AbortController` 中止所有進行中請求）
-- [x] 取件頁面模板快取（`download.html` 改用 `_get_html()` 記憶體快取，不再逐次讀磁碟）
+- [x] 取件頁面模板快取（`download.html` 改用 `get_html()` 記憶體快取，不再逐次讀磁碟）
 - [x] 浮水印字型備援強化（`_wm_font()` 新增 `msyh.ttc` / `simsun.ttc`，確保無日文語言包環境仍可渲染中文）
 - [x] 浮水印字型支援 Linux 繁體中文（字型候選清單移至 `config.py` 的 `WM_FONT_CANDIDATES`，新增 Noto Sans CJK / WenQuanYi / Droid Fallback 與 `fc-match :lang=zh-tw` 動態備援；`_wm_font()` 加 `lru_cache`）
 - [x] 浮水印字型變更自動清除公開縮圖快取（啟動時比對 `storage/thumbs/wm_font.marker`；`wm_version` 改含字型路徑，瀏覽器快取同步失效；修正安裝 CJK 字型後重存相同文字仍顯示方塊的問題）
@@ -331,7 +328,7 @@ HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/�
 - [x] `delete_bg` / `delete_font` 消除 TOCTOU 競態（先 exists() 再 unlink() 改為直接 unlink() + 捕捉 FileNotFoundError，CWE-367）
 - [x] LINE API 呼叫設定 10 秒 timeout（防止 LINE 服務無回應時 worker 永久掛起）
 - [x] **ZAP 弱點掃描全面修補**（ZAP by Checkmarx，2026-06-04 掃描結果）
-  - **CSP `style-src 'unsafe-inline'` 最小化**（Medium/High）：這是 2026-06-04 原始掃描的修補記錄，當時涵蓋 4 個模板與 111 個 `style=""` inline attribute；`index.html` 移除 Tailwind Play CDN，公開頁面改用 nonce。後續新增的 `/app` 也使用公開頁面的 nonce CSP（且僅該路徑允許同源相機）；目前共有 5 個 HTML 頁面模板。`/admin` 路徑保留 `'unsafe-inline'`（Tailwind Play CDN 動態注入 `<style>` 的必要條件，頁面仍要求管理員 Session）。**此例外已移除**：`admin.html` 現在不載入 Tailwind CDN，全站皆無 `unsafe-inline`
+  - **CSP `style-src 'unsafe-inline'` 最小化**（Medium/High）：這是 2026-06-04 原始掃描的修補記錄，當時涵蓋 4 個模板與 111 個 `style=""` inline attribute；`index.html` 移除 Tailwind Play CDN，公開頁面改用 nonce。後續新增的 `/app` 也使用公開頁面的 nonce CSP（且僅該路徑允許同源相機）；目前共有 6 個 HTML 頁面模板。`/admin` 路徑保留 `'unsafe-inline'`（Tailwind Play CDN 動態注入 `<style>` 的必要條件，頁面仍要求管理員 Session）。**此例外已移除**：`admin.html` 現在不載入 Tailwind CDN，全站皆無 `unsafe-inline`
   - **SRI 缺失修補**（Medium/High）：Tailwind Play CDN 為動態 JIT CDN，回應內容不固定無法計算 SRI hash；從 `index.html` 移除解決根本問題
   - **CSRF 防護**：登入及管理端狀態變更須提供與 Cookie 綁定的 CSRF token；有 Origin 時也會驗證。login form 由 axios 提交，不使用原生 `method`／`action`
   - **跨域 JS 來源消除**（Low/Medium）：`index.html` 移除 Tailwind CDN 後，公開頁面不再載入外部 JS（當時 admin.html 保留 Tailwind CDN，之後已移除）
@@ -340,9 +337,9 @@ HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/�
 ## 工作流程
 
 ```
-1. 相機將照片放入 storage/incoming/
-2. Watchdog 偵測 → 指派 6 碼取件碼 → WebSocket 廣播
-3. 管理後台即時顯示新照片 + 取件碼
+1. 照片進入 storage/incoming/（相機放入、後台上傳或客人自拍；先寫暫存檔再改名也可以）
+2. 指派 6 碼取件碼，並通知管理後台一次
+3. 管理後台即時顯示新照片 + 取件碼（斷線時會提示，恢復後自動補上）
 4. 客人在 /pickup 網頁或 LINE BOT 輸入取件碼，取得 /download/{code} 頁面下載照片
 ```
 
@@ -358,7 +355,8 @@ HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/�
 | GET | `/favicon.ico` | 公開網站圖示；尚未上傳時回傳 204 |
 | GET | `/admin` | 管理後台（需登入）|
 | GET | `/login` | 登入頁面 |
-| POST | `/api/admin/reset` | 系統一鍵重置（僅最高管理者 `admin`）|
+| POST | `/api/admin/reset` | 系統一鍵重置（僅最高管理者 `admin`，需密碼）；回傳 `ok`、`failed` 與逐項結果 `details` |
+| GET/PUT | `/api/admin/system-settings` | 取得 / 更新系統參數與存取限制（僅 `admin`；存取限制需密碼）|
 | GET | `/api/admin/diagnostics` | 效能診斷（僅最高管理者 `admin`）|
 | GET | `/api/admin/logs` | 系統日誌（僅 `admin`；`level`、`q`、`hide_ips`、`limit`，往回翻頁用回傳的 `cursor`）|
 | GET | `/api/admin/logs/download` | 下載系統日誌（僅 `admin`；篩選參數同上）|
@@ -445,7 +443,7 @@ HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/�
 | 方法 | 端點 | 說明 |
 |------|------|------|
 | GET | `/api/admin/incoming` | 照片列表（含取件碼，新到舊分頁）。參數 `page`（預設 1，超出範圍回最後一頁）、`page_size`（預設 24，上限 200）、`q`（取件碼或檔名片段）；回傳 `photos`、`count`（符合數）、`total`（全部）、`page`、`pages` |
-| POST | `/api/admin/upload-incoming` | 單一請求上傳一張照片（JPG / PNG，最大 50 MB）；管理介面支援多選並逐檔送出 |
+| POST | `/api/admin/upload-incoming` | 單一請求上傳一張照片（JPG / PNG，最大 50 MB，內容不是照片時回 400）；管理介面支援多選並逐檔送出 |
 | GET | `/api/admin/incoming/thumb/{filename}` | 取得縮圖（480px；依 `Accept` 回傳 WebP 或 JPEG，有快取）|
 | DELETE | `/api/admin/incoming/{filename}` | 刪除單張 |
 | DELETE | `/api/admin/incoming` | 清除全部 |
@@ -457,6 +455,8 @@ HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/�
 | GET | `/api/admin/ngrok/status` | 隧道狀態 |
 | POST | `/api/admin/ngrok/token` | 儲存 Auth Token |
 | POST | `/api/admin/ngrok/domain` | 儲存自訂網域（空字串＝清除，改用免費網域）|
+| GET/PUT | `/api/admin/ngrok/traffic-policy` | 取得 / 儲存防護規則 YAML（僅 `admin`；儲存需密碼）|
+| POST | `/api/admin/ngrok/traffic-policy/validate` | 檢查規則但不儲存（僅 `admin`）|
 | POST | `/api/admin/ngrok/start` | 啟動隧道 |
 | POST | `/api/admin/ngrok/stop` | 停止隧道 |
 | GET | `/api/ngrok-url` | 取得公開網址（公開；Cloudflare Tunnel 執行中時回傳它的網址）|
@@ -499,7 +499,9 @@ HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/�
 | GET/POST | `/api/admin/selfie-settings` | 取得 / 儲存自拍活動開關（需登入）|
 | GET | `/api/admin/templates` | 模板列表（需登入）|
 | POST | `/api/admin/templates` | 上傳模板 PNG 並自動偵測透明槽位（`file`、選填 `name`；需登入）|
+| PUT | `/api/admin/templates/{id}` | 編輯模板名稱與相片框（需登入）|
 | POST | `/api/admin/templates/{id}/slots` | 微調槽位座標（需登入）|
+| POST | `/api/admin/templates/replace-image` | 更換模板底圖、保留相片框（需登入）|
 | DELETE | `/api/admin/templates/{id}` | 刪除模板（需登入）|
 | GET | `/api/admin/templates/{id}/image` | 模板圖檔（需登入）|
 | GET | `/app` | 客戶自拍頁（需 HTTPS 才能開啟相機；僅此路徑 `Permissions-Policy: camera=(self)`）|
@@ -624,10 +626,9 @@ cd /path/to/photobooth-core/backend
 ## 故障排除
 
 ### 照片沒有推播到管理後台
-1. 確認 WebSocket 連線正常（瀏覽器 DevTools → Network → WS）
+1. 後台若顯示「即時更新已中斷」，請檢查網路；恢復連線後會自動補上照片，登入失效時會回到登入頁
 2. 確認 `storage/incoming/` 資料夾有讀寫權限
-3. 確認管理員已登入（WebSocket 現在需要 Session）
-4. 調高日誌等級（後台「系統 → 維運參數」或 `LOG_LEVEL=DEBUG`），再到「系統 → 系統日誌」查看
+3. 調高日誌等級（後台「系統 → 維運參數」或 `LOG_LEVEL=DEBUG`），再到「系統 → 系統日誌」查看
 
 ### LINE BOT 無法收到訊息
 1. 確認 ngrok 隧道已啟動
@@ -654,7 +655,7 @@ cd /path/to/photobooth-core/backend
 | 模板自動偵測 + 客戶自拍合成 | admin.html / app.html | ✅ 完成 | 後台上傳含透明區域的 PNG 自動偵測槽位（可微調）；`/app` 自拍頁依槽位順序拍攝後合成，結果進入取件碼流程；後台照片卡片可用瀏覽器列印，硬體相機控制未實作 |
 | 管理員網頁上傳照片 | admin.html | ✅ 完成 | 照片 tab 新增「上傳照片」按鈕；多選 JPG / PNG；自動安全命名 + 取件碼；即時插卡並廣播 WebSocket |
 | 全域佇列上傳 + 懸浮進度視窗 | admin.html | ✅ 完成 | 2 線程並發全域佇列；第二次點擊繼續排隊不另開 pool；右下角懸浮面板逐檔顯示進度條；完成綠勾 / 失敗紅叉；3 秒自動收起 |
-| CSP `unsafe-inline` 移除（`script-src` / `style-src` nonce 化）| 全頁面 | ✅ 完成 | Nonce 方案：middleware 生成 per-request nonce，`_apply_nonce()` 注入目前 5 個 HTML 頁面模板；`script-src` 全路徑移除 `unsafe-inline`；`style-src` 全路徑使用 nonce（`/admin` 原有的 Tailwind CDN 例外已移除）；原 4 個模板的 111 個 `style=""` inline attribute 全數轉為具名 CSS class；新增的 `app.html` 也使用 nonce 且無 inline style attribute；**所有 attribute event handler 已移除，改用 `addEventListener`** |
+| CSP `unsafe-inline` 移除（`script-src` / `style-src` nonce 化）| 全頁面 | ✅ 完成 | Nonce 方案：middleware 生成 per-request nonce，`apply_nonce()` 注入目前 6 個 HTML 頁面模板；`script-src` 全路徑移除 `unsafe-inline`；`style-src` 全路徑使用 nonce（`/admin` 原有的 Tailwind CDN 例外已移除）；原 4 個模板的 111 個 `style=""` inline attribute 全數轉為具名 CSS class；新增的 `app.html` 也使用 nonce 且無 inline style attribute；**所有 attribute event handler 已移除，改用 `addEventListener`** |
 | ZAP 弱點掃描修補 | 全頁面 | ✅ 完成 | style-src unsafe-inline 移除、SRI 問題（Tailwind CDN 移除）、管理端 CSRF token 與 Origin 驗證、跨域 JS 來源消除（index.html 無外部 JS） |
 
 

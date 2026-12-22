@@ -7,7 +7,8 @@ from unittest.mock import patch
 import pytest
 from fastapi.testclient import TestClient
 
-from app import auth, main
+from app import app_state, auth, config, main, rate_limits, site_settings
+from app.runtime_settings import RuntimeSettings
 from app.audit_log import AuditLog, clean_text
 from app.config import (
     API_ADMIN_AUDIT_DOWNLOAD_ROUTE, API_ADMIN_AUDIT_ROUTE, API_ADMIN_LOGS_DOWNLOAD_ROUTE,
@@ -113,23 +114,23 @@ def audit(tmp_path):
     store = AuditLog(tmp_path / "logs", "audit.log", 256 * 1024, 2)
     auth._sessions.clear()
     auth._failed_logins.clear()
-    main._login_request_log.clear()
-    with patch.object(main, "_audit_log", store), \
+    rate_limits.login_request_log.clear()
+    with patch.object(app_state, "audit_log", store), \
             patch.object(auth, "_ACCOUNTS_FILE", tmp_path / "accounts.json"), \
-            patch.object(main, "GALLERY_CONFIG_FILE", tmp_path / "gallery_config.json"), \
-            patch.object(main, "_gallery_config_cache", None):
+            patch.object(config, "GALLERY_CONFIG_FILE", tmp_path / "gallery_config.json"), \
+            patch.object(site_settings, "gallery_config_cache", None):
         auth.add_account("admin", PASSWORD)
         auth.add_account("staff", PASSWORD)
         yield store
     auth._sessions.clear()
     auth._failed_logins.clear()
-    main._login_request_log.clear()
+    rate_limits.login_request_log.clear()
 
 
 def _client(ip="198.51.100.7", user=None):
     client = TestClient(main.app, client=(ip, 1234))
     if user:
-        client.cookies.set(main.SESSION_COOKIE_NAME, auth.create_session(user))
+        client.cookies.set(config.SESSION_COOKIE_NAME, auth.create_session(user))
     csrf = client.get("/api/auth/csrf").json()["token"]
     return client, {"X-CSRF-Token": csrf}
 
@@ -217,10 +218,10 @@ def test_downloads_are_recorded(audit):
 
 def test_system_settings_change_lists_changed_keys(audit):
     client, headers = _client(user="admin")
-    with patch.object(main, "_runtime_settings",
-                      main.RuntimeSettings(main.SYSTEM_SETTING_SPECS, audit.directory / "settings.json",
+    with patch.object(app_state, "runtime_settings",
+                      RuntimeSettings(config.SYSTEM_SETTING_SPECS, audit.directory / "settings.json",
                                            environ={})):
-        response = client.put(main.API_ADMIN_SYSTEM_SETTINGS_ROUTE,
+        response = client.put(config.API_ADMIN_SYSTEM_SETTINGS_ROUTE,
                               json={"values": {"login_rate_limit": 20}}, headers=headers)
         assert response.status_code == 200, response.text
     [entry] = _entries(audit)
@@ -237,9 +238,9 @@ def test_viewer_is_super_admin_only(audit):
 
 def test_view_filters_and_paging(audit):
     for i in range(5):
-        main._audit_log.record(actor="staff", ip="10.0.0.1", method="POST", path=f"/p/{i}", route="/p",
+        app_state.audit_log.record(actor="staff", ip="10.0.0.1", method="POST", path=f"/p/{i}", route="/p",
                                action="測試", status=200)
-    main._audit_log.record(actor="admin", ip="10.0.0.2", method="POST", path="/q", route="/q",
+    app_state.audit_log.record(actor="admin", ip="10.0.0.2", method="POST", path="/q", route="/q",
                            action="其他", status=403)
     client, _ = _client(user="admin")
     data = client.get(API_ADMIN_AUDIT_ROUTE, params={"limit": 2}).json()
@@ -253,7 +254,7 @@ def test_view_filters_and_paging(audit):
 
 
 def test_csv_download_escapes_formulas(audit):
-    main._audit_log.record(actor="=cmd|' /C calc'!A0", ip="10.0.0.1", method="POST", path="/x", route="/x",
+    app_state.audit_log.record(actor="=cmd|' /C calc'!A0", ip="10.0.0.1", method="POST", path="/x", route="/x",
                            action="登入", status=401)
     client, _ = _client(user="admin")
     response = client.get(API_ADMIN_AUDIT_DOWNLOAD_ROUTE)

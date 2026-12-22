@@ -20,7 +20,11 @@ from unittest.mock import patch
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
-from app import auth, cloudflared_manager, config, main
+from app import (
+    app_state, auth, cloudflared_manager, config, connection_settings, main, ngrok_manager, rate_limits,
+    request_security, scan_guard, schemas,
+)
+from app.routes import cloudflare as cloudflare_routes, ngrok as ngrok_routes, system as system_routes
 
 VISITOR = "198.51.100.4"
 OTHER_VISITOR = "198.51.100.5"
@@ -38,20 +42,20 @@ def cloudflare_headers(visitor, spoofed_xff=None, cf_ip=None):
 
 class CloudflareClientIpTests(unittest.TestCase):
     def setUp(self):
-        main._scan_request_log.clear()
-        main._scan_blocked_until.clear()
+        scan_guard._scan_request_log.clear()
+        scan_guard._scan_blocked_until.clear()
         self.running = True
         self.patches = [
-            patch.dict(main._runtime_settings._values, {
+            patch.dict(app_state.runtime_settings._values, {
                 "scan_block_threshold": 3,
                 "scan_detect_window_seconds": 60,
                 "scan_block_duration_seconds": 300,
             }),
-            patch.object(main, "TRUSTED_PROXY_IPS", set()),
-            patch.object(main, "ngrok_is_active", lambda: False),
+            patch.object(config, "TRUSTED_PROXY_IPS", set()),
+            patch.object(ngrok_manager, "is_active", lambda: False),
             patch.object(cloudflared_manager, "is_running", lambda: self.running),
-            patch.object(main, "_code_request_log", defaultdict(list)),
-            patch.object(main, "_forwarded_ip_warning_logged", True),
+            patch.object(rate_limits, "code_request_log", defaultdict(list)),
+            patch.object(request_security, "_forwarded_ip_warning_logged", True),
         ]
         for item in self.patches:
             item.start()
@@ -64,14 +68,14 @@ class CloudflareClientIpTests(unittest.TestCase):
             auth.destroy_session(token)
         for item in reversed(self.patches):
             item.stop()
-        main._scan_request_log.clear()
-        main._scan_blocked_until.clear()
+        scan_guard._scan_request_log.clear()
+        scan_guard._scan_blocked_until.clear()
 
     def admin_view(self, headers):
         token = auth.create_session("admin")
         self.tokens.append(token)
-        self.client.cookies.set(main.SESSION_COOKIE_NAME, token)
-        response = self.client.get(main.API_ADMIN_SYSTEM_SETTINGS_ROUTE, headers=headers)
+        self.client.cookies.set(config.SESSION_COOKIE_NAME, token)
+        response = self.client.get(config.API_ADMIN_SYSTEM_SETTINGS_ROUTE, headers=headers)
         self.assertEqual(response.status_code, 200)
         return response.json()
 
@@ -110,8 +114,8 @@ class CloudflareClientIpTests(unittest.TestCase):
         try:
             token = auth.create_session("admin")
             self.tokens.append(token)
-            client.cookies.set(main.SESSION_COOKIE_NAME, token)
-            data = client.get(main.API_ADMIN_SYSTEM_SETTINGS_ROUTE,
+            client.cookies.set(config.SESSION_COOKIE_NAME, token)
+            data = client.get(config.API_ADMIN_SYSTEM_SETTINGS_ROUTE,
                               headers={"Cf-Connecting-Ip": "203.0.113.77"}).json()
         finally:
             client.close()
@@ -127,7 +131,7 @@ class CloudflareClientIpTests(unittest.TestCase):
             response = self.client.get("/.env", headers=cloudflare_headers(VISITOR))
         self.assertEqual(response.status_code, 429)
         self.assertEqual(self.client.get("/", headers=cloudflare_headers(OTHER_VISITOR)).status_code, 200)
-        self.assertEqual(set(main._scan_blocked_until), {VISITOR})
+        self.assertEqual(set(scan_guard._scan_blocked_until), {VISITOR})
 
 
 class NormalizeTests(unittest.TestCase):
@@ -255,7 +259,7 @@ class CloudflareAdminApiTests(unittest.IsolatedAsyncioTestCase):
         self.tokens = {n: auth.create_session(n) for n in ("admin", "alice")}
         self.config_file = Path(self.temp.name) / "cloudflare_tunnel.json"
         self.patches = [
-            patch.object(main, "CLOUDFLARE_CONFIG_FILE", self.config_file),
+            patch.object(config, "CLOUDFLARE_CONFIG_FILE", self.config_file),
             patch.dict(os.environ, {}, clear=False),
         ]
         for item in self.patches:
@@ -271,62 +275,61 @@ class CloudflareAdminApiTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_only_admin_can_change_config(self):
         with self.assertRaises(HTTPException) as ctx:
-            await main.save_cloudflare_config(main.CloudflareConfigRequest(mode="quick"), self.tokens["alice"])
+            await cloudflare_routes.save_cloudflare_config(schemas.CloudflareConfigRequest(mode="quick"), self.tokens["alice"])
         self.assertEqual(ctx.exception.status_code, 403)
 
     async def test_save_keeps_token_when_blank_and_validates(self):
-        await main.save_cloudflare_config(main.CloudflareConfigRequest(
+        await cloudflare_routes.save_cloudflare_config(schemas.CloudflareConfigRequest(
             mode="token", token="cloudflared service install abcDEF123abcDEF123abc==", hostname="https://Photo.Example.com/"),
             self.tokens["admin"])
         saved = json.loads(self.config_file.read_text())
         self.assertEqual(saved, {"mode": "token", "token": "abcDEF123abcDEF123abc==", "hostname": "photo.example.com"})
-        result = await main.save_cloudflare_config(main.CloudflareConfigRequest(mode="quick"), self.tokens["admin"])
+        result = await cloudflare_routes.save_cloudflare_config(schemas.CloudflareConfigRequest(mode="quick"), self.tokens["admin"])
         self.assertTrue(result["has_token"])
         self.assertEqual(json.loads(self.config_file.read_text())["token"], "abcDEF123abcDEF123abc==")
         self.assertNotIn("hostname", json.loads(self.config_file.read_text()))
         with self.assertRaises(HTTPException) as ctx:
-            await main.save_cloudflare_config(main.CloudflareConfigRequest(mode="token", hostname="bad host"),
+            await cloudflare_routes.save_cloudflare_config(schemas.CloudflareConfigRequest(mode="token", hostname="bad host"),
                                               self.tokens["admin"])
         self.assertEqual(ctx.exception.status_code, 400)
 
     async def test_env_token_wins(self):
         self.config_file.write_text(json.dumps({"token": "fromfile-token-0123456789"}))
         os.environ["CLOUDFLARE_TUNNEL_TOKEN"] = "fromenv-token-0123456789"
-        self.assertEqual(main._cloudflare_settings(), ("token", "fromenv-token-0123456789", None))
-        self.assertIn("fromenv-token-0123456789", main._log_secret_values())
+        self.assertEqual(connection_settings.cloudflare_settings(), ("token", "fromenv-token-0123456789", None))
+        self.assertIn("fromenv-token-0123456789", app_state._log_secret_values())
 
     async def test_token_mode_requires_token(self):
         self.config_file.write_text(json.dumps({"mode": "token"}))
         request = SimpleNamespace(scope={"server": ("127.0.0.1", 8000)})
-        with patch.object(main, "ngrok_is_active", lambda: False):
+        with patch.object(ngrok_manager, "is_active", lambda: False):
             with self.assertRaises(HTTPException) as ctx:
-                await main.start_cloudflare(request, self.tokens["admin"])
+                await cloudflare_routes.start_cloudflare(request, self.tokens["admin"])
         self.assertEqual(ctx.exception.status_code, 400)
 
     async def test_ngrok_and_cloudflare_are_exclusive(self):
         request = SimpleNamespace(scope={"server": ("127.0.0.1", 8000)})
-        with patch.object(main, "ngrok_is_active", lambda: True):
+        with patch.object(ngrok_manager, "is_active", lambda: True):
             with self.assertRaises(HTTPException) as ctx:
-                await main.start_cloudflare(request, self.tokens["admin"])
+                await cloudflare_routes.start_cloudflare(request, self.tokens["admin"])
         self.assertEqual(ctx.exception.status_code, 409)
         with patch.object(cloudflared_manager, "is_running", lambda: True):
             with self.assertRaises(HTTPException) as ctx:
-                await main.start_ngrok(main.NgrokStartRequest(), request, self.tokens["admin"])
+                await ngrok_routes.start_ngrok(schemas.NgrokStartRequest(), request, self.tokens["admin"])
         self.assertEqual(ctx.exception.status_code, 409)
 
     async def test_public_url_and_origin_follow_cloudflare(self):
-        with patch.object(main, "ngrok_is_active", lambda: False), \
+        with patch.object(ngrok_manager, "is_active", lambda: False), \
                 patch.object(cloudflared_manager, "get_tunnel_url", lambda: "https://photo.example.com"):
-            self.assertEqual(main._get_public_base_url(), "https://photo.example.com")
-            self.assertEqual((await main.get_ngrok_url_public())["public_url"], "https://photo.example.com")
+            self.assertEqual(connection_settings.get_public_base_url(), "https://photo.example.com")
+            self.assertEqual((await system_routes.get_ngrok_url_public())["public_url"], "https://photo.example.com")
             request = SimpleNamespace(headers={"origin": "https://photo.example.com"},
                                       client=SimpleNamespace(host="127.0.0.1"),
                                       url=SimpleNamespace(hostname="photo.example.com", scheme="https", netloc="photo.example.com"))
-            self.assertTrue(main._origin_allowed(request, []))
+            self.assertTrue(request_security.origin_allowed(request, []))
 
     def test_config_is_sensitive_backup_data(self):
-        self.assertIn(config.CLOUDFLARE_CONFIG_FILE.relative_to(config.STORAGE_DIR).as_posix(),
-                      config.BACKUP_SENSITIVE_FILES)
+        self.assertIn(self.config_file.name, config.BACKUP_SENSITIVE_FILES)
 
 
 class _Body(io.BytesIO):

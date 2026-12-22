@@ -6,16 +6,16 @@ from unittest.mock import patch
 import pytest
 from fastapi.testclient import TestClient
 
-from app import auth, main
+from app import app_state, auth, backup, config, lifecycle, main, restore_flow
 from app.backup import create_backup
 from app.backup_crypto import new_backup_key
 from app.backup_jobs import BackupJobManager
 from app.backup_keys import build_key_file
 from app.restore_jobs import RestoreManager
 
-ROUTE = main.API_ADMIN_RESTORE_ROUTE
-UPLOAD = main.API_ADMIN_RESTORE_UPLOAD_ROUTE
-STATUS = main.API_ADMIN_RESTORE_STATUS_ROUTE
+ROUTE = config.API_ADMIN_RESTORE_ROUTE
+UPLOAD = config.API_ADMIN_RESTORE_UPLOAD_ROUTE
+STATUS = config.API_ADMIN_RESTORE_STATUS_ROUTE
 
 
 @pytest.fixture
@@ -44,14 +44,14 @@ def env(tmp_path):
         return []
 
     auth._sessions.clear()
-    with patch.object(main, "_restore_jobs", restore_manager), \
-         patch.object(main, "_backup_jobs", backup_manager), \
-         patch.object(main, "restore_backup", fake_restore), \
-         patch.object(main, "_reload_state_after_restore", fake_reload), \
-         patch.object(main, "_start_watcher", lambda loop: calls.__setitem__("watcher", calls["watcher"] + 1)):
+    with patch.object(app_state, "restore_jobs", restore_manager), \
+         patch.object(app_state, "backup_jobs", backup_manager), \
+         patch.object(backup, "restore_backup", fake_restore), \
+         patch.object(restore_flow, "_reload_state_after_restore", fake_reload), \
+         patch.object(lifecycle, "start_incoming_watcher", lambda loop: calls.__setitem__("watcher", calls["watcher"] + 1)):
         yield backup_file, restore_manager, calls
     auth._sessions.clear()
-    main._maintenance_active = False
+    app_state.maintenance_active = False
 
 
 @asynccontextmanager
@@ -76,7 +76,7 @@ _shared = None
 def _client(username="admin"):
     client = _shared  # 共用同一個事件迴圈；切換帳號時清除 cookie
     client.cookies.clear()
-    client.cookies.set(main.SESSION_COOKIE_NAME, auth.create_session(username))
+    client.cookies.set(config.SESSION_COOKIE_NAME, auth.create_session(username))
     csrf = client.get("/api/auth/csrf").json()["token"]
     return client, {"X-CSRF-Token": csrf}
 
@@ -136,7 +136,7 @@ def test_upload_verifies_and_restore_runs_in_maintenance_mode(env):
     assert result["previous"] == ".storage-pre-restore-20261208-000000-abcd1234"
     assert calls["restore"] == [(b"PBBAKENC", True, True)]
     assert calls["reload"] == 1 and calls["watcher"] == 1
-    assert main._maintenance_active is False
+    assert app_state.maintenance_active is False
     # 所有 session 失效，需要重新登入
     assert client.get(STATUS).status_code == 401
     assert not any((manager.upload_dir).glob("*.pbbak"))
@@ -178,7 +178,7 @@ def test_restore_routes_require_super_admin_and_csrf(env):
 
 def test_upload_size_limit(env):
     client, headers = _client()
-    with patch.object(main, "BACKUP_RESTORE_MAX_UPLOAD_BYTES", 10):
+    with patch.object(config, "BACKUP_RESTORE_MAX_UPLOAD_BYTES", 10):
         response = _upload(client, headers, b"PBBAKENC" + b"\0" * 100)
     assert response.status_code == 413
     pending = client.get(STATUS).json()["pending"]
@@ -197,7 +197,7 @@ def test_cancel_removes_pending_upload(env):
 
 def test_maintenance_gate_blocks_requests_but_allows_status(env):
     client, _ = _client()
-    main._maintenance_active = True
+    app_state.maintenance_active = True
     try:
         response = client.get("/api/gallery")
         assert response.status_code == 503
@@ -207,7 +207,7 @@ def test_maintenance_gate_blocks_requests_but_allows_status(env):
         assert page.status_code == 503 and "text/html" in page.headers["content-type"]
         assert client.get(STATUS).json()["maintenance"] is True
     finally:
-        main._maintenance_active = False
+        app_state.maintenance_active = False
 
 
 def test_failed_restore_keeps_sessions_and_reports_error(env):
@@ -219,7 +219,7 @@ def test_failed_restore_keeps_sessions_and_reports_error(env):
     def broken_restore(*args, **kwargs):
         raise ValueError("磁碟空間不足，無法安全還原")
 
-    with patch.object(main, "restore_backup", broken_restore), \
+    with patch.object(backup, "restore_backup", broken_restore), \
          patch.object(auth, "verify_credentials", return_value=True):
         client.post(f"{ROUTE}/{pending['id']}/confirm", json={"password": "pw"}, headers=headers)
         for _ in range(200):
@@ -298,11 +298,11 @@ def test_upload_exceeding_window_is_aborted(env):
 def test_restore_upload_during_backup_warns_then_cancels_backup(env):
     backup_file, _, _ = env
     client, headers = _client()
-    job = main._backup_jobs.prepare("admin", False)
+    job = app_state.backup_jobs.prepare("admin", False)
     response = _upload(client, headers, backup_file.read_bytes())
     assert response.status_code == 409 and response.json()["backup_running"] is True
     assert job.state == "running"
-    response = _upload(client, {**headers, main.BACKUP_CANCEL_CONFIRM_HEADER: "1"}, backup_file.read_bytes())
+    response = _upload(client, {**headers, config.BACKUP_CANCEL_CONFIRM_HEADER: "1"}, backup_file.read_bytes())
     assert response.status_code == 200
     assert job.state == "cancelled"
 
@@ -310,7 +310,7 @@ def test_restore_upload_during_backup_warns_then_cancels_backup(env):
 def test_upload_is_refused_up_front_when_restore_cannot_swap_storage(env):
     backup_file, manager, calls = env
     client, headers = _client()
-    with patch.object(main, "restore_location_problem", lambda storage_dir: "服務帳號無法寫入 storage 的上一層目錄"):
+    with patch.object(backup, "restore_location_problem", lambda storage_dir: "服務帳號無法寫入 storage 的上一層目錄"):
         response = _upload(client, headers, backup_file.read_bytes())
     assert response.status_code == 409
     assert "上一層目錄" in response.json()["detail"]

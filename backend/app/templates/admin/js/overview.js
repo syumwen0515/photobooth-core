@@ -1,0 +1,142 @@
+    // ═══════════════════════════════════════════════
+    // 總覽：從各頁已載入的資料彙整，不另外打 API（最近操作除外）
+    // ═══════════════════════════════════════════════
+    const _ov = {
+        photos: null, selfie: null, templates: null, ngrok: null, ngrokUrl: '', cloudflare: null, cloudflareUrl: '',
+        line: null, lineWebhook: '',
+        gallery: null, announcement: null, snow: null, proxyWarning: false, recent: null,
+    };
+    let _ovRenderQueued = false;
+
+    function setOverview(patch) {
+        Object.assign(_ov, patch);
+        if (_ovRenderQueued) return;
+        _ovRenderQueued = true;
+        requestAnimationFrame(() => { _ovRenderQueued = false; renderOverview(); });
+    }
+
+    function _snowActiveToday() {
+        const now = new Date();
+        const month = now.getMonth() + 1;
+        return month === 12 || (month === 1 && now.getDate() <= 6);
+    }
+
+    function _ovEl(tag, className, text) {
+        const el = document.createElement(tag);
+        if (className) el.className = className;
+        if (text !== undefined) el.textContent = text;
+        return el;
+    }
+
+    function _ovStatus(state) {
+        // state: 'ok' | 'warn' | 'off' | null(載入中)
+        return _ovEl('span', `status-dot status-${state || 'off'}`);
+    }
+
+    function _ovTile(page, label, state, value, sub) {
+        const tile = _ovEl('button', 'ov-tile');
+        tile.type = 'button';
+        tile.dataset.goto = page;
+        tile.appendChild(_ovEl('span', 'ov-tile-label', label));
+        const val = _ovEl('span', 'ov-tile-value');
+        if (state !== undefined) val.appendChild(_ovStatus(state));
+        val.appendChild(document.createTextNode(value));
+        tile.appendChild(val);
+        tile.appendChild(_ovEl('span', 'ov-tile-sub', sub));
+        return tile;
+    }
+
+    function _ovRow(text, value, goto) {
+        const row = _ovEl('div', 'ov-row');
+        row.appendChild(_ovEl('span', 'ov-row-text', text));
+        if (goto) {
+            const link = _ovEl('button', 'ov-link', value);
+            link.type = 'button';
+            link.dataset.goto = goto;
+            row.appendChild(link);
+        } else if (value !== undefined) {
+            row.appendChild(_ovEl('span', 'ov-row-value', value));
+        }
+        return row;
+    }
+
+    function _setNavDot(page, state) {
+        const dot = document.getElementById(`navDot-${page}`);
+        if (dot) dot.className = `nav-dot status-dot status-${state}`;
+    }
+
+    function renderOverview() {
+        const loading = t('ov.loading');
+        const onOff = v => v === null ? loading : t(v ? 'ov.on' : 'ov.off');
+        const tiles = [
+            _ovTile('photos', t('nav.photos'), undefined,
+                _ov.photos === null ? loading : t('ov.photoCount', _ov.photos), t('ov.photosSub')),
+            _ovTile('selfie', t('ov.selfie'), _ov.selfie === null ? null : (_ov.selfie ? 'ok' : 'off'),
+                _ov.selfie === null ? loading : t(_ov.selfie ? 'ov.open' : 'ov.closed'),
+                _ov.templates === null ? '' : t('ov.templateCount', _ov.templates)),
+            // 外網發布：ngrok 與 Cloudflare Tunnel 同時只會有一個執行
+            _ovTile(_ov.cloudflare && !_ov.ngrok ? 'cloudflare' : 'ngrok', t('ov.tunnel'),
+                _ov.ngrok === null ? null : ((_ov.ngrok || _ov.cloudflare) ? 'ok' : 'off'),
+                _ov.ngrok === null ? loading
+                    : _ov.ngrok ? `ngrok · ${t('status.running')}`
+                    : _ov.cloudflare ? `Cloudflare · ${t('status.running')}` : t('status.stopped'),
+                _ov.ngrok ? _ov.ngrokUrl : (_ov.cloudflare ? _ov.cloudflareUrl : '')),
+            _ovTile('line', t('nav.line'), _ov.line === null ? null : (_ov.line ? 'ok' : 'off'),
+                _ov.line === null ? loading : t(_ov.line ? 'status.configured' : 'status.notset'),
+                ''),
+        ];
+        document.getElementById('ovTiles').replaceChildren(...tiles);
+
+        const attention = [];
+        if (_ov.selfie && _ov.templates === 0) attention.push(_ovRow(t('ov.warn.noTemplates'), t('ov.fix'), 'selfie'));
+        if (_ov.line && !_ov.lineWebhook) attention.push(_ovRow(t('ov.warn.lineNoUrl'), t('ov.fix'), 'ngrok'));
+        if (_ov.cloudflare && !_ov.cloudflareUrl) attention.push(_ovRow(t('cf.warnNoUrl'), t('ov.fix'), 'cloudflare'));
+        if (_ov.gallery) attention.push(_ovRow(t('ov.warn.galleryPublic'), t('ov.check'), 'content'));
+        if (_ov.proxyWarning) attention.push(_ovRow(t('ov.warn.proxy'), t('ov.check'), 'access'));
+        if (!attention.length) attention.push(_ovRow(t('ov.allGood')));
+        document.getElementById('ovAttention').replaceChildren(...attention);
+
+        const snowText = _ov.snow === null ? loading
+            : _ov.snow === 'auto' ? t(_snowActiveToday() ? 'ov.snowAutoOn' : 'ov.snowAutoOff')
+            : onOff(_ov.snow === 'on');
+        document.getElementById('ovPublic').replaceChildren(
+            _ovRow(t('ov.pub.selfie'), _ov.selfie === null ? loading : t(_ov.selfie ? 'ov.open' : 'ov.closed')),
+            _ovRow(t('ov.pub.gallery'), onOff(_ov.gallery)),
+            _ovRow(t('ov.pub.announcement'), onOff(_ov.announcement)),
+            _ovRow(t('ov.pub.snow'), snowText),
+        );
+
+        const recentCard = document.getElementById('ovRecentCard');
+        recentCard.classList.toggle('hidden', !_logsIsSuperAdmin);
+        if (_logsIsSuperAdmin) {
+            const rows = (_ov.recent || []).map(entry => {
+                // 時間不斷行；IP 固定欄寬、太長就換行，不擠壓左邊的帳號與操作
+                const row = _ovEl('div', 'ov-row ov-recent-row');
+                row.appendChild(_ovEl('span', 'ov-row-text', `${entry.actor} · ${entry.action}`));
+                const meta = _ovEl('span', 'ov-recent-meta');
+                meta.append(_ovEl('span', 'ov-recent-time', _formatAuditTime(entry).slice(5, 16)),
+                    _ipBreakable(_ovEl('span', 'ov-recent-ip'), entry.ip));
+                row.appendChild(meta);
+                if (entry.result !== 'ok') row.classList.add('ov-row-warn');
+                return row;
+            });
+            if (_ov.recent && !rows.length) rows.push(_ovRow(t('ov.recentEmpty')));
+            if (!_ov.recent) rows.push(_ovRow(loading));
+            document.getElementById('ovRecent').replaceChildren(...rows);
+        }
+
+        if (_ov.selfie !== null) _setNavDot('selfie', _ov.selfie ? 'ok' : 'off');
+        if (_ov.ngrok !== null) _setNavDot('ngrok', _ov.ngrok ? 'ok' : 'off');
+        if (_ov.cloudflare !== null) _setNavDot('cloudflare', _ov.cloudflare ? (_ov.cloudflareUrl ? 'ok' : 'warn') : 'off');
+        if (_ov.line !== null) _setNavDot('line', _ov.line ? (_ov.lineWebhook ? 'ok' : 'warn') : 'off');
+    }
+
+    async function refreshOverview() {
+        renderOverview();
+        if (!_logsIsSuperAdmin) return;
+        try {
+            const res = await axios.get(AUDIT_API, { params: { limit: 5 } });
+            setOverview({ recent: res.data.entries || [] });
+        } catch (_) {}
+    }
+
