@@ -41,6 +41,8 @@ _KEY_VALUE = re.compile(
 _LEGACY_INITIAL_PASSWORD = re.compile(r"(管理員密碼（[^）\n]*）[：:]\s*)(\S+)")
 # 舊版會把取件碼寫進日誌（「取件碼已指派: a.jpg → AB12CD」），讀取舊日誌檔時一併遮蔽
 _LEGACY_PICKUP_CODE = re.compile(r"((?:取件碼已指派|管理員上傳照片|客戶自拍合成): .+? → )(\S+)")
+# LINE 使用者 ID（舊版會寫進日誌；LINE SDK 的錯誤訊息也可能帶到）
+_LINE_USER_ID = re.compile(r"\bU[0-9a-f]{32}\b")
 _BEARER = re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}")
 _IPV4 = re.compile(r"(?<![\w.])(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?![\w.])")
 _IPV6 = re.compile(r"(?<![\w:])(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}(?![\w:])")
@@ -86,6 +88,7 @@ class Redactor:
             text = text.replace(secret, REDACTED)
         text = _LEGACY_INITIAL_PASSWORD.sub(lambda m: m.group(1) + REDACTED, text)
         text = _LEGACY_PICKUP_CODE.sub(lambda m: m.group(1) + REDACTED, text)
+        text = _LINE_USER_ID.sub("U" + REDACTED, text)
         text = _BEARER.sub(lambda m: f"{m.group(1)} {REDACTED}", text)
         text = _KEY_VALUE.sub(
             lambda m: m.group("key") + (REDACTED if m.group("value") != REDACTED else m.group("value")), text,
@@ -129,6 +132,30 @@ class _FileFormatter(logging.Formatter):
             pass
         lines = text.splitlines() or [""]
         return "\n".join([lines[0]] + [CONTINUATION_INDENT + line for line in lines[1:]])
+
+
+class RedactingFormatter(logging.Formatter):
+    """包住既有的 formatter，輸出前先遮蔽；讓終端機／journald 與日誌檔用同一套規則。"""
+
+    def __init__(self, inner: Optional[logging.Formatter], redactor: Redactor):
+        super().__init__()
+        self._inner = inner or logging.Formatter()
+        self._redactor = redactor
+
+    def format(self, record: logging.LogRecord) -> str:
+        text = self._inner.format(record)
+        try:
+            return self._redactor.redact(text)
+        except Exception:  # 遮蔽失敗時不輸出原文，也不能讓記日誌影響服務
+            return f"{record.levelname}: （日誌遮蔽失敗，內容已省略）"
+
+
+def redact_handlers(loggers: Iterable[logging.Logger], redactor: Redactor) -> None:
+    """讓這些 logger 目前的輸出（uvicorn 與 basicConfig 建立的 stderr／stdout）也先遮蔽。"""
+    for target in loggers:
+        for handler in target.handlers:
+            if not isinstance(handler.formatter, (RedactingFormatter, _FileFormatter)):
+                handler.setFormatter(RedactingFormatter(handler.formatter, redactor))
 
 
 class _SkipAccessPaths(logging.Filter):

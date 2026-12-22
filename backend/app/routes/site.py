@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional
 from PIL import Image
 from fastapi import APIRouter, Cookie, File, HTTPException, UploadFile
 
-from app import config, schemas, site_settings, web
+from app import config, photo_metadata, schemas, site_settings, web
 from app.persistence import atomic_write_bytes
 
 logger = logging.getLogger(__name__)
@@ -19,7 +19,7 @@ router = APIRouter()
 
 def _validate_favicon(content: bytes) -> bool:
     try:
-        with Image.open(io.BytesIO(content)) as icon:
+        with Image.open(io.BytesIO(content), formats=("ICO",)) as icon:
             if icon.format != "ICO":
                 return False
             sizes = icon.ico.sizes()
@@ -73,10 +73,14 @@ async def get_favicon_status(pb_session: Optional[str] = Cookie(default=None)) -
 
 
 def _process_bg_image(content: bytes) -> tuple[int, int]:
-    img = Image.open(io.BytesIO(content)).convert("RGB")
-    if img.width > 1920:
-        ratio = 1920 / img.width
-        img = img.resize((1920, int(img.height * ratio)), Image.LANCZOS)
+    with photo_metadata.open_image(content, config.BG_IMAGE_FORMATS) as source:
+        if source.width > config.BG_MAX_WIDTH:
+            # JPEG 在解碼時就先縮小（保留 2 倍供下面的縮圖取樣），大圖不會在記憶體裡完整展開
+            source.draft("RGB", (config.BG_MAX_WIDTH * 2, 2 * config.BG_MAX_WIDTH * source.height // source.width))
+        img = source.convert("RGB")
+    if img.width > config.BG_MAX_WIDTH:
+        ratio = config.BG_MAX_WIDTH / img.width
+        img = img.resize((config.BG_MAX_WIDTH, int(img.height * ratio)), Image.LANCZOS)
     img.save(str(config.BG_DIR / "bg.jpg"), "JPEG", quality=82, optimize=True, progressive=True)
     img.save(str(config.BG_DIR / "bg.webp"), "WEBP", quality=78, method=6)
     return img.width, img.height
@@ -96,6 +100,8 @@ async def upload_bg(file: UploadFile = File(...), pb_session: Optional[str] = Co
         w, h = await loop.run_in_executor(None, _process_bg_image, content)
         logger.info(f"✓ 首頁底圖已更新 ({w}×{h})")
         return {"message": "底圖上傳成功", "url": f"{config.STATIC_BG_ROUTE}/bg.jpg"}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         logger.error(f"底圖處理失敗: {e}")
         raise HTTPException(status_code=500, detail="圖片處理失敗")
@@ -206,6 +212,9 @@ async def upload_font(files: List[UploadFile] = File(...), pb_session: Optional[
             content = await web.read_upload_limited(file, config.MAX_FONT_SIZE_BYTES, "字型檔案超過 20MB 限制")
         except HTTPException as exc:
             errors.append({"filename": file.filename, "error": str(exc.detail)})
+            continue
+        if not content.startswith(config.FONT_SIGNATURES[ext]):
+            errors.append({"filename": file.filename, "error": "檔案內容不是有效的字型"})
             continue
         raw_stem = Path(file.filename).stem
         safe_family = re.sub(r"[^\w\s\-]", "", raw_stem).strip() or "CustomFont"

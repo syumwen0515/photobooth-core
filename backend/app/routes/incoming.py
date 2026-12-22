@@ -12,7 +12,10 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Cookie, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import Response
 
-from app import config, photo_library, photo_metadata, pickup_codes, schemas, site_settings, thumbnails, web
+from app import (
+    config, errors, photo_library, photo_metadata, pickup_codes, request_security, schemas,
+    site_settings, thumbnails, web,
+)
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -44,7 +47,8 @@ async def list_incoming(
     try:
         names = await asyncio.get_running_loop().run_in_executor(None, photo_library.scan_incoming_names)
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"無法取得照片列表: {e}")
+        logger.exception("無法取得照片列表")
+        raise HTTPException(status_code=500, detail=f"無法取得照片列表: {errors.public_error(e)}")
     total = len(names)
     matched = _filter_incoming_names(names, q)
     count = len(matched)
@@ -133,9 +137,9 @@ async def delete_incoming(filename: str, pb_session: Optional[str] = Cookie(defa
         file_path.resolve().relative_to(config.INCOMING_DIR.resolve())
     except ValueError:
         raise HTTPException(status_code=400, detail="檔案路徑驗證失敗")
-    _, errors = photo_library.delete_photos([file_path])
-    if errors:
-        raise HTTPException(status_code=500, detail=f"刪除失敗: {errors[0]}")
+    _, failed = photo_library.delete_photos([file_path])
+    if failed:
+        raise HTTPException(status_code=500, detail=f"刪除失敗: {failed[0]}")
     return {"message": f"已刪除 {filename}", "filename": filename}
 
 
@@ -146,11 +150,11 @@ async def clear_incoming(
     # 一次刪除所有照片與取件碼且無法復原：與備份還原一樣再次確認密碼
     username = web.require_auth(pb_session)
     await web.confirm_password(username, body.password if body else None)
-    deleted, errors = photo_library.delete_photos(
+    deleted, failed = photo_library.delete_photos(
         path for path in list(config.INCOMING_DIR.iterdir()) if path.suffix.lower() in config.SUPPORTED_IMAGE_FORMATS
     )
     logger.warning("⚠ %s 清空了所有照片（%d 張）", username, len(deleted))
-    return {"deleted": deleted, "errors": errors, "count": len(deleted)}
+    return {"deleted": deleted, "errors": failed, "count": len(deleted)}
 
 
 @router.post(f"{config.API_ADMIN_PREFIX}/upload-incoming", tags=["Incoming"])
@@ -166,8 +170,10 @@ async def upload_incoming(
         raise HTTPException(status_code=400, detail=f"不支援的格式（{ext}）")
     content = await web.read_upload_limited(file, config.MAX_FILE_SIZE_BYTES, "檔案超過 50MB 限制")
     loop = asyncio.get_running_loop()
-    if not await loop.run_in_executor(None, photo_metadata.is_supported_photo, content):
-        raise HTTPException(status_code=400, detail="檔案不是有效的 JPG／PNG 照片")
+    try:
+        await loop.run_in_executor(None, photo_metadata.validate_photo, content)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     raw_stem = re.sub(r'[^\w\-]', '', Path(file.filename).stem)[:32] or 'photo'
     ts = int(time.time() * 1000)
     safe_name = f"{ts}_{raw_stem}{ext}"
@@ -180,7 +186,8 @@ async def upload_incoming(
     try:
         await loop.run_in_executor(None, dest.write_bytes, content)
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"儲存失敗: {e}")
+        logger.exception("照片儲存失敗")
+        raise HTTPException(status_code=500, detail=f"儲存失敗: {errors.public_error(e)}")
     code, _ = await photo_library.publish(safe_name, source="upload")
     logger.info(f"✓ 管理員上傳照片: {safe_name}")
     return {"filename": safe_name, "code": code}
@@ -189,9 +196,8 @@ async def upload_incoming(
 @router.post(f"{config.API_ADMIN_PREFIX}/open-incoming-folder", tags=["Incoming"])
 async def open_incoming_folder(request: Request, pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, Any]:
     web.require_auth(pb_session)
-    # 使用 TCP 連線來源 IP（不信任可被偽造的 Host header），防止 ngrok 環境下的 Host 偽造
-    client_host = request.client.host if request.client else ""
-    if client_host not in ("127.0.0.1", "::1"):
+    # 反向代理與通道也是從 loopback 連進來，不能只看 TCP 來源
+    if not request_security.is_direct_local_request(request):
         raise HTTPException(status_code=403, detail="此功能僅限本機存取")
     folder = config.INCOMING_DIR.resolve()
     try:
@@ -201,6 +207,7 @@ async def open_incoming_folder(request: Request, pb_session: Optional[str] = Coo
             subprocess.Popen(["open", str(folder)])
         else:
             subprocess.Popen(["xdg-open", str(folder)])
-        return {"message": "已開啟資料夾", "path": str(folder)}
+        return {"message": "已開啟資料夾"}
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"無法開啟資料夾: {e}")
+        logger.exception("無法開啟資料夾")
+        raise HTTPException(status_code=500, detail=errors.public_error(e))

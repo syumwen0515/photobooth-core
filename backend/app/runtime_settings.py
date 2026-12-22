@@ -16,8 +16,8 @@ import os
 import threading
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Mapping, Optional
-from urllib.parse import urlsplit
 
+from app.origins import normalize_origin
 from app.persistence import atomic_write_json
 
 logger = logging.getLogger(__name__)
@@ -38,16 +38,10 @@ def _normalize_network(value: str) -> str:
 
 
 def _normalize_origin(value: str) -> str:
-    origin = value.rstrip("/").lower()
-    parsed = urlsplit(origin)
     try:
-        parsed.port
+        return normalize_origin(value)
     except ValueError as exc:
-        raise SettingsValidationError(f"「{value}」的連接埠無效") from exc
-    if (parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.path
-            or parsed.query or parsed.fragment or parsed.username or parsed.password):
-        raise SettingsValidationError(f"「{value}」必須是完整的來源，例如 https://photo.example.com（不含路徑）")
-    return origin
+        raise SettingsValidationError(str(exc)) from exc
 
 
 def _normalize_scan_path(value: str) -> str:

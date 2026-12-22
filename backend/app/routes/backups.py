@@ -11,7 +11,7 @@ from fastapi import APIRouter, Cookie, HTTPException, Request
 from fastapi.responses import FileResponse, Response
 from starlette.background import BackgroundTask
 
-from app import app_state, backup, config, restore_flow, schemas, web
+from app import app_state, backup, config, errors, restore_flow, schemas, web
 from app.backup_crypto import BackupKeyError
 from app.backup_jobs import BackupBusyError
 from app.backup_keys import build_key_file, parse_key_file
@@ -172,7 +172,8 @@ async def upload_restore_backup(request: Request, pb_session: Optional[str] = Co
         if isinstance(exc, HTTPException):
             raise
         if isinstance(exc, OSError):
-            raise HTTPException(status_code=500, detail=f"無法儲存上傳的備份: {exc}")
+            logger.exception("無法儲存上傳的備份")
+            raise HTTPException(status_code=500, detail=f"無法儲存上傳的備份: {errors.public_error(exc)}")
         raise
     if size == 0:
         app_state.restore_jobs.fail(pending, "上傳的檔案是空的")

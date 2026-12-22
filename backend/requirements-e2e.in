@@ -1,0 +1,3 @@
+-c requirements-dev.lock.txt
+-r requirements-dev.in
+playwright

@@ -17,6 +17,7 @@ from typing import Any, Dict, Optional
 
 from app import backup
 from app.backup_crypto import BackupKeyError
+from app.errors import public_error
 
 logger = logging.getLogger(__name__)
 
@@ -143,8 +144,8 @@ class RestoreManager:
                 pending.finished_at = time.time()
             return
         except Exception as exc:  # noqa: BLE001 — 錯誤需回報給後台
-            message = str(exc) if isinstance(exc, (ValueError, OSError)) else "備份驗證失敗"
-            logger.warning("✗ 上傳的備份驗證失敗: %s", message)
+            message = public_error(exc) if isinstance(exc, (ValueError, OSError)) else "備份驗證失敗"
+            logger.warning("✗ 上傳的備份驗證失敗: %s", exc)
             self.fail(pending, message)
             return
         with self._lock:

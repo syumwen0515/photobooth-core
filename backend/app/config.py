@@ -8,6 +8,8 @@ import ipaddress
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from app.origins import normalize_origin
+
 # 應用程式設定
 APP_TITLE = "智能拍貼機邊緣端系統"
 APP_VERSION = "0.6.0"
@@ -55,7 +57,11 @@ PHOTO_ANNOUNCE_DEDUP_SECONDS = WATCHER_STABILITY_TIMEOUT + 30.0
 # CORS 配置
 # 若未設定環境變數則不允許任何跨來源，請透過 CORS_ORIGINS 指定允許的來源
 _cors_env = os.getenv("CORS_ORIGINS", "")
-CORS_ORIGINS = [o.strip() for o in _cors_env.split(",") if o.strip()]
+try:
+    CORS_ORIGINS = [normalize_origin(o.strip()) for o in _cors_env.split(",") if o.strip()]
+except ValueError as exc:
+    # 允許帶 cookie 的跨來源請求，所以不接受 *：否則任何網站都能讀取已登入管理員的資料
+    raise ValueError(f"CORS_ORIGINS 設定無效：{exc}") from exc
 CORS_ALLOW_CREDENTIALS = True
 CORS_ALLOW_METHODS = ["GET", "POST", "PUT", "DELETE", "OPTIONS"]
 CORS_ALLOW_HEADERS = ["Content-Type", "Cookie", "X-Requested-With", "X-CSRF-Token"]
@@ -110,6 +116,14 @@ ADMIN_FAVICON_ROUTE = f"{API_ADMIN_PREFIX}/favicon"
 ADMIN_FAVICON_STATUS_ROUTE = f"{API_ADMIN_PREFIX}/favicon-status"
 FAVICON_FILE = STORAGE_DIR / "favicon.ico"
 FAVICON_MEDIA_TYPE = "image/x-icon"
+# 圖片上傳：只讓 Pillow 用這些解碼器開檔（部分手機的 MPO 多圖 JPEG 由 JPEG 解碼器處理）
+PHOTO_IMAGE_FORMATS = ("JPEG", "PNG")
+BG_IMAGE_FORMATS = ("JPEG", "PNG", "WEBP")
+COMPOSITE_IMAGE_FORMATS = ("JPEG", "PNG", "WEBP")
+BG_MAX_WIDTH = 1920
+# 後台上傳圖片的像素上限：JPEG 能在解碼時縮小，其他格式必須整張展開（每百萬像素約 3–4 MB 記憶體）
+MAX_UPLOAD_JPEG_PIXELS = 170_000_000
+MAX_UPLOAD_FULL_DECODE_PIXELS = 50_000_000
 MAX_FAVICON_SIZE_BYTES = 1 * 1024 * 1024
 MAX_FAVICON_DIMENSION = 256
 
@@ -241,6 +255,11 @@ SUPPORTED_FONT_EXTS: dict[str, str] = {
 }
 
 # 字型檔案上傳大小限制
+# 上傳時核對檔頭，避免把其他檔案改副檔名後公開出去（TTF 與 OTF 副檔名常混用）
+_SFNT_SIGNATURES = (b"\x00\x01\x00\x00", b"OTTO", b"true", b"ttcf")
+FONT_SIGNATURES: dict[str, tuple[bytes, ...]] = {
+    ".ttf": _SFNT_SIGNATURES, ".otf": _SFNT_SIGNATURES, ".woff": (b"wOFF",), ".woff2": (b"wOF2",),
+}
 MAX_FONT_SIZE_BYTES = 20 * 1024 * 1024  # 20 MB
 MAX_FONT_UPLOAD_FILES = 5
 

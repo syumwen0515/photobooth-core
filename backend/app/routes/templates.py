@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from fastapi import APIRouter, Cookie, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import Response
 
-from app import config, schemas, template_store, thumbnails, web
+from app import config, errors, schemas, template_store, thumbnails, web
 from app.services import template_service
 
 logger = logging.getLogger(__name__)
@@ -85,7 +85,8 @@ async def upload_template(
     try:
         template_store.template_path(template_id).write_bytes(content)
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"儲存失敗: {e}")
+        logger.exception("模板儲存失敗")
+        raise HTTPException(status_code=500, detail=f"儲存失敗: {errors.public_error(e)}")
     tpl = {
         "id": template_id, "name": safe_name, "width": width, "height": height, "slots": slots,
         "mirror_rows": template_service.looks_mirrored(slots) if slots else False,
@@ -149,7 +150,8 @@ async def replace_template_image(
     try:
         template_store.template_path(template_id).write_bytes(content)
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"儲存失敗: {e}")
+        logger.exception("模板儲存失敗")
+        raise HTTPException(status_code=500, detail=f"儲存失敗: {errors.public_error(e)}")
     thumbnails.template_webp_path(template_id).unlink(missing_ok=True)
     updated = {
         **tpl, "width": width, "height": height, "slots": slots,

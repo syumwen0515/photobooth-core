@@ -25,7 +25,10 @@ from typing import Iterator, List, Tuple, Union
 
 from PIL import Image, ImageOps
 
-from app.config import PHOTO_STRIP_PNG_CHUNKS, PHOTO_STRIP_REENCODE_JPEG_QUALITY, PHOTO_STRIP_STREAM_CHUNK_BYTES
+from app.config import (
+    MAX_UPLOAD_FULL_DECODE_PIXELS, MAX_UPLOAD_JPEG_PIXELS, PHOTO_IMAGE_FORMATS,
+    PHOTO_STRIP_PNG_CHUNKS, PHOTO_STRIP_REENCODE_JPEG_QUALITY, PHOTO_STRIP_STREAM_CHUNK_BYTES,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -183,14 +186,26 @@ def _merge_ranges(parts: List[Part]) -> List[Part]:
     return merged
 
 
-def is_supported_photo(content: bytes) -> bool:
-    """上傳前確認內容真的是可讀的影像（副檔名正確但內容不是照片時，取件會失敗）。"""
+def open_image(content: bytes, formats: Tuple[str, ...]) -> Image.Image:
+    """只用指定格式的解碼器開檔，並在解碼前檢查像素數；不符時拋出 ValueError。"""
     try:
-        with Image.open(io.BytesIO(content)) as img:
+        img = Image.open(io.BytesIO(content), formats=formats)
+    except Exception as exc:  # Pillow 對損壞或超大檔案會拋出多種例外
+        raise ValueError("檔案不是有效的圖片，或格式不支援") from exc
+    limit = MAX_UPLOAD_JPEG_PIXELS if img.format in ("JPEG", "MPO") else MAX_UPLOAD_FULL_DECODE_PIXELS
+    if img.width * img.height > limit:
+        img.close()
+        raise ValueError(f"圖片像素過大（上限 {limit // 1_000_000} 百萬像素）")
+    return img
+
+
+def validate_photo(content: bytes) -> None:
+    """上傳前確認內容真的是可讀的照片（副檔名正確但內容不是照片時，取件會失敗）。"""
+    with open_image(content, PHOTO_IMAGE_FORMATS) as img:
+        try:
             img.verify()
-    except Exception:  # Pillow 對損壞檔案會拋出多種例外
-        return False
-    return True
+        except Exception as exc:
+            raise ValueError("檔案不是有效的 JPG／PNG 照片") from exc
 
 
 def _reencode_without_metadata(path: Path) -> bytes:

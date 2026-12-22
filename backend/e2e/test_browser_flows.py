@@ -1,0 +1,129 @@
+"""活動當天會用到的主要流程：登入與後台、自拍、網頁取件、平板返回。"""
+
+import io
+import re
+
+from PIL import Image
+from playwright.sync_api import expect
+
+
+def _take_selfie(page, retake=False) -> str:
+    """選模板、拍三張、送出，回傳取件碼。"""
+    page.locator(".tpl-card").first.click()
+    for count in range(1, 4):
+        page.click("#btn-shoot")
+        expect(page.locator(".shot")).to_have_count(count)
+    if retake:
+        def sources():
+            return page.eval_on_selector_all(".shot img", "images => images.map(i => i.src)")
+
+        before = sources()
+        page.locator(".shot").nth(1).click()
+        page.click("#btn-shoot")
+        page.wait_for_selector("#btn-submit:visible")
+        after = sources()
+        assert [a == b for a, b in zip(after, before)] == [True, False, True]
+    page.click("#btn-submit")
+    page.wait_for_selector("#view-result:visible")
+    code = page.text_content("#result-code").strip()
+    assert re.fullmatch(r"[A-Z2-9]{6}", code)
+    return code
+
+
+def test_wrong_password_shows_an_error(new_page):
+    page = new_page()
+    page.goto("/login", wait_until="domcontentloaded")
+    page.fill("#username", "nobody")
+    page.fill("#password", "wrong-password")
+    page.click("#loginBtn")
+    expect(page.locator("#errorMsg")).to_have_text(re.compile(r"\S"))
+    assert "/login" in page.url
+
+
+def test_guest_pages_show_when_external_sites_never_answer(new_page):
+    """場地網路擋住 Google 字型時，頁面不能停在空白。"""
+    page = new_page(viewport={"width": 390, "height": 844})
+    for address in ("/", "/app", "/pickup"):
+        page.goto(address, wait_until="domcontentloaded")
+        expect(page.locator("body")).to_have_text(re.compile(r"\S"))
+        assert page.evaluate("performance.getEntriesByName('first-contentful-paint').length || "
+                             "new Promise(done => new PerformanceObserver(() => done(1)).observe({type: 'paint', buffered: true}))")
+
+
+def test_every_admin_page_opens(admin_page):
+    items = admin_page.locator(".nav-item[data-page]")
+    page_ids = items.evaluate_all("items => items.map(i => i.dataset.page)")
+    assert len(page_ids) >= 17
+    # 只有 admin 能用的項目要等權限載入後才會出現
+    expect(admin_page.locator(".nav-item[data-page]:visible")).to_have_count(len(page_ids))
+    for page_id in page_ids:
+        admin_page.click(f".nav-item[data-page={page_id}]")
+        admin_page.wait_for_selector(f"#page-{page_id}:visible")
+        assert admin_page.locator(".admin-page:visible").count() == 1
+
+
+def test_admin_pages_fit_a_phone(new_page, admin_page):
+    phone = new_page(viewport={"width": 390, "height": 844}, storage_state=admin_page.context.storage_state())
+    phone.goto("/admin", wait_until="domcontentloaded")
+    phone.wait_for_selector("#page-overview:visible")
+    for page_id in phone.eval_on_selector_all("#navSelect option", "options => options.map(o => o.value)"):
+        phone.select_option("#navSelect", page_id)
+        phone.wait_for_selector(f"#page-{page_id}:visible")
+        assert phone.evaluate("document.documentElement.scrollWidth <= innerWidth"), page_id
+
+
+def test_admin_uploads_and_deletes_a_photo(admin_page):
+    buffer = io.BytesIO()
+    Image.new("RGB", (800, 600), (90, 120, 150)).save(buffer, "JPEG")
+    admin_page.click(".nav-item[data-page=photos]")
+    admin_page.set_input_files(
+        "#incomingUploadFile", {"name": "e2e-upload.jpg", "mimeType": "image/jpeg", "buffer": buffer.getvalue()})
+    card = admin_page.locator(".inc-card[data-filename*='e2e-upload']")
+    expect(card).to_have_count(1)
+    card.locator("[data-action=delete]").click()
+    admin_page.click("#confirmAcceptBtn")
+    expect(card).to_have_count(0)
+
+
+def test_selfie_then_pickup_then_hide_from_gallery(selfie_event, new_page, admin_page):
+    guest = new_page(viewport={"width": 390, "height": 844}, permissions=["camera"], accept_downloads=True)
+    guest.goto("/app", wait_until="domcontentloaded")
+    code = _take_selfie(guest, retake=True)
+
+    guest.goto("/pickup", wait_until="domcontentloaded")
+    wrong = "ZZZZZZ" if code != "ZZZZZZ" else "YYYYYY"
+    guest.fill("#pk-code", wrong)
+    guest.click("#pk-submit")
+    expect(guest.locator("#pk-msg")).to_have_text(re.compile(r"\S"))
+    guest.fill("#pk-code", code.lower())
+    guest.click("#pk-submit")
+    guest.wait_for_url(f"**/download/{code}", wait_until="domcontentloaded")
+    expect(guest.locator("#photo-img")).not_to_have_js_property("naturalWidth", 0)
+    photo = guest.context.request.get(f"/api/photo/{code}")
+    with Image.open(io.BytesIO(photo.body())) as image:
+        assert image.format == "JPEG" and image.size == (600, 900)
+
+    admin_page.reload(wait_until="domcontentloaded")
+    admin_page.click(".nav-item[data-page=photos]")
+    card = admin_page.locator(".inc-card", has_text=code)
+    card.wait_for()
+    filename = card.get_attribute("data-filename")
+    request = admin_page.context.request
+    assert filename in request.get("/api/gallery").json()["photos"]
+    with admin_page.expect_response(re.compile(r"/gallery$")) as saved:
+        card.locator("[data-action=gallery]").click()
+    assert saved.value.ok
+    assert filename not in request.get("/api/gallery").json()["photos"]
+
+
+def test_shared_tablet_returns_to_start_but_a_phone_does_not(selfie_event, new_page):
+    tablet = new_page(viewport={"width": 1024, "height": 768}, permissions=["camera"])
+    phone = new_page(viewport={"width": 390, "height": 844}, permissions=["camera"])
+    for page, address in ((tablet, "/app?kiosk=1"), (phone, "/app")):
+        page.clock.install()
+        page.goto(address, wait_until="domcontentloaded")
+        _take_selfie(page)
+        page.clock.run_for(65_000)
+    tablet.wait_for_selector("#view-select:visible")
+    assert tablet.text_content("#result-code") == ""
+    assert phone.is_visible("#view-result")

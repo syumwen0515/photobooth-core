@@ -80,7 +80,8 @@ def _handle_text(event: MessageEvent) -> None:
             if base.startswith("http://"):
                 base = "https://" + base[7:]
             download_url = f"{base}/download/{code}"
-            logger.info(f"✓ LINE 傳送取件連結: {filename} → {event.source.user_id} [{download_url}]")
+            # 取件網址等於照片的下載權限，使用者 ID 是個資，兩者都不寫進日誌
+            logger.info(f"✓ LINE 傳送取件連結: {filename}")
             messages = [
                 TextMessage(
                     text=f"您的照片已準備好，請點擊以下連結查看並下載：\n{download_url}"

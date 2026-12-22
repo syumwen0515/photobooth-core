@@ -1,0 +1,27 @@
+name: Dependencies
+
+on:
+  push:
+    branches: [main, production-readiness/hardening]
+  pull_request:
+  schedule:
+    # 每週一 09:00（台灣時間）；GitHub 只會執行預設分支上的排程
+    - cron: '0 1 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  known-vulnerabilities:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install pip-audit==2.10.1
+      - name: Check locked packages and vendored scripts
+        working-directory: backend
+        run: python tools/audit_dependencies.py

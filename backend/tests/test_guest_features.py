@@ -84,7 +84,7 @@ def test_admin_and_login_load_no_external_script(client):
     for page in ("admin.html", "login.html"):
         html = web.get_html(page)
         assert "<script src=" not in html and "jsdelivr" not in html
-        assert "Axios v1.16.1" in html
+        assert "/*! Axios v" in html
         # 外部字型只能由腳本加入，否則字型站沒回應時會擋住整頁
         assert '<link rel="stylesheet"' not in html and "@import" not in html
     policy = client.get("/login").headers["content-security-policy"]

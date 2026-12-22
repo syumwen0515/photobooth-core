@@ -88,10 +88,11 @@ def _parse_networks(values: Tuple[str, ...]) -> Tuple[Any, ...]:
 def is_direct_local_request(request: Request | WebSocket) -> bool:
     """在伺服器本機直接開啟（TCP 來源為 loopback 且未經任何代理或通道）。
 
-    ngrok 與反向代理同樣從本機連進來，但一定會加上轉送標頭，因此不算本機直接開啟。
+    ngrok 與反向代理同樣從本機連進來，但通常會加上轉送標頭；沒加時（例如代理設定漏了），
+    網址主機仍是對外網域，所以主機名稱也必須是 localhost 或 loopback 位址。
     """
     client_host = request.client.host if request.client else ""
-    if not _is_loopback(client_host):
+    if not _is_loopback(client_host) or request.url.hostname not in config.LOOPBACK_HOSTNAMES:
         return False
     return not any(header in request.headers for header in config.DIRECT_LOCAL_PROXY_HEADERS)
 
@@ -153,8 +154,8 @@ def origin_allowed(request: Request | WebSocket, trusted_origins: Optional[List[
             allowed.add(f"{parsed.scheme}://{parsed.netloc}")
     if not config.PRODUCTION_MODE or (
         # 救援通道：在伺服器本機或經 ssh -L 通道以 localhost 開啟後台時，信任這個本機網址
-        # （只限 loopback 主機名稱，避免 DNS rebinding 借用任意 Host）
-        is_direct_local_request(request) and request.url.hostname in config.LOOPBACK_HOSTNAMES
+        # （該函式只接受 loopback 主機名稱，避免 DNS rebinding 借用任意 Host）
+        is_direct_local_request(request)
     ):
         scheme = "https" if request.url.scheme in ("https", "wss") else "http"
         allowed.add(f"{scheme}://{request.url.netloc}")

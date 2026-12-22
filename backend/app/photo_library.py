@@ -3,10 +3,13 @@
 相機放入、後台上傳與客人自拍都走 publish()；單張刪除與全部清空都走 delete_photos()。
 """
 
+import logging
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-from app import config, photo_stats, pickup_codes, realtime, site_settings, thumbnails
+from app import config, errors, photo_stats, pickup_codes, realtime, site_settings, thumbnails
+
+logger = logging.getLogger(__name__)
 
 gallery_list_cache: List[Any] = []  # [monotonic 時間, 檔名列表]；空 list 表示無快取
 
@@ -37,7 +40,7 @@ async def publish(
 def delete_photos(paths: Iterable[Path]) -> Tuple[List[str], List[str]]:
     """刪除照片與它的縮圖、取件碼；回傳 (已刪除檔名, 失敗說明)。"""
     deleted: List[str] = []
-    errors: List[str] = []
+    failures: List[str] = []
     for path in paths:
         try:
             path.unlink()
@@ -48,10 +51,11 @@ def delete_photos(paths: Iterable[Path]) -> Tuple[List[str], List[str]]:
                 pickup_codes.code_to_file.pop(code, None)
             thumbnails.delete_photo_thumbs(path.name)
         except OSError as exc:
-            errors.append(f"{path.name}: {exc}")
+            logger.warning("照片刪除失敗: %s（%s）", path.name, exc)
+            failures.append(f"{path.name}: {errors.public_error(exc)}")
     gallery_list_cache.clear()
     if deleted:
         pickup_codes.save_photo_codes()
         photo_stats.forget(deleted)
         site_settings.forget_gallery_hidden(deleted)
-    return deleted, errors
+    return deleted, failures
