@@ -10,7 +10,7 @@ from fastapi import Request
 
 from app import (
     app_state, auth, backup, cloudflared_manager, config, connection_settings, lifecycle, ngrok_manager,
-    ngrok_policy, photo_library, pickup_codes, realtime, request_security, site_settings, template_store,
+    ngrok_policy, photo_library, photo_stats, pickup_codes, realtime, request_security, site_settings, template_store,
     thumbnails,
 )
 from app.runtime_settings import SettingsValidationError
@@ -29,6 +29,7 @@ def _reload_state_after_restore() -> List[str]:
     _ensure_storage_dirs()
     site_settings.clear_cache()
     template_store.clear_cache()
+    photo_stats.clear_cache()
     app_state.log_redactor.invalidate_secrets()
     photo_library.gallery_list_cache.clear()
     realtime.photo_announcer.clear()

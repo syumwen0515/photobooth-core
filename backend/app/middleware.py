@@ -3,7 +3,6 @@
 import hmac
 import logging
 import secrets
-import shutil
 import time
 from typing import Any, Dict, Tuple
 
@@ -13,7 +12,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.routing import Match
 
-from app import app_state, auth, config, rate_limits, request_security, scan_guard, site_settings
+from app import app_state, auth, config, rate_limits, request_security, scan_guard, site_settings, storage_space
 from app.request_limits import RequestBodyLimitMiddleware
 
 logger = logging.getLogger(__name__)
@@ -107,12 +106,9 @@ async def gate_customer_composite(request: Request, call_next):
             return JSONResponse({"detail": "自拍活動尚未開放"}, status_code=403)
         if not rate_limits.check_selfie_rate_limit(request_security.get_client_ip(request)):
             return JSONResponse({"detail": "請求過於頻繁，請稍後再試"}, status_code=429)
-        try:
-            free = shutil.disk_usage(config.INCOMING_DIR).free
-        except OSError:
-            free = 0
-        if free < app_state.setting("min_free_storage_bytes"):
-            logger.warning("儲存空間不足，暫停受理自拍合成（剩餘 %s bytes）", free)
+        storage = storage_space.status()
+        if storage["blocked"]:
+            logger.warning("儲存空間不足，暫停受理自拍合成（剩餘 %s bytes）", storage["free_bytes"])
             return JSONResponse({"detail": "系統儲存空間不足，請通知現場人員"}, status_code=503)
     return await call_next(request)
 
@@ -172,7 +168,7 @@ async def add_security_headers(request: Request, call_next):
     response.headers["Permissions-Policy"] = f"{camera_policy}, microphone=(), geolocation=()"
     response.headers["Content-Security-Policy"] = (
         "default-src 'self'; "
-        f"script-src 'self' 'nonce-{nonce}' https://cdn.jsdelivr.net; "
+        f"script-src 'self' 'nonce-{nonce}'; "
         f"style-src 'self' 'nonce-{nonce}' https://fonts.googleapis.com; "
         "font-src 'self' https://fonts.gstatic.com; "
         "img-src 'self' data: blob:; "

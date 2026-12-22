@@ -73,6 +73,15 @@ class BackupKeyFileRequest(BaseModel):
 
 class SelfieSettingsRequest(BaseModel):
     enabled: bool
+    # 沒有帶的欄位沿用目前已儲存的設定
+    kiosk_idle_seconds: Optional[int] = Field(
+        default=None, ge=config.SELFIE_KIOSK_IDLE_MIN_SECONDS, le=config.SELFIE_KIOSK_IDLE_MAX_SECONDS,
+    )
+    privacy_notice: Optional[str] = Field(default=None, max_length=config.SELFIE_PRIVACY_NOTICE_MAX_LENGTH)
+
+
+class PhotoGalleryRequest(BaseModel):
+    hidden: bool
 
 
 class SlotItem(BaseModel):

@@ -37,6 +37,8 @@ photobooth-core/
 │   │   ├── middleware.py          # 安全檢查、維護模式、操作紀錄等 HTTP middleware
 │   │   ├── lifecycle.py           # 啟動、關閉與背景工作
 │   │   ├── photo_library.py       # 照片發布（取件碼 + 通知）與刪除的共用流程
+│   │   ├── photo_stats.py         # 活動統計（每日張數、取件率、版型使用）
+│   │   ├── storage_space.py       # 磁碟剩餘空間狀態
 │   │   ├── watcher.py             # incoming/ 資料夾監聽
 │   │   ├── auth.py  request_security.py  rate_limits.py  scan_guard.py  # 登入與防護
 │   │   ├── backup*.py  restore_*.py   # 加密備份與還原
@@ -49,7 +51,7 @@ photobooth-core/
 │   │       ├── index.html  login.html
 │   │       ├── pickup.html  download.html  # 輸入取件碼／照片取件頁面
 │   │       ├── partials/          # 前台共用片段（深淺色模式）
-│   │       └── vendor/            # 本地第三方 JS（/app 產生 QR code 用）
+│   │       └── vendor/            # 本地第三方 JS（axios、QR code）
 │   ├── requirements.txt           # 直接依賴範圍
 │   ├── requirements.lock.txt      # 生產依賴鎖版
 │   ├── requirements-dev.lock.txt  # 測試 / CI 依賴鎖版
@@ -64,6 +66,8 @@ photobooth-core/
 │       ├── accounts.json
 │       ├── fonts_meta.json        # 自訂字型元資料（按需生成）
 │       ├── gallery_config.json    # Gallery 啟用狀態 + 浮水印文字（按需生成）
+│       ├── gallery_hidden.json    # 不在首頁相簿公開的照片（按需生成）
+│       ├── photo_stats.json       # 活動統計，不含取件碼（按需生成）
 │       ├── announcement_config.json # 系統公告開關 + Markdown 文字（按需生成）
 │       ├── favicon.ico             # 管理員上傳的網站圖示（按需生成）
 │       ├── system_settings.json   # 後台調整過的系統參數（按需生成）
@@ -71,7 +75,7 @@ photobooth-core/
 │       ├── cloudflare_tunnel.json # Cloudflare Tunnel 設定（按需生成）
 │       ├── templates/             # 合成模板 PNG（按需生成）
 │       ├── templates.json         # 模板中繼資料與槽位座標（按需生成）
-│       ├── selfie_config.json     # 自拍活動開關（預設關閉，按需生成）
+│       ├── selfie_config.json     # 自拍活動開關、隱私告知、平板閒置秒數（按需生成）
 │       ├── line_config.json
 │       ├── ngrok_config.json
 │       ├── photo_codes.json
@@ -301,6 +305,10 @@ HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/�
 - [x] 後台加密備份（僅 `admin`；每份備份配一把專屬 `.pbkey` 金鑰，伺服器不保存金鑰）與上傳還原（維護模式、完整解密驗證、保留還原前資料），詳見[備份與還原](#備份與還原)
 - [x] 管理後台「開啟資料夾」快速開啟 incoming 目錄（跨平台；僅本機存取可用，ngrok 等遠端連線自動隱藏按鈕並由後端 403 雙重封鎖）
 - [x] 管理後台為左側選單 + 總覽頁，功能分 5 組（活動現場 / 網站 / 連線 / 安全 / 系統）
+- [x] 活動統計頁：每日拍攝張數、取件率、自拍與版型使用次數（從更新後開始累計；`admin` 可歸零）
+- [x] 總覽在儲存空間不足前先提醒（預設剩 2 GiB，可在「維運參數」調整）
+- [x] 公開相簿可逐張設為不公開（照片與取件不受影響）
+- [x] 自拍頁可只重拍其中一張、顯示隱私告知；共用平板用 `/app?kiosk=1` 開啟時，閒置會自動回到開始畫面
 - [x] 管理後台深/淺色模式切換（CSS variables + `data-theme`，偏好存 `localStorage`）
 - [x] 管理後台多語系（正體中文 / 英文，`data-i18n` 屬性 + `TRANSLATIONS` 物件，偏好存 `localStorage`）
 - [x] **全頁面多語系擴展**（login / index / download 全部支援 zh-TW / en；自動偵測 `navigator.language`，`zh` 開頭→繁中，其餘→英文；`localStorage('pb-lang')` 跨頁持久化，admin.html 手動切換後其他頁面跟隨）
@@ -323,7 +331,7 @@ HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/�
 - [x] IP 速率限制記憶體清理（`_session_cleanup_task` 每小時一併清理取件、版型、登入與自拍的孤兒鍵）
 - [x] 登入以 Axios `application/json` POST 提交；表單不使用原生 `method` / `action`
 - [x] CSP header 全面強化（補齊 `default-src`、`script-src`、`style-src`、`font-src`、`img-src`、`connect-src`、`form-action`，消除 ZAP 的 4 個 Medium CSP 警告）
-- [x] Axios CDN 加 SRI（`integrity="sha384-..."` + 固定版本 `axios@1.16.1`，防止 CDN 供應鏈攻擊）
+- [x] Axios 由本服務提供（固定版本 1.16.1，隨頁面送出），登入與後台不依賴外部 CDN
 - [x] 密碼雜湊比較改用 `hmac.compare_digest()`（消除 timing side channel，CWE-697）
 - [x] `delete_bg` / `delete_font` 消除 TOCTOU 競態（先 exists() 再 unlink() 改為直接 unlink() + 捕捉 FileNotFoundError，CWE-367）
 - [x] LINE API 呼叫設定 10 秒 timeout（防止 LINE 服務無回應時 worker 永久掛起）
@@ -445,6 +453,7 @@ HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/�
 | GET | `/api/admin/incoming` | 照片列表（含取件碼，新到舊分頁）。參數 `page`（預設 1，超出範圍回最後一頁）、`page_size`（預設 24，上限 200）、`q`（取件碼或檔名片段）；回傳 `photos`、`count`（符合數）、`total`（全部）、`page`、`pages` |
 | POST | `/api/admin/upload-incoming` | 單一請求上傳一張照片（JPG / PNG，最大 50 MB，內容不是照片時回 400）；管理介面支援多選並逐檔送出 |
 | GET | `/api/admin/incoming/thumb/{filename}` | 取得縮圖（480px；依 `Accept` 回傳 WebP 或 JPEG，有快取）|
+| PUT | `/api/admin/incoming/{filename}/gallery` | 設定單張照片是否在首頁相簿公開（`{"hidden": true}`）；不影響取件 |
 | DELETE | `/api/admin/incoming/{filename}` | 刪除單張 |
 | DELETE | `/api/admin/incoming` | 清除全部 |
 | POST | `/api/admin/open-incoming-folder` | 以系統檔案總管開啟 incoming 資料夾（僅限本機，遠端回傳 403）|
@@ -489,14 +498,25 @@ HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/�
 | GET | `/api/admin/gallery-settings` | 取得 Gallery 設定（需登入）|
 | POST | `/api/admin/gallery-settings` | 儲存 Gallery 設定（`enabled`、`watermark_text`）；浮水印變更時自動清除公開縮圖快取 |
 
+### 活動統計與儲存空間
+| 方法 | 端點 | 說明 |
+|------|------|------|
+| GET | `/api/admin/stats` | 每日張數、取件率、自拍與版型使用次數（需登入）|
+| POST | `/api/admin/stats/reset` | 統計歸零，不影響照片（僅 `admin`）|
+| GET | `/api/admin/storage-status` | 照片磁碟的剩餘空間與是否過低（需登入）|
+
 ### 自拍活動與模板（選用）
 首頁固定顯示前往 `/app` 的自拍按鈕（原本的管理後台按鈕已改掉；後台請直接開 `/admin`）。未上傳模板、未開啟「自拍活動」時，其餘行為與原本相同。合成結果寫入 `incoming/`，沿用取件碼、Gallery 與縮圖機制。
 
 完成合成後，`/app` 顯示預覽、取件碼、本機產生的 QR code 和取件連結；「再次拍攝」會重新載入可用版型，不會刪除已產生的照片。QR code 使用目前頁面的網址，跨裝置掃描時需使用掃描裝置可連線的 HTTPS 位址（例如 ngrok），不能使用 localhost。
 
+- **重拍單張**：拍完後點任一張縮圖即可只重拍那一張；也可以全部重拍。
+- **共用平板**：在平板開啟 `/app?kiosk=1`（後台「客戶自拍」頁可複製網址）。無人操作超過設定秒數（預設 60，可設 20–600）會清除畫面並回到開始，下一位看不到前一位的取件碼。客人用自己的手機開啟 `/app` 時不會自動返回。
+- **隱私告知**：自拍頁會顯示告知文字，可在後台「客戶自拍」頁修改；留空時使用內建文字。內建文字沒有寫保存期限與聯絡窗口，請依活動實際情況填寫。公開相簿開啟時會自動加註照片會公開。
+
 | 方法 | 端點 | 說明 |
 |------|------|------|
-| GET/POST | `/api/admin/selfie-settings` | 取得 / 儲存自拍活動開關（需登入）|
+| GET/POST | `/api/admin/selfie-settings` | 取得 / 儲存自拍活動開關、隱私告知（`privacy_notice`）與平板閒置秒數（`kiosk_idle_seconds`）（需登入）|
 | GET | `/api/admin/templates` | 模板列表（需登入）|
 | POST | `/api/admin/templates` | 上傳模板 PNG 並自動偵測透明槽位（`file`、選填 `name`；需登入）|
 | PUT | `/api/admin/templates/{id}` | 編輯模板名稱與相片框（需登入）|
@@ -566,7 +586,8 @@ LINE 交付沿用現有流程：客戶在 LINE 輸入取件碼取得 `/download/
 | `BACKUP_RESTORE_WINDOW_SECONDS` | `3600`（60 分鐘） | 後台還原從開始上傳起，上傳完備份檔並送出金鑰檔的時限；網路慢或備份很大時調高（後台可調） |
 | `BACKUP_RESTORE_MAX_UPLOAD_BYTES` | `53687091200`（50 GiB） | 後台上傳還原的備份檔大小上限 |
 | `BACKUP_WORK_DIR` | `backend/backup_work` | 後台建立備份與還原上傳（`restore/` 子目錄）的暫存目錄，必須在 storage 之外；啟動時會清空。需有足夠空間容納一份完整備份，還原約需備份大小的三倍 |
-| `MIN_FREE_STORAGE_BYTES` | `104857600`（100 MiB） | storage 磁碟剩餘空間低於此值時 `/health/ready` 回 503（後台可調） |
+| `MIN_FREE_STORAGE_BYTES` | `104857600`（100 MiB） | storage 磁碟剩餘空間低於此值時 `/health/ready` 回 503，並暫停客人自拍合成（後台可調） |
+| `LOW_STORAGE_WARNING_BYTES` | `2147483648`（2 GiB） | 剩餘空間低於此值時，後台總覽顯示提醒；`0` 為不提醒（後台可調） |
 | `WEB_CONCURRENCY` | `1` | 僅供 `PRODUCTION_MODE` 檢查；不是 1 時拒絕啟動（本服務只支援單一 worker）|
 | `TRUSTED_PROXY_IPS` | 空（不信任） | 逗號分隔的可信代理 IP，設定後才信任 `X-Forwarded-For`；例如 `127.0.0.1,::1`（放在 nginx 後方時使用）|
 
@@ -612,10 +633,10 @@ cd /path/to/photobooth-core/backend
 | 密碼輸入遮罩 | 改密碼透過頁內 Modal（`type="password"` 欄位）完成，不使用原生 `prompt()`（明碼顯示）|
 | 安全標頭 | `X-Content-Type-Options`、`X-Frame-Options: DENY`、`Referrer-Policy`、`Permissions-Policy`（僅 `/app` 設 `camera=(self)`，其他路徑為 `camera=()`）；HTTPS 環境下另加 `Strict-Transport-Security` |
 | 防爬蟲 | `/robots.txt` 全站 `Disallow: /`；所有回應帶 `X-Robots-Tag: noindex, nofollow, noarchive, noimageindex`，每個 HTML 頁也有同內容的 `<meta name="robots">`。不影響 LINE 等聊天軟體的連結預覽。ngrok 使用者可再套用後台「擋掉搜尋引擎與 AI 爬蟲」範本，在邊緣直接擋下 |
-| Content-Security-Policy | `default-src 'self'`；`script-src` 使用 per-request nonce（`secrets.token_urlsafe(16)`）+ jsdelivr 白名單，無 `unsafe-inline`；HTML 模板所有 attribute event handler 已移除並改用 `addEventListener`；**`style-src` 所有路徑（含 `/admin`）皆使用 per-request nonce，無 `unsafe-inline`**，外部樣式僅允許 fonts.googleapis.com；`font-src` 白名單 fonts.gstatic.com；`img-src` 允許 `data:` / `blob:`；`connect-src 'self'`；`form-action 'self'`；`frame-ancestors 'none'`；`object-src 'none'`；`base-uri 'self'` |
+| Content-Security-Policy | `default-src 'self'`；`script-src` 使用 per-request nonce（`secrets.token_urlsafe(16)`），不允許任何外部腳本來源，無 `unsafe-inline`；HTML 模板所有 attribute event handler 已移除並改用 `addEventListener`；**`style-src` 所有路徑（含 `/admin`）皆使用 per-request nonce，無 `unsafe-inline`**，外部樣式僅允許 fonts.googleapis.com；`font-src` 白名單 fonts.gstatic.com；`img-src` 允許 `data:` / `blob:`；`connect-src 'self'`；`form-action 'self'`；`frame-ancestors 'none'`；`object-src 'none'`；`base-uri 'self'` |
 | HTTP 掃描探測限制 | 所有 HTTP 路徑（含一般網頁）共用來源 IP 探測記錄；達門檻後暫時封鎖該來源的所有 HTTP 請求。有效路由錯誤、靜態掛載與 `/.well-known` 不計入一般未匹配 404 探測；WebSocket 不在此 middleware 範圍內，另由 WebSocket 認證與來源檢查保護 |
 | 客戶自拍 API | `/api/v1/customer/*` 為免登入的客戶流程；自拍合成仍檢查活動開關、IP 速率限制、request body 限制、單張 12 MiB／50M 像素上限及最多 2 個並行合成工作 |
-| Subresource Integrity | `login.html` / `admin.html` 的 Axios CDN 標籤加上 `integrity="sha384-..."` + 版本固定為 `axios@1.16.1`，瀏覽器驗證 hash 失敗時拒絕執行，防止 CDN 供應鏈攻擊 |
+| 第三方腳本 | Axios 與 QR code 函式庫都放在 `templates/vendor/` 隨頁面送出，瀏覽器不會從外部 CDN 載入任何腳本 |
 | 本機限定功能 | `open-incoming-folder` 端點驗證 TCP 連線來源 IP（非 `Host` header，防止 ngrok 環境下的 Host 偽造），非 localhost 回傳 403 |
 | LINE Webhook | 驗證 `X-Line-Signature`（HMAC-SHA256）|
 | 公開照片存取 | **Gallery**：公開內容僅有 480px 浮水印縮圖；Canvas 與右鍵/拖曳攔截只能降低一般另存便利，不能阻止使用者擷取瀏覽器已取得的資料。原圖需有效取件碼或管理員 session。**取件頁面**：`<img>` 顯示縮圖；下載按鈕優先使用 Web Share API（iOS 15+ / Android 86+），不支援時以 blob URL 下載 |

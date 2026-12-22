@@ -12,7 +12,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Cookie, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import Response
 
-from app import config, photo_library, photo_metadata, pickup_codes, schemas, thumbnails, web
+from app import config, photo_library, photo_metadata, pickup_codes, schemas, site_settings, thumbnails, web
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -51,7 +51,15 @@ async def list_incoming(
     pages = max(1, -(-count // page_size))
     page = min(page, pages)
     start = (page - 1) * page_size
-    photos = [{"filename": n, "code": pickup_codes.code_by_file.get(n)} for n in matched[start:start + page_size]]
+    try:
+        hidden = site_settings.load_gallery_hidden()
+    except (OSError, ValueError, RuntimeError):
+        logger.exception("照片集隱藏清單無法讀取")
+        hidden = frozenset()  # 照片管理仍要能用；公開照片集則會停止提供
+    photos = [
+        {"filename": n, "code": pickup_codes.code_by_file.get(n), "gallery_hidden": n in hidden}
+        for n in matched[start:start + page_size]
+    ]
     return {
         "photos": photos,
         "count": count,
@@ -95,6 +103,22 @@ async def get_incoming_thumb(
         config.WEBP_MEDIA_TYPE if fmt == config.WEBP_FORMAT else config.JPEG_MEDIA_TYPE,
         config.THUMB_CACHE_CONTROL,
     )
+
+
+@router.put(f"{config.API_ADMIN_PREFIX}/incoming/{{filename}}/gallery", tags=["Incoming"])
+async def set_photo_gallery_visibility(
+    filename: str,
+    request: schemas.PhotoGalleryRequest,
+    pb_session: Optional[str] = Cookie(default=None),
+) -> Dict[str, Any]:
+    """設定單張照片要不要出現在公開照片集；不影響取件。"""
+    web.require_auth(pb_session)
+    if not web.validate_filename_safety(filename):
+        raise HTTPException(status_code=400, detail="無效的檔案名稱")
+    if filename not in await asyncio.get_running_loop().run_in_executor(None, photo_library.scan_incoming_names):
+        raise HTTPException(status_code=404, detail=f"找不到照片: {filename}")
+    site_settings.set_gallery_hidden(filename, request.hidden)
+    return {"filename": filename, "gallery_hidden": request.hidden}
 
 
 @router.delete(f"{config.API_ADMIN_PREFIX}/incoming/{{filename}}", tags=["Incoming"])
@@ -157,7 +181,7 @@ async def upload_incoming(
         await loop.run_in_executor(None, dest.write_bytes, content)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"儲存失敗: {e}")
-    code, _ = await photo_library.publish(safe_name)
+    code, _ = await photo_library.publish(safe_name, source="upload")
     logger.info(f"✓ 管理員上傳照片: {safe_name}")
     return {"filename": safe_name, "code": code}
 

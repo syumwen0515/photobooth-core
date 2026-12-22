@@ -30,7 +30,9 @@ async def get_gallery_list() -> Dict[str, Any]:
         else:
             names = await asyncio.get_running_loop().run_in_executor(None, photo_library.scan_incoming_names)
             photo_library.gallery_list_cache[:] = [now, names]
-        return {"enabled": True, "photos": list(names), "count": len(names), "wm_version": wm_version}
+        hidden = site_settings.load_gallery_hidden()
+        names = [name for name in names if name not in hidden]
+        return {"enabled": True, "photos": names, "count": len(names), "wm_version": wm_version}
     except Exception:
         logger.exception("公開 Gallery 列表讀取失敗")
         raise HTTPException(status_code=503, detail="目前無法取得照片列表")
@@ -43,7 +45,13 @@ async def get_gallery_thumb_public(filename: str, request: Request = None) -> Re
     if not web.validate_filename_safety(filename):
         raise HTTPException(status_code=400, detail="無效的檔案名稱")
     src_path = config.INCOMING_DIR / filename
-    if not src_path.exists():
+    try:
+        hidden = filename in site_settings.load_gallery_hidden()
+    except (OSError, ValueError, RuntimeError):
+        logger.exception("照片集隱藏清單無法讀取")
+        raise HTTPException(status_code=503, detail="目前無法取得照片")
+    # 隱藏的照片與不存在的照片回應相同
+    if hidden or not src_path.exists():
         raise HTTPException(status_code=404, detail="找不到照片")
     try:
         src_path.resolve().relative_to(config.INCOMING_DIR.resolve())

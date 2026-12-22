@@ -4,7 +4,7 @@
     const _ov = {
         photos: null, selfie: null, templates: null, ngrok: null, ngrokUrl: '', cloudflare: null, cloudflareUrl: '',
         line: null, lineWebhook: '',
-        gallery: null, announcement: null, snow: null, proxyWarning: false, recent: null,
+        gallery: null, announcement: null, snow: null, proxyWarning: false, recent: null, storage: null,
     };
     let _ovRenderQueued = false;
 
@@ -60,6 +60,11 @@
         return row;
     }
 
+    function _formatFreeSpace(bytes) {
+        const mb = bytes / 1048576;
+        return mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${Math.floor(mb)} MB`;
+    }
+
     function _setNavDot(page, state) {
         const dot = document.getElementById(`navDot-${page}`);
         if (dot) dot.className = `nav-dot status-dot status-${state}`;
@@ -88,6 +93,12 @@
         document.getElementById('ovTiles').replaceChildren(...tiles);
 
         const attention = [];
+        if (_ov.storage?.low) {
+            const row = _ovRow(t(_ov.storage.blocked ? 'ov.warn.storageFull' : 'ov.warn.storageLow'),
+                t('ov.storageFree', _formatFreeSpace(_ov.storage.free_bytes)));
+            row.classList.add('ov-row-warn');
+            attention.push(row);
+        }
         if (_ov.selfie && _ov.templates === 0) attention.push(_ovRow(t('ov.warn.noTemplates'), t('ov.fix'), 'selfie'));
         if (_ov.line && !_ov.lineWebhook) attention.push(_ovRow(t('ov.warn.lineNoUrl'), t('ov.fix'), 'ngrok'));
         if (_ov.cloudflare && !_ov.cloudflareUrl) attention.push(_ovRow(t('cf.warnNoUrl'), t('ov.fix'), 'cloudflare'));

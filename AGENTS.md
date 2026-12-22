@@ -13,7 +13,7 @@
 - [安全性規則](#安全性規則)
 - [常見工作模式](#常見工作模式)
 - [前端修改](#前端修改)
-  - [Axios CDN SRI](#axios-cdn-sri)
+  - [本地第三方 JS](#本地第三方-js)
   - [CSP 外部資源白名單](#csp-外部資源白名單)
   - [CSP Nonce](#csp-nonce)
   - [深色與淺色模式](#深色與淺色模式)
@@ -35,7 +35,7 @@
 | 圖片處理 | Pillow + numpy（Pillow 操作必須用 `run_in_executor` 非同步化；numpy 僅用於模板透明槽位偵測）|
 | 外網穿透 | pyngrok；Cloudflare Tunnel（cloudflared 子程序）|
 | LINE 整合 | line-bot-sdk v3 |
-| 前端 | 純 HTML + Axios CDN（無建置工具）；各頁樣式以頁面內 CSS 維護 |
+| 前端 | 純 HTML + Axios（本地檔案，無建置工具）；各頁樣式以頁面內 CSS 維護 |
 
 ---
 
@@ -94,6 +94,7 @@ backend/app/
 │   ├── pages.py  live.py  system.py        ← 頁面／WebSocket／狀態與健康檢查
 │   ├── accounts.py  settings.py  logs.py  reset.py  backups.py  ← 後台帳號、參數、日誌、重置、備份還原
 │   ├── site.py  gallery.py  incoming.py    ← 網站外觀與內容／照片集／拍攝照片
+│   ├── stats.py                            ← 活動統計／儲存空間狀態
 │   ├── ngrok.py  cloudflare.py  line.py    ← 對外連線
 │   └── pickup.py  selfie.py  templates.py  ← 取件／客人自拍／模板管理
 ├── schemas.py       ← 所有 request body 的 Pydantic 模型
@@ -110,6 +111,8 @@ backend/app/
 ├── photo_library.py ← 照片共用流程：publish()（取件碼 + 通知）、delete_photos()、列出檔案
 ├── photo_events.py  ← 新照片通知：同一張照片只通知後台一次
 ├── pickup_codes.py  ← 取件碼產生、儲存、查詢與猜錯暫停
+├── photo_stats.py   ← 活動統計：每日張數、取件率、版型使用（不存取件碼）
+├── storage_space.py ← 磁碟剩餘空間：過低提醒與暫停自拍的共用判斷
 ├── watcher.py       ← Watchdog 監聽 incoming/（新增與改名），寫入完成後呼叫 on_photo
 ├── realtime.py      ← 後台 WebSocket 連線管理（manager、photo_announcer）
 ├── thumbnails.py    ← 縮圖、浮水印、可快取的圖片回應
@@ -147,7 +150,7 @@ backend/app/
     ├── download.html
     ├── pickup.html  ← 網頁取件：輸入取件碼（/pickup → POST /api/pickup → /download/{code}）
     ├── partials/public_theme.html ← 前台深淺色模式共用片段（/app、/pickup、/download）
-    └── vendor/      ← 本地第三方 JS（qrcode-generator，供 /app 產生 QR code）
+    └── vendor/      ← 本地第三方 JS（axios 供登入頁與後台、qrcode-generator 供 /app）
 ```
 
 `storage/` 目錄由程式自動建立，不應納入版本控制（`accounts.json` 含密碼雜湊，`line_config.json` 含 API Token）。
@@ -162,6 +165,11 @@ backend/app/
 **Gallery 設定：**
 - `storage/gallery_config.json` — `{"enabled": false, "watermark_text": "..."}` （預設值定義在 `config.py` 的 `GALLERY_CONFIG_DEFAULTS`）
 - 浮水印文字變更時，呼叫 `invalidate_public_thumbs()` 刪除所有 `pub_*.webp`；啟動時 `sync_wm_font_cache()` 比對 `THUMB_DIR/wm_font.marker`，浮水印字型改變也會清快取；`/api/gallery` 回應帶 `wm_version`（`md5(浮水印文字|字型路徑)` 前 8 碼），前端縮圖 URL 帶 `?v={wm_version}` 使瀏覽器快取同步失效
+
+- `storage/gallery_hidden.json` — 不公開的照片檔名；刪除照片時一併移除
+
+**活動統計：**
+- `storage/photo_stats.json` — 各日張數、取件數與版型使用次數；系統重置會清除，刪除照片不會減少已累計的張數
 
 **系統公告：**
 - `storage/announcement_config.json` — `{"enabled": false, "content": ""}`（預設停用，Markdown 內容最多 800 字）
@@ -225,6 +233,11 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 
 | 日期 | 決策 | 原因 |
 |------|------|------|
+| 2026-12-22 | axios 改放 `templates/vendor/` 隨頁面送出，CSP 移除 `cdn.jsdelivr.net`；Google Fonts 樣式改由腳本加入，不阻擋頁面顯示 | 使用者選定。實測 CDN 連不到時，登入按鈕沒有反應也沒有錯誤訊息 |
+| 2026-12-22 | 總覽在空間低於 `LOW_STORAGE_WARNING_BYTES`（預設 2 GiB）時提醒，判斷集中到 `storage_space.status()` | 使用者選定。原本只有 `/health/ready` 看得到，現場要等到自拍失敗才知道 |
+| 2026-12-22 | 首頁相簿可逐張隱藏，名單存 `gallery_hidden.json`；名單讀不出來時公開相簿回 503 | 使用者選定。客人要求不公開時，原本只能刪照片或關掉整個相簿；名單損壞時寧可不顯示，也不公開已隱藏的照片 |
+| 2026-12-22 | 自拍頁可重拍單張；共用平板以 `?kiosk=1` 啟用閒置返回；顯示隱私告知 | 使用者選定。閒置返回不能套用到客人自己的手機，否則取件碼會在客人存下前消失 |
+| 2026-12-22 | 活動統計存 `photo_stats.json`，由 `photo_library.publish()` 與取件下載記錄；不存取件碼，寫入失敗只記日誌 | 使用者選定。照片刪除後統計仍要保留；統計失敗不能影響拍照與取件 |
 | 2026-12-22 | `main.py`（4,358 行）拆成 `routes/`（17 個檔案）與共用模組；跨模組使用的名稱去掉開頭底線、設定改以 `config.NAME` 讀取。本文件較早的紀錄已換成新名稱 | 使用者要求。單一檔案已難以維護，修改一處容易漏掉其他地方。拆分時比對過路由、OpenAPI 與 middleware 順序，前後完全相同 |
 | 2026-12-22 | `admin.html`（7,333 行）拆成 `templates/admin/` 的頁面、樣式與腳本，伺服器載入時併回一頁 | 使用者要求。送出的內容與拆分前逐位元組相同，沿用 per-request nonce，不需要建置工具，也不增加瀏覽器請求 |
 | 2026-12-22 | 照片的發布與刪除集中到 `photo_library`；系統重置改為逐項步驟清單；啟動、還原、重置共用 LINE 重新載入與快取清除 | 相同步驟原本各寫一份（發布 3 處、刪除 2 處），其中一處漏改就會不一致；功能與訊息不變 |
@@ -358,7 +371,10 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 - **不得**對公開縮圖端點（`/api/gallery/thumb/{filename}`）加上 Auth 保護後省略浮水印 — 浮水印是防止 DevTools 直接取圖的最後防線
 - **不得**直接傳 `Path` 物件給 `Image.open()` — 必須改用 `io.BytesIO(path.read_bytes())`
 - **不得**縮減 `add_security_headers` 中的 CSP 指令 — 若需新增外部資源來源（CDN、字型服務），應將其加入對應指令白名單，而非移除限制
-- **不得**移除 `axios@1.16.1` script tag 的 `integrity` 屬性，或將 CDN URL 改回無版本形式（`npm/axios/dist/axios.min.js`）；升級 axios 版本時必須同步更新 URL 和 hash
+- **不得**把 axios 或其他腳本改回從外部 CDN 載入，或在 `script-src` 加入外部來源 — 場地網路連不到 CDN 時會無法登入
+- **不得**讓公開相簿在 `gallery_hidden.json` 讀取失敗時當成「沒有隱藏的照片」— 必須回 503；新增其他公開列出照片的端點時，同樣要排除隱藏的照片
+- **不得**讓 `/app` 在沒有 `?kiosk=1` 時自動清除畫面 — 客人自己的手機要保留取件碼
+- **不得**在 `photo_stats.json` 寫入取件碼，或讓統計失敗影響拍照與取件；照片來源（自拍、版型）由 `photo_library.publish()` 的參數傳入
 - **不得**在 login form 加回 `method="post"` 或 `action="..."` 屬性 — 登入由 axios JSON POST 提交，並以 CSRF token 和 Origin 驗證保護。
 - **不得**在管理端狀態變更、登入或 WebSocket 移除 CSRF／Origin／IP 白名單或 Session 檢查；新的管理路由應納入既有管理端保護範圍。
 - **不得**在 `update_gallery_settings` 移除 `invalidate_public_thumbs()` 呼叫 — 浮水印已 bake 進縮圖，不清快取舊浮水印永不消失
@@ -438,7 +454,7 @@ async def public_thing(code: str, request: Request) -> ...:
 
 ## 前端修改
 
-`templates/` 下的 HTML 是純靜態檔案，Axios 從 CDN 載入。沒有建置流程，直接編輯檔案即可。
+`templates/` 下的 HTML 是純靜態檔案，第三方 JS 放在 `templates/vendor/`。沒有建置流程，直接編輯檔案即可。
 
 除後台外，樣式和翻譯物件留在各頁 HTML。後台拆在 `templates/admin/`：
 
@@ -449,22 +465,11 @@ async def public_thing(code: str, request: Request) -> ...:
 
 修改前端後，若伺服器已啟動，需設 `RELOAD_ADMIN_HTML=true` 或重啟伺服器（預設會快取 HTML）。
 
-### Axios CDN SRI
+### 本地第三方 JS
 
-`login.html` 與 `admin.html` 的 axios `<script>` tag 已鎖定版本與 integrity hash：
+`login.html`、`admin.html` 用 `/* __PB_INCLUDE__ vendor/axios-1.16.1.min.js */` 把 axios 併進頁面，不從 CDN 載入：場地網路擋住或連不到 CDN 時，登入頁會完全沒有反應。
 
-```html
-<script src="https://cdn.jsdelivr.net/npm/axios@1.16.1/dist/axios.min.js"
-        integrity="sha384-LEhCeSYMzzIZgXNDqOnt039uBFADh2Yf9gaWTpae2Da9UHXEkW6C95emO9aEKIlp"
-        crossorigin="anonymous"></script>
-```
-
-升級 axios 時必須同步更新兩個 HTML 的 URL 和 hash。計算新 hash 的方式：
-
-```bash
-curl -s https://cdn.jsdelivr.net/npm/axios@X.Y.Z/dist/axios.min.js | \
-  openssl dgst -sha384 -binary | openssl base64 -A
-```
+升級 axios：從 npm 官方套件取出 `dist/axios.min.js`，確認套件的 integrity，刪掉結尾的 `sourceMappingURL` 註解，以含版本號的檔名放進 `templates/vendor/`，再更新兩個 HTML 的引用並刪除舊檔。
 
 ### CSP 外部資源白名單
 
@@ -472,7 +477,7 @@ curl -s https://cdn.jsdelivr.net/npm/axios@X.Y.Z/dist/axios.min.js | \
 
 | 指令 | 允許來源 |
 |------|---------|
-| `script-src` | `cdn.jsdelivr.net` |
+| `script-src` | 無（只允許本站與 nonce） |
 | `style-src` | `fonts.googleapis.com` |
 | `font-src` | `fonts.gstatic.com` |
 
@@ -507,7 +512,7 @@ async def add_security_headers(request: Request, call_next):
     response = await call_next(request)
     response.headers["Content-Security-Policy"] = (
         "default-src 'self'; "
-        f"script-src 'self' 'nonce-{nonce}' https://cdn.jsdelivr.net; "
+        f"script-src 'self' 'nonce-{nonce}'; "
         f"style-src 'self' 'nonce-{nonce}' https://fonts.googleapis.com; "
         "font-src 'self' https://fonts.gstatic.com; "
         "img-src 'self' data: blob:; "
@@ -566,13 +571,7 @@ html = apply_nonce(get_html("download.html"), request.state.csp_nonce).replace("
 <script nonce="__CSP_NONCE__"> /* 主 JS */ </script>
 ```
 
-帶 `src` 的 **Axios CDN script** 不需加 nonce，已由 domain 白名單覆蓋：
-
-```html
-<!-- 不需修改 -->
-<script src="https://cdn.jsdelivr.net/npm/axios@1.16.1/dist/axios.min.js"
-        integrity="sha384-..." crossorigin="anonymous"></script>
-```
+第三方 JS 同樣以 `__PB_INCLUDE__` 併進帶 nonce 的 `<script>`，沒有外部腳本。
 
 #### 驗收標準
 
@@ -666,7 +665,7 @@ navigator.language               ← zh 開頭 → 'zh-TW'；其餘 → 'en'
 - **權限**：只有 admin 能用的卡片預設加 `hidden`，在 `loadAccounts()` 依權限切換；整頁卡片都隱藏時，選單項目會自動隱藏（`updateNavVisibility()`）。
 - **需要密碼的操作**一律在按下後用 `confirmAction(message, { requirePassword: true })` 跳視窗，不要在卡片裡放密碼欄位。
 - **輪詢**（效能、日誌）只在該頁顯示時進行：用 `isPageActive('<id>')` 判斷，切頁時由 `onPageShown()` 觸發。
-- **總覽**從各頁已載入的資料彙整（`setOverview({...})`），不要為總覽另外打 API。
+- **總覽**從各頁已載入的資料彙整（`setOverview({...})`），不要為總覽另外打 API；唯一例外是 `/api/admin/storage-status`（沒有其他頁面載入這項資料）。
 - **手機版（≤760px）**：按鈕文字一律不換行；按鈕至少 44px 高、輸入框 16px 字（iPhone 點進去才不會放大畫面）；確認與改密碼視窗維持畫面置中（使用者不要底部彈出）。新增按鈕列時加上對應 class：標題列右側按鈕群 `.card-head-actions`（換到標題下方一排等寬）、一排按鈕 `.btn-row`（等寬平分）、單獨一顆 `.m-full`（撐滿）、文字＋按鈕並排 `.m-stack`（改上下排）、標籤＋欄位 `.field-row`（標籤在上）、兩欄表單 `.m-one-col`。`.card-actions` 在手機上會自動平分。改完用 375／390 寬截圖確認。
 
 ---

@@ -4,9 +4,9 @@
 """
 
 from pathlib import Path
-from typing import Any, Iterable, List, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-from app import config, pickup_codes, realtime, thumbnails
+from app import config, photo_stats, pickup_codes, realtime, site_settings, thumbnails
 
 gallery_list_cache: List[Any] = []  # [monotonic 時間, 檔名列表]；空 list 表示無快取
 
@@ -23,9 +23,14 @@ def scan_incoming_names() -> List[str]:
     return [n for n, _ in paths]
 
 
-async def publish(filename: str) -> Tuple[str, bool]:
-    """指派取件碼並通知後台；回傳 (取件碼, 這次是否真的通知)。同一張照片重複呼叫不會重複通知。"""
+async def publish(
+    filename: str, source: str = "camera", template: Optional[Dict[str, Any]] = None,
+) -> Tuple[str, bool]:
+    """指派取件碼、計入統計並通知後台；回傳 (取件碼, 這次是否真的通知)。同一張照片重複呼叫不會重複計算。"""
+    is_new = filename not in pickup_codes.code_by_file
     code = pickup_codes.assign_code(filename)
+    if is_new:
+        photo_stats.record_capture(filename, source, template)
     return code, await realtime.photo_announcer.announce(filename, code)
 
 
@@ -47,4 +52,6 @@ def delete_photos(paths: Iterable[Path]) -> Tuple[List[str], List[str]]:
     gallery_list_cache.clear()
     if deleted:
         pickup_codes.save_photo_codes()
+        photo_stats.forget(deleted)
+        site_settings.forget_gallery_hidden(deleted)
     return deleted, errors

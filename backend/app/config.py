@@ -171,6 +171,13 @@ GALLERY_CONFIG_DEFAULTS: dict = {
     "watermark_text": "風嶺拍貼機",
 }
 
+# 不放進公開照片集的照片（檔名清單）
+GALLERY_HIDDEN_FILE = STORAGE_DIR / "gallery_hidden.json"
+
+# 活動統計（拍攝數、取件數、模板使用次數）
+PHOTO_STATS_FILE = STORAGE_DIR / "photo_stats.json"
+API_ADMIN_STATS_ROUTE = f"{API_ADMIN_PREFIX}/stats"
+
 # 系統公告設定
 ANNOUNCEMENT_CONFIG_FILE = STORAGE_DIR / "announcement_config.json"
 ANNOUNCEMENT_CONFIG_DEFAULTS: dict = {
@@ -241,6 +248,8 @@ MAX_FONT_UPLOAD_FILES = 5
 DEFAULT_REQUEST_BODY_LIMIT_BYTES = 1 * 1024 * 1024
 MULTIPART_OVERHEAD_LIMIT_BYTES = 1 * 1024 * 1024
 MIN_FREE_STORAGE_BYTES = int(os.getenv("MIN_FREE_STORAGE_BYTES", str(100 * 1024 * 1024)))
+# 剩餘空間低於此值時，後台總覽先提醒；低於 MIN_FREE_STORAGE_BYTES 才會暫停受理自拍
+LOW_STORAGE_WARNING_BYTES = int(os.getenv("LOW_STORAGE_WARNING_BYTES", str(2 * 1024 ** 3)))
 
 # 安全設定
 # 設 SECURE_COOKIES=true 可在 HTTPS 環境（如 ngrok）下強制 secure cookie
@@ -334,6 +343,8 @@ if min(SCAN_DETECT_WINDOW_SECONDS, SCAN_BLOCK_THRESHOLD, SCAN_BLOCK_DURATION_SEC
     raise ValueError("SCAN_DETECT_WINDOW_SECONDS, SCAN_BLOCK_THRESHOLD and SCAN_BLOCK_DURATION_SECONDS must be positive")
 if MIN_FREE_STORAGE_BYTES < 0 or MAX_FONT_UPLOAD_FILES <= 0:
     raise ValueError("MIN_FREE_STORAGE_BYTES must be non-negative and MAX_FONT_UPLOAD_FILES must be positive")
+if LOW_STORAGE_WARNING_BYTES < 0:
+    raise ValueError("LOW_STORAGE_WARNING_BYTES must be non-negative")
 if any(not path.startswith("/") or path == "/" or "*" in path[:-1] or path == "/*"
        for path in SCAN_SENSITIVE_PATHS):
     raise ValueError("SCAN_SENSITIVE_PATHS entries must be absolute paths with an optional trailing *")
@@ -351,7 +362,16 @@ TRUSTED_PROXY_IPS: set = {ip.strip() for ip in _trusted_proxy_env.split(",") if 
 TEMPLATES_DIR = STORAGE_DIR / "templates"
 TEMPLATES_META_FILE = STORAGE_DIR / "templates.json"
 SELFIE_CONFIG_FILE = STORAGE_DIR / "selfie_config.json"
-SELFIE_CONFIG_DEFAULTS: dict = {"enabled": False}
+SELFIE_CONFIG_DEFAULTS: dict = {
+    "enabled": False,
+    # 共用裝置（/app?kiosk=1）閒置多久後自動回到開始畫面
+    "kiosk_idle_seconds": 60,
+    # 自拍頁的「照片使用說明」；空字串 = 使用頁面內建的說明（中英文）
+    "privacy_notice": "",
+}
+SELFIE_KIOSK_IDLE_MIN_SECONDS = 20
+SELFIE_KIOSK_IDLE_MAX_SECONDS = 600
+SELFIE_PRIVACY_NOTICE_MAX_LENGTH = 500
 API_CUSTOMER_PREFIX = "/api/v1/customer"
 SELFIE_PAGE_ROUTE = "/app"
 # 前台（自拍／取件／照片頁）共用的深淺色模式片段：模板 <head> 內放佔位符，由 main._with_public_theme() 換成片段內容
@@ -488,6 +508,8 @@ SYSTEM_SETTING_SPECS = (
      "default": SCAN_BLOCK_DURATION_SECONDS, "min": 30, "max": 24 * 60 * 60, "ui_scale": 1},
     {"key": "min_free_storage_bytes", "env": "MIN_FREE_STORAGE_BYTES", "kind": "int",
      "default": MIN_FREE_STORAGE_BYTES, "min": 0, "max": 1024 ** 4, "ui_scale": 1024 * 1024},
+    {"key": "low_storage_warning_bytes", "env": "LOW_STORAGE_WARNING_BYTES", "kind": "int",
+     "default": LOW_STORAGE_WARNING_BYTES, "min": 0, "max": 1024 ** 4, "ui_scale": 1024 * 1024},
     {"key": "backup_restore_window_seconds", "env": "BACKUP_RESTORE_WINDOW_SECONDS", "kind": "int",
      "default": BACKUP_RESTORE_WINDOW_SECONDS, "min": 5 * 60, "max": 24 * 60 * 60, "ui_scale": 60},
     {"key": "log_level", "env": "LOG_LEVEL", "kind": "choice",
@@ -575,7 +597,9 @@ AUDIT_ACTION_LABELS = {
     ("DELETE", f"{API_ADMIN_PREFIX}/fonts/{{filename}}"): "刪除字型",
     ("DELETE", f"{API_ADMIN_PREFIX}/incoming/{{filename}}"): "刪除照片",
     ("DELETE", f"{API_ADMIN_PREFIX}/incoming"): "清空所有照片",
+    ("PUT", f"{API_ADMIN_PREFIX}/incoming/{{filename}}/gallery"): "切換照片集顯示",
     ("POST", f"{API_ADMIN_PREFIX}/upload-incoming"): "上傳照片",
+    ("POST", f"{API_ADMIN_STATS_ROUTE}/reset"): "活動統計歸零",
     ("POST", f"{API_ADMIN_PREFIX}/open-incoming-folder"): "開啟照片資料夾",
     ("POST", f"{API_ADMIN_PREFIX}/ngrok/domain"): "修改 ngrok 網域",
     ("POST", f"{API_ADMIN_PREFIX}/ngrok/token"): "修改 ngrok Token",

@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException, Request
 
-from app import app_state, config, rate_limits, request_security, scan_guard
+from app import app_state, config, photo_stats, rate_limits, request_security, scan_guard
 from app.persistence import atomic_write_json
 
 logger = logging.getLogger(__name__)
@@ -185,6 +185,7 @@ def assign_codes_for_existing_incoming() -> None:
         for p in config.INCOMING_DIR.iterdir():
             if p.suffix.lower() in config.SUPPORTED_IMAGE_FORMATS and p.name not in code_by_file:
                 assign_code(p.name)
+                photo_stats.record_capture(p.name, "camera")  # 服務停止期間由相機放入
                 assigned += 1
         if assigned:
             logger.info(f"✓ 已為 {assigned} 張現有照片補發取件碼")

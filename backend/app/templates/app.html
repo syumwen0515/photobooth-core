@@ -74,7 +74,23 @@
         }
         .progress { text-align: center; font-size: 0.6rem; letter-spacing: 0.22em; color: rgba(var(--pb-ink), 0.55); }
         .shots { display: flex; gap: 6px; justify-content: center; flex-wrap: wrap; }
-        .shots img { width: 56px; height: 56px; object-fit: cover; border-radius: 2px; border: 1px solid rgba(var(--pb-ink), 0.15); }
+        .shot {
+            position: relative; width: 56px; height: 56px; padding: 0; overflow: hidden; cursor: pointer;
+            border: 1px solid rgba(var(--pb-ink), 0.15); border-radius: 2px; background: none;
+            -webkit-appearance: none; appearance: none;
+        }
+        .shot img { width: 100%; height: 100%; object-fit: cover; display: block; }
+        .shot::after {
+            content: '↻'; position: absolute; right: 2px; bottom: 2px; width: 18px; height: 18px;
+            font-size: 12px; line-height: 18px; text-align: center; border-radius: 50%;
+            color: #fff; background: rgba(0, 0, 0, 0.55);
+        }
+        .shot[aria-pressed="true"] { outline: 2px solid rgba(var(--pb-ink), 0.8); outline-offset: 2px; }
+        .shots-hint { text-align: center; font-size: 0.72rem; line-height: 1.6; color: rgba(var(--pb-ink), 0.65); font-weight: 300; }
+        .privacy { display: flex; flex-direction: column; gap: 6px; padding-top: 14px; border-top: 1px solid rgba(var(--pb-ink), 0.12); font-size: 0.75rem; line-height: 1.7; font-weight: 300; color: rgba(var(--pb-ink), 0.7); }
+        .privacy h2 { font-size: 0.75rem; font-weight: 400; color: rgba(var(--pb-ink), 0.85); }
+        .privacy p { white-space: pre-line; overflow-wrap: anywhere; }
+        .idle-notice { text-align: center; font-size: 0.8rem; line-height: 1.6; font-weight: 400; color: rgba(var(--pb-ink), 0.85); }
 
         .btn {
             display: block; width: 100%; padding: 12px 0;
@@ -133,6 +149,11 @@
     <section id="view-select" hidden>
         <p class="hint" data-i18n="app.pick">請選擇版型</p>
         <div id="tpl-list" class="tpl-list"></div>
+        <div class="privacy">
+            <h2 data-i18n="app.privacyTitle">照片使用說明</h2>
+            <p id="privacy-text"></p>
+            <p id="privacy-gallery" data-i18n="app.privacyGallery" hidden></p>
+        </div>
     </section>
 
     <section id="view-camera" hidden>
@@ -142,12 +163,14 @@
         </div>
         <p id="progress" class="progress"></p>
         <div id="shots" class="shots"></div>
+        <p id="shots-hint" class="shots-hint" data-i18n="app.tapToRetake" hidden>點一張照片，可以只重拍那一張</p>
         <div class="actions">
             <button id="btn-shoot" class="btn btn-primary" data-i18n="app.shoot">拍攝</button>
             <button id="btn-submit" class="btn btn-primary" data-i18n="app.submit" hidden>完成並合成</button>
             <button id="btn-upload" class="btn" data-i18n="app.upload">從相簿選取照片</button>
             <input id="file-input" type="file" accept="image/*" multiple hidden>
-            <button id="btn-retake" class="btn" data-i18n="app.retake" hidden>重拍</button>
+            <button id="btn-cancel-retake" class="btn" data-i18n="app.cancelRetake" hidden>保留原本的照片</button>
+            <button id="btn-retake" class="btn" data-i18n="app.retake" hidden>全部重拍</button>
             <button id="btn-back" class="btn" data-i18n="app.back">重新選擇版型</button>
         </div>
     </section>
@@ -174,6 +197,7 @@
         </div>
     </section>
 
+    <p id="idle-notice" class="idle-notice" role="status" hidden></p>
     <p id="error" class="error"></p>
 </div>
 
@@ -193,7 +217,15 @@
             'app.pick': '請選擇版型',
             'app.shoot': '拍攝',
             'app.submit': '完成並合成',
-            'app.retake': '重拍',
+            'app.retake': '全部重拍',
+            'app.retaking': '重拍第 {n} 張',
+            'app.cancelRetake': '保留原本的照片',
+            'app.tapToRetake': '點一張照片，可以只重拍那一張',
+            'app.shotLabel': '重拍第 {n} 張',
+            'app.privacyTitle': '照片使用說明',
+            'app.privacyDefault': '照片只用於製作你的拍貼和提供取件，存放在主辦單位的主機上。想知道照片會保存多久，或想刪除照片，請洽現場工作人員並提供取件碼。',
+            'app.privacyGallery': '你的照片也可能以加上浮水印的縮圖，公開在本站首頁的照片集。',
+            'app.idle': '{n} 秒後回到開始畫面，點一下畫面可以繼續',
             'app.upload': '從相簿選取照片',
             'app.back': '重新選擇版型',
             'app.progress': '第 {n} / {total} 張',
@@ -220,7 +252,15 @@
             'app.pick': 'Choose a layout',
             'app.shoot': 'Shoot',
             'app.submit': 'Finish & Compose',
-            'app.retake': 'Retake',
+            'app.retake': 'Retake all',
+            'app.retaking': 'Retaking photo {n}',
+            'app.cancelRetake': 'Keep the original photo',
+            'app.tapToRetake': 'Tap a photo to retake just that one',
+            'app.shotLabel': 'Retake photo {n}',
+            'app.privacyTitle': 'How your photos are used',
+            'app.privacyDefault': 'Your photos are only used to make your photo strip and let you pick it up. They are stored on the organizer\'s server. To ask how long they are kept, or to have them deleted, talk to the staff and give them your pickup code.',
+            'app.privacyGallery': 'Your photos may also appear as watermarked thumbnails in the public gallery on this site\'s homepage.',
+            'app.idle': 'Returning to the start in {n} s. Tap the screen to continue.',
             'app.upload': 'Choose from library',
             'app.back': 'Choose another layout',
             'app.progress': 'Photo {n} / {total}',
@@ -267,13 +307,22 @@
     var COUNTDOWN_SECONDS = 3;
     var _template = null;
     var _stream = null;
-    var _shots = [];          // [{blob, url}]
+    var _shots = [];          // [{blob, url, img, btn}]
+    var _retakeIndex = -1;    // 正在重拍第幾張（從 0 起算）；-1 = 一般拍攝
+    var _view = 'loading';
+    /* 共用平板：/app?kiosk=1，閒置後自動回到開始畫面；客人自己的手機不會，避免取件碼消失 */
+    var KIOSK = new URLSearchParams(window.location.search).get('kiosk') === '1';
+    var IDLE_NOTICE_SECONDS = 15;
+    var _idleSeconds = 60;
+    var _lastActivity = Date.now();
     var _busy = false;
     var _templateUrls = [];
     var _templateGeneration = 0;
 
     function $(id) { return document.getElementById(id); }
     function showView(name) {
+        _view = name;
+        _lastActivity = Date.now();
         ['loading', 'closed', 'insecure', 'select', 'camera', 'result'].forEach(function (v) {
             $('view-' + v).hidden = (v !== name);
         });
@@ -300,6 +349,9 @@
             if (!r.ok) throw new Error('fail');
             var data = await r.json();
             if (!data.enabled || !data.templates.length) { showView('closed'); return; }
+            _idleSeconds = data.kiosk_idle_seconds || _idleSeconds;
+            $('privacy-text').textContent = data.privacy_notice || t('app.privacyDefault');
+            $('privacy-gallery').hidden = !data.gallery_public;
             await renderTemplates(data.templates);
             showView('select');
         } catch (e) {
@@ -353,15 +405,22 @@
         setError('');
         _template = tpl;
         resetShots();
+        var stream = null;
         try {
-            _stream = await navigator.mediaDevices.getUserMedia({
+            stream = await navigator.mediaDevices.getUserMedia({
                 video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 960 } },
                 audio: false
             });
         } catch (e) {
-            setError(t('app.camDenied'));
-            _stream = null;
+            if (_template === tpl) setError(t('app.camDenied'));
         }
+        if (_template !== tpl) {
+            /* 等待相機授權時已離開這個版型 */
+            if (stream) stream.getTracks().forEach(function (tr) { tr.stop(); });
+            return;
+        }
+        stopCamera();
+        _stream = stream;
         var video = $('cam-video');
         video.srcObject = _stream;
         var slot = _template.slots[0];
@@ -382,26 +441,36 @@
     function resetShots() {
         _shots.forEach(function (s) { URL.revokeObjectURL(s.url); });
         _shots = [];
+        _retakeIndex = -1;
         $('shots').textContent = '';
     }
 
     function updateProgress() {
         var total = _template.slots.length;
-        var done = _shots.length >= total;
-        $('progress').textContent = done
+        var retaking = _retakeIndex >= 0;
+        var done = !retaking && _shots.length >= total;
+        $('progress').textContent = retaking
+            ? t('app.retaking', { n: _retakeIndex + 1 })
+            : done
             ? t('app.done', { total: total })
             : t('app.progress', { n: _shots.length + 1, total: total });
         $('btn-shoot').hidden = done || !_stream;
         $('btn-upload').hidden = done;
         $('btn-submit').hidden = !done;
-        $('btn-retake').hidden = _shots.length === 0;
-        var slot = _template.slots[Math.min(_shots.length, total - 1)];
+        $('btn-retake').hidden = _shots.length === 0 || retaking;
+        $('btn-cancel-retake').hidden = !retaking;
+        $('btn-back').hidden = retaking;
+        $('shots-hint').hidden = _shots.length === 0 || retaking;
+        _shots.forEach(function (s, i) { s.btn.setAttribute('aria-pressed', String(i === _retakeIndex)); });
+        var slot = _template.slots[Math.min(currentShotIndex(), total - 1)];
         $('cam-box').style.aspectRatio = slot.width + ' / ' + slot.height;
     }
 
+    function currentShotIndex() { return _retakeIndex >= 0 ? _retakeIndex : _shots.length; }
+
     function captureFrame() {
         var video = $('cam-video');
-        var slot = _template.slots[_shots.length];
+        var slot = _template.slots[currentShotIndex()];
         var vw = video.videoWidth, vh = video.videoHeight;
         if (!vw || !vh) return Promise.reject(new Error('no video'));
         /* Crop the source to the slot aspect ratio so the capture matches the preview */
@@ -445,23 +514,55 @@
 
     async function addShot(blob) {
         var url = URL.createObjectURL(blob);
-        _shots.push({ blob: blob, url: url });
+        if (_retakeIndex >= 0) {
+            var old = _shots[_retakeIndex];
+            URL.revokeObjectURL(old.url);
+            old.blob = blob;
+            old.url = url;
+            old.img.src = url;
+            _retakeIndex = -1;
+            updateProgress();
+            return;
+        }
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'shot';
+        btn.setAttribute('aria-label', t('app.shotLabel', { n: _shots.length + 1 }));
         var thumb = document.createElement('img');
         thumb.src = url;
         thumb.alt = '';
-        $('shots').appendChild(thumb);
+        btn.appendChild(thumb);
+        $('shots').appendChild(btn);
+        _shots.push({ blob: blob, url: url, img: thumb, btn: btn });
         updateProgress();
     }
+
+    $('shots').addEventListener('click', function (e) {
+        var btn = e.target.closest('.shot');
+        if (!btn || _busy) return;
+        var index = _shots.findIndex(function (s) { return s.btn === btn; });
+        _retakeIndex = index === _retakeIndex ? -1 : index;
+        setError('');
+        updateProgress();
+    });
+
+    $('btn-cancel-retake').addEventListener('click', function () {
+        if (_busy) return;
+        _retakeIndex = -1;
+        setError('');
+        updateProgress();
+    });
 
     $('btn-upload').addEventListener('click', function () { $('file-input').click(); });
     $('file-input').addEventListener('change', async function (e) {
         var files = Array.prototype.slice.call(e.target.files || []);
         e.target.value = '';
         if (_busy || !files.length) return;
+        if (_retakeIndex >= 0) files = files.slice(0, 1);
         _busy = true;
         setError('');
         try {
-            for (var i = 0; i < files.length && _shots.length < _template.slots.length; i++) {
+            for (var i = 0; i < files.length && currentShotIndex() < _template.slots.length; i++) {
                 await addShot(await prepareImageFile(files[i]));
             }
         } catch (err) {
@@ -510,6 +611,7 @@
 
     $('btn-back').addEventListener('click', function () {
         if (_busy) return;
+        _template = null;
         stopCamera();
         resetShots();
         setError('');
@@ -551,6 +653,7 @@
         $('result-code').textContent = data.code;
         var pickupUrl = new URL(data.download_url, window.location.origin);
         $('result-link').href = pickupUrl.href;
+        $('result-link').hidden = KIOSK;   /* 共用平板不離開自拍頁，客人用自己的手機掃 QR code */
         var hostname = window.location.hostname.toLowerCase();
         $('result-local-hint').hidden = hostname !== 'localhost' && hostname !== '127.0.0.1' && hostname !== '[::1]';
         showView('result');
@@ -562,12 +665,40 @@
         }
     }
 
-    $('btn-again').addEventListener('click', function () {
+    function backToStart() {
+        stopCamera();
         clearResult();
         _template = null;
         resetShots();
         loadTemplates();
-    });
+    }
+    $('btn-again').addEventListener('click', backToStart);
+
+    /* ── 共用平板：閒置自動回到開始畫面 ── */
+    function checkIdle() {
+        var notice = $('idle-notice');
+        if (_busy) _lastActivity = Date.now();
+        /* 開始畫面不用重來；版型還在載入時也不打斷 */
+        if (_view === 'select' || (_view === 'loading' && $('btn-retry-templates').hidden)) {
+            notice.hidden = true;
+            return;
+        }
+        var left = Math.ceil(_idleSeconds - (Date.now() - _lastActivity) / 1000);
+        if (left <= 0) {
+            notice.hidden = true;
+            backToStart();
+            return;
+        }
+        /* 只有客人的照片或取件碼還在畫面上時才需要預告 */
+        notice.hidden = left > IDLE_NOTICE_SECONDS || (_view !== 'camera' && _view !== 'result');
+        notice.textContent = t('app.idle', { n: left });
+    }
+    if (KIOSK) {
+        ['pointerdown', 'keydown', 'wheel', 'touchmove'].forEach(function (type) {
+            document.addEventListener(type, function () { _lastActivity = Date.now(); checkIdle(); }, { passive: true, capture: true });
+        });
+        setInterval(checkIdle, 1000);
+    }
 
     /* ── Submit ── */
     $('btn-submit').addEventListener('click', async function () {
@@ -576,7 +707,7 @@
         setError('');
         var btn = $('btn-submit');
         btn.disabled = true;
-        ['btn-upload', 'btn-retake', 'btn-back', 'btn-shoot'].forEach(function (id) { $(id).disabled = true; });
+        ['btn-upload', 'btn-retake', 'btn-cancel-retake', 'btn-back', 'btn-shoot'].forEach(function (id) { $(id).disabled = true; });
         btn.textContent = t('app.composing');
         try {
             var form = new FormData();
@@ -594,7 +725,7 @@
         } finally {
             btn.disabled = false;
             btn.textContent = t('app.submit');
-            ['btn-upload', 'btn-retake', 'btn-back', 'btn-shoot'].forEach(function (id) { $(id).disabled = false; });
+            ['btn-upload', 'btn-retake', 'btn-cancel-retake', 'btn-back', 'btn-shoot'].forEach(function (id) { $(id).disabled = false; });
             _busy = false;
         }
     });
