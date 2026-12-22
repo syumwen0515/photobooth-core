@@ -14,7 +14,7 @@ from fastapi import FastAPI
 
 from app import (
     app_state, auth, backup, cloudflared_manager, config, connection_settings, ngrok_manager,
-    photo_library, pickup_codes, rate_limits, realtime, scan_guard, thumbnails,
+    photo_library, photo_stats, pickup_codes, rate_limits, realtime, scan_guard, thumbnails,
 )
 from app.watcher import start_watcher
 
@@ -167,6 +167,7 @@ async def lifespan(app: FastAPI):
     if problem := backup.restore_location_problem(config.STORAGE_DIR):
         logger.warning(f"⚠ {problem}")
     thumbnails.sync_wm_font_cache()
+    photo_stats.init()
     pickup_codes.load_photo_codes()
     pickup_codes.assign_codes_for_existing_incoming()
     connection_settings.reload_line_bot()

@@ -16,6 +16,7 @@
             ['scan_block_duration_seconds', 'seconds'],
         ] },
         { group: 'operations', list: 'opsSettingsList', save: 'saveOpsSettingsBtn', reset: 'resetOpsSettingsBtn', keys: [
+            ['low_storage_warning_bytes', 'mb'],
             ['min_free_storage_bytes', 'mb'],
             ['backup_restore_window_seconds', 'minutes'],
             ['log_level', null],

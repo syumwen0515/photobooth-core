@@ -42,10 +42,25 @@
     // ═══════════════════════════════════════════════
     // 自拍活動與模板
     // ═══════════════════════════════════════════════
+    function kioskUrl() {
+        return `${window.location.origin}/app?kiosk=1`;
+    }
+
+    async function copyKioskUrl() {
+        try {
+            await navigator.clipboard.writeText(kioskUrl());
+            showToast(t('selfie.kioskCopied'));
+        } catch (_) {
+            showToast(t('selfie.kioskCopyFail'), 'error');
+        }
+    }
+
     async function loadSelfieSettings() {
         try {
             const res = await axios.get(`${API_URL}/api/admin/selfie-settings`);
             document.getElementById('selfieEnabled').checked = res.data.enabled === true;
+            document.getElementById('selfieKioskIdle').value = String(res.data.kiosk_idle_seconds);
+            document.getElementById('selfiePrivacy').value = res.data.privacy_notice || '';
             saveFormSnapshot('selfie');
             _settingsLoaded.add('selfie');
         } catch (_) {
@@ -55,9 +70,13 @@
 
     async function saveSelfieSettings() {
         if (!(await ensureSettingsLoaded('selfie', loadSelfieSettings))) return;
+        const idle = document.getElementById('selfieKioskIdle');
+        if (!idle.reportValidity()) return;
         try {
             await axios.post(`${API_URL}/api/admin/selfie-settings`, {
                 enabled: document.getElementById('selfieEnabled').checked,
+                kiosk_idle_seconds: idle.valueAsNumber,
+                privacy_notice: document.getElementById('selfiePrivacy').value.trim(),
             });
             saveFormSnapshot('selfie');
             showToast(t('msg.saved'));

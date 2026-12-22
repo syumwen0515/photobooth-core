@@ -9,7 +9,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, Response, StreamingResponse
 
-from app import config, photo_metadata, pickup_codes, request_security, thumbnails, web
+from app import config, photo_metadata, photo_stats, pickup_codes, request_security, thumbnails, web
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -92,6 +92,7 @@ async def serve_photo(code: str, request: Request, dl: int = 0) -> StreamingResp
         logger.error(f"取件照片中繼資料移除失敗 {file_path.name}: {e}")
         raise HTTPException(status_code=422, detail="照片檔案已損壞，請洽現場人員")
     filename = file_path.name
+    photo_stats.record_pickup(filename)
     ext = file_path.suffix.lower()
     media_type = {"png": "image/png", "gif": "image/gif", "webp": "image/webp"}.get(ext.lstrip("."), "image/jpeg")
     disposition = f"attachment; filename*=UTF-8''{quote(filename)}" if dl else "inline"

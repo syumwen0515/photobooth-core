@@ -34,7 +34,7 @@
                 grid.replaceChildren(createIncomingMessage(_incoming.query ? 'photos.noMatch' : 'photos.noPhotos'));
                 return;
             }
-            grid.replaceChildren(...d.photos.map(p => renderIncomingCard(p.filename, p.code)));
+            grid.replaceChildren(...d.photos.map(p => renderIncomingCard(p.filename, p.code, p.gallery_hidden)));
         } catch (_) {
             if (seq !== _incoming.requestSeq) return;
             grid.replaceChildren(createIncomingMessage('photos.loadFail'));
@@ -154,19 +154,22 @@
         });
     })();
 
-    function renderIncomingCard(filename, code) {
+    function renderIncomingCard(filename, code, galleryHidden = false) {
         const card = document.createElement('div');
         card.className = 'rounded-lg border overflow-hidden inc-card-bg inc-card';
         card.dataset.filename = filename;
 
         const thumbWrap = document.createElement('div');
-        thumbWrap.className = 'w-full aspect-square overflow-hidden inc-thumb-bg';
+        thumbWrap.className = 'w-full aspect-square overflow-hidden inc-thumb-bg inc-thumb-wrap';
         const img = document.createElement('img');
         img.src = `/api/admin/incoming/thumb/${encodeURIComponent(filename)}`;
         img.className = 'w-full h-full object-cover';
         img.alt = filename;
         img.loading = 'lazy';
         thumbWrap.appendChild(img);
+        const hiddenBadge = document.createElement('span');
+        hiddenBadge.className = 'inc-hidden-badge';
+        thumbWrap.appendChild(hiddenBadge);
 
         const body = document.createElement('div');
         body.className = 'p-2.5 space-y-2';
@@ -185,6 +188,10 @@
         printBtn.className = 'btn-secondary photo-action';
         printBtn.dataset.action = 'print';
         printBtn.textContent = t('print.btn');
+        const galleryBtn = document.createElement('button');
+        galleryBtn.className = 'btn-secondary photo-action';
+        galleryBtn.dataset.filename = filename;
+        galleryBtn.dataset.action = 'gallery';
         const deleteBtn = document.createElement('button');
         deleteBtn.dataset.filename = filename;
         deleteBtn.className = 'btn-danger photo-action';
@@ -192,10 +199,33 @@
         deleteBtn.textContent = t('photos.delete');
         const actions = document.createElement('div');
         actions.className = 'photo-actions';
-        actions.append(printBtn, deleteBtn);
+        actions.append(printBtn, galleryBtn, deleteBtn);
         body.append(codeWrap, actions);
         card.append(thumbWrap, body);
+        applyGalleryHidden(card, galleryHidden);
         return card;
+    }
+
+    function applyGalleryHidden(card, hidden) {
+        card.dataset.galleryHidden = String(hidden);
+        const badge = card.querySelector('.inc-hidden-badge');
+        badge.textContent = t('photos.galleryHidden');
+        badge.classList.toggle('hidden', !hidden);
+        card.querySelector('[data-action="gallery"]').textContent = t(hidden ? 'photos.galleryShow' : 'photos.galleryHide');
+    }
+
+    async function togglePhotoGallery(btn) {
+        const card = btn.closest('.inc-card');
+        const hidden = card.dataset.galleryHidden !== 'true';
+        btn.disabled = true;
+        try {
+            await axios.put(`${API_URL}/api/admin/incoming/${encodeURIComponent(btn.dataset.filename)}/gallery`, { hidden });
+            applyGalleryHidden(card, hidden);
+        } catch (err) {
+            showToast(t('err.saveFail') + (err.response?.data?.detail || ''), 'error');
+        } finally {
+            btn.disabled = false;
+        }
     }
 
     document.getElementById('incomingGrid').addEventListener('click', (e) => {
@@ -203,6 +233,8 @@
         if (btn) deleteIncomingPhoto(btn.dataset.filename);
         const printBtn = e.target.closest('[data-action="print"]');
         if (printBtn) printIncomingPhoto(printBtn);
+        const galleryBtn = e.target.closest('[data-action="gallery"]');
+        if (galleryBtn) togglePhotoGallery(galleryBtn);
     });
 
     // 在管理員自己的瀏覽器開啟系統列印視窗（遠端經 ngrok 也可使用）

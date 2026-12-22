@@ -52,6 +52,7 @@
             document.getElementById('ngrokPolicyCard').classList.toggle('hidden', !isSuperAdmin);
             document.getElementById('opsSettingsCard').classList.toggle('hidden', !isSuperAdmin);
             _logsIsSuperAdmin = isSuperAdmin;
+            renderStats();
             applyNgrokUI(_ngrokUiState.active, _ngrokUiState.url, _ngrokUiState.hasToken);
             if (_cf) applyCloudflareUI();
             document.getElementById('sidebarUser').textContent =

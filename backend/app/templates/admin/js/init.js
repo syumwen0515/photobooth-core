@@ -3,7 +3,7 @@
     // ═══════════════════════════════════════════════
     window.addEventListener('DOMContentLoaded', async () => {
         trackFormGroup('gallery', ['galleryEnabled', 'galleryWatermark']);
-        trackFormGroup('selfie', ['selfieEnabled']);
+        trackFormGroup('selfie', ['selfieEnabled', 'selfieKioskIdle', 'selfiePrivacy']);
         trackFormGroup('ngrok', ['ngrokTokenInput', 'ngrokDomainInput']);
         trackFormGroup('cloudflare', ['cfModeSelect', 'cfTokenInput', 'cfHostnameInput']);
         trackFormGroup('ngrokPolicy', ['ngrokPolicyEditor']);
@@ -75,6 +75,9 @@
         bindLoadingAction('saveSelfieBtn', 'btn.saveApply', saveSelfieSettings);
         document.getElementById('templateUploadFile').addEventListener('change', e => uploadTemplate(e.target));
         initTemplateEditor();
+        document.getElementById('statsResetBtn').addEventListener('click', resetStats);
+        document.getElementById('kioskLink').textContent = kioskUrl();
+        document.getElementById('copyKioskBtn').addEventListener('click', copyKioskUrl);
         document.getElementById('openFolderBtn').addEventListener('click', openIncomingFolder);
         document.getElementById('incomingUploadFile').addEventListener('change', e => uploadIncomingPhotos(e.target));
         document.getElementById('clearIncomingBtn').addEventListener('click', clearIncoming);

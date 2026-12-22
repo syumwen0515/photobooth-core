@@ -43,7 +43,12 @@ async def update_selfie_settings(
     pb_session: Optional[str] = Cookie(default=None),
 ) -> Dict[str, str]:
     web.require_auth(pb_session)
-    site_settings.save_selfie_config({"enabled": request.enabled})
+    data = {**site_settings.load_selfie_config(), "enabled": request.enabled}
+    if request.kiosk_idle_seconds is not None:
+        data["kiosk_idle_seconds"] = request.kiosk_idle_seconds
+    if request.privacy_notice is not None:
+        data["privacy_notice"] = request.privacy_notice.strip()
+    site_settings.save_selfie_config(data)
     return {"message": "自拍活動設定已儲存"}
 
 
@@ -51,10 +56,14 @@ async def update_selfie_settings(
 async def customer_list_templates(request: Request) -> Dict[str, Any]:
     if not rate_limits.check_template_rate_limit(request_security.get_client_ip(request)):
         raise HTTPException(status_code=429, detail="請求過於頻繁，請稍後再試")
-    if not site_settings.load_selfie_config()["enabled"]:
+    selfie_config = site_settings.load_selfie_config()
+    if not selfie_config["enabled"]:
         return {"enabled": False, "templates": []}
     return {
         "enabled": True,
+        "kiosk_idle_seconds": selfie_config["kiosk_idle_seconds"],
+        "privacy_notice": selfie_config["privacy_notice"],
+        "gallery_public": bool(site_settings.load_gallery_config().get("enabled", False)),
         "templates": [_customer_template_view(t) for t in template_store.load_templates().values() if t["slots"]],
     }
 
@@ -121,6 +130,6 @@ async def customer_composite(
             filename = await loop.run_in_executor(None, _composite_job, template_id, groups, raw_photos)
     except ValueError:
         raise HTTPException(status_code=400, detail="照片格式不支援或尺寸過大")
-    code, _ = await photo_library.publish(filename)
+    code, _ = await photo_library.publish(filename, source="selfie", template=tpl)
     logger.info(f"✓ 客戶自拍合成: {filename}")
     return {"code": code, "download_url": f"/download/{code}"}

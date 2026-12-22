@@ -5,17 +5,25 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="robots" content="noindex, nofollow, noarchive, noimageindex">
     <title>拍貼機 — 管理後台</title>
-    <script src="https://cdn.jsdelivr.net/npm/axios@1.16.1/dist/axios.min.js"
-            integrity="sha384-LEhCeSYMzzIZgXNDqOnt039uBFADh2Yf9gaWTpae2Da9UHXEkW6C95emO9aEKIlp"
-            crossorigin="anonymous"></script>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@100;200;300;400&display=swap">
+    <script nonce="__CSP_NONCE__">
+/* __PB_INCLUDE__ vendor/axios-1.16.1.min.js */
+    </script>
+    <!-- 字型由腳本加入：外部字型站連不上或很慢時，不會擋住頁面與登入 -->
+    <script nonce="__CSP_NONCE__">
+        (function () {
+            var link = document.createElement('link');
+            link.rel = 'stylesheet';
+            link.href = 'https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@100;200;300;400&display=swap';
+            document.head.appendChild(link);
+        })();
+    </script>
     <style nonce="__CSP_NONCE__">
         /* __PB_INCLUDE__ admin/css/base.css */
         /* __PB_INCLUDE__ admin/css/components.css */
         /* __PB_INCLUDE__ admin/css/templates.css */
         /* __PB_INCLUDE__ admin/css/misc.css */
         /* __PB_INCLUDE__ admin/css/layout.css */
+        /* __PB_INCLUDE__ admin/css/stats.css */
         /* __PB_INCLUDE__ admin/css/mobile.css */
     </style>
 </head>
@@ -43,6 +51,8 @@
     <!-- __PB_INCLUDE__ admin/pages/photos.html -->
 
     <!-- __PB_INCLUDE__ admin/pages/selfie.html -->
+
+    <!-- __PB_INCLUDE__ admin/pages/stats.html -->
 
     <!-- __PB_INCLUDE__ admin/pages/look.html -->
 
@@ -109,6 +119,7 @@
     /* __PB_INCLUDE__ admin/js/theme.js */
     /* __PB_INCLUDE__ admin/js/navigation.js */
     /* __PB_INCLUDE__ admin/js/overview.js */
+    /* __PB_INCLUDE__ admin/js/stats.js */
     /* __PB_INCLUDE__ admin/js/performance.js */
     /* __PB_INCLUDE__ admin/js/logs.js */
     /* __PB_INCLUDE__ admin/js/audit.js */

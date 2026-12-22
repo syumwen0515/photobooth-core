@@ -2,7 +2,7 @@
 
 import json
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Set
 from urllib.parse import urlsplit
 
 import bleach
@@ -29,8 +29,8 @@ def save_fonts_meta(fonts: List[Dict]) -> None:
 
 def clear_cache() -> None:
     """設定檔被還原或重置後呼叫，下次讀取時重新載入。"""
-    global gallery_config_cache, announcement_config_cache, selfie_config_cache
-    gallery_config_cache = announcement_config_cache = selfie_config_cache = None
+    global gallery_config_cache, announcement_config_cache, selfie_config_cache, gallery_hidden_cache
+    gallery_config_cache = announcement_config_cache = selfie_config_cache = gallery_hidden_cache = None
 
 
 gallery_config_cache: Optional[Dict[str, Any]] = None
@@ -55,6 +55,47 @@ def save_gallery_config(data: Dict[str, Any]) -> None:
     global gallery_config_cache
     atomic_write_json(config.GALLERY_CONFIG_FILE, data)
     gallery_config_cache = dict(data)
+
+
+# 不放進公開照片集的照片檔名
+gallery_hidden_cache: Optional[Set[str]] = None
+
+
+def load_gallery_hidden() -> FrozenSet[str]:
+    """讀不出清單時拋出例外：寧可照片集暫時打不開，也不把管理員隱藏的照片公開出去。"""
+    global gallery_hidden_cache
+    if gallery_hidden_cache is None:
+        names: Any = []
+        if config.GALLERY_HIDDEN_FILE.exists():
+            names = json.loads(config.GALLERY_HIDDEN_FILE.read_text(encoding="utf-8"))
+            if not isinstance(names, list):
+                raise RuntimeError("照片集隱藏清單格式錯誤")
+        gallery_hidden_cache = {str(name) for name in names}
+    return frozenset(gallery_hidden_cache)
+
+
+def _save_gallery_hidden(names: Set[str]) -> None:
+    global gallery_hidden_cache
+    atomic_write_json(config.GALLERY_HIDDEN_FILE, sorted(names))
+    gallery_hidden_cache = names
+
+
+def set_gallery_hidden(filename: str, hidden: bool) -> None:
+    current = load_gallery_hidden()
+    if (filename in current) != hidden:
+        _save_gallery_hidden(set(current | {filename}) if hidden else set(current - {filename}))
+
+
+def forget_gallery_hidden(filenames: Iterable[str]) -> None:
+    """照片刪除後移出清單，之後同名的新照片才不會一開始就被隱藏。"""
+    try:
+        current = load_gallery_hidden()
+    except (OSError, ValueError, RuntimeError):
+        logger.exception("照片集隱藏清單無法讀取")
+        return
+    remaining = current.difference(filenames)
+    if remaining != current:
+        _save_gallery_hidden(set(remaining))
 
 
 announcement_config_cache: Optional[Dict[str, Any]] = None

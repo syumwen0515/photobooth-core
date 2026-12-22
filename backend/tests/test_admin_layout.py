@@ -61,5 +61,8 @@ def test_every_admin_part_is_included_exactly_once():
     included = re.findall(r"__PB_INCLUDE__ (\S+)", shell)
     files = [path.relative_to(config.TEMPLATE_DIR).as_posix()
              for path in (config.TEMPLATE_DIR / "admin").rglob("*") if path.is_file()]
-    assert sorted(included) == sorted(files)
+    vendor = [name for name in included if name.startswith("vendor/")]
+    assert len(vendor) == 1 and vendor[0].startswith("vendor/axios-")
+    assert sorted(set(included) - set(vendor)) == sorted(files)
+    assert len(included) == len(set(included))
     assert "__PB_INCLUDE__" not in HTML

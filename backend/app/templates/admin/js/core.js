@@ -224,6 +224,7 @@
         });
         if (currentPage()) renderPageHeader();
         renderOverview();
+        renderStats();
         updateUnsavedHints();
 
         document.getElementById('langLabel').textContent = lang === 'zh-TW' ? 'EN' : '中';

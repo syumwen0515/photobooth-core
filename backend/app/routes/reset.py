@@ -8,7 +8,7 @@ from fastapi import APIRouter, Cookie
 
 from app import (
     app_state, cloudflared_manager, config, connection_settings, ngrok_manager, ngrok_policy, photo_library,
-    pickup_codes, realtime, schemas, site_settings, template_store, thumbnails, web,
+    photo_stats, pickup_codes, realtime, schemas, site_settings, template_store, thumbnails, web,
 )
 from app.persistence import atomic_write_json
 
@@ -103,6 +103,18 @@ def _reset_gallery() -> str:
     return "已重置為預設值"
 
 
+def _reset_gallery_hidden() -> str:
+    config.GALLERY_HIDDEN_FILE.unlink(missing_ok=True)
+    site_settings.clear_cache()
+    return "已清除"
+
+
+def _reset_stats() -> str:
+    config.PHOTO_STATS_FILE.unlink(missing_ok=True)
+    photo_stats.clear_cache()
+    return "已歸零"
+
+
 def _reset_selfie() -> str:
     removed = _delete_files_in(config.TEMPLATES_DIR)
     config.SELFIE_CONFIG_FILE.unlink(missing_ok=True)
@@ -131,6 +143,8 @@ _RESET_STEPS: Tuple[Tuple[str, Callable[[], str]], ...] = (
     ("index_text", _reset_index_text),
     ("announcement_config", _reset_announcement),
     ("gallery_config", _reset_gallery),
+    ("gallery_hidden", _reset_gallery_hidden),
+    ("photo_stats", _reset_stats),
     ("selfie", _reset_selfie),
     ("custom_fonts", _reset_fonts),
 )

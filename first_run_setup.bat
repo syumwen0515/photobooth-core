@@ -87,6 +87,8 @@ if exist "backend\storage\selfie_config.json"  del /f /q "backend\storage\selfie
 if exist "backend\storage\templates.json"      del /f /q "backend\storage\templates.json"
 if exist "backend\storage\system_settings.json"del /f /q "backend\storage\system_settings.json"
 if exist "backend\storage\cloudflare_tunnel.json"del /f /q "backend\storage\cloudflare_tunnel.json"
+if exist "backend\storage\gallery_hidden.json" del /f /q "backend\storage\gallery_hidden.json"
+if exist "backend\storage\photo_stats.json" del /f /q "backend\storage\photo_stats.json"
 if exist "backend\storage\ngrok_traffic_policy.yml"del /f /q "backend\storage\ngrok_traffic_policy.yml"
 if exist "backend\storage\favicon.ico"         del /f /q "backend\storage\favicon.ico"
 if exist "backend\storage\bg\bg.jpg"           del /f /q "backend\storage\bg\bg.jpg"
