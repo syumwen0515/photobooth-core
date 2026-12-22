@@ -1,0 +1,58 @@
+    <section id="page-cloudflare" class="admin-page" data-page="cloudflare" data-group="connect">
+        <!-- ▸ Cloudflare Tunnel（cloudflared） -->
+        <div id="cloudflareCard" class="wa-card">
+            <div class="card-head">
+                <div class="card-title-group">
+                    <span class="card-title" data-i18n="cf.title">Cloudflare Tunnel</span>
+                    <span id="cfBadge" class="card-desc"></span>
+                </div>
+            </div>
+            <div>
+                <div class="px-5 pb-5 space-y-3">
+                    <div class="pt-4 space-y-3">
+                        <div class="flex items-center justify-between flex-wrap gap-3">
+                            <div class="flex items-center gap-2">
+                                <span id="cfDot" class="inline-block w-2 h-2 rounded-full"></span>
+                                <span id="cfStatus" class="text-sm font-light text-wa-blue">未啟動</span>
+                            </div>
+                            <div class="flex items-center gap-2">
+                                <button id="cfStartBtn" class="btn-primary" data-i18n="cf.start">啟動 Cloudflare</button>
+                                <button id="cfStopBtn" class="hidden btn-danger" data-i18n="cf.stop">停止</button>
+                            </div>
+                        </div>
+                        <div id="cfBinaryRow" class="flex items-center gap-2 field-row">
+                            <span class="text-xs text-wa-blue font-light whitespace-nowrap">cloudflared</span>
+                            <span id="cfBinaryStatus" class="text-xs text-wa-gray font-light flex-1"></span>
+                            <button id="cfInstallBtn" class="hidden btn-secondary whitespace-nowrap" data-i18n="cf.install">下載 cloudflared</button>
+                        </div>
+                        <div id="cfModeRow" class="flex items-center gap-2 field-row cf-admin-row">
+                            <span class="text-xs text-wa-blue font-light whitespace-nowrap" data-i18n="cf.mode">通道類型</span>
+                            <select id="cfModeSelect" class="wa-select flex-1">
+                                <option value="quick" data-i18n="cf.modeQuick">快速通道（免帳號，每次網址不同）</option>
+                                <option value="token" data-i18n="cf.modeToken">具名通道（自己的網域，網址固定）</option>
+                            </select>
+                        </div>
+                        <div id="cfTokenRow" class="flex items-center gap-2 field-row cf-admin-row cf-token-row">
+                            <span class="text-xs text-wa-blue font-light whitespace-nowrap">Tunnel Token</span>
+                            <input id="cfTokenInput" type="password" class="wa-input flex-1" autocomplete="off" data-i18n-placeholder="cf.tokenPlaceholder">
+                            <span id="cfTokenSaved" class="text-xs text-wa-blue/70 font-light hidden" data-i18n="cf.tokenSaved">✓ Token 已儲存</span>
+                            <button id="cfTokenToggle" class="btn-secondary whitespace-nowrap">顯示</button>
+                        </div>
+                        <div id="cfHostnameRow" class="flex items-center gap-2 field-row cf-admin-row cf-token-row">
+                            <span class="text-xs text-wa-blue font-light whitespace-nowrap" data-i18n="cf.hostname">公開網域</span>
+                            <input id="cfHostnameInput" type="text" class="wa-input flex-1" autocomplete="off" data-i18n-placeholder="cf.hostnamePlaceholder">
+                        </div>
+                        <div id="cfUrlRow" class="hidden flex items-center gap-2 field-row">
+                            <span class="text-xs text-wa-blue font-light whitespace-nowrap" data-i18n="cf.publicUrl">公開網址</span>
+                            <a id="cfUrlLink" href="#" target="_blank" rel="noopener noreferrer"
+                               class="text-xs font-light text-wa-gray underline underline-offset-2 truncate max-w-xs"></a>
+                            <button id="copyCfUrlBtn" class="ml-1 btn-secondary" data-i18n="btn.copy">複製</button>
+                        </div>
+                        <p id="cfWarning" class="access-warning text-xs font-light hidden"></p>
+                        <p id="cfError" class="policy-status policy-error font-light hidden"></p>
+                        <p id="cfHint" class="text-xs text-wa-blue/70 font-light"></p>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </section>

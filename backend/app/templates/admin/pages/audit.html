@@ -1,0 +1,45 @@
+    <section id="page-audit" class="admin-page" data-page="audit" data-group="security">
+        <!-- ▸ 操作紀錄（僅 admin 可見） -->
+        <div id="auditCard" class="wa-card hidden">
+            <div class="card-head">
+                <div class="card-title-group">
+                    <span class="card-title" data-i18n="audit.title">操作紀錄</span>
+                </div>
+            </div>
+            <div>
+                <div class="px-5 pb-5 space-y-3">
+                    <p class="text-xs text-wa-blue font-light pt-4" data-i18n="audit.intro">記錄登入、登出與所有會改變設定或資料的後台操作，以及下載備份、金鑰與日誌；一般瀏覽不記錄。已登入帳號被權限、CSRF 或 IP 白名單擋下也會記錄。不記錄送出的內容（密碼不會出現在這裡）。</p>
+                    <div class="logs-toolbar">
+                        <select id="auditActor" class="wa-select" aria-label="actor">
+                            <option value="" data-i18n="audit.allActors">全部帳號</option>
+                        </select>
+                        <select id="auditResult" class="wa-select" aria-label="result">
+                            <option value="" data-i18n="audit.allResults">全部結果</option>
+                            <option value="ok" data-i18n="audit.res.ok">成功</option>
+                            <option value="denied" data-i18n="audit.res.denied">被拒絕</option>
+                            <option value="failed" data-i18n="audit.res.failed">失敗</option>
+                        </select>
+                        <input type="search" id="auditQuery" class="wa-input logs-query" maxlength="100" data-i18n-placeholder="audit.search" placeholder="搜尋操作、IP、檔名">
+                    </div>
+                    <div class="flex flex-wrap items-center gap-3 btn-row">
+                        <button id="auditRefreshBtn" class="btn-secondary" data-i18n="logs.refresh">重新整理</button>
+                        <button id="auditDownloadBtn" class="btn-secondary" data-i18n="audit.download">下載 CSV</button>
+                        <span id="auditInfo" class="text-xs text-wa-blue font-light"></span>
+                    </div>
+                    <div id="auditViewer" class="audit-viewer" role="table">
+                        <div class="audit-row audit-head" role="row">
+                            <span data-i18n="audit.col.time">時間</span>
+                            <span data-i18n="audit.col.actor">帳號</span>
+                            <span data-i18n="audit.col.action">操作</span>
+                            <span data-i18n="audit.col.ip">IP</span>
+                            <span data-i18n="audit.col.result">結果</span>
+                        </div>
+                        <div id="auditEntries"></div>
+                        <p id="auditEmpty" class="logs-empty hidden" data-i18n="logs.empty">沒有符合條件的紀錄</p>
+                        <button id="auditMoreBtn" class="logs-more hidden" data-i18n="logs.more">載入更早的紀錄</button>
+                    </div>
+                    <p class="text-xs text-wa-blue font-light" data-i18n="audit.hint">操作紀錄存在伺服器的日誌目錄（storage 以外），不會被備份、還原或系統重置清除；超過上限會自動刪除最舊的部分。</p>
+                </div>
+            </div>
+        </div>
+    </section>

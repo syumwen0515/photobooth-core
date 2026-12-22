@@ -1,0 +1,91 @@
+        /* ── 手機版（≤760px）：觸控尺寸、整排按鈕、欄位上下排列 ──
+           掛勾 class：.card-head-actions 標題列按鈕群、.btn-row 一排等寬按鈕、
+           .m-full 單獨一顆時撐滿、.m-stack 文字與按鈕改上下排、.field-row 標籤在上、
+           .m-one-col 兩欄表單改單欄；確認／改密碼視窗維持置中，不改成底部彈出 */
+        @media (max-width: 760px) {
+            .admin-main .px-5 { padding-left: 1rem; padding-right: 1rem; }
+            .admin-main .p-5 { padding: 1rem; }
+
+            /* 觸控目標至少 44px；輸入框 16px 字級，iPhone 點進去才不會自動放大畫面 */
+            .admin-main .btn-primary, .admin-main .btn-secondary, .admin-main .btn-danger {
+                display: inline-flex; align-items: center; justify-content: center;
+                min-height: 44px; padding: 0 16px; font-size: 0.8rem;
+            }
+            .wa-input, .wa-select { font-size: 16px; }
+            .wa-input:not(textarea), .wa-select { min-height: 44px; }
+            .policy-editor, .access-textarea { font-size: 13px; }
+            .btn-icon, #logoutBtn { min-height: 36px; padding: 0 12px; }
+
+            /* 標題列右側的按鈕群：換到標題下方，一排等寬 */
+            .card-head-actions { flex: 1 1 100%; display: grid; grid-auto-columns: minmax(0, 1fr); grid-auto-flow: column; gap: 0.5rem; }
+            .card-head-actions > * { margin-left: 0; width: 100%; }
+
+            /* 一排按鈕：等寬平分；說明文字獨立一行 */
+            .btn-row { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+            .btn-row > button:not(.hidden), .btn-row > label[class*="btn-"] { flex: 1 1 0; min-width: 0; }
+            .btn-row > span, .btn-row > p { flex: 1 1 100%; }
+
+            .m-full { display: flex !important; width: 100%; }
+            .m-full.hidden { display: none !important; }
+            .m-one-col { grid-template-columns: minmax(0, 1fr); }
+
+            .m-stack { flex-direction: column; align-items: stretch; gap: 0.75rem; }
+            .m-stack > label[class*="btn-"], .m-stack > button { width: 100%; }
+
+            /* 標籤在上、欄位在下；欄位旁的按鈕維持在同一行 */
+            .field-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.35rem 0.5rem; align-items: center; }
+            .field-row > span:first-child { grid-column: 1 / -1; }
+            .field-row > .wa-input { width: 100%; }
+            .field-row > #ngrokTokenSaved, .field-row > #cfTokenSaved { grid-column: 1 / -1; grid-row: 3; }
+            #cfModeRow > select, #cfHostnameRow > input { grid-column: 1 / -1; }
+            .field-row > a { max-width: none; }
+            .field-row > button { margin-left: 0; }
+
+            /* 儲存列：未儲存提示一行，按鈕平分整排、主要按鈕在右 */
+            .card-actions { gap: 0.5rem; }
+            .card-actions::before { flex: 1 1 100%; margin-right: 0; }
+            .card-actions:not([data-unsaved])::before, .card-actions[data-unsaved=""]::before { display: none; }
+            .card-actions > button:not(.hidden) { flex: 1 1 0; min-width: 0; }
+            .card-actions > .card-actions-link { flex: 1 1 100%; order: 20; text-align: center; padding-top: 0.25rem; }
+
+            /* 照片：搜尋整列、每頁在右；列印／刪除並排 */
+            .inc-toolbar { gap: 0.5rem; }
+            .inc-toolbar .wa-input { width: auto; flex: 1 1 10rem; }
+            .inc-toolbar .wa-select { min-width: 5rem; }
+            #incomingGrid { gap: 0.75rem; }
+            .inc-code { padding: 0.3rem 0.5rem; gap: 0.35rem; }
+            .inc-code > span:last-child { letter-spacing: 0.12em; font-size: 0.95rem; }
+            .photo-actions { grid-template-columns: 1fr 1fr; gap: 4px; }
+            .inc-pager .btn-secondary { min-width: 44px; padding: 0 10px; }
+
+            /* 模板：兩欄卡片；編輯器改上下排，工具列橫向捲動 */
+            .tpl-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+            .tpl-thumb { height: 170px; }
+            .tpl-drop { min-height: 150px; grid-column: 1 / -1; }
+            .tpl-btns > button { min-height: 40px; padding: 0 6px; }
+            .tpl-name-row .btn-primary, .tpl-name-row .btn-secondary { min-height: 44px; }
+            .tpl-ed-titlebar { flex-basis: 100%; }
+            .tpl-ed-name { width: 100%; }
+            .tpl-ed-tools { flex-wrap: nowrap; overflow-x: auto; padding: 10px 1rem; }
+            .tpl-ed-tools > * { flex: none; }
+            .admin-main .tpl-ed-tools > .btn-primary, .admin-main .tpl-ed-tools > .btn-secondary { min-height: 40px; padding: 0 12px; }
+            .tpl-chip { min-height: 40px; }
+            .tpl-ed-body { grid-template-columns: minmax(0, 1fr); }
+            .tpl-ed-stage { padding: 14px; min-height: 0; max-height: 70vh; }
+            .tpl-ed-side { border-left: 0; border-top: 1px solid var(--border); }
+            .tpl-seg > button { min-height: 40px; }
+            .tpl-ed-order li > button { width: 40px; height: 40px; }
+            .tpl-ed-handle { width: 16px; height: 16px; margin: -8px 0 0 -8px; }
+
+            /* 帳號列：按鈕縮小一點以容納名稱 */
+            .account-row .account-action { min-height: 40px; padding: 0 12px; }
+            .account-row > span { min-width: 0; overflow-wrap: anywhere; }
+
+            /* 日誌／操作紀錄篩選：下拉並排、搜尋獨立一行 */
+            .logs-toolbar { gap: 0.5rem 0.75rem; }
+            .logs-toolbar .wa-select { flex: 1 1 8rem; min-width: 0; }
+            .logs-query { flex: 1 1 100%; min-width: 0; }
+            .logs-check { min-height: 32px; }
+
+            .toast { left: 0.75rem; right: 0.75rem; bottom: calc(0.75rem + env(safe-area-inset-bottom)); max-width: none; }
+        }

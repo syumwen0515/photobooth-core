@@ -1,12 +1,11 @@
 """還原備份的檔案選擇器：iPhone/iPad 不認得 .pbbak/.pbkey，accept 寫自訂副檔名會讓檔案變灰無法點選。"""
 import re
-from pathlib import Path
 
+from app import web
 from app.backup_crypto import MAGIC
 from app.backup_keys import KEY_FILE_FORMAT
-from app.config import TEMPLATE_DIR
 
-ADMIN_HTML = (Path(TEMPLATE_DIR) / "admin.html").read_text(encoding="utf-8")
+ADMIN_HTML = web.get_html("admin.html")
 
 
 def test_restore_file_inputs_do_not_filter_by_extension():

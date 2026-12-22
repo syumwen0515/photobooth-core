@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import re
 from pathlib import Path
 from typing import Dict, Optional
 
@@ -50,13 +51,22 @@ def apply_nonce(html: str, nonce: str) -> str:
     return html.replace("__CSP_NONCE__", nonce)
 
 
+# 頁面內的引用標記（單獨一行）：<!-- __PB_INCLUDE__ 路徑 -->，CSS／JS 內寫成 /* __PB_INCLUDE__ 路徑 */。
+# 載入時直接換成檔案內容，送出的頁面仍是單一檔案，沿用同一個 CSP nonce，不需要建置工具。
+_INCLUDE_LINE = re.compile(r"^[ \t]*(?:<!--|/\*) __PB_INCLUDE__ (\S+) (?:-->|\*/)\n", re.MULTILINE)
+
+
+def _read_page(name: str) -> str:
+    path = Path(config.TEMPLATE_DIR) / name
+    if not path.exists():
+        raise FileNotFoundError(f"找不到網頁檔案: {path}")
+    return _INCLUDE_LINE.sub(lambda match: _read_page(match.group(1)), path.read_text(encoding="utf-8"))
+
+
 def get_html(name: str) -> str:
     reload_mode = os.getenv("RELOAD_ADMIN_HTML", "false").lower() == "true"
     if _html_cache.get(name) is None or reload_mode:
-        path = Path(config.TEMPLATE_DIR) / name
-        if not path.exists():
-            raise FileNotFoundError(f"找不到網頁檔案: {path}")
-        _html_cache[name] = path.read_text(encoding="utf-8")
+        _html_cache[name] = _read_page(name)
     return _html_cache[name]
 
 

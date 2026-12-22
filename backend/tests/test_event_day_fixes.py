@@ -242,6 +242,6 @@ def test_dead_ngrok_process_is_not_reported_as_running():
 # ── 後台頁面 ──
 
 def test_admin_page_has_no_duplicate_functions():
-    page = (config.TEMPLATE_DIR / "admin.html").read_text(encoding="utf-8")
+    page = web.get_html("admin.html")
     names = re.findall(r"^    (?:async )?function (\w+)\(", page, re.M)
     assert len(names) == len(set(names)), sorted({n for n in names if names.count(n) > 1})
