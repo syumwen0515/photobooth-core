@@ -12,8 +12,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Cookie, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import Response
 
-from app import config, photo_metadata, pickup_codes, realtime, schemas, thumbnails, web
-from app.routes import gallery
+from app import config, photo_library, photo_metadata, pickup_codes, schemas, thumbnails, web
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -43,7 +42,7 @@ async def list_incoming(
     """分頁列出照片（新到舊）。count = 符合條件的總數，total = 全部照片數。"""
     web.require_auth(pb_session)
     try:
-        names = await asyncio.get_running_loop().run_in_executor(None, gallery.scan_incoming_names)
+        names = await asyncio.get_running_loop().run_in_executor(None, photo_library.scan_incoming_names)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"無法取得照片列表: {e}")
     total = len(names)
@@ -110,23 +109,9 @@ async def delete_incoming(filename: str, pb_session: Optional[str] = Cookie(defa
         file_path.resolve().relative_to(config.INCOMING_DIR.resolve())
     except ValueError:
         raise HTTPException(status_code=400, detail="檔案路徑驗證失敗")
-    file_path.unlink()
-    realtime.photo_announcer.forget(filename)
-    for thumb_path in (
-        config.THUMB_DIR / f"{filename}.thumb{config.WEBP_EXTENSION}",
-        config.THUMB_DIR / f"{filename}.thumb{config.JPEG_EXTENSION}",
-    ):
-        if thumb_path.exists():
-            thumb_path.unlink()
-    for fmt in (config.WEBP_FORMAT, config.JPEG_FORMAT):
-        pub_thumb = thumbnails.pub_thumb_path(filename, fmt)
-        if pub_thumb.exists():
-            pub_thumb.unlink()
-    gallery.gallery_list_cache.clear()
-    if filename in pickup_codes.code_by_file:
-        code = pickup_codes.code_by_file.pop(filename)
-        pickup_codes.code_to_file.pop(code, None)
-        pickup_codes.save_photo_codes()
+    _, errors = photo_library.delete_photos([file_path])
+    if errors:
+        raise HTTPException(status_code=500, detail=f"刪除失敗: {errors[0]}")
     return {"message": f"已刪除 {filename}", "filename": filename}
 
 
@@ -137,31 +122,9 @@ async def clear_incoming(
     # 一次刪除所有照片與取件碼且無法復原：與備份還原一樣再次確認密碼
     username = web.require_auth(pb_session)
     await web.confirm_password(username, body.password if body else None)
-    deleted, errors = [], []
-    for p in config.INCOMING_DIR.iterdir():
-        if p.suffix.lower() in config.SUPPORTED_IMAGE_FORMATS:
-            try:
-                p.unlink()
-                realtime.photo_announcer.forget(p.name)
-                deleted.append(p.name)
-                for thumb_path in [
-                    config.THUMB_DIR / f"{p.name}.thumb{config.WEBP_EXTENSION}",
-                    config.THUMB_DIR / f"{p.name}.thumb{config.JPEG_EXTENSION}",
-                ]:
-                    if thumb_path.exists():
-                        thumb_path.unlink()
-                for fmt in (config.WEBP_FORMAT, config.JPEG_FORMAT):
-                    pub_thumb = thumbnails.pub_thumb_path(p.name, fmt)
-                    if pub_thumb.exists():
-                        pub_thumb.unlink()
-                if p.name in pickup_codes.code_by_file:
-                    code = pickup_codes.code_by_file.pop(p.name)
-                    pickup_codes.code_to_file.pop(code, None)
-            except Exception as e:
-                errors.append(f"{p.name}: {e}")
-    gallery.gallery_list_cache.clear()
-    if deleted:
-        pickup_codes.save_photo_codes()
+    deleted, errors = photo_library.delete_photos(
+        path for path in list(config.INCOMING_DIR.iterdir()) if path.suffix.lower() in config.SUPPORTED_IMAGE_FORMATS
+    )
     logger.warning("⚠ %s 清空了所有照片（%d 張）", username, len(deleted))
     return {"deleted": deleted, "errors": errors, "count": len(deleted)}
 
@@ -194,8 +157,7 @@ async def upload_incoming(
         await loop.run_in_executor(None, dest.write_bytes, content)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"儲存失敗: {e}")
-    code = pickup_codes.assign_code(safe_name)
-    await realtime.photo_announcer.announce(safe_name, code)
+    code, _ = await photo_library.publish(safe_name)
     logger.info(f"✓ 管理員上傳照片: {safe_name}")
     return {"filename": safe_name, "code": code}
 

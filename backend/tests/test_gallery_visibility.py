@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from fastapi import HTTPException
 
-from app import config, site_settings, thumbnails
+from app import config, photo_library, site_settings, thumbnails
 from app.routes import gallery as gallery_routes
 
 
@@ -44,8 +44,8 @@ class GalleryVisibilityTests(unittest.TestCase):
         self.assertEqual(response.path, str(self.thumb_dir / "cached.webp"))
 
     def test_gallery_failure_is_not_returned_as_an_empty_success(self):
-        gallery_routes.gallery_list_cache.clear()
-        with patch.object(gallery_routes, "scan_incoming_names", side_effect=OSError("disk unavailable")), \
+        photo_library.gallery_list_cache.clear()
+        with patch.object(photo_library, "scan_incoming_names", side_effect=OSError("disk unavailable")), \
              patch.object(site_settings, "load_gallery_config", return_value={"enabled": True}):
             with self.assertRaises(HTTPException) as raised:
                 asyncio.run(gallery_routes.get_gallery_list())

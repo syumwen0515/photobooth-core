@@ -184,6 +184,16 @@ def init_line_bot(cfg: Dict[str, str]) -> None:
         logger.warning(f"⚠️ LINE BOT 初始化失敗: {e}")
 
 
+def reload_line_bot() -> bool:
+    """依目前設定（環境變數優先）重新啟用 LINE BOT；沒有憑證時停用並回傳 False。"""
+    line_bot.reset()
+    cfg = load_line_config()
+    if cfg is None:
+        return False
+    init_line_bot(cfg)
+    return True
+
+
 def server_port(http_request: Request) -> int:
     # 優先使用 uvicorn 實際監聽的 port，避免與 PORT 設定不一致
     server = http_request.scope.get("server")

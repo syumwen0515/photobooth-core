@@ -3,29 +3,15 @@
 import asyncio
 import logging
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Cookie, HTTPException, Request
 from fastapi.responses import Response
 
-from app import config, schemas, site_settings, thumbnails, web
+from app import config, photo_library, schemas, site_settings, thumbnails, web
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
-
-gallery_list_cache: List[Any] = []  # [monotonic 時間, 檔名列表]；空 list 表示無快取
-
-
-def scan_incoming_names() -> List[str]:
-    paths = []
-    for p in config.INCOMING_DIR.iterdir():
-        if p.suffix.lower() in config.SUPPORTED_IMAGE_FORMATS:
-            try:
-                paths.append((p.name, p.stat().st_mtime))
-            except (FileNotFoundError, OSError):
-                pass
-    paths.sort(key=lambda x: x[1], reverse=True)
-    return [n for n, _ in paths]
 
 
 @router.get("/api/gallery", tags=["Public"], summary="公開照片集列表")
@@ -38,12 +24,12 @@ async def get_gallery_list() -> Dict[str, Any]:
         return {"enabled": False, "photos": [], "count": 0, "wm_version": wm_version}
     try:
         now = time.monotonic()
-        cached = gallery_list_cache
+        cached = photo_library.gallery_list_cache
         if cached and now - cached[0] < config.GALLERY_LIST_TTL:
             names = cached[1]
         else:
-            names = await asyncio.get_running_loop().run_in_executor(None, scan_incoming_names)
-            gallery_list_cache[:] = [now, names]
+            names = await asyncio.get_running_loop().run_in_executor(None, photo_library.scan_incoming_names)
+            photo_library.gallery_list_cache[:] = [now, names]
         return {"enabled": True, "photos": list(names), "count": len(names), "wm_version": wm_version}
     except Exception:
         logger.exception("公開 Gallery 列表讀取失敗")

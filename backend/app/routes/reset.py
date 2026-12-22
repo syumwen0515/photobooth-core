@@ -1,18 +1,139 @@
 """系統重置。"""
 
 import logging
-from typing import Any, Dict, Optional
+from pathlib import Path
+from typing import Any, Callable, Dict, Optional, Tuple
 
 from fastapi import APIRouter, Cookie
 
 from app import (
-    app_state, cloudflared_manager, config, connection_settings, line_bot, ngrok_manager, ngrok_policy,
+    app_state, cloudflared_manager, config, connection_settings, ngrok_manager, ngrok_policy, photo_library,
     pickup_codes, realtime, schemas, site_settings, template_store, thumbnails, web,
 )
 from app.persistence import atomic_write_json
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+
+
+def _delete_files_in(directory: Path) -> int:
+    files = [path for path in directory.iterdir() if path.is_file()]
+    for path in files:
+        path.unlink()
+    return len(files)
+
+
+def _reset_ngrok() -> str:
+    if ngrok_manager.is_active():
+        ngrok_manager.stop_tunnel()
+    config.NGROK_CONFIG_FILE.unlink(missing_ok=True)
+    ngrok_policy.clear_policy(config.NGROK_TRAFFIC_POLICY_FILE)
+    try:
+        from pyngrok import conf as ngrok_conf
+        ngrok_conf.get_default().auth_token = None
+    except Exception:
+        pass
+    return "已清除"
+
+
+def _reset_cloudflare() -> str:
+    # 下載的 cloudflared 執行檔在 storage 外，保留
+    if cloudflared_manager.is_running():
+        cloudflared_manager.stop()
+    config.CLOUDFLARE_CONFIG_FILE.unlink(missing_ok=True)
+    app_state.log_redactor.invalidate_secrets()
+    return "已清除"
+
+
+def _reset_line() -> str:
+    config.LINE_CONFIG_FILE.unlink(missing_ok=True)
+    app_state.log_redactor.invalidate_secrets()
+    # 憑證由環境變數提供時不受重置影響，要接回去，否則 LINE BOT 會停到下次重啟
+    return "已清除（繼續使用環境變數的憑證）" if connection_settings.reload_line_bot() else "已清除"
+
+
+def _reset_photo_codes() -> str:
+    atomic_write_json(config.PHOTO_CODES_FILE, {}, indent=None)
+    pickup_codes.code_by_file.clear()
+    pickup_codes.code_to_file.clear()
+    return "已清除"
+
+
+def _reset_photos() -> str:
+    deleted = _delete_files_in(config.INCOMING_DIR)
+    realtime.photo_announcer.clear()
+    photo_library.gallery_list_cache.clear()
+    _delete_files_in(config.THUMB_DIR)
+    return f"已刪除 {deleted} 張"
+
+
+def _reset_background() -> str:
+    existing = [path for path in (config.BG_DIR / "bg.jpg", config.BG_DIR / "bg.webp") if path.exists()]
+    for path in existing:
+        path.unlink()
+    return "已清除" if existing else "無底圖，略過"
+
+
+def _reset_system_settings() -> str:
+    app_state.runtime_settings.reset()  # 環境變數仍優先
+    app_state.apply_runtime_settings()
+    return "已重置為預設值"
+
+
+def _reset_favicon() -> str:
+    config.FAVICON_FILE.unlink(missing_ok=True)
+    return "已清除"
+
+
+def _reset_index_text() -> str:
+    config.INDEX_TEXT_FILE.unlink(missing_ok=True)
+    return "已重置為預設值"
+
+
+def _reset_announcement() -> str:
+    config.ANNOUNCEMENT_CONFIG_FILE.unlink(missing_ok=True)
+    site_settings.clear_cache()
+    return "已重置為預設值"
+
+
+def _reset_gallery() -> str:
+    config.GALLERY_CONFIG_FILE.unlink(missing_ok=True)
+    site_settings.clear_cache()
+    thumbnails.invalidate_public_thumbs()
+    return "已重置為預設值"
+
+
+def _reset_selfie() -> str:
+    removed = _delete_files_in(config.TEMPLATES_DIR)
+    config.SELFIE_CONFIG_FILE.unlink(missing_ok=True)
+    config.TEMPLATES_META_FILE.unlink(missing_ok=True)
+    site_settings.clear_cache()
+    template_store.clear_cache()
+    return f"已重置，刪除 {removed} 個模板" if removed else "已重置為預設值"
+
+
+def _reset_fonts() -> str:
+    cleared = _delete_files_in(config.FONTS_DIR)
+    config.FONTS_META_FILE.unlink(missing_ok=True)
+    return f"已刪除 {cleared} 個字型" if cleared else "無自訂字型，略過"
+
+
+# 依序執行；每一項各自成敗，其中一項失敗不影響其他項目。新增 storage 設定時在這裡加一項。
+_RESET_STEPS: Tuple[Tuple[str, Callable[[], str]], ...] = (
+    ("ngrok_config", _reset_ngrok),
+    ("cloudflare_config", _reset_cloudflare),
+    ("line_config", _reset_line),
+    ("photo_codes", _reset_photo_codes),
+    ("incoming_photos", _reset_photos),
+    ("background", _reset_background),
+    ("system_settings", _reset_system_settings),
+    ("favicon", _reset_favicon),
+    ("index_text", _reset_index_text),
+    ("announcement_config", _reset_announcement),
+    ("gallery_config", _reset_gallery),
+    ("selfie", _reset_selfie),
+    ("custom_fonts", _reset_fonts),
+)
 
 
 @router.post(f"{config.API_ADMIN_PREFIX}/reset", tags=["System"])
@@ -23,154 +144,15 @@ async def reset_system(
     # 重置會刪除所有照片、模板與設定且無法復原：再次確認密碼
     await web.confirm_password(username, body.password if body else None)
 
-    results = {}
-
-    # 停止並清除 ngrok 設定
-    try:
-        if ngrok_manager.is_active():
-            ngrok_manager.stop_tunnel()
-        if config.NGROK_CONFIG_FILE.exists():
-            config.NGROK_CONFIG_FILE.unlink()
-        ngrok_policy.clear_policy(config.NGROK_TRAFFIC_POLICY_FILE)
+    results: Dict[str, str] = {}
+    failed = []
+    for name, step in _RESET_STEPS:
         try:
-            from pyngrok import conf as _ngrok_conf
-            _ngrok_conf.get_default().auth_token = None
-        except Exception:
-            pass
-        results["ngrok_config"] = "已清除"
-    except Exception as e:
-        results["ngrok_config"] = f"{config.RESET_FAILURE_PREFIX}{e}"
+            results[name] = step()
+        except Exception as exc:  # noqa: BLE001 — 逐項回報，不讓一項失敗中斷其餘項目
+            failed.append(name)
+            results[name] = f"失敗: {exc}"
 
-    # 停止並清除 Cloudflare Tunnel 設定（下載的 cloudflared 執行檔在 storage 外，保留）
-    try:
-        if cloudflared_manager.is_running():
-            cloudflared_manager.stop()
-        config.CLOUDFLARE_CONFIG_FILE.unlink(missing_ok=True)
-        app_state.log_redactor.invalidate_secrets()
-        results["cloudflare_config"] = "已清除"
-    except Exception as e:
-        results["cloudflare_config"] = f"{config.RESET_FAILURE_PREFIX}{e}"
-
-    # 清除 LINE BOT 設定
-    try:
-        if config.LINE_CONFIG_FILE.exists():
-            config.LINE_CONFIG_FILE.unlink()
-        app_state.log_redactor.invalidate_secrets()
-        line_bot.reset()
-        # 憑證由環境變數提供時不受重置影響，要接回去，否則 LINE BOT 會停到下次重啟
-        line_cfg = connection_settings.load_line_config()
-        if line_cfg:
-            connection_settings.init_line_bot(line_cfg)
-        results["line_config"] = "已清除（繼續使用環境變數的憑證）" if line_cfg else "已清除"
-    except Exception as e:
-        results["line_config"] = f"{config.RESET_FAILURE_PREFIX}{e}"
-
-    # 清除取件碼
-    try:
-        atomic_write_json(config.PHOTO_CODES_FILE, {}, indent=None)
-        pickup_codes.code_by_file.clear()
-        pickup_codes.code_to_file.clear()
-        results["photo_codes"] = "已清除"
-    except Exception as e:
-        results["photo_codes"] = f"{config.RESET_FAILURE_PREFIX}{e}"
-
-    # 刪除拍攝照片與縮圖快取
-    try:
-        deleted = 0
-        for p in list(config.INCOMING_DIR.iterdir()):
-            if p.is_file():
-                p.unlink()
-                deleted += 1
-        realtime.photo_announcer.clear()
-        for t in list(config.THUMB_DIR.iterdir()):
-            if t.is_file():
-                t.unlink()
-        results["incoming_photos"] = f"已刪除 {deleted} 張"
-    except Exception as e:
-        results["incoming_photos"] = f"{config.RESET_FAILURE_PREFIX}{e}"
-
-    # 移除底圖
-    try:
-        cleared = False
-        for name in ("bg.jpg", "bg.webp"):
-            p = config.BG_DIR / name
-            if p.exists():
-                p.unlink()
-                cleared = True
-        results["background"] = "已清除" if cleared else "無底圖，略過"
-    except Exception as e:
-        results["background"] = f"{config.RESET_FAILURE_PREFIX}{e}"
-
-    # 系統參數恢復預設值（環境變數仍優先）
-    try:
-        app_state.runtime_settings.reset()
-        app_state.apply_runtime_settings()
-        results["system_settings"] = "已重置為預設值"
-    except Exception as e:
-        results["system_settings"] = f"{config.RESET_FAILURE_PREFIX}{e}"
-
-    # 移除 favicon
-    try:
-        config.FAVICON_FILE.unlink(missing_ok=True)
-        results["favicon"] = "已清除"
-    except Exception as e:
-        results["favicon"] = f"{config.RESET_FAILURE_PREFIX}{e}"
-
-    # 重置首頁文字
-    try:
-        if config.INDEX_TEXT_FILE.exists():
-            config.INDEX_TEXT_FILE.unlink()
-        results["index_text"] = "已重置為預設值"
-    except Exception as e:
-        results["index_text"] = f"{config.RESET_FAILURE_PREFIX}{e}"
-
-    # 重置系統公告設定
-    try:
-        config.ANNOUNCEMENT_CONFIG_FILE.unlink(missing_ok=True)
-        site_settings.announcement_config_cache = None
-        results["announcement_config"] = "已重置為預設值"
-    except Exception as e:
-        results["announcement_config"] = f"{config.RESET_FAILURE_PREFIX}{e}"
-
-    # 重置 Gallery 設定（含清除 in-memory 快取）
-    try:
-        if config.GALLERY_CONFIG_FILE.exists():
-            config.GALLERY_CONFIG_FILE.unlink()
-        site_settings.gallery_config_cache = None
-        thumbnails.invalidate_public_thumbs()
-        results["gallery_config"] = "已重置為預設值"
-    except Exception as e:
-        results["gallery_config"] = f"{config.RESET_FAILURE_PREFIX}{e}"
-
-    # 重置自拍活動設定與模板
-    try:
-        removed = 0
-        for f in config.TEMPLATES_DIR.iterdir():
-            if f.is_file():
-                f.unlink()
-                removed += 1
-        for f in (config.SELFIE_CONFIG_FILE, config.TEMPLATES_META_FILE):
-            f.unlink(missing_ok=True)
-        site_settings.selfie_config_cache = None
-        template_store.templates_cache = None
-        results["selfie"] = f"已重置，刪除 {removed} 個模板" if removed else "已重置為預設值"
-    except Exception as e:
-        results["selfie"] = f"{config.RESET_FAILURE_PREFIX}{e}"
-
-    # 清除自訂字型
-    try:
-        cleared = 0
-        for f in config.FONTS_DIR.iterdir():
-            if f.is_file():
-                f.unlink()
-                cleared += 1
-        if config.FONTS_META_FILE.exists():
-            config.FONTS_META_FILE.unlink()
-        results["custom_fonts"] = f"已刪除 {cleared} 個字型" if cleared else "無自訂字型，略過"
-    except Exception as e:
-        results["custom_fonts"] = f"{config.RESET_FAILURE_PREFIX}{e}"
-
-    failed = [name for name, outcome in results.items() if outcome.startswith(config.RESET_FAILURE_PREFIX)]
     if failed:
         app_state.audit_note(failed=failed)
         logger.error("⚠ %s 已執行系統重置，但有 %d 項失敗: %s", username, len(failed), ", ".join(failed))

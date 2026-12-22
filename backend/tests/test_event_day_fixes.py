@@ -13,7 +13,7 @@ from PIL import Image
 
 from app import (
     app_state, auth, backup, config, connection_settings, line_bot, main, middleware, ngrok_manager,
-    pickup_codes, rate_limits, realtime, scan_guard, web,
+    photo_library, pickup_codes, rate_limits, realtime, scan_guard, thumbnails, web,
 )
 from app.log_store import Redactor
 from app.photo_events import PhotoAnnouncer
@@ -31,7 +31,7 @@ def _jpeg() -> bytes:
 
 @pytest.fixture
 def client(tmp_path, monkeypatch):
-    for name in ("incoming", "thumbs", "templates"):
+    for name in ("incoming", "thumbs", "templates", "fonts", "bg"):
         (tmp_path / name).mkdir()
     monkeypatch.setattr(config, "INCOMING_DIR", tmp_path / "incoming")
     monkeypatch.setattr(config, "THUMB_DIR", tmp_path / "thumbs")
@@ -245,3 +245,46 @@ def test_admin_page_has_no_duplicate_functions():
     page = web.get_html("admin.html")
     names = re.findall(r"^    (?:async )?function (\w+)\(", page, re.M)
     assert len(names) == len(set(names)), sorted({n for n in names if names.count(n) > 1})
+
+
+# ── 照片的共用流程 ──
+
+def test_publish_is_the_same_for_watcher_and_routes(client, broadcasts):
+    async def exercise():
+        first = await photo_library.publish("a.jpg")
+        again = await photo_library.publish("a.jpg")
+        return first, again
+
+    (code, announced), (same_code, announced_again) = asyncio.run(exercise())
+    assert (code, announced, announced_again) == (same_code, True, False)
+    assert [message["code"] for message in broadcasts] == [code]
+
+
+def test_deleting_a_photo_removes_every_trace(client):
+    code = pickup_codes.assign_code("a.jpg")
+    pickup_codes.assign_code("b.jpg")
+    for name in ("a.jpg", "b.jpg"):
+        (config.INCOMING_DIR / name).write_bytes(_jpeg())
+    thumbs = [config.THUMB_DIR / "a.jpg.thumb.webp", config.THUMB_DIR / "a.jpg.thumb.jpg",
+              thumbnails.pub_thumb_path("a.jpg", "WEBP"), thumbnails.pub_thumb_path("a.jpg", "JPEG")]
+    for thumb in thumbs:
+        thumb.write_bytes(b"x")
+    deleted, errors = photo_library.delete_photos([config.INCOMING_DIR / "a.jpg", config.INCOMING_DIR / "missing.jpg"])
+    assert deleted == ["a.jpg"] and len(errors) == 1
+    assert not any(thumb.exists() for thumb in thumbs)
+    assert code not in pickup_codes.code_to_file
+    assert (config.INCOMING_DIR / "b.jpg").exists() and "b.jpg" in pickup_codes.code_by_file
+
+
+def test_reset_covers_every_storage_file(reset_env):
+    files = []
+    for name in dir(config):
+        value = getattr(config, name)
+        if name.endswith("_FILE") and isinstance(value, Path) and value.is_relative_to(config.INCOMING_DIR.parent):
+            if value.name not in ("accounts.json", "photo_codes.json", "codes.json"):
+                value.write_text("{}", encoding="utf-8")
+                files.append(value)
+    assert len(files) > 5
+    body = reset_env.post(f"{ADMIN}/reset", json={"password": "x"}).json()
+    assert body["failed"] == [], body
+    assert [path.name for path in files if path.exists()] == []

@@ -13,8 +13,8 @@ from urllib.parse import urlsplit
 from fastapi import FastAPI
 
 from app import (
-    app_state, auth, backup, cloudflared_manager, config, connection_settings, ngrok_manager, pickup_codes,
-    rate_limits, realtime, scan_guard, thumbnails,
+    app_state, auth, backup, cloudflared_manager, config, connection_settings, ngrok_manager,
+    photo_library, pickup_codes, rate_limits, realtime, scan_guard, thumbnails,
 )
 from app.watcher import start_watcher
 
@@ -132,11 +132,17 @@ cleanup_task: Optional["asyncio.Task[None]"] = None
 perf_task: Optional["asyncio.Task[None]"] = None
 
 
+async def _handle_watched_photo(filename: str) -> None:
+    thumbnails.schedule_prewarm(filename)
+    _, announced = await photo_library.publish(filename)
+    if announced:
+        # 取件碼等於照片的下載權限，不寫進日誌
+        logger.info(f"🎫 取件碼已指派: {filename}")
+
+
 def start_incoming_watcher(loop: asyncio.AbstractEventLoop) -> None:
     global incoming_observer
-    incoming_observer = start_watcher(
-        config.INCOMING_DIR, realtime.photo_announcer.announce, loop, code_assigner=pickup_codes.assign_code, on_ready=thumbnails.schedule_prewarm,
-    )
+    incoming_observer = start_watcher(config.INCOMING_DIR, _handle_watched_photo, loop)
 
 
 def stop_incoming_watcher() -> None:
@@ -163,9 +169,7 @@ async def lifespan(app: FastAPI):
     thumbnails.sync_wm_font_cache()
     pickup_codes.load_photo_codes()
     pickup_codes.assign_codes_for_existing_incoming()
-    line_cfg = connection_settings.load_line_config()
-    if line_cfg:
-        connection_settings.init_line_bot(line_cfg)
+    connection_settings.reload_line_bot()
     loop = asyncio.get_running_loop()
     start_incoming_watcher(loop)
     cleanup_task = loop.create_task(_session_cleanup_task())

@@ -9,7 +9,7 @@ from fastapi import APIRouter, Cookie, File, Form, HTTPException, Request, Uploa
 from fastapi.responses import Response
 
 from app import (
-    config, pickup_codes, rate_limits, realtime, request_security, schemas, site_settings, template_store,
+    config, photo_library, rate_limits, request_security, schemas, site_settings, template_store,
     thumbnails, web,
 )
 from app.services import composite_service, template_service
@@ -121,7 +121,6 @@ async def customer_composite(
             filename = await loop.run_in_executor(None, _composite_job, template_id, groups, raw_photos)
     except ValueError:
         raise HTTPException(status_code=400, detail="照片格式不支援或尺寸過大")
-    code = pickup_codes.assign_code(filename)
-    await realtime.photo_announcer.announce(filename, code)
+    code, _ = await photo_library.publish(filename)
     logger.info(f"✓ 客戶自拍合成: {filename}")
     return {"code": code, "download_url": f"/download/{code}"}

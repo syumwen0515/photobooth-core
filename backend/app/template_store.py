@@ -17,6 +17,12 @@ templates_cache: Optional[Dict[str, Dict[str, Any]]] = None
 _TEMPLATE_ID_RE = re.compile(rf"^{re.escape(config.TEMPLATE_ID_PREFIX)}[0-9a-f]{{12}}$")
 
 
+def clear_cache() -> None:
+    """模板中繼資料被還原或重置後呼叫，下次讀取時重新載入。"""
+    global templates_cache
+    templates_cache = None
+
+
 def load_templates() -> Dict[str, Dict[str, Any]]:
     global templates_cache
     if templates_cache is None:

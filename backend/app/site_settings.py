@@ -27,6 +27,12 @@ def save_fonts_meta(fonts: List[Dict]) -> None:
     atomic_write_json(config.FONTS_META_FILE, fonts)
 
 
+def clear_cache() -> None:
+    """設定檔被還原或重置後呼叫，下次讀取時重新載入。"""
+    global gallery_config_cache, announcement_config_cache, selfie_config_cache
+    gallery_config_cache = announcement_config_cache = selfie_config_cache = None
+
+
 gallery_config_cache: Optional[Dict[str, Any]] = None
 
 

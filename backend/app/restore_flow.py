@@ -9,11 +9,10 @@ from typing import Any, Dict, List, Optional, Tuple
 from fastapi import Request
 
 from app import (
-    app_state, auth, backup, cloudflared_manager, config, connection_settings, lifecycle, line_bot,
-    ngrok_manager, ngrok_policy, pickup_codes, realtime, request_security, site_settings, template_store,
+    app_state, auth, backup, cloudflared_manager, config, connection_settings, lifecycle, ngrok_manager,
+    ngrok_policy, photo_library, pickup_codes, realtime, request_security, site_settings, template_store,
     thumbnails,
 )
-from app.routes import gallery
 from app.runtime_settings import SettingsValidationError
 
 logger = logging.getLogger(__name__)
@@ -28,12 +27,10 @@ def _reload_state_after_restore() -> List[str]:
     """storage 被替換後，重新載入所有記憶體快取與設定；回傳非致命警告。"""
     warnings: List[str] = []
     _ensure_storage_dirs()
-    site_settings.gallery_config_cache = None
-    site_settings.announcement_config_cache = None
-    site_settings.selfie_config_cache = None
-    template_store.templates_cache = None
+    site_settings.clear_cache()
+    template_store.clear_cache()
     app_state.log_redactor.invalidate_secrets()
-    gallery.gallery_list_cache.clear()
+    photo_library.gallery_list_cache.clear()
     realtime.photo_announcer.clear()
     try:
         app_state.runtime_settings.load()
@@ -58,13 +55,7 @@ def _reload_state_after_restore() -> List[str]:
     # 帳號可能已改變：所有人重新登入
     auth._sessions.clear()
     auth._failed_logins.clear()
-    line_bot.reset()
-    line_cfg = connection_settings.load_line_config()
-    if line_cfg:
-        try:
-            connection_settings.init_line_bot(line_cfg)
-        except Exception as exc:  # noqa: BLE001
-            warnings.append(f"LINE BOT 初始化失敗: {exc}")
+    connection_settings.reload_line_bot()
     return warnings
 
 

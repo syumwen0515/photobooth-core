@@ -226,6 +226,14 @@ def pub_thumb_path(filename: str, fmt: str = config.WEBP_FORMAT) -> Path:
     return config.THUMB_DIR / f"pub_{key}{extension}"
 
 
+def delete_photo_thumbs(filename: str) -> None:
+    """刪除一張照片的所有縮圖：後台／取件用與公開（含浮水印），WebP 與 JPEG 都要清。"""
+    for extension in (config.WEBP_EXTENSION, config.JPEG_EXTENSION):
+        (config.THUMB_DIR / f"{filename}.thumb{extension}").unlink(missing_ok=True)
+    for fmt in (config.WEBP_FORMAT, config.JPEG_FORMAT):
+        pub_thumb_path(filename, fmt).unlink(missing_ok=True)
+
+
 def generate_public_thumbnail(
     src_path: Path,
     thumb_path: Path,

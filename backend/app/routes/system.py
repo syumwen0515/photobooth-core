@@ -10,8 +10,7 @@ from typing import Any, Dict, Optional
 from fastapi import APIRouter, Cookie, HTTPException
 from fastapi.responses import JSONResponse
 
-from app import app_state, auth, config, connection_settings, lifecycle, realtime, thumbnails, web
-from app.routes import gallery
+from app import app_state, auth, config, connection_settings, lifecycle, photo_library, realtime, thumbnails, web
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -80,7 +79,7 @@ async def get_diagnostics(pb_session: Optional[str] = Cookie(default=None)) -> D
         return {
             "thumb_files": len(thumbs),
             "thumb_mb": round(sum(f.stat().st_size for f in thumbs) / 1048576, 1),
-            "incoming_files": len(gallery.scan_incoming_names()),
+            "incoming_files": len(photo_library.scan_incoming_names()),
         }
 
     info = await asyncio.get_running_loop().run_in_executor(None, _collect)
