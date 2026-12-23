@@ -716,6 +716,7 @@ function initSnow(mode) {
     var FILL_SECONDS = 180;        /* 停留約 3 分鐘積到最高 */
     var W = 0, H = 0, dpr = 1, maxPile = 0;
     var flakes = [], pile = new Float32Array(0), caps = new Float32Array(0);
+    var pend = new Float32Array(0);  /* 剛落地、還在慢慢長上來的雪量（每欄） */
     var wind = 0, windTarget = 0, windTimer = 0;
     var depositUnit = 0;
     var running = false, visible = true, rafId = 0, lastT = 0, smoothT = 0;
@@ -772,6 +773,7 @@ function initSnow(mode) {
             next[i] = v;
         }
         pile = next;
+        pend = new Float32Array(cols);
         if (W && newW !== W) balls.forEach(function (b) { b.x = b.x * newW / W; });
         caps = new Float32Array(cols);
         for (var j = 0; j < cols; j++) { caps[j] = capAt(j); next[j] = Math.min(next[j], caps[j]); }
@@ -791,15 +793,29 @@ function initSnow(mode) {
     }
 
     function deposit(x, r) {
-        var c = Math.round(x / COL_W);
-        var amount = depositUnit * (r / 1.7);
-        for (var k = -3; k <= 3; k++) {
-            var i = c + k;
+        /* 每片雪花在自己落下的地方堆一小撮：大雪花堆得多、範圍寬，小雪花少、範圍窄，
+         * 形狀是平滑的小圓丘（不再隨機尖起）。雪不是一落地就整撮出現，而是先記在 pend，
+         * 由 settleIn() 在約 0.3 秒內慢慢長上來，雪面不會瞬間跳高。 */
+        var amount = depositUnit * (r / 1.7) * 4.4;           /* 這片雪花帶來的總雪量（欄高 × 欄數） */
+        var spread = Math.max(1.2, r * 0.9);                   /* 小圓丘半寬，單位：欄 */
+        var u = x / COL_W, c0 = Math.floor(u - spread * 2), c1 = Math.ceil(u + spread * 2);
+        var weights = [], sum = 0, i;
+        for (i = c0; i <= c1; i++) { var d = (i - u) / spread, w = Math.exp(-d * d); weights.push(w); sum += w; }
+        for (i = c0; i <= c1; i++) {
             if (i < 0 || i >= pile.length) continue;
-            var w = 1 - Math.abs(k) / 4;
-            /* 隨機起伏；越接近上限堆得越慢，頂端自然收斂 */
-            var room = Math.max(0, 1 - pile[i] / caps[i]);
-            pile[i] = Math.min(caps[i], pile[i] + amount * w * (0.6 + Math.random() * 0.8) * (0.25 + 0.75 * room));
+            /* 越接近上限堆得越慢，頂端自然收斂 */
+            var room = Math.max(0, 1 - (pile[i] + pend[i]) / caps[i]);
+            pend[i] += amount * weights[i - c0] / sum * (0.25 + 0.75 * room);
+        }
+    }
+
+    function settleIn(dt) {
+        var t = 1 - Math.exp(-dt * 8);                         /* 約 0.3 秒長到 9 成 */
+        for (var i = 0; i < pend.length; i++) {
+            if (pend[i] < 0.0005) { pend[i] = 0; continue; }
+            var move = pend[i] * t;
+            pend[i] -= move;
+            pile[i] = Math.min(caps[i], pile[i] + move);
         }
     }
 
@@ -904,7 +920,7 @@ function initSnow(mode) {
             f.x += (wind * (0.5 + f.r / 3.6) + Math.cos(smoothT * f.freq + f.phase) * f.sway) * dt;
             if (f.x < -10) f.x += W + 20; else if (f.x > W + 10) f.x -= W + 20;
             /* 碰到雪面（和畫出來的雪面同一條曲線）的那一瞬間就散成幾粒細雪，往兩側滑開、馬上融進積雪；
-             * 雪量在同一刻加進去。落在雪球、雪人身上也一樣在表面散開。 */
+             * 雪量同時開始在落點慢慢長上來（見 deposit）。落在雪球、雪人身上也一樣在表面散開。 */
             var surf = surfaceAt(f.x);
             if (f.y + f.r >= surf) {
                 if (f.x >= 0 && f.x <= W) { deposit(f.x, f.r); burstFlake(f, surf); }
@@ -914,6 +930,7 @@ function initSnow(mode) {
                 flakes[i] = makeFlake(false);
             }
         }
+        settleIn(dt);
         relax();
         stepBalls(dt);
     }
