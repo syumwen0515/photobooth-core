@@ -1025,41 +1025,87 @@ function initSnow(mode) {
 
     function drawChain(base) {
         var chain = chainOf(base);
+        /* 手畫在身體後面：從身體裡面伸出來 */
+        if (chain.length >= 2) drawArms(chain);
         drawSilhouette(chain);
         if (chain.length >= 2) drawSnowmanParts(chain);
     }
 
-    function drawSnowmanParts(chain) {
-        var head = chain[chain.length - 1];
+    function clamp01(v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
+    function easeOutBack(v) { var c1 = 1.70158, c3 = c1 + 1; return 1 + c3 * Math.pow(v - 1, 3) + c1 * Math.pow(v - 1, 2); }
+
+    /* 電腦版：記住滑鼠位置，雪人的眼睛會看著它 */
+    var mouse = null;
+
+    function updateLook(head) {
+        var tx = 0, ty = 0, nose = 1;
+        if (mouse) {
+            var vx = mouse.x - head.x, vy = mouse.y - head.y;
+            var len = Math.max(Math.sqrt(vx * vx + vy * vy), head.r * 2.5);   /* 很近時不要整個轉到邊上 */
+            tx = vx / len; ty = vy / len;
+            nose = Math.max(-1, Math.min(1, tx * 2.5));                      /* 鼻子跟著轉向那一側 */
+        }
+        if (head.lookX === undefined || reduced()) { head.lookX = tx; head.lookY = ty; head.nose = nose; return; }
+        var now = performance.now(), dt = Math.min(0.1, (now - (head.lookAt || now)) / 1000);
+        head.lookAt = now;
+        var k = 1 - Math.exp(-dt * 12);                                    /* 平滑追上，不會一格一格跳 */
+        head.lookX += (tx - head.lookX) * k;
+        head.lookY += (ty - head.lookY) * k;
+        head.nose += (nose - head.nose) * k;
+    }
+
+    function partsClock(head) {
+        return head.stackedAt && !reduced() ? performance.now() - head.stackedAt : 1e9;
+    }
+
+    function drawArms(chain) {
         var body = chain[chain.length - 2];
-        var r = head.r;
-        /* 放好之後臉和手才淡入 */
-        var age = head.stackedAt ? (performance.now() - head.stackedAt) / 280 : 1;
-        if (reduced()) age = 1;
-        if (age <= 0) return;
-        ctx.globalAlpha = Math.min(1, age);
-        /* 灰色樹枝手：斜向上，末端 Y 字分岔 */
+        var arm = clamp01(partsClock(chain[chain.length - 1]) / 420);
+        if (arm <= 0) return;
+        /* 整根樹枝從身體裡往外滑出，露出來之後末端再分岔 */
+        var pa = easeOutBack(arm), prong = clamp01((arm - 0.6) / 0.4);
         ctx.strokeStyle = '#8b8892';
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
         ctx.lineWidth = Math.max(1.6, body.r * 0.08);
         [-1, 1].forEach(function (side) {
-            var sx = body.x + side * body.r * 0.88, sy = body.y - body.r * 0.18;
-            var ex = sx + side * body.r * 0.36, ey = sy - body.r * 0.2;
+            var inset = (1 - pa) * body.r * 0.55;
+            var sx = body.x + side * (body.r * 0.6 - inset), sy = body.y - body.r * 0.1 + (1 - pa) * body.r * 0.1;
+            var ex = sx + side * body.r * 0.64, ey = sy - body.r * 0.3;
             ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(ex, ey); ctx.stroke();
-            ctx.beginPath(); ctx.moveTo(ex, ey); ctx.lineTo(ex + side * body.r * 0.05, ey - body.r * 0.17); ctx.stroke();
-            ctx.beginPath(); ctx.moveTo(ex, ey); ctx.lineTo(ex + side * body.r * 0.17, ey - body.r * 0.03); ctx.stroke();
+            if (prong > 0) {
+                var pp = easeOutBack(prong);
+                ctx.beginPath(); ctx.moveTo(ex, ey); ctx.lineTo(ex + side * body.r * 0.05 * pp, ey - body.r * 0.17 * pp); ctx.stroke();
+                ctx.beginPath(); ctx.moveTo(ex, ey); ctx.lineTo(ex + side * body.r * 0.17 * pp, ey - body.r * 0.03 * pp); ctx.stroke();
+            }
         });
-        /* 灰色小眼睛 */
-        ctx.fillStyle = '#7d7883';
-        [-1, 1].forEach(function (side) {
-            ctx.beginPath(); ctx.arc(head.x + side * r * 0.24, head.y - r * 0.12, Math.max(1.3, r * 0.09), 0, Math.PI * 2); ctx.fill();
-        });
-        /* 橘色圓頭小鼻子 */
-        ctx.strokeStyle = '#e2704f';
-        ctx.lineWidth = Math.max(2.2, r * 0.16);
-        ctx.beginPath(); ctx.moveTo(head.x + r * 0.02, head.y + r * 0.14); ctx.lineTo(head.x + r * 0.42, head.y + r * 0.14); ctx.stroke();
-        ctx.globalAlpha = 1;
+    }
+
+    function drawSnowmanParts(chain) {
+        var head = chain[chain.length - 1];
+        var r = head.r;
+        /* 放好之後依序長出來：手先伸出、眼睛彈出、最後鼻子伸長（都帶一點回彈） */
+        var t = partsClock(head);
+        var eye = clamp01((t - 160) / 300), nose = clamp01((t - 320) / 320);
+        updateLook(head);
+
+        var lx = head.lookX * r * 0.1, ly = head.lookY * r * 0.08;
+        if (eye > 0) {
+            var er = Math.max(1.3, r * 0.09) * easeOutBack(eye);
+            ctx.fillStyle = '#7d7883';
+            [-1, 1].forEach(function (side) {
+                ctx.beginPath(); ctx.arc(head.x + side * r * 0.24 + lx, head.y - r * 0.12 + ly, er, 0, Math.PI * 2); ctx.fill();
+            });
+        }
+        if (nose > 0) {
+            var len = r * 0.4 * easeOutBack(nose);
+            var nx = head.x + lx * 0.6, ny = head.y + r * 0.14 + ly * 0.6;
+            ctx.strokeStyle = '#e2704f';
+            ctx.lineWidth = Math.max(2.2, r * 0.16);
+            /* 滑鼠在正上下方時鼻子朝向你，看起來變短，但不會整個消失 */
+            var dir = (head.nose >= 0 ? 1 : -1) * (0.35 + 0.65 * Math.abs(head.nose));
+            ctx.beginPath(); ctx.moveTo(nx, ny); ctx.lineTo(nx + len * dir, ny); ctx.stroke();
+        }
     }
 
     function drawBalls() {
@@ -1230,6 +1276,12 @@ function initSnow(mode) {
         if (reduced()) settleInstantly();
         requestDraw();
     }
+    window.addEventListener('pointermove', function (e) {
+        if (e.pointerType !== 'mouse') return;
+        mouse = localPoint(e);
+        if (balls.length) requestDraw();
+    }, { passive: true });
+    document.addEventListener('mouseleave', function () { mouse = null; requestDraw(); });
     hero.addEventListener('pointerup', endDrag);
     hero.addEventListener('pointercancel', endDrag);
     hero.addEventListener('lostpointercapture', endDrag);
