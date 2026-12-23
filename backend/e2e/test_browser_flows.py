@@ -156,9 +156,9 @@ def test_roll_snow_into_a_snowman_without_blocking_the_buttons(new_page):
     drag((1100, 785), (650, 600))    # 拿到大雪球正上方放開，掉上去疊起來
     expect(canvas).to_have_attribute("data-snowmen", "1")
 
-    drag((200, 795), (320, 795))     # 第三顆
+    drag((1165, 795), (1240, 795))   # 第三顆：在還沒被滾過、仍有積雪的地方
     expect(canvas).to_have_attribute("data-snowballs", "3")
-    drag((320, 785), (320, 60))      # 舉到很高的地方放開：摔碎
+    drag((1240, 785), (1240, 60))    # 舉到很高的地方放開：摔碎
     expect(canvas).to_have_attribute("data-snowballs", "2")
     expect(canvas).to_have_attribute("data-snowmen", "1")
 
