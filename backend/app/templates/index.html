@@ -723,7 +723,6 @@ function initSnow(mode) {
     var balls = [], held = null, heldPointer = null, grabDX = 0, grabDY = 0;
     var staticPile = false, nextBallId = 1;
     var debris = [];                 /* 摔碎的雪塊 */
-    var settled = [];                /* 剛落地的雪花：停在雪面上一下子，再慢慢融進積雪 */
     var puffs = [];                  /* 雪球落地、滾動時揚起的細雪，只是畫面效果，不算雪量 */
     var dragTrail = [];              /* 拿著雪球時最近的手勢軌跡，用來算丟出去的速度 */
     var GRAVITY = 1400;              /* px/s²；resize 時依畫面高度調整，手機和電腦手感一致 */
@@ -836,53 +835,26 @@ function initSnow(mode) {
         return H - ((1 - t) * (1 - t) * ya + 2 * t * (1 - t) * pile[j] + t * t * yb);
     }
 
-    function settleFlake(f, ball) {
-        /* 雪花碰到雪面不會瞬間消失：停在碰到的地方，壓扁一點、慢慢變成積雪的顏色再淡掉。
-         * 堆積量在落地當下就加進去（每片很少，看不出跳動），畫面上只是雪花融進去的過程。 */
-        if (settled.length > 260) settled.shift();
-        var q = { x: f.x, r: f.r, a: f.a, life: 0, ttl: 0.7 + Math.random() * 0.9, ball: ball || null };
-        if (ball) { q.ox = f.x - ball.x; q.oy = f.y - ball.y; }
-        settled.push(q);
-    }
-
-    function stepSettled(dt) {
-        for (var i = settled.length - 1; i >= 0; i--) {
-            var q = settled[i];
-            q.life += dt;
-            /* 黏在的雪球被拿走、摔碎，或地上的雪花被雪球蓋住，就不用再畫 */
-            var gone = q.ball ? (balls.indexOf(q.ball) === -1 || q.ball === held || q.ball.falling)
-                              : (balls.length && onBall(q.x, surfaceAt(q.x) - q.r));
-            if (q.life >= q.ttl || gone) settled.splice(i, 1);
-        }
-    }
-
-    function drawSettled() {
-        if (!settled.length) return;
-        for (var i = 0; i < settled.length; i++) {
-            var q = settled[i], k = q.life / q.ttl;
-            var x = q.ball ? q.ball.x + q.ox : q.x;
-            var y = q.ball ? q.ball.y + q.oy : surfaceAt(q.x);
-            /* 前 25% 維持雪花原本的白和大小，之後壓扁、沉進雪面、顏色換成積雪的白並淡掉 */
-            var m = k < 0.25 ? 0 : (k - 0.25) / 0.75, ease = m * m * (3 - 2 * m);
-            var rx = q.r * (1 + 0.35 * ease), ry = q.r * (1 - 0.55 * ease);
-            var sink = q.ball ? 0 : q.r * 0.2 + ry * 0.9 * ease;
-            var c = Math.round(255 + (SNOW_RGB[2] - 255) * ease);
-            ctx.globalAlpha = q.a * (1 - ease);
-            ctx.fillStyle = 'rgb(' + Math.round(255 + (SNOW_RGB[0] - 255) * ease) + ',' +
-                            Math.round(255 + (SNOW_RGB[1] - 255) * ease) + ',' + c + ')';
-            ctx.beginPath();
-            ctx.ellipse(x, y - ry + sink, rx, ry, 0, 0, Math.PI * 2);
-            ctx.fill();
-        }
-        ctx.globalAlpha = 1;
-    }
-
-    function ballUnder(x, y) {
+    function hitsBall(f) {
+        if (!balls.length || f.y < H * 0.4) return false;
         for (var i = 0; i < balls.length; i++) {
-            var b = balls[i], dx = x - b.x, dy = y - b.y;
-            if (b !== held && dx * dx + dy * dy < b.r * b.r * 0.9) return b;
+            var b = balls[i], dx = f.x - b.x, dy = f.y + f.r - b.y;
+            if (b !== held && dx * dx + dy * dy < b.r * b.r * 0.85) return true;
         }
-        return null;
+        return false;
+    }
+
+    function burstFlake(f, y) {
+        /* 雪花一碰到就碎成 2～4 粒更小的雪，貼著表面往兩邊散開，0.1～0.25 秒內淡掉。
+         * 顏色就是積雪的白，看起來是直接融進雪裡，不會停在上面。 */
+        if (reduced() || puffs.length > 220) return;
+        var n = f.r > 2 ? 4 : f.r > 1.3 ? 3 : 2;
+        for (var i = 0; i < n; i++) {
+            var side = i % 2 ? 1 : -1, v = 18 + Math.random() * 30 + f.r * 6;
+            puffs.push({ x: f.x, y: y - f.r * 0.4, vx: side * v, vy: -(6 + Math.random() * 18),
+                         r: Math.max(0.5, f.r * (0.35 + Math.random() * 0.2)), life: 0,
+                         ttl: 0.1 + Math.random() * 0.15, a: f.a });
+        }
     }
 
     function pileAt(x) {
@@ -931,12 +903,14 @@ function initSnow(mode) {
             f.y += f.vy * dt;
             f.x += (wind * (0.5 + f.r / 3.6) + Math.cos(smoothT * f.freq + f.phase) * f.sway) * dt;
             if (f.x < -10) f.x += W + 20; else if (f.x > W + 10) f.x -= W + 20;
-            var hit = null;
-            if (f.y + f.r >= surfaceAt(f.x)) {
-                if (f.x >= 0 && f.x <= W) { deposit(f.x, f.r); settleFlake(f); }
+            /* 碰到雪面（和畫出來的雪面同一條曲線）的那一瞬間就散成幾粒細雪，往兩側滑開、馬上融進積雪；
+             * 雪量在同一刻加進去。落在雪球、雪人身上也一樣在表面散開。 */
+            var surf = surfaceAt(f.x);
+            if (f.y + f.r >= surf) {
+                if (f.x >= 0 && f.x <= W) { deposit(f.x, f.r); burstFlake(f, surf); }
                 flakes[i] = makeFlake(false);
-            } else if (balls.length && f.y > H * 0.4 && (hit = ballUnder(f.x, f.y))) {
-                if (!hit.falling) settleFlake(f, hit);   /* 落在雪球、雪人身上：停在表面融掉，不會穿過去 */
+            } else if (hitsBall(f)) {
+                burstFlake(f, f.y + f.r * 0.5);
                 flakes[i] = makeFlake(false);
             }
         }
@@ -945,14 +919,6 @@ function initSnow(mode) {
     }
 
     /* ── 雪球與雪人 ── */
-    function onBall(x, y) {
-        for (var i = 0; i < balls.length; i++) {
-            var b = balls[i], dx = x - b.x, dy = y - b.y;
-            if (dx * dx + dy * dy < b.r * b.r * 0.9) return true;
-        }
-        return false;
-    }
-
     function kickPuff(x, y, n, speed, dir) {
         /* 揚起一小撮細雪：往上噴、很快被空氣拖慢、淡掉 */
         if (reduced() || puffs.length > 160) return;
@@ -981,7 +947,7 @@ function initSnow(mode) {
         if (!puffs.length) return;
         ctx.fillStyle = SNOW_FILL;
         puffs.forEach(function (q) {
-            ctx.globalAlpha = 0.85 * (1 - q.life / q.ttl);
+            ctx.globalAlpha = (q.a || 0.85) * (1 - q.life / q.ttl);
             ctx.beginPath(); ctx.arc(q.x, q.y, q.r, 0, Math.PI * 2); ctx.fill();
         });
         ctx.globalAlpha = 1;
@@ -1187,7 +1153,6 @@ function initSnow(mode) {
     function stepBalls(dt) {
         stepDebris(dt);
         stepPuffs(dt);
-        stepSettled(dt);
         balls.slice().forEach(function (b) {
             if (b.below || b === held) return;
             if (b.falling) {
@@ -1433,7 +1398,6 @@ function initSnow(mode) {
         if (!reduced()) drawFlakes();
         drawPile();
         drawBalls();
-        if (!reduced()) drawSettled();
         drawDebris();
         drawPuffs();
     }
