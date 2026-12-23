@@ -723,7 +723,8 @@ function initSnow(mode) {
     var balls = [], held = null, heldPointer = null, grabDX = 0, grabDY = 0;
     var staticPile = false, nextBallId = 1;
     var debris = [];                 /* 摔碎的雪塊 */
-    var lastDrag = null;             /* 拿著雪球時最近一次的位置，用來算甩出去的速度 */
+    var dragTrail = [];              /* 拿著雪球時最近的手勢軌跡，用來算丟出去的速度 */
+    var GRAVITY = 1400;              /* px/s²；resize 時依畫面高度調整，手機和電腦手感一致 */
     function reduced() { return !!(reduceMq && reduceMq.matches); }
     /* 雪球最大半徑約視窗高 5%（20～40px），三層雪人連帽子約 1/4 個畫面高 */
     function maxBallR() { return Math.max(20, Math.min(40, H * 0.05)); }
@@ -783,6 +784,7 @@ function initSnow(mode) {
         /* 每秒落地數 ≈ Σvy / H；據此換算每片雪花的堆積量，讓積滿時間與螢幕大小無關 */
         var landingRate = flakes.reduce(function (s, f) { return s + f.vy; }, 0) / H;
         depositUnit = landingRate > 0 ? maxPile * pile.length / (landingRate * FILL_SECONDS * 4) : 0;
+        GRAVITY = Math.max(1200, H * 2.2);
         balls.forEach(function (b) { b.r = Math.min(b.r, maxBallR()); if (!b.below) b.falling = true; });
         settleInstantly();
     }
@@ -923,13 +925,14 @@ function initSnow(mode) {
         /* 放開後受重力往下掉：正好落在另一顆雪球頂上就疊上去，
          * 擦到邊或太大放不上去就被擠開、從旁邊滑落到地上 */
         var mine = chainOf(b);
-        b.vy += 1400 * dt;
+        /* 拋體運動：水平等速、垂直受重力（半隱式積分，軌跡是拋物線） */
+        b.vy += GRAVITY * dt;
         var nextY = b.y + b.vy * dt;
+        if (nextY < b.r && b.vy < 0) { nextY = b.r; b.vy = -b.vy * 0.3; }  /* 碰到畫面頂端彈回 */
         if (b.vx) {
-            /* 甩出去的雪球帶著水平速度飛，撞到畫面邊緣會彈回一點 */
             b.x += b.vx * dt;
-            b.vx *= Math.exp(-dt * 1.2);
-            if (b.x < b.r * 0.5 || b.x > W - b.r * 0.5) {
+            b.spin += b.vx * dt / Math.max(b.r, 1) * 0.5;        /* 飛行中慢慢轉 */
+            if (b.x < b.r * 0.5 || b.x > W - b.r * 0.5) {        /* 撞到畫面邊緣彈回一點 */
                 b.x = Math.max(b.r * 0.5, Math.min(W - b.r * 0.5, b.x));
                 b.vx = -b.vx * 0.35;
             }
@@ -943,13 +946,17 @@ function initSnow(mode) {
                 if (nextY >= contact) {
                     b.y = contact;
                     if (b.vy > shatterSpeed()) { shatter(b); return; }
-                    b.vx = 0;
+                    b.vx = 0; b.rollV = 0;
                     stackOnto(b, o);
                     return;
                 }
             } else if (Math.abs(dx) < (o.r + b.r) * 0.85 && Math.abs(nextY - o.y) < (o.r + b.r) * 0.85) {
-                b.x += (dx >= 0 ? 1 : -1) * Math.max(60, Math.abs(b.vy) * 0.5) * dt;
+                /* 撞到別的雪球：朝它飛過去的速度反彈一點，並被往外擠 */
+                var away = dx >= 0 ? 1 : -1;
+                if (b.vx * away < 0) b.vx = -b.vx * 0.3;
+                b.x += away * Math.max(60, Math.abs(b.vy) * 0.5) * dt;
                 b.x = Math.max(b.r * 0.5, Math.min(W - b.r * 0.5, b.x));
+                if (b.vy < 0 && nextY > o.y) b.vy = -b.vy * 0.2;    /* 從下面撞上去就被擋住 */
                 b.vy *= 0.9;
             }
         }
@@ -958,12 +965,14 @@ function initSnow(mode) {
         if (b.y >= g) {
             b.y = g;
             if (b.vy > shatterSpeed()) { shatter(b); return; }
+            /* 斜斜落地會順勢在雪上滾一小段（雪很黏，很快就停） */
+            b.rollV = b.vx * 0.35;
             b.vy = 0; b.vx = 0; b.falling = false; b.landedAt = performance.now();
         }
     }
 
     /* 從大約畫面高 28%（至少 170px）以上摔下來就會碎 */
-    function shatterSpeed() { return Math.sqrt(2 * 1400 * Math.max(170, H * 0.28)); }
+    function shatterSpeed() { return Math.sqrt(2 * GRAVITY * Math.max(170, H * 0.28)); }
 
     function shatter(b) {
         /* 雪球連同疊在上面的一起碎成雪塊；雪塊落地後變回積雪，雪不會憑空消失 */
@@ -994,7 +1003,7 @@ function initSnow(mode) {
     function stepDebris(dt) {
         for (var i = debris.length - 1; i >= 0; i--) {
             var d = debris[i];
-            d.vy += 1400 * dt;
+            d.vy += GRAVITY * dt;
             d.x += d.vx * dt; d.y += d.vy * dt;
             d.vx *= Math.exp(-dt * 2);
             if (d.y + d.r * 0.5 >= H - pileAt(d.x)) { returnToPile(d.x, d.area); debris.splice(i, 1); }
@@ -1026,8 +1035,20 @@ function initSnow(mode) {
     function stepBalls(dt) {
         stepDebris(dt);
         balls.slice().forEach(function (b) {
-            if (b.below || b === held || !b.falling) return;
-            fallStep(b, dt);
+            if (b.below || b === held) return;
+            if (b.falling) {
+                /* 丟得很快時分成幾小步算，才不會穿過別的雪球 */
+                var speed = Math.sqrt((b.vx || 0) * (b.vx || 0) + b.vy * b.vy) + GRAVITY * dt;
+                var n = Math.min(8, Math.max(1, Math.ceil(speed * dt / Math.max(4, b.r * 0.5))));
+                for (var k = 0; k < n && b.falling && balls.indexOf(b) !== -1; k++) fallStep(b, dt / n);
+            } else if (b.rollV) {
+                var nx = Math.max(b.r * 0.5, Math.min(W - b.r * 0.5, b.x + b.rollV * dt));
+                if (!b.above) collect(b.x, nx, b);
+                b.spin += (nx - b.x) / Math.max(b.r, 1);
+                b.x = nx;
+                b.rollV *= Math.exp(-dt * 5);
+                if (Math.abs(b.rollV) < 8) b.rollV = 0;
+            }
         });
         balls.forEach(function (b) {
             /* 積雪變高時，地上的雪球跟著浮上來 */
@@ -1283,7 +1304,8 @@ function initSnow(mode) {
             collect(p.x - 6, p.x + 6, b);
             balls.push(b);
         }
-        held = b; b.falling = false; b.vy = 0; b.vx = 0; b.dragVX = 0; lastDrag = null;
+        held = b; b.falling = false; b.vy = 0; b.vx = 0; b.rollV = 0;
+        dragTrail = [{ x: p.x, y: p.y, t: performance.now() }];
         grabDX = b.x - p.x; grabDY = b.y - p.y;
         return true;
     }
@@ -1291,11 +1313,8 @@ function initSnow(mode) {
     function drag(p) {
         var b = held;
         var now = performance.now();
-        if (lastDrag && now > lastDrag.t) {
-            var k = Math.min(1, (now - lastDrag.t) / 60);
-            b.dragVX = (b.dragVX || 0) * (1 - k) + ((p.x - lastDrag.x) / ((now - lastDrag.t) / 1000)) * k;
-        }
-        lastDrag = { x: p.x, t: now };
+        dragTrail.push({ x: p.x, y: p.y, t: now });
+        while (dragTrail.length > 2 && now - dragTrail[0].t > 100) dragTrail.shift();
         var tx = Math.max(b.r * 0.5, Math.min(W - b.r * 0.5, p.x + grabDX));
         var ty = p.y + grabDY;
         var floor = restY(b, tx);
@@ -1312,17 +1331,31 @@ function initSnow(mode) {
         layoutChain(b);
     }
 
+    function releaseVelocity() {
+        var now = performance.now(), last = dragTrail[dragTrail.length - 1];
+        if (!last || now - last.t > 60 || dragTrail.length < 2) return { x: 0, y: 0 };
+        var first = dragTrail[0], dt = Math.max(0.016, (last.t - first.t) / 1000);
+        var vx = (last.x - first.x) / dt, vy = (last.y - first.y) / dt;
+        vx *= 0.75; vy *= 0.75;                               /* 手指甩動通常很快，打個折比較好控制 */
+        /* 最快也只能丟到大約畫面 85% 高，不會飛出畫面好幾秒 */
+        var sp = Math.sqrt(vx * vx + vy * vy), MAX = Math.sqrt(2 * GRAVITY * H * 0.85);
+        if (sp < 60) return { x: 0, y: 0 };                 /* 輕輕放下 */
+        if (sp > MAX) { vx *= MAX / sp; vy *= MAX / sp; }
+        return { x: vx, y: vy };
+    }
+
     function release() {
         var b = held;
         held = null;
         if (!b) return;
-        b.falling = true; b.vy = 0;
-        /* 放手時還在移動就帶著慣性甩出去；貼地滾的時候不甩 */
-        var airborne = b.y < restY(b) - 4;
-        var flick = airborne && lastDrag && performance.now() - lastDrag.t < 80 ? (b.dragVX || 0) : 0;
-        /* 慢慢放下不算甩：只有明顯甩動（>350px/s）才帶慣性，手機上比較好對準 */
-        b.vx = Math.abs(flick) > 350 ? Math.max(-900, Math.min(900, flick * 0.8)) : 0;
-        b.dragVX = 0; lastDrag = null;
+        b.falling = true;
+        /* 放手速度 = 最近約 100ms 手勢軌跡的平均速度（水平＋垂直），所以往上丟會先上升、
+         * 減速、再落下；停住一下才放手就是 0。貼地滾的時候放手不算丟。 */
+        var v = releaseVelocity();
+        var airborne = b.y < restY(b) - 4 || v.y < -150;
+        b.vx = airborne ? v.x : 0;
+        b.vy = airborne ? v.y : 0;
+        dragTrail = [];
         if (reduced()) resolveFallsNow();
         checkSnowmen();
     }
