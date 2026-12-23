@@ -723,6 +723,7 @@ function initSnow(mode) {
     var balls = [], held = null, heldPointer = null, grabDX = 0, grabDY = 0;
     var staticPile = false, nextBallId = 1;
     var debris = [];                 /* 摔碎的雪塊 */
+    var settled = [];                /* 剛落地的雪花：停在雪面上一下子，再慢慢融進積雪 */
     var puffs = [];                  /* 雪球落地、滾動時揚起的細雪，只是畫面效果，不算雪量 */
     var dragTrail = [];              /* 拿著雪球時最近的手勢軌跡，用來算丟出去的速度 */
     var GRAVITY = 1400;              /* px/s²；resize 時依畫面高度調整，手機和電腦手感一致 */
@@ -824,6 +825,66 @@ function initSnow(mode) {
         }
     }
 
+    /* 和 drawPile 畫出來的曲線完全同一條（同樣的二次曲線），雪花才會剛好碰到看得見的雪面 */
+    function surfaceAt(x) {
+        var n = pile.length;
+        if (!n) return H;
+        var u = x / COL_W, j = Math.max(0, Math.min(n - 1, Math.round(u)));
+        if (j === 0 || j === n - 1) return H - pile[j];
+        var t = u - (j - 0.5);
+        var ya = (pile[j - 1] + pile[j]) * 0.5, yb = (pile[j] + pile[j + 1]) * 0.5;
+        return H - ((1 - t) * (1 - t) * ya + 2 * t * (1 - t) * pile[j] + t * t * yb);
+    }
+
+    function settleFlake(f, ball) {
+        /* 雪花碰到雪面不會瞬間消失：停在碰到的地方，壓扁一點、慢慢變成積雪的顏色再淡掉。
+         * 堆積量在落地當下就加進去（每片很少，看不出跳動），畫面上只是雪花融進去的過程。 */
+        if (settled.length > 260) settled.shift();
+        var q = { x: f.x, r: f.r, a: f.a, life: 0, ttl: 0.7 + Math.random() * 0.9, ball: ball || null };
+        if (ball) { q.ox = f.x - ball.x; q.oy = f.y - ball.y; }
+        settled.push(q);
+    }
+
+    function stepSettled(dt) {
+        for (var i = settled.length - 1; i >= 0; i--) {
+            var q = settled[i];
+            q.life += dt;
+            /* 黏在的雪球被拿走、摔碎，或地上的雪花被雪球蓋住，就不用再畫 */
+            var gone = q.ball ? (balls.indexOf(q.ball) === -1 || q.ball === held || q.ball.falling)
+                              : (balls.length && onBall(q.x, surfaceAt(q.x) - q.r));
+            if (q.life >= q.ttl || gone) settled.splice(i, 1);
+        }
+    }
+
+    function drawSettled() {
+        if (!settled.length) return;
+        for (var i = 0; i < settled.length; i++) {
+            var q = settled[i], k = q.life / q.ttl;
+            var x = q.ball ? q.ball.x + q.ox : q.x;
+            var y = q.ball ? q.ball.y + q.oy : surfaceAt(q.x);
+            /* 前 25% 維持雪花原本的白和大小，之後壓扁、沉進雪面、顏色換成積雪的白並淡掉 */
+            var m = k < 0.25 ? 0 : (k - 0.25) / 0.75, ease = m * m * (3 - 2 * m);
+            var rx = q.r * (1 + 0.35 * ease), ry = q.r * (1 - 0.55 * ease);
+            var sink = q.ball ? 0 : q.r * 0.2 + ry * 0.9 * ease;
+            var c = Math.round(255 + (SNOW_RGB[2] - 255) * ease);
+            ctx.globalAlpha = q.a * (1 - ease);
+            ctx.fillStyle = 'rgb(' + Math.round(255 + (SNOW_RGB[0] - 255) * ease) + ',' +
+                            Math.round(255 + (SNOW_RGB[1] - 255) * ease) + ',' + c + ')';
+            ctx.beginPath();
+            ctx.ellipse(x, y - ry + sink, rx, ry, 0, 0, Math.PI * 2);
+            ctx.fill();
+        }
+        ctx.globalAlpha = 1;
+    }
+
+    function ballUnder(x, y) {
+        for (var i = 0; i < balls.length; i++) {
+            var b = balls[i], dx = x - b.x, dy = y - b.y;
+            if (b !== held && dx * dx + dy * dy < b.r * b.r * 0.9) return b;
+        }
+        return null;
+    }
+
     function pileAt(x) {
         var i = Math.max(0, Math.min(pile.length - 1, Math.round(x / COL_W)));
         return pile[i];
@@ -870,11 +931,13 @@ function initSnow(mode) {
             f.y += f.vy * dt;
             f.x += (wind * (0.5 + f.r / 3.6) + Math.cos(smoothT * f.freq + f.phase) * f.sway) * dt;
             if (f.x < -10) f.x += W + 20; else if (f.x > W + 10) f.x -= W + 20;
-            if (f.y >= H - pileAt(f.x) - f.r * 0.5) {
-                if (f.x >= 0 && f.x <= W) deposit(f.x, f.r);
+            var hit = null;
+            if (f.y + f.r >= surfaceAt(f.x)) {
+                if (f.x >= 0 && f.x <= W) { deposit(f.x, f.r); settleFlake(f); }
                 flakes[i] = makeFlake(false);
-            } else if (balls.length && f.y > H * 0.4 && onBall(f.x, f.y)) {
-                flakes[i] = makeFlake(false);          /* 落在雪球、雪人身上就融進去，不會穿過去 */
+            } else if (balls.length && f.y > H * 0.4 && (hit = ballUnder(f.x, f.y))) {
+                if (!hit.falling) settleFlake(f, hit);   /* 落在雪球、雪人身上：停在表面融掉，不會穿過去 */
+                flakes[i] = makeFlake(false);
             }
         }
         relax();
@@ -1124,6 +1187,7 @@ function initSnow(mode) {
     function stepBalls(dt) {
         stepDebris(dt);
         stepPuffs(dt);
+        stepSettled(dt);
         balls.slice().forEach(function (b) {
             if (b.below || b === held) return;
             if (b.falling) {
@@ -1369,6 +1433,7 @@ function initSnow(mode) {
         if (!reduced()) drawFlakes();
         drawPile();
         drawBalls();
+        if (!reduced()) drawSettled();
         drawDebris();
         drawPuffs();
     }
