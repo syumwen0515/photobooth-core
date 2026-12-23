@@ -130,7 +130,8 @@ def test_shared_tablet_returns_to_start_but_a_phone_does_not(selfie_event, new_p
 
 
 def test_roll_snow_into_a_snowman_without_blocking_the_buttons(new_page):
-    """聖誕彩蛋：沿著積雪拖動滾出雪球，把小雪球疊到大雪球上變雪人；按鈕照常能按。"""
+    """聖誕彩蛋：沿著積雪拖動滾出雪球，把小雪球放到大雪球上方讓它掉上去變雪人；
+    從太高的地方摔下來的雪球會碎掉；按鈕照常能按。"""
     page = new_page(viewport={"width": 1280, "height": 800})
     page.clock.install(time="2026-12-24T20:00:00")
     page.goto("/", wait_until="domcontentloaded")
@@ -144,14 +145,21 @@ def test_roll_snow_into_a_snowman_without_blocking_the_buttons(new_page):
             page.mouse.move(start[0] + (end[0] - start[0]) * index / steps,
                             start[1] + (end[1] - start[1]) * index / steps)
             page.clock.run_for(16)
+        page.clock.run_for(200)      # 停住再放手，不要甩出去
         page.mouse.up()
-        page.clock.run_for(1_000)
+        page.clock.run_for(1_500)    # 掉落、落定
 
     drag((150, 795), (650, 795))     # 大雪球停在 x=650
     drag((900, 795), (1100, 795))    # 小雪球停在 x=1100
     expect(canvas).to_have_attribute("data-snowballs", "2")
     expect(canvas).to_have_attribute("data-snowmen", "0")
-    drag((1100, 785), (650, 600))    # 拿起小雪球放到大雪球上
+    drag((1100, 785), (650, 600))    # 拿到大雪球正上方放開，掉上去疊起來
+    expect(canvas).to_have_attribute("data-snowmen", "1")
+
+    drag((1165, 795), (1240, 795))   # 第三顆：在還沒被滾過、仍有積雪的地方
+    expect(canvas).to_have_attribute("data-snowballs", "3")
+    drag((1240, 785), (1240, 60))    # 舉到很高的地方放開：摔碎
+    expect(canvas).to_have_attribute("data-snowballs", "2")
     expect(canvas).to_have_attribute("data-snowmen", "1")
 
     button = page.locator(".btn-ghost").first.bounding_box()
