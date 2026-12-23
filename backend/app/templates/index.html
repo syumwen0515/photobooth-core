@@ -824,6 +824,39 @@ function initSnow(mode) {
         }
     }
 
+    /* 和 drawPile 畫出來的曲線完全同一條（同樣的二次曲線），雪花才會剛好碰到看得見的雪面 */
+    function surfaceAt(x) {
+        var n = pile.length;
+        if (!n) return H;
+        var u = x / COL_W, j = Math.max(0, Math.min(n - 1, Math.round(u)));
+        if (j === 0 || j === n - 1) return H - pile[j];
+        var t = u - (j - 0.5);
+        var ya = (pile[j - 1] + pile[j]) * 0.5, yb = (pile[j] + pile[j + 1]) * 0.5;
+        return H - ((1 - t) * (1 - t) * ya + 2 * t * (1 - t) * pile[j] + t * t * yb);
+    }
+
+    function hitsBall(f) {
+        if (!balls.length || f.y < H * 0.4) return false;
+        for (var i = 0; i < balls.length; i++) {
+            var b = balls[i], dx = f.x - b.x, dy = f.y + f.r - b.y;
+            if (b !== held && dx * dx + dy * dy < b.r * b.r * 0.85) return true;
+        }
+        return false;
+    }
+
+    function burstFlake(f, y) {
+        /* 雪花一碰到就碎成 2～4 粒更小的雪，貼著表面往兩邊散開，0.1～0.25 秒內淡掉。
+         * 顏色就是積雪的白，看起來是直接融進雪裡，不會停在上面。 */
+        if (reduced() || puffs.length > 220) return;
+        var n = f.r > 2 ? 4 : f.r > 1.3 ? 3 : 2;
+        for (var i = 0; i < n; i++) {
+            var side = i % 2 ? 1 : -1, v = 18 + Math.random() * 30 + f.r * 6;
+            puffs.push({ x: f.x, y: y - f.r * 0.4, vx: side * v, vy: -(6 + Math.random() * 18),
+                         r: Math.max(0.5, f.r * (0.35 + Math.random() * 0.2)), life: 0,
+                         ttl: 0.1 + Math.random() * 0.15, a: f.a });
+        }
+    }
+
     function pileAt(x) {
         var i = Math.max(0, Math.min(pile.length - 1, Math.round(x / COL_W)));
         return pile[i];
@@ -870,11 +903,15 @@ function initSnow(mode) {
             f.y += f.vy * dt;
             f.x += (wind * (0.5 + f.r / 3.6) + Math.cos(smoothT * f.freq + f.phase) * f.sway) * dt;
             if (f.x < -10) f.x += W + 20; else if (f.x > W + 10) f.x -= W + 20;
-            if (f.y >= H - pileAt(f.x) - f.r * 0.5) {
-                if (f.x >= 0 && f.x <= W) deposit(f.x, f.r);
+            /* 碰到雪面（和畫出來的雪面同一條曲線）的那一瞬間就散成幾粒細雪，往兩側滑開、馬上融進積雪；
+             * 雪量在同一刻加進去。落在雪球、雪人身上也一樣在表面散開。 */
+            var surf = surfaceAt(f.x);
+            if (f.y + f.r >= surf) {
+                if (f.x >= 0 && f.x <= W) { deposit(f.x, f.r); burstFlake(f, surf); }
                 flakes[i] = makeFlake(false);
-            } else if (balls.length && f.y > H * 0.4 && onBall(f.x, f.y)) {
-                flakes[i] = makeFlake(false);          /* 落在雪球、雪人身上就融進去，不會穿過去 */
+            } else if (hitsBall(f)) {
+                burstFlake(f, f.y + f.r * 0.5);
+                flakes[i] = makeFlake(false);
             }
         }
         relax();
@@ -882,14 +919,6 @@ function initSnow(mode) {
     }
 
     /* ── 雪球與雪人 ── */
-    function onBall(x, y) {
-        for (var i = 0; i < balls.length; i++) {
-            var b = balls[i], dx = x - b.x, dy = y - b.y;
-            if (dx * dx + dy * dy < b.r * b.r * 0.9) return true;
-        }
-        return false;
-    }
-
     function kickPuff(x, y, n, speed, dir) {
         /* 揚起一小撮細雪：往上噴、很快被空氣拖慢、淡掉 */
         if (reduced() || puffs.length > 160) return;
@@ -918,7 +947,7 @@ function initSnow(mode) {
         if (!puffs.length) return;
         ctx.fillStyle = SNOW_FILL;
         puffs.forEach(function (q) {
-            ctx.globalAlpha = 0.85 * (1 - q.life / q.ttl);
+            ctx.globalAlpha = (q.a || 0.85) * (1 - q.life / q.ttl);
             ctx.beginPath(); ctx.arc(q.x, q.y, q.r, 0, Math.PI * 2); ctx.fill();
         });
         ctx.globalAlpha = 1;
