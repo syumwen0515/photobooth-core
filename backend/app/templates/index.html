@@ -723,6 +723,7 @@ function initSnow(mode) {
     var balls = [], held = null, heldPointer = null, grabDX = 0, grabDY = 0;
     var staticPile = false, nextBallId = 1;
     var debris = [];                 /* 摔碎的雪塊 */
+    var puffs = [];                  /* 雪球落地、滾動時揚起的細雪，只是畫面效果，不算雪量 */
     var dragTrail = [];              /* 拿著雪球時最近的手勢軌跡，用來算丟出去的速度 */
     var GRAVITY = 1400;              /* px/s²；resize 時依畫面高度調整，手機和電腦手感一致 */
     function reduced() { return !!(reduceMq && reduceMq.matches); }
@@ -802,11 +803,24 @@ function initSnow(mode) {
         }
     }
 
-    function relax() {
-        /* 輕度平滑：太陡的地方往兩側滑落，形成自然的雪丘 */
-        for (var i = 1; i < pile.length - 1; i++) {
-            var avg = (pile[i - 1] + pile[i + 1]) * 0.5;
-            if (pile[i] - avg > 3) pile[i] -= (pile[i] - avg) * 0.08;
+    /* 鬆雪的安息角：相鄰兩欄最多差這麼多（約 25°），再陡就往低的那邊滑下去 */
+    var REPOSE = COL_W * 0.45;
+    var relaxFlip = false;
+    function relax(rate) {
+        /* 雪量守恆：只把雪從高的一欄搬到低的一欄。雪球滾出來的溝、摔碎堆出來的雪堆，
+         * 邊緣都會慢慢塌成斜坡，不會留下垂直的雪牆。左右交替掃，才不會整片往一邊流。 */
+        var n = pile.length, k = rate === undefined ? 0.2 : rate;
+        relaxFlip = !relaxFlip;
+        for (var s = 0; s < n - 1; s++) {
+            var i = relaxFlip ? s : n - 2 - s;
+            var d = pile[i] - pile[i + 1];
+            if (d > REPOSE) { var m = (d - REPOSE) * k; pile[i] -= m; pile[i + 1] += m; }
+            else if (d < -REPOSE) { var m2 = (-d - REPOSE) * k; pile[i + 1] -= m2; pile[i] += m2; }
+        }
+        /* 尖頂磨圓：比兩側平均高出來的一點點分給左右，雪丘頂是圓的，不是三角形 */
+        for (var j = 1; j < n - 1; j++) {
+            var bump = pile[j] - (pile[j - 1] + pile[j + 1]) * 0.5;
+            if (bump > 0.4) { var q = bump * 0.06; pile[j] -= q; pile[j - 1] += q * 0.5; pile[j + 1] += q * 0.5; }
         }
     }
 
@@ -859,6 +873,8 @@ function initSnow(mode) {
             if (f.y >= H - pileAt(f.x) - f.r * 0.5) {
                 if (f.x >= 0 && f.x <= W) deposit(f.x, f.r);
                 flakes[i] = makeFlake(false);
+            } else if (balls.length && f.y > H * 0.4 && onBall(f.x, f.y)) {
+                flakes[i] = makeFlake(false);          /* 落在雪球、雪人身上就融進去，不會穿過去 */
             }
         }
         relax();
@@ -866,6 +882,63 @@ function initSnow(mode) {
     }
 
     /* ── 雪球與雪人 ── */
+    function onBall(x, y) {
+        for (var i = 0; i < balls.length; i++) {
+            var b = balls[i], dx = x - b.x, dy = y - b.y;
+            if (dx * dx + dy * dy < b.r * b.r * 0.9) return true;
+        }
+        return false;
+    }
+
+    function kickPuff(x, y, n, speed, dir) {
+        /* 揚起一小撮細雪：往上噴、很快被空氣拖慢、淡掉 */
+        if (reduced() || puffs.length > 160) return;
+        for (var i = 0; i < n; i++) {
+            var side = dir || (Math.random() < 0.5 ? -1 : 1);
+            var a = Math.PI * (0.08 + Math.random() * 0.4);
+            var v = speed * (0.4 + Math.random() * 0.6);
+            puffs.push({ x: x + (Math.random() - 0.5) * 6, y: y - Math.random() * 3,
+                         vx: side * Math.cos(a) * v, vy: -Math.sin(a) * v,
+                         r: 1.2 + Math.random() * 2.2, life: 0, ttl: 0.55 + Math.random() * 0.5 });
+        }
+    }
+
+    function stepPuffs(dt) {
+        for (var i = puffs.length - 1; i >= 0; i--) {
+            var q = puffs[i];
+            q.life += dt;
+            if (q.life >= q.ttl) { puffs.splice(i, 1); continue; }
+            var drag = Math.exp(-dt * 4);
+            q.vx *= drag; q.vy = q.vy * drag + GRAVITY * 0.25 * dt;
+            q.x += q.vx * dt; q.y += q.vy * dt;
+        }
+    }
+
+    function drawPuffs() {
+        if (!puffs.length) return;
+        ctx.fillStyle = SNOW_FILL;
+        puffs.forEach(function (q) {
+            ctx.globalAlpha = 0.85 * (1 - q.life / q.ttl);
+            ctx.beginPath(); ctx.arc(q.x, q.y, q.r, 0, Math.PI * 2); ctx.fill();
+        });
+        ctx.globalAlpha = 1;
+    }
+
+    function dent(x, half, strength) {
+        /* 雪球重重落地：底下的雪被壓下去，擠到兩側堆成一圈小雪堤（雪量不變） */
+        var c0 = Math.max(0, Math.floor((x - half) / COL_W)), c1 = Math.min(pile.length - 1, Math.ceil((x + half) / COL_W));
+        var moved = 0;
+        for (var i = c0; i <= c1; i++) {
+            var t = Math.abs(i * COL_W - x) / half;
+            if (t > 1) continue;
+            var take = pile[i] * strength * (0.5 + 0.5 * Math.cos(Math.PI * t));
+            pile[i] -= take; moved += take;
+        }
+        var l = c0 - 1, r = c1 + 1;
+        [l - 1, l, r, r + 1].forEach(function (i, k) {
+            if (i >= 0 && i < pile.length) pile[i] += moved * (k === 1 || k === 2 ? 0.3 : 0.2);
+        });
+    }
     function groundY(x) { return H - pileAt(x) * 0.55; }   /* 雪球會陷進積雪一點 */
     /* 地上的雪球底部是平的，球心比地面高 0.8r */
     function restY(b, x) { return groundY(x === undefined ? b.x : x) - b.r * 0.8; }
@@ -965,6 +1038,13 @@ function initSnow(mode) {
         if (b.y >= g) {
             b.y = g;
             if (b.vy > shatterSpeed()) { shatter(b); return; }
+            var impact = Math.min(1, b.vy / shatterSpeed());
+            if (impact > 0.25) {
+                dent(b.x, b.r * 0.9, 0.35 * impact);
+                var lx = b.x - b.r * 0.75, rx = b.x + b.r * 0.75;   /* 從雪球兩側的雪面噴出來 */
+                kickPuff(lx, H - pileAt(lx) - 1, Math.round(4 + impact * 8), 110 + impact * 170, -1);
+                kickPuff(rx, H - pileAt(rx) - 1, Math.round(4 + impact * 8), 110 + impact * 170, 1);
+            }
             /* 斜斜落地會順勢在雪上滾一小段（雪很黏，很快就停） */
             b.rollV = b.vx * 0.35;
             b.vy = 0; b.vx = 0; b.falling = false; b.landedAt = performance.now();
@@ -993,10 +1073,14 @@ function initSnow(mode) {
     }
 
     function returnToPile(x, area) {
-        var c = Math.round(x / COL_W), spread = 4, per = area / (COL_W * (spread * 2 + 1));
-        for (var k = -spread; k <= spread; k++) {
+        /* 雪塊落地堆成一個圓頂小雪堆（中間高、邊緣薄），之後依安息角慢慢攤開。
+         * 不再被上限截掉，摔碎的雪不會憑空消失；只有離譜地高（超過 1.6 倍上限）才會被削掉，
+         * 避免積雪擋住畫面。 */
+        var c = Math.round(x / COL_W), spread = 4, weights = [], sum = 0, k;
+        for (k = -spread; k <= spread; k++) { var w = Math.cos(Math.PI * k / (spread * 2 + 2)); weights.push(w); sum += w; }
+        for (k = -spread; k <= spread; k++) {
             var i = c + k;
-            if (i >= 0 && i < pile.length) pile[i] = Math.min(caps[i] * 1.15, pile[i] + per);
+            if (i >= 0 && i < pile.length) pile[i] = Math.min(maxPile * 1.6, pile[i] + area / COL_W * weights[k + spread] / sum);
         }
     }
 
@@ -1006,13 +1090,18 @@ function initSnow(mode) {
             d.vy += GRAVITY * dt;
             d.x += d.vx * dt; d.y += d.vy * dt;
             d.vx *= Math.exp(-dt * 2);
-            if (d.y + d.r * 0.5 >= H - pileAt(d.x)) { returnToPile(d.x, d.area); debris.splice(i, 1); }
+            if (d.y + d.r * 0.5 >= H - pileAt(d.x)) {
+                returnToPile(d.x, d.area);
+                kickPuff(d.x, H - pileAt(d.x), 2, 60 + Math.min(120, d.vy * 0.12));
+                debris.splice(i, 1);
+            }
         }
     }
 
     function settleDebrisNow() {
         debris.forEach(function (d) { returnToPile(d.x, d.area); });
         debris = [];
+        for (var n = 0; n < 120; n++) relax(0.5);
     }
 
     function drawDebris() {
@@ -1034,6 +1123,7 @@ function initSnow(mode) {
 
     function stepBalls(dt) {
         stepDebris(dt);
+        stepPuffs(dt);
         balls.slice().forEach(function (b) {
             if (b.below || b === held) return;
             if (b.falling) {
@@ -1077,14 +1167,22 @@ function initSnow(mode) {
         if (b.r >= maxBallR()) return;
         var dist = Math.abs(x1 - x0);
         if (!dist) return;
-        var from = Math.max(0, Math.floor((Math.min(x0, x1) - b.r * 0.4) / COL_W));
-        var to = Math.min(pile.length - 1, Math.ceil((Math.max(x0, x1) + b.r * 0.4) / COL_W));
+        /* 雪球底下吃得最多、往兩邊越吃越少，滾出來的是圓底的溝，不是方形缺口 */
+        var lo = Math.min(x0, x1), hi = Math.max(x0, x1), edge = b.r * 0.7;
+        var from = Math.max(0, Math.floor((lo - edge) / COL_W));
+        var to = Math.min(pile.length - 1, Math.ceil((hi + edge) / COL_W));
         var frac = Math.min(0.6, dist / (b.r * 1.5));
         var area = 0;
         for (var i = from; i <= to; i++) {
-            var take = pile[i] * frac;
+            var cx = i * COL_W, out = cx < lo ? lo - cx : cx > hi ? cx - hi : 0;
+            var w = out >= edge ? 0 : 0.5 + 0.5 * Math.cos(Math.PI * out / edge);
+            var take = pile[i] * frac * w;
             pile[i] -= take;
             area += take * COL_W;
+        }
+        /* 滾動時前方揚起一點細雪 */
+        if (area > 2 && Math.random() < Math.min(0.8, dist * 0.12)) {
+            kickPuff(x1 + (x1 > x0 ? 1 : -1) * b.r * 0.6, H - pileAt(x1), 1, 50 + dist * 6, x1 > x0 ? 1 : -1);
         }
         b.r = Math.min(maxBallR(), Math.sqrt(b.r * b.r + area / Math.PI));
     }
@@ -1272,6 +1370,7 @@ function initSnow(mode) {
         drawPile();
         drawBalls();
         drawDebris();
+        drawPuffs();
     }
 
     var drawQueued = false;
@@ -1279,7 +1378,12 @@ function initSnow(mode) {
         /* 動畫暫停中（例如減少動態）時，拖動也要重畫 */
         if (running || drawQueued) return;
         drawQueued = true;
-        requestAnimationFrame(function () { drawQueued = false; if (!running) render(); });
+        requestAnimationFrame(function () {
+            drawQueued = false;
+            if (running) return;
+            for (var n = 0; n < 40; n++) relax(0.5);   /* 靜態模式沒有逐格動畫，直接讓雪塌成斜坡 */
+            render();
+        });
     }
 
     function localPoint(e) {
