@@ -980,47 +980,57 @@ function initSnow(mode) {
     /* 雪人用距離場畫：各雪球用 smooth-min 融成一個柔軟的輪廓，地上那顆底部切平 */
     var SNOW_RGB = [236, 235, 243];
     var SNOW_FILL = 'rgb(' + SNOW_RGB.join(',') + ')';
-    var sdfCanvas = document.createElement('canvas');
-    var sdfCtx = sdfCanvas.getContext('2d');
-
     function smin(a, b, k) {
         var h = Math.max(k - Math.abs(a - b), 0) / k;
         return Math.min(a, b) - h * h * k * 0.25;
     }
 
+    /* 每組雪球（以最底下那顆為準）有自己的小畫布，形狀沒變就直接重用。
+     * 不能所有雪球共用同一張暫存畫布：iOS Safari 會延後 drawImage，
+     * 下一顆的 putImageData 會蓋到上一顆還沒畫出去的內容，畫面就破一個方塊。 */
     function drawSilhouette(chain) {
         var base = chain[0], grounded = !base.below && base !== held && !base.falling;
-        var floor = grounded ? groundY(base.x) + 1 : Infinity;
-        var x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
-        chain.forEach(function (b) {
-            x0 = Math.min(x0, b.x - b.r); x1 = Math.max(x1, b.x + b.r);
-            y0 = Math.min(y0, b.y - b.r); y1 = Math.max(y1, b.y + b.r);
-        });
-        x0 = Math.floor(x0 - 3); y0 = Math.floor(y0 - 3);
-        x1 = Math.ceil(x1 + 3); y1 = Math.ceil(Math.min(y1 + 3, floor + 1));
-        var scale = dpr, w = Math.max(1, Math.round((x1 - x0) * scale)), h = Math.max(1, Math.round((y1 - y0) * scale));
-        if (sdfCanvas.width < w) sdfCanvas.width = w;
-        if (sdfCanvas.height < h) sdfCanvas.height = h;
-        var img = sdfCtx.createImageData(w, h), data = img.data;
-        for (var j = 0; j < h; j++) {
-            var py = y0 + (j + 0.5) / scale;
-            for (var i = 0; i < w; i++) {
-                var px = x0 + (i + 0.5) / scale, d = Infinity;
-                for (var n = 0; n < chain.length; n++) {
-                    var c = chain[n];
-                    var dc = Math.sqrt((px - c.x) * (px - c.x) + (py - c.y) * (py - c.y)) - c.r;
-                    d = n === 0 ? dc : smin(d, dc, Math.min(c.r, chain[n - 1].r) * 0.28);
+        var ax = Math.round(base.x * dpr) / dpr, ay = Math.round(base.y * dpr) / dpr;
+        var floor = grounded ? groundY(base.x) + 1 - ay : Infinity;
+        var rel = chain.map(function (c) { return { x: c.x - ax, y: c.y - ay, r: c.r }; });
+        var key = dpr + '|' + (grounded ? floor.toFixed(1) : '-') + '|' + rel.map(function (c) {
+            return c.x.toFixed(1) + ',' + c.y.toFixed(1) + ',' + c.r.toFixed(1);
+        }).join(';');
+        var spr = base.sprite;
+        if (!spr) spr = base.sprite = { canvas: document.createElement('canvas'), key: '' };
+        if (spr.key !== key) {
+            var x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+            rel.forEach(function (c) {
+                x0 = Math.min(x0, c.x - c.r); x1 = Math.max(x1, c.x + c.r);
+                y0 = Math.min(y0, c.y - c.r); y1 = Math.max(y1, c.y + c.r);
+            });
+            x0 = Math.floor(x0 - 3); y0 = Math.floor(y0 - 3);
+            x1 = Math.ceil(x1 + 3); y1 = Math.ceil(Math.min(y1 + 3, floor + 1));
+            var scale = dpr, w = Math.max(1, Math.round((x1 - x0) * scale)), h = Math.max(1, Math.round((y1 - y0) * scale));
+            spr.canvas.width = w; spr.canvas.height = h;          /* 設定尺寸同時清空舊內容 */
+            var sctx = spr.canvas.getContext('2d');
+            var img = sctx.createImageData(w, h), data = img.data;
+            for (var j = 0; j < h; j++) {
+                var py = y0 + (j + 0.5) / scale;
+                for (var i = 0; i < w; i++) {
+                    var px = x0 + (i + 0.5) / scale, d = Infinity;
+                    for (var n = 0; n < rel.length; n++) {
+                        var c = rel[n];
+                        var dc = Math.sqrt((px - c.x) * (px - c.x) + (py - c.y) * (py - c.y)) - c.r;
+                        d = n === 0 ? dc : smin(d, dc, Math.min(c.r, rel[n - 1].r) * 0.28);
+                    }
+                    d = Math.max(d, py - floor);
+                    var a = 0.5 - d * scale;
+                    if (a <= 0) continue;
+                    var o = (j * w + i) * 4;
+                    data[o] = SNOW_RGB[0]; data[o + 1] = SNOW_RGB[1]; data[o + 2] = SNOW_RGB[2];
+                    data[o + 3] = a >= 1 ? 255 : Math.round(a * 255);
                 }
-                d = Math.max(d, py - floor);
-                var a = 0.5 - d * scale;
-                if (a <= 0) continue;
-                var o = (j * w + i) * 4;
-                data[o] = SNOW_RGB[0]; data[o + 1] = SNOW_RGB[1]; data[o + 2] = SNOW_RGB[2];
-                data[o + 3] = a >= 1 ? 255 : Math.round(a * 255);
             }
+            sctx.putImageData(img, 0, 0);
+            spr.key = key; spr.x0 = x0; spr.y0 = y0; spr.w = w / scale; spr.h = h / scale;
         }
-        sdfCtx.putImageData(img, 0, 0);
-        ctx.drawImage(sdfCanvas, 0, 0, w, h, x0, y0, w / scale, h / scale);
+        ctx.drawImage(spr.canvas, ax + spr.x0, ay + spr.y0, spr.w, spr.h);
     }
 
     function drawChain(base) {
