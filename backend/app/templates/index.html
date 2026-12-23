@@ -295,19 +295,10 @@
         }
         #snow-canvas.on { opacity: 1; }
         .snow-on .hero-footer-text { text-shadow: 0 0 6px rgba(12,12,22,0.85), 0 0 2px rgba(12,12,22,0.9); }
-        @media print { #snow-canvas, #snow-hint { display: none !important; } }
+        @media print { #snow-canvas { display: none !important; } }
         /* 推雪堆雪人：滑鼠移到積雪或雪球上才變成手形 */
         #hero-section.snow-grab { cursor: grab; }
         #hero-section.snow-grabbing, #hero-section.snow-grabbing * { cursor: grabbing !important; }
-        #snow-hint {
-            position: absolute; left: 0; right: 0; bottom: 56px;
-            text-align: center; pointer-events: none; z-index: 9;
-            font-size: 0.68rem; font-weight: 300; letter-spacing: 0.18em;
-            color: rgba(245,245,240,0.82);
-            text-shadow: 0 0 8px rgba(12,12,22,0.9);
-            opacity: 0; transition: opacity 1.2s ease;
-        }
-        #snow-hint.show { opacity: 1; }
 
         /* ── Hero layout ── */
         .hero-frame  { position: absolute; top: 1.75rem; right: 1.75rem; bottom: 1.75rem; left: 1.75rem; pointer-events: none; z-index: 5; }
@@ -474,7 +465,6 @@
         <div id="bg"></div>
         <div id="bg-overlay"></div>
         <canvas id="snow-canvas" aria-hidden="true"></canvas>
-        <div id="snow-hint" data-i18n="idx.snowHint" aria-hidden="true" hidden>按住積雪左右拖動，滾成雪球疊雪人</div>
 
         <!-- Frame corner decorations -->
         <div class="hero-frame">
@@ -589,7 +579,6 @@ const TRANSLATIONS = {
         'idx.galleryEmpty': '目前尚無照片',
         'idx.announcementLabel': '系統公告',
         'idx.announcementClose': '關閉公告',
-        'idx.snowHint':     '⛄ 按住積雪左右拖動，滾成雪球疊雪人',
     },
     'en': {
         'idx.selfie':       'Start Selfie',
@@ -599,7 +588,6 @@ const TRANSLATIONS = {
         'idx.galleryEmpty': 'No photos yet',
         'idx.announcementLabel': 'SYSTEM NOTICE',
         'idx.announcementClose': 'Close announcement',
-        'idx.snowHint':     '⛄ Drag along the snow to roll snowballs and stack a snowman',
     }
 };
 const _browserLang = (navigator.language || '').toLowerCase().startsWith('zh') ? 'zh-TW' : 'en';
@@ -733,8 +721,9 @@ function initSnow(mode) {
     var running = false, visible = true, rafId = 0, lastT = 0, smoothT = 0;
     var MAX_BALLS = 8, MAX_STACK = 3;
     var balls = [], held = null, heldPointer = null, grabDX = 0, grabDY = 0;
-    var staticPile = false, hintShown = false;
-    var hintEl = document.getElementById('snow-hint');
+    var staticPile = false, nextBallId = 1;
+    var debris = [];                 /* 摔碎的雪塊 */
+    var lastDrag = null;             /* 拿著雪球時最近一次的位置，用來算甩出去的速度 */
     function reduced() { return !!(reduceMq && reduceMq.matches); }
     /* 雪球最大半徑約視窗高 5%（20～40px），三層雪人連帽子約 1/4 個畫面高 */
     function maxBallR() { return Math.max(20, Math.min(40, H * 0.05)); }
@@ -794,7 +783,6 @@ function initSnow(mode) {
         /* 每秒落地數 ≈ Σvy / H；據此換算每片雪花的堆積量，讓積滿時間與螢幕大小無關 */
         var landingRate = flakes.reduce(function (s, f) { return s + f.vy; }, 0) / H;
         depositUnit = landingRate > 0 ? maxPile * pile.length / (landingRate * FILL_SECONDS * 4) : 0;
-        if (hintEl) hintEl.style.bottom = (maxPile + 72) + 'px';   /* 在「GALLERY」提示上方 */
         balls.forEach(function (b) { b.r = Math.min(b.r, maxBallR()); if (!b.below) b.falling = true; });
         settleInstantly();
     }
@@ -873,7 +861,6 @@ function initSnow(mode) {
         }
         relax();
         stepBalls(dt);
-        maybeShowHint();
     }
 
     /* ── 雪球與雪人 ── */
@@ -882,16 +869,34 @@ function initSnow(mode) {
     function restY(b, x) { return groundY(x === undefined ? b.x : x) - b.r * 0.8; }
 
     function makeBall(x, r) {
-        return { x: x, y: groundY(x) - r * 0.8, r: r, vy: 0, below: null, above: null, falling: false };
+        /* 不是正圓：每顆雪球有自己的幾個低頻起伏（約 ±4%），滾動時跟著轉 */
+        var wob = [2, 3, 5].map(function (k) {
+            return { k: k, a: (0.012 + Math.random() * 0.018) * (k === 2 ? 1.4 : 1), ph: Math.random() * Math.PI * 2 };
+        });
+        return { id: nextBallId++, x: x, y: groundY(x) - r * 0.8, r: r, vy: 0, spin: 0, wob: wob,
+                 below: null, above: null, falling: false };
+    }
+
+    function radiusAt(c, angle) {
+        var f = 1;
+        for (var i = 0; i < c.wob.length; i++) f += c.wob[i].a * Math.sin(c.wob[i].k * (angle - c.spin) + c.wob[i].ph);
+        return c.r * f;
     }
 
     function chainOf(b) { var list = []; while (b) { list.push(b); b = b.above; } return list; }
     function bottomOf(b) { while (b.below) b = b.below; return b; }
 
+    function landingDip(b) {
+        /* 剛落上去時往下沉一點再彈回來，有重量感 */
+        if (!b.landedAt || reduced()) return 0;
+        var t = (performance.now() - b.landedAt) / 1000;
+        return t > 0.6 ? 0 : b.r * 0.12 * Math.exp(-t * 9) * Math.cos(t * 26);
+    }
+
     function layoutChain(base) {
         for (var b = base.above; b; b = b.above) {
             b.x = b.below.x;
-            b.y = b.below.y - b.below.r * 0.8 - b.r * 0.72;
+            b.y = b.below.y - b.below.r * 0.8 - b.r * 0.72 + landingDip(b);
         }
     }
 
@@ -902,13 +907,127 @@ function initSnow(mode) {
         balls.forEach(function (b) { if (!b.below) layoutChain(b); });
     }
 
+    function sizeFits(top, onto) {
+        return top.r <= onto.r * 1.15 && chainOf(bottomOf(onto)).length + chainOf(top).length <= MAX_STACK;
+    }
+
+    function stackOnto(b, t) {
+        b.below = t; t.above = b;
+        b.vy = 0; b.falling = false;
+        b.stackedAt = b.landedAt = performance.now();
+        layoutChain(bottomOf(t));
+        checkSnowmen();
+    }
+
+    function fallStep(b, dt) {
+        /* 放開後受重力往下掉：正好落在另一顆雪球頂上就疊上去，
+         * 擦到邊或太大放不上去就被擠開、從旁邊滑落到地上 */
+        var mine = chainOf(b);
+        b.vy += 1400 * dt;
+        var nextY = b.y + b.vy * dt;
+        if (b.vx) {
+            /* 甩出去的雪球帶著水平速度飛，撞到畫面邊緣會彈回一點 */
+            b.x += b.vx * dt;
+            b.vx *= Math.exp(-dt * 1.2);
+            if (b.x < b.r * 0.5 || b.x > W - b.r * 0.5) {
+                b.x = Math.max(b.r * 0.5, Math.min(W - b.r * 0.5, b.x));
+                b.vx = -b.vx * 0.35;
+            }
+        }
+        for (var i = 0; i < balls.length; i++) {
+            var o = balls[i];
+            if (mine.indexOf(o) !== -1 || o === held) continue;
+            var dx = b.x - o.x;
+            if (!o.above && sizeFits(b, o) && Math.abs(dx) < o.r * 0.8 && b.y < o.y) {
+                var contact = o.y - o.r * 0.8 - b.r * 0.72;
+                if (nextY >= contact) {
+                    b.y = contact;
+                    if (b.vy > shatterSpeed()) { shatter(b); return; }
+                    b.vx = 0;
+                    stackOnto(b, o);
+                    return;
+                }
+            } else if (Math.abs(dx) < (o.r + b.r) * 0.85 && Math.abs(nextY - o.y) < (o.r + b.r) * 0.85) {
+                b.x += (dx >= 0 ? 1 : -1) * Math.max(60, Math.abs(b.vy) * 0.5) * dt;
+                b.x = Math.max(b.r * 0.5, Math.min(W - b.r * 0.5, b.x));
+                b.vy *= 0.9;
+            }
+        }
+        b.y = nextY;
+        var g = restY(b);
+        if (b.y >= g) {
+            b.y = g;
+            if (b.vy > shatterSpeed()) { shatter(b); return; }
+            b.vy = 0; b.vx = 0; b.falling = false; b.landedAt = performance.now();
+        }
+    }
+
+    /* 從大約畫面高 28%（至少 170px）以上摔下來就會碎 */
+    function shatterSpeed() { return Math.sqrt(2 * 1400 * Math.max(170, H * 0.28)); }
+
+    function shatter(b) {
+        /* 雪球連同疊在上面的一起碎成雪塊；雪塊落地後變回積雪，雪不會憑空消失 */
+        chainOf(b).forEach(function (c) {
+            var area = Math.PI * c.r * c.r, n = Math.max(6, Math.min(16, Math.round(c.r / 2.5)));
+            for (var i = 0; i < n; i++) {
+                var a = -Math.PI * (0.1 + Math.random() * 0.8), v = 80 + Math.random() * 220;
+                var pr = c.r * (0.14 + Math.random() * 0.16);
+                debris.push({ x: c.x + (Math.random() - 0.5) * c.r, y: c.y + (Math.random() - 0.3) * c.r,
+                              vx: Math.cos(a) * v + (b.vx || 0) * 0.3, vy: Math.sin(a) * v * 0.8,
+                              r: pr, area: area / n });
+            }
+            balls.splice(balls.indexOf(c), 1);
+        });
+        if (b.below) { b.below.above = null; b.below = null; }
+        if (reduced()) settleDebrisNow();
+        checkSnowmen();
+    }
+
+    function returnToPile(x, area) {
+        var c = Math.round(x / COL_W), spread = 4, per = area / (COL_W * (spread * 2 + 1));
+        for (var k = -spread; k <= spread; k++) {
+            var i = c + k;
+            if (i >= 0 && i < pile.length) pile[i] = Math.min(caps[i] * 1.15, pile[i] + per);
+        }
+    }
+
+    function stepDebris(dt) {
+        for (var i = debris.length - 1; i >= 0; i--) {
+            var d = debris[i];
+            d.vy += 1400 * dt;
+            d.x += d.vx * dt; d.y += d.vy * dt;
+            d.vx *= Math.exp(-dt * 2);
+            if (d.y + d.r * 0.5 >= H - pileAt(d.x)) { returnToPile(d.x, d.area); debris.splice(i, 1); }
+        }
+    }
+
+    function settleDebrisNow() {
+        debris.forEach(function (d) { returnToPile(d.x, d.area); });
+        debris = [];
+    }
+
+    function drawDebris() {
+        if (!debris.length) return;
+        ctx.fillStyle = SNOW_FILL;
+        debris.forEach(function (d) {
+            ctx.beginPath(); ctx.ellipse(d.x, d.y, d.r * 1.15, d.r * 0.85, d.vx * 0.002, 0, Math.PI * 2); ctx.fill();
+        });
+    }
+
+    function resolveFallsNow() {
+        /* 減少動態：不播掉落動畫，直接算出落點 */
+        for (var n = 0; n < 600; n++) {
+            var any = false;
+            balls.forEach(function (b) { if (b.falling && !b.below && b !== held) { any = true; fallStep(b, 1 / 60); } });
+            if (!any) break;
+        }
+    }
+
     function stepBalls(dt) {
-        balls.forEach(function (b) {
+        stepDebris(dt);
+        balls.slice().forEach(function (b) {
             if (b.below || b === held || !b.falling) return;
-            b.vy += 1400 * dt;
-            b.y += b.vy * dt;
-            var g = restY(b);
-            if (b.y >= g) { b.y = g; b.vy = 0; b.falling = false; }
+            fallStep(b, dt);
         });
         balls.forEach(function (b) {
             /* 積雪變高時，地上的雪球跟著浮上來 */
@@ -949,21 +1068,6 @@ function initSnow(mode) {
         b.r = Math.min(maxBallR(), Math.sqrt(b.r * b.r + area / Math.PI));
     }
 
-    function canStack(top, onto) {
-        if (!onto || onto === top || onto.above) return false;
-        if (chainOf(bottomOf(onto)).length + chainOf(top).length > MAX_STACK) return false;
-        return top.r <= onto.r * 1.15 && Math.abs(top.x - onto.x) < onto.r * 1.1 && top.y < onto.y;
-    }
-
-    function stackTarget(b) {
-        var best = null;
-        balls.forEach(function (o) {
-            if (chainOf(b).indexOf(o) !== -1) return;
-            if (canStack(b, o) && (!best || Math.abs(o.x - b.x) < Math.abs(best.x - b.x))) best = o;
-        });
-        return best;
-    }
-
     function checkSnowmen() {
         /* 給瀏覽器測試看的狀態 */
         canvas.dataset.snowballs = String(balls.length);
@@ -992,17 +1096,18 @@ function initSnow(mode) {
         var base = chain[0], grounded = !base.below && base !== held && !base.falling;
         var ax = Math.round(base.x * dpr) / dpr, ay = Math.round(base.y * dpr) / dpr;
         var floor = grounded ? groundY(base.x) + 1 - ay : Infinity;
-        var rel = chain.map(function (c) { return { x: c.x - ax, y: c.y - ay, r: c.r }; });
+        var rel = chain.map(function (c) { return { x: c.x - ax, y: c.y - ay, r: c.r, spin: c.spin, wob: c.wob, id: c.id }; });
         var key = dpr + '|' + (grounded ? floor.toFixed(1) : '-') + '|' + rel.map(function (c) {
-            return c.x.toFixed(1) + ',' + c.y.toFixed(1) + ',' + c.r.toFixed(1);
+            return c.id + ':' + c.x.toFixed(1) + ',' + c.y.toFixed(1) + ',' + c.r.toFixed(1) + ',' + c.spin.toFixed(2);
         }).join(';');
         var spr = base.sprite;
         if (!spr) spr = base.sprite = { canvas: document.createElement('canvas'), key: '' };
         if (spr.key !== key) {
             var x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
             rel.forEach(function (c) {
-                x0 = Math.min(x0, c.x - c.r); x1 = Math.max(x1, c.x + c.r);
-                y0 = Math.min(y0, c.y - c.r); y1 = Math.max(y1, c.y + c.r);
+                var m = c.r * 1.1;
+                x0 = Math.min(x0, c.x - m); x1 = Math.max(x1, c.x + m);
+                y0 = Math.min(y0, c.y - m); y1 = Math.max(y1, c.y + m);
             });
             x0 = Math.floor(x0 - 3); y0 = Math.floor(y0 - 3);
             x1 = Math.ceil(x1 + 3); y1 = Math.ceil(Math.min(y1 + 3, floor + 1));
@@ -1016,7 +1121,8 @@ function initSnow(mode) {
                     var px = x0 + (i + 0.5) / scale, d = Infinity;
                     for (var n = 0; n < rel.length; n++) {
                         var c = rel[n];
-                        var dc = Math.sqrt((px - c.x) * (px - c.x) + (py - c.y) * (py - c.y)) - c.r;
+                        var ddx = px - c.x, ddy = py - c.y;
+                        var dc = Math.sqrt(ddx * ddx + ddy * ddy) - radiusAt(c, Math.atan2(ddy, ddx));
                         d = n === 0 ? dc : smin(d, dc, Math.min(c.r, rel[n - 1].r) * 0.28);
                     }
                     d = Math.max(d, py - floor);
@@ -1108,13 +1214,28 @@ function initSnow(mode) {
             });
         }
         if (nose > 0) {
-            var len = r * 0.4 * easeOutBack(nose);
-            var nx = head.x + lx * 0.6, ny = head.y + r * 0.14 + ly * 0.6;
-            ctx.strokeStyle = '#e2704f';
-            ctx.lineWidth = Math.max(2.2, r * 0.16);
-            /* 滑鼠在正上下方時鼻子朝向你，看起來變短，但不會整個消失 */
-            var dir = (head.nose >= 0 ? 1 : -1) * (0.35 + 0.65 * Math.abs(head.nose));
-            ctx.beginPath(); ctx.moveTo(nx, ny); ctx.lineTo(nx + len * dir, ny); ctx.stroke();
+            /* 胡蘿蔔：根部粗、尖端細，微微往下垂，上面有兩道淺紋 */
+            var grow = easeOutBack(nose);
+            var dir = (head.nose >= 0 ? 1 : -1) * (0.3 + 0.7 * Math.abs(head.nose));
+            var len = r * 0.55 * grow * dir, base = Math.max(2.2, r * 0.19) * Math.min(1, grow);
+            var nx = head.x + lx * 0.6, ny = head.y + r * 0.13 + ly * 0.6;
+            var tipX = nx + len, tipY = ny + r * 0.05 * grow;
+            ctx.fillStyle = '#e8743b';
+            ctx.beginPath();
+            ctx.moveTo(nx, ny - base / 2);
+            ctx.quadraticCurveTo(nx + len * 0.55, ny - base * 0.32, tipX, tipY);
+            ctx.quadraticCurveTo(nx + len * 0.55, ny + base * 0.42, nx, ny + base / 2);
+            ctx.closePath();
+            ctx.fill();
+            ctx.beginPath(); ctx.arc(nx, ny, base / 2, 0, Math.PI * 2); ctx.fill();
+            if (Math.abs(len) > r * 0.25) {
+                ctx.strokeStyle = 'rgba(176,74,30,0.55)';
+                ctx.lineWidth = Math.max(0.8, r * 0.03);
+                [0.3, 0.55].forEach(function (f) {
+                    var hx = nx + len * f, hw = base * (1 - f) * 0.42, hy = ny + (tipY - ny) * f;
+                    ctx.beginPath(); ctx.moveTo(hx, hy - hw); ctx.lineTo(hx + len * 0.04, hy + hw * 0.3); ctx.stroke();
+                });
+            }
         }
     }
 
@@ -1129,6 +1250,7 @@ function initSnow(mode) {
         if (!reduced()) drawFlakes();
         drawPile();
         drawBalls();
+        drawDebris();
     }
 
     var drawQueued = false;
@@ -1137,23 +1259,6 @@ function initSnow(mode) {
         if (running || drawQueued) return;
         drawQueued = true;
         requestAnimationFrame(function () { drawQueued = false; if (!running) render(); });
-    }
-
-    function maybeShowHint() {
-        if (hintShown || !hintEl || balls.length) return;
-        var sum = 0;
-        for (var i = 0; i < pile.length; i++) sum += pile[i];
-        if (!pile.length || sum / pile.length < maxPile * 0.35) return;
-        hintShown = true;
-        try { if (localStorage.getItem('pb-snowman-hint')) return; localStorage.setItem('pb-snowman-hint', '1'); } catch (_) {}
-        hintEl.hidden = false;
-        requestAnimationFrame(function () { hintEl.classList.add('show'); });
-        setTimeout(hideHint, 8000);
-    }
-    function hideHint() {
-        if (!hintEl || hintEl.hidden) return;
-        hintEl.classList.remove('show');
-        setTimeout(function () { hintEl.hidden = true; }, 1300);
     }
 
     function localPoint(e) {
@@ -1178,20 +1283,26 @@ function initSnow(mode) {
             collect(p.x - 6, p.x + 6, b);
             balls.push(b);
         }
-        held = b; b.falling = false; b.vy = 0;
+        held = b; b.falling = false; b.vy = 0; b.vx = 0; b.dragVX = 0; lastDrag = null;
         grabDX = b.x - p.x; grabDY = b.y - p.y;
-        hideHint();
         return true;
     }
 
     function drag(p) {
         var b = held;
+        var now = performance.now();
+        if (lastDrag && now > lastDrag.t) {
+            var k = Math.min(1, (now - lastDrag.t) / 60);
+            b.dragVX = (b.dragVX || 0) * (1 - k) + ((p.x - lastDrag.x) / ((now - lastDrag.t) / 1000)) * k;
+        }
+        lastDrag = { x: p.x, t: now };
         var tx = Math.max(b.r * 0.5, Math.min(W - b.r * 0.5, p.x + grabDX));
         var ty = p.y + grabDY;
         var floor = restY(b, tx);
         if (ty >= floor - Math.max(14, b.r * 0.6)) {
             /* 貼著地面：滾動，沒有東西疊在上面時順便把雪吃進來 */
             if (!b.above) collect(b.x, tx, b);
+            b.spin += (tx - b.x) / Math.max(b.r, 1);
             b.x = tx;
             b.y = restY(b, tx);
         } else {
@@ -1205,15 +1316,14 @@ function initSnow(mode) {
         var b = held;
         held = null;
         if (!b) return;
-        var target = stackTarget(b);
-        if (target) {
-            b.below = target; target.above = b;
-            b.stackedAt = performance.now();
-            layoutChain(bottomOf(target));
-        } else {
-            b.falling = true;
-            if (reduced()) settleInstantly();
-        }
+        b.falling = true; b.vy = 0;
+        /* 放手時還在移動就帶著慣性甩出去；貼地滾的時候不甩 */
+        var airborne = b.y < restY(b) - 4;
+        var flick = airborne && lastDrag && performance.now() - lastDrag.t < 80 ? (b.dragVX || 0) : 0;
+        /* 慢慢放下不算甩：只有明顯甩動（>350px/s）才帶慣性，手機上比較好對準 */
+        b.vx = Math.abs(flick) > 350 ? Math.max(-900, Math.min(900, flick * 0.8)) : 0;
+        b.dragVX = 0; lastDrag = null;
+        if (reduced()) resolveFallsNow();
         checkSnowmen();
     }
 
