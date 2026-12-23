@@ -299,6 +299,7 @@ curl -s -o /dev/null -w '%{http_code}\n' https://photo.example.com/health/live
 - [ ] 後台登入、上傳一張照片、用取件碼在手機取件，QR Code 網址是 `PUBLIC_BASE_URL`。
 - [ ] 後台「系統 → 系統日誌」看得到紀錄。
 - [ ] 完成第 3 節的 `X-Forwarded-For` 實測。
+- [ ] 用手機行動網路（不是伺服器本機或 SSH 通道）登入後台，打開「安全 → 存取限制」：「目前的連線 IP」應該是手機的對外 IP，而且**不能**出現「在伺服器本機或經 SSH 通道直接連線」。出現的話，代表代理沒有帶轉送標頭，外部訪客會繞過 IP 白名單，請先修正代理設定。
 - [ ] 建立一份加密備份，並在另一台測試機實際還原過一次。
 - [ ] `systemctl restart photobooth` 後服務自己回來（方式 B1 記得重啟隧道）。
 - [ ] 回歸測試（需開發依賴）：`cd backend && ../.venv/bin/python -m pip install --require-hashes -r requirements-dev.lock.txt && ../.venv/bin/python -m pytest -q tests`。建議在測試機或 CI 跑，正式機不必裝開發依賴。
@@ -418,6 +419,7 @@ sudo systemctl start photobooth
 
 - 從可信的監控主機輪詢 `/health/live`（程序活著）與 `/health/ready`（storage 可寫、剩餘空間 ≥ `MIN_FREE_STORAGE_BYTES`、Watchdog 與背景工作正常；任一失敗回 503）。空間低於這個值時客人自拍會暫停，相機照片仍會寫入；低於 `LOW_STORAGE_WARNING_BYTES` 時後台總覽會先提醒。
 - 告警條件：非 200、連線失敗、短時間內反覆重啟（`systemctl show photobooth -p NRestarts`）、storage 磁碟空間不足。
+- 服務輸出到 journald 的內容已遮蔽取件碼與 LINE 使用者 ID，但 nginx 自己的 access log 仍含完整取件網址，請限制讀取權限，或對 `/download/` 與 `/api/photo/` 關閉 `access_log`。
 - journald 的保留與空間上限由系統管理員設定（`/etc/systemd/journald.conf`）。應用程式自己的日誌檔總量上限約 12 MiB，在 storage 外、不會被備份。
 - 長期觀察 CPU、記憶體、`backend/storage/` 成長、WebSocket 連線數、錯誤率與延遲；照片目前不會自動清除。
 

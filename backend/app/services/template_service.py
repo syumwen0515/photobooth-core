@@ -71,7 +71,7 @@ def scale_slots(slots: List[Dict], old_size: Tuple[int, int], new_size: Tuple[in
 def open_template(image_bytes: bytes) -> Image.Image:
     """以 BytesIO 讀取模板並轉為 RGBA；超過像素上限或非有效圖片時拋出 ValueError。"""
     try:
-        img = Image.open(io.BytesIO(image_bytes))
+        img = Image.open(io.BytesIO(image_bytes), formats=("PNG",))
         if img.format != "PNG":
             raise ValueError("模板必須是 PNG 格式")
         if img.width * img.height > TEMPLATE_MAX_PIXELS:

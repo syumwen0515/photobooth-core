@@ -61,8 +61,16 @@ def test_every_admin_part_is_included_exactly_once():
     included = re.findall(r"__PB_INCLUDE__ (\S+)", shell)
     files = [path.relative_to(config.TEMPLATE_DIR).as_posix()
              for path in (config.TEMPLATE_DIR / "admin").rglob("*") if path.is_file()]
-    vendor = [name for name in included if name.startswith("vendor/")]
-    assert len(vendor) == 1 and vendor[0].startswith("vendor/axios-")
-    assert sorted(set(included) - set(vendor)) == sorted(files)
+    shared = [name for name in included if not name.startswith("admin/")]
+    assert len(shared) == 2 and shared[0].startswith("vendor/axios-") and shared[1] == "partials/web_font.html"
+    assert sorted(set(included) - set(shared)) == sorted(files)
     assert len(included) == len(set(included))
     assert "__PB_INCLUDE__" not in HTML
+
+
+def test_no_page_waits_for_external_resources():
+    """外部字型站連不上時，頁面不能停在空白：樣式只能由 partials/web_font.html 以腳本加入。"""
+    for path in config.TEMPLATE_DIR.glob("*.html"):
+        html = web.get_html(path.name)
+        assert not re.search(r"<(?:link|script)[^>]+(?:href|src)=[\"']https?://", html), path.name
+        assert not re.search(r"@import\s+url\([\"']?https?://", html), path.name

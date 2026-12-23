@@ -141,6 +141,8 @@ backend/app/
 ├── log_store.py     ← 系統日誌檔：寫入前遮蔽敏感值、輪替、後台篩選／分頁／匯出
 ├── audit_log.py     ← 後台操作紀錄（JSON Lines、輪替、id 游標分頁、CSV 匯出）
 ├── request_limits.py ← HTTP request body 限制
+├── origins.py       ← 來源（scheme://host:port）格式檢查，環境變數與後台設定共用
+├── errors.py        ← public_error()：給後台看的錯誤訊息，不含伺服器路徑
 └── templates/       ← 純靜態 HTML，第一次讀取後快取於記憶體
     ├── app.html     ← 客戶自拍頁（/app）
     ├── index.html   ← 公開首頁（Hero + Gallery 雙區塊 scroll-snap + 系統公告浮窗）
@@ -149,6 +151,7 @@ backend/app/
     ├── login.html
     ├── download.html
     ├── pickup.html  ← 網頁取件：輸入取件碼（/pickup → POST /api/pickup → /download/{code}）
+    ├── partials/web_font.html ← 以腳本加入網頁字型（所有頁面共用）
     ├── partials/public_theme.html ← 前台深淺色模式共用片段（/app、/pickup、/download）
     └── vendor/      ← 本地第三方 JS（axios 供登入頁與後台、qrcode-generator 供 /app）
 ```
@@ -233,6 +236,12 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 
 | 日期 | 決策 | 原因 |
 |------|------|------|
+| 2026-12-22 | 新增瀏覽器測試 `backend/e2e/`（Playwright，CI 的 `browser` 工作），外部網站一律不回應 | 使用者選定。後端測試不會操作畫面，前端壞掉時抓不到 |
+| 2026-12-22 | 所有頁面的 Google Fonts 改由 `partials/web_font.html` 以腳本加入 | 瀏覽器測試發現：字型站沒有回應時，`/`、`/app`、`/pickup`、照片頁會停在空白 |
+| 2026-12-22 | CI 以 `tools/audit_dependencies.py` 檢查 Python 鎖檔與本地 JS 的已知漏洞；axios 由 1.16.1 升到 1.22.0 | 使用者選定。首次執行就查出 axios 1.16.1 有 21 則公告。沒有修正版且不影響本服務的漏洞列在 `ACCEPTED_UNTIL_FIXED`，出現修正版後會重新失敗 |
+| 2026-12-22 | 終端機／journald 的輸出也經過 `Redactor`；LINE 日誌不寫使用者 ID 與取件網址 | 使用者選定。uvicorn 存取紀錄含完整取件網址，看得到 journald 的人就能開啟照片 |
+| 2026-12-22 | 圖片以 `formats=` 限定解碼器；底圖與後台照片加上像素上限；字型核對檔頭 | 使用者選定。Pillow 預設會嘗試所有格式，少用的解碼器只增加攻擊面 |
+| 2026-12-22 | `is_direct_local_request()` 也要求網址主機為 loopback 名稱；`CORS_ORIGINS` 環境變數啟動時驗證並拒絕 `*` | 使用者選定。代理漏加轉送標頭時，外部訪客會被當成本機而繞過 IP 白名單；`*` 搭配 cookie 會讓任何網站讀取後台資料 |
 | 2026-12-22 | Cloudflare 快速通道失敗時看得到原因並自動重試：cloudflared 結束前印出的裸行（沒有時間與等級，例如 `failed to request quick Tunnel`、`status 429`）以 WARNING 寫進系統日誌；啟動失敗的原因留在 `last_error`，admin 在卡片上可展開「cloudflared 最近輸出」（`recent_output()`，Token 以環境變數傳入不會出現）；trycloudflare 暫時拒絕（429、5xx、回應沒有通道 ID）時等 5、10 秒重試，共 3 次，DNS／網路錯誤不重試 | 使用者在伺服器上啟動快速通道拿不到網址，但原本失敗訊息只出現在幾秒就消失的提示，裸行錯誤也只記在 DEBUG，無桌面的伺服器查不到原因；trycloudflare 對同一出口 IP 有限流，重試能解決偶發拒絕 |
 | 2026-12-22 | axios 改放 `templates/vendor/` 隨頁面送出，CSP 移除 `cdn.jsdelivr.net`；Google Fonts 樣式改由腳本加入，不阻擋頁面顯示 | 使用者選定。實測 CDN 連不到時，登入按鈕沒有反應也沒有錯誤訊息 |
 | 2026-12-22 | 總覽在空間低於 `LOW_STORAGE_WARNING_BYTES`（預設 2 GiB）時提醒，判斷集中到 `storage_space.status()` | 使用者選定。原本只有 `/health/ready` 看得到，現場要等到自拍失敗才知道 |
@@ -361,16 +370,19 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 - **不得**在 `config.py` 以外定義新的魔法數字或字串常數 — 必須加到 `config.py`；**不得**把功能實作或路由寫回 `main.py`
 - **不得**讓後台備份端點略過 `SUPER_ADMIN_USERNAME` 檢查、密碼再確認或既有 Session／CSRF／Origin 保護；**不得**在後台流程將備份金鑰寫入 `storage/`、備份檔、伺服器磁碟或日誌（伺服器只在記憶體保留，逾時清除；只有 CLI `--encrypt` 會依使用者指定把 `.pbkey` 寫到 storage 外，且拒絕覆蓋）、讓多份備份共用同一把金鑰、在伺服器保留明文備份、或在工作目錄位於 storage 內時建立備份；後台下載的備份必須經 `EncryptingWriter` 加密；新增會改動 storage 的管理端狀態變更路由時，不得加入 `BACKUP_GUARD_EXEMPT_PREFIXES`（建立中的備份必須先警告並取消）
 - **不得**讓後台還原接受未加密 ZIP、在未提供同一組金鑰檔前驗證或還原、略過完整解密驗證或密碼再確認、在維護模式外替換 storage、或在還原後保留舊 Session；**不得**移除還原上傳時限（`BACKUP_RESTORE_WINDOW_SECONDS`）或其背景清除；**不得**自動刪除 `.storage-pre-restore-*`；新增任何記憶體快取或從 storage 載入的狀態時，必須同步加入 `_reload_state_after_restore()`
-- **不得**移除後台存取設定的防鎖死檢查（`_system_settings_guard()`）或密碼再確認；**不得**放寬 `is_direct_local_request()` 為「TCP 來源是 loopback 即可」——ngrok 與本機反向代理的連線也來自 loopback，必須同時確認沒有轉送標頭；`origin_allowed()` 對本機連線放行自身 Origin 時，不得移除 `LOOPBACK_HOSTNAMES` 主機名稱限制；後台 CORS 不得接受 `*`
+- **不得**移除後台存取設定的防鎖死檢查（`_system_settings_guard()`）或密碼再確認；**不得**放寬 `is_direct_local_request()` 為「TCP 來源是 loopback 即可」——ngrok 與本機反向代理的連線也來自 loopback，必須同時確認沒有轉送標頭；`origin_allowed()` 對本機連線放行自身 Origin 時，不得移除 `LOOPBACK_HOSTNAMES` 主機名稱限制；後台 CORS 不得接受 `*`；網址主機必須是 `LOOPBACK_HOSTNAMES` 的限制也不得移除
 - **不得**在 `get_client_ip()` 讓 `Cf-Connecting-Ip` 優先於 `X-Forwarded-For`，或在連線不是來自可信代理（含執行中的後台通道之 loopback）時採用它；**不得**把 Cloudflare Tunnel Token 放進 cloudflared 的命令列參數（用 `TUNNEL_TOKEN` 環境變數）；後台下載 cloudflared 必須維持官方 GitHub 來源與 SHA-256 驗證，且只有 admin 可執行
 - **不得**讓 ngrok Traffic Policy 端點略過 `SUPER_ADMIN_USERNAME` 檢查或儲存時的密碼再確認；**不得**改用 `yaml.load`／`unsafe_load` 或允許 YAML 錨點別名；已儲存的 policy 無法解析時**不得**略過它直接啟動 ngrok
 - **不得**讓操作紀錄端點略過 `SUPER_ADMIN_USERNAME` 檢查、在紀錄中寫入 request body，或把 `audit.log` 移進 storage（會被備份、還原覆蓋、重置清除）；新增後台路由須在 `AUDIT_ACTION_LABELS` 補操作名稱
 - **不得**讓系統日誌端點略過 `SUPER_ADMIN_USERNAME` 檢查，或移除日誌檔寫入時的 `Redactor` 遮蔽；新增會寫入憑證、Token 或取件碼的日誌時，確認格式能被遮蔽（`key=value` 或已知憑證值），新增憑證來源時加到 `_log_secret_values()`；不得把日誌目錄放進 storage（會進入備份）
+- **不得**移除 `redact_handlers()`，或在日誌寫出取件碼、取件網址與 LINE 使用者 ID — journald 不受後台權限保護
 - **不得**讓後台系統參數略過 `SUPER_ADMIN_USERNAME` 檢查、上下限驗證或環境變數優先序；新增可在後台調整的設定時，規格加到 `SYSTEM_SETTING_SPECS`，讀值一律經 `setting()`，不得在模組層級把值複製成常數（否則無法即時生效）
 - **不得**讓網站圖示上傳繞過管理端 Session／CSRF／Origin 保護或 ICO 格式與大小驗證；`/favicon.ico` 僅在 `storage/favicon.ico` 存在時公開回傳，否則回傳 204
 - **不得**在公開 Gallery 端點改回 `<img src="...">` 渲染 — 必須維持 Canvas + blob URL 模式
 - **不得**對公開縮圖端點（`/api/gallery/thumb/{filename}`）加上 Auth 保護後省略浮水印 — 浮水印是防止 DevTools 直接取圖的最後防線
-- **不得**直接傳 `Path` 物件給 `Image.open()` — 必須改用 `io.BytesIO(path.read_bytes())`
+- **不得**直接傳 `Path` 物件給 `Image.open()` — 必須改用 `io.BytesIO(path.read_bytes())`；開啟使用者上傳的圖片時要用 `formats=` 限定格式，並在解碼前檢查像素數（`photo_metadata.open_image()`）
+- **不得**把 `{exc}` 直接放進後台回應 — `OSError` 會帶出伺服器路徑，用 `errors.public_error()`，完整內容寫日誌
+- **不得**在頁面 `<head>` 用 `<link>` 或 `@import` 載入外部資源 — 對方沒有回應時頁面會停在空白；字型經 `partials/web_font.html` 加入
 - **不得**縮減 `add_security_headers` 中的 CSP 指令 — 若需新增外部資源來源（CDN、字型服務），應將其加入對應指令白名單，而非移除限制
 - **不得**把 axios 或其他腳本改回從外部 CDN 載入，或在 `script-src` 加入外部來源 — 場地網路連不到 CDN 時會無法登入
 - **不得**讓公開相簿在 `gallery_hidden.json` 讀取失敗時當成「沒有隱藏的照片」— 必須回 503；新增其他公開列出照片的端點時，同樣要排除隱藏的照片
@@ -468,9 +480,9 @@ async def public_thing(code: str, request: Request) -> ...:
 
 ### 本地第三方 JS
 
-`login.html`、`admin.html` 用 `/* __PB_INCLUDE__ vendor/axios-1.16.1.min.js */` 把 axios 併進頁面，不從 CDN 載入：場地網路擋住或連不到 CDN 時，登入頁會完全沒有反應。
+`login.html`、`admin.html` 用 `/* __PB_INCLUDE__ vendor/axios-1.22.0.min.js */` 把 axios 併進頁面，不從 CDN 載入：場地網路擋住或連不到 CDN 時，登入頁會完全沒有反應。
 
-升級 axios：從 npm 官方套件取出 `dist/axios.min.js`，確認套件的 integrity，刪掉結尾的 `sourceMappingURL` 註解，以含版本號的檔名放進 `templates/vendor/`，再更新兩個 HTML 的引用並刪除舊檔。
+升級 axios：從 npm 官方套件取出 `dist/axios.min.js`，確認套件的 integrity，刪掉結尾的 `sourceMappingURL` 註解，以含版本號的檔名放進 `templates/vendor/`，再更新兩個 HTML 的引用並刪除舊檔，最後執行瀏覽器測試。檔名必須是「套件名稱-版本.js」，漏洞檢查靠它判斷版本。
 
 ### CSP 外部資源白名單
 

@@ -29,6 +29,8 @@ from collections import deque
 from pathlib import Path
 from typing import Any, Deque, Dict, List, Optional
 
+from app.errors import public_error
+
 logger = logging.getLogger(__name__)
 
 MODES = ("quick", "token")
@@ -198,7 +200,7 @@ def install_binary(bin_dir: Path) -> str:
     try:
         bin_dir.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
-        raise CloudflaredError(f"無法建立 {bin_dir}：{exc}；請改用套件管理器安裝 cloudflared") from exc
+        raise CloudflaredError(f"無法建立 cloudflared 安裝資料夾：{public_error(exc)}；請改用套件管理器安裝 cloudflared") from exc
     target = bin_dir / _exe_name()
     partial = target.with_name(target.name + ".download")
     sha = hashlib.sha256()
@@ -217,7 +219,7 @@ def install_binary(bin_dir: Path) -> str:
         os.chmod(partial, 0o755)
         os.replace(partial, target)
     except OSError as exc:
-        raise CloudflaredError(f"cloudflared 下載失敗：{exc}") from exc
+        raise CloudflaredError(f"cloudflared 下載失敗：{public_error(exc)}") from exc
     finally:
         if partial.exists():
             try:
@@ -306,7 +308,7 @@ def _launch_and_wait(binary: str, port: int, mode: str, token: Optional[str]) ->
                 **_popen_platform_kwargs(),
             )
         except OSError as exc:
-            raise CloudflaredError(f"無法執行 cloudflared：{exc}") from exc
+            raise CloudflaredError(f"無法執行 cloudflared：{public_error(exc)}") from exc
         _proc = _launching = proc
         reader = threading.Thread(target=_reader, args=(proc,), name="cloudflared-output", daemon=True)
         reader.start()

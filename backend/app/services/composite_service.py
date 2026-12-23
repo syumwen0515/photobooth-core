@@ -7,6 +7,7 @@ from typing import Dict, List, Optional, Tuple
 from PIL import Image, ImageOps
 
 from app.config import (
+    COMPOSITE_IMAGE_FORMATS,
     COMPOSITE_JPEG_QUALITY,
     COMPOSITE_MAX_FULL_DECODE_PIXELS,
     COMPOSITE_MAX_PHOTO_PIXELS,
@@ -19,7 +20,7 @@ _DRAFT_FORMATS = ("JPEG", "MPO")
 def photo_pixels(image_bytes: bytes) -> int:
     """只讀檔頭取得原始像素數，不解碼；無效圖片拋出 ValueError。"""
     try:
-        with Image.open(io.BytesIO(image_bytes)) as img:
+        with Image.open(io.BytesIO(image_bytes), formats=COMPOSITE_IMAGE_FORMATS) as img:
             return img.width * img.height
     except Exception as e:
         raise ValueError(f"無法讀取照片: {e}") from e
@@ -33,7 +34,7 @@ def decode_photo(image_bytes: bytes, cover: Optional[Tuple[int, int]] = None) ->
     高階手機的原圖不會在記憶體裡展開成原尺寸。
     """
     try:
-        img = Image.open(io.BytesIO(image_bytes))
+        img = Image.open(io.BytesIO(image_bytes), formats=COMPOSITE_IMAGE_FORMATS)
         width, height = img.size
         if width * height > COMPOSITE_MAX_PHOTO_PIXELS:
             raise ValueError("照片像素過大")

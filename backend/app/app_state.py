@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional
 from app import config
 from app.audit_log import AuditLog
 from app.backup_jobs import BackupJobManager
-from app.log_store import LogStore, Redactor
+from app.log_store import LogStore, Redactor, redact_handlers
 from app.restore_jobs import RestoreManager
 from app.runtime_settings import RuntimeSettings
 
@@ -43,10 +43,11 @@ log_store = LogStore(
     config.LOG_FORMAT, log_redactor,
     skip_access_paths=(config.API_ADMIN_LOGS_ROUTE,),
 )
+_log_sources = [logging.getLogger()] + [logging.getLogger(name) for name in config.LOG_FILE_EXTRA_LOGGERS]
+# uvicorn 的存取紀錄含完整取件網址：輸出到終端機／journald 前同樣要遮蔽
+redact_handlers(_log_sources, log_redactor)
 if config.LOG_FILE_ENABLED:
-    if not log_store.install(
-        [logging.getLogger()] + [logging.getLogger(name) for name in config.LOG_FILE_EXTRA_LOGGERS]
-    ):
+    if not log_store.install(_log_sources):
         logger.warning("⚠ %s；後台將無法檢視系統日誌", log_store.error)
 
 # ── 後台操作紀錄（安全 → 操作紀錄）：與系統日誌同放在 LOG_DIR，不進備份、不被重置清除 ──

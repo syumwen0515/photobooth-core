@@ -50,11 +50,14 @@ photobooth-core/
 │   │       ├── app.html           # 客戶自拍頁面（/app）
 │   │       ├── index.html  login.html
 │   │       ├── pickup.html  download.html  # 輸入取件碼／照片取件頁面
-│   │       ├── partials/          # 前台共用片段（深淺色模式）
+│   │       ├── partials/          # 共用片段（深淺色模式、網頁字型）
 │   │       └── vendor/            # 本地第三方 JS（axios、QR code）
 │   ├── requirements.txt           # 直接依賴範圍
 │   ├── requirements.lock.txt      # 生產依賴鎖版
 │   ├── requirements-dev.lock.txt  # 測試 / CI 依賴鎖版
+│   ├── requirements-e2e.lock.txt  # 瀏覽器測試依賴鎖版
+│   ├── tests/  e2e/               # 後端測試／瀏覽器測試
+│   ├── tools/                     # CI 用的檢查腳本（套件漏洞）
 │   ├── logs/                      # 系統日誌檔 photobooth.log（LOG_DIR，自動輪替，不進版控、不進備份）
 │   ├── backup_work/               # 後台備份與還原上傳的暫存目錄（BACKUP_WORK_DIR，不進版控）
 │   ├── .storage-pre-restore-*/    # 還原前保留的舊 storage（手動刪除，不進版控）
@@ -180,6 +183,7 @@ ngrok 隧道會自動使用伺服器實際監聽的 port，無須手動填寫。
 - 目前不會自動清除照片；上線前應制定保留期限與人工清理流程，並監控 `storage/` 所在磁碟空間。
 - 在使用客戶自拍或公開 Gallery 前，營運方應提供拍攝目的、公開範圍、保存期限、刪除方式及聯絡窗口的清楚告知；不要假設瀏覽器端防另存能阻止用戶保存已收到的影像。
 - 正式部署前執行回歸測試：`cd backend && ../.venv/bin/python -m pytest -q tests`（開發環境依賴見 `backend/requirements-dev.lock.txt`）。
+- 瀏覽器測試（選用）：在開發用的虛擬環境安裝 `backend/requirements-e2e.lock.txt` 並執行 `python -m playwright install chromium`，再於 `backend/` 執行 `python -m pytest -q e2e`。測試使用暫存資料夾，不會動到現有照片。
 - 完整步驟見 [`deploy/README.md`](deploy/README.md)。不可使用多個 Uvicorn worker；狀態不會跨程序共享。
 
 ### 備份與還原
@@ -243,7 +247,7 @@ python -m app.backup restore /secure/backups/photobooth-2026-12-01.zip
 服務的日誌除了照常輸出到終端機（systemd 下進 journald），也會寫一份到 `backend/logs/photobooth.log`（`LOG_DIR`），超過 `LOG_FILE_MAX_BYTES`（預設 2 MiB）自動輪替，保留 `LOG_FILE_BACKUP_COUNT`（預設 5）份舊檔，總量上限約 12 MiB。
 
 - `admin` 可在後台「系統 → 系統日誌」依等級、關鍵字篩選，往回載入更早的紀錄、每 5 秒自動更新，並以目前的條件下載成 `.log` 檔。
-- 寫入日誌檔前就會遮蔽密碼、Token、Cookie、`Authorization`、LINE／ngrok 憑證（環境變數與後台儲存的值）和網址中的取件碼（`/download/…`、`/api/photo/…`）；讀取時會再遮蔽一次。IP 位址預設顯示為 `203.0.x.x`，可取消勾選「遮蔽 IP」查看完整位址。
+- 寫入日誌檔前就會遮蔽密碼、Token、Cookie、`Authorization`、LINE／ngrok 憑證（環境變數與後台儲存的值）和網址中的取件碼（`/download/…`、`/api/photo/…`）；讀取時會再遮蔽一次。IP 位址預設顯示為 `203.0.x.x`，可取消勾選「遮蔽 IP」查看完整位址。終端機／journald 的輸出也套用同一套遮蔽，並遮蔽 LINE 使用者 ID；更新前已寫進 journald 的內容不會變動。
 - 下載日誌會以 WARNING 記錄是誰下載的；後台讀取日誌本身的請求不寫入日誌檔，避免自動更新洗版。
 - 日誌檔在 storage 以外，不會被備份，也不會被系統重置清除。目錄無法寫入時服務照常啟動，後台會顯示原因；也可用 `LOG_FILE_ENABLED=false` 關閉，只留 journald／主控台輸出。
 
@@ -331,7 +335,7 @@ HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/�
 - [x] IP 速率限制記憶體清理（`_session_cleanup_task` 每小時一併清理取件、版型、登入與自拍的孤兒鍵）
 - [x] 登入以 Axios `application/json` POST 提交；表單不使用原生 `method` / `action`
 - [x] CSP header 全面強化（補齊 `default-src`、`script-src`、`style-src`、`font-src`、`img-src`、`connect-src`、`form-action`，消除 ZAP 的 4 個 Medium CSP 警告）
-- [x] Axios 由本服務提供（固定版本 1.16.1，隨頁面送出），登入與後台不依賴外部 CDN
+- [x] Axios 由本服務提供（固定版本 1.22.0，隨頁面送出），登入與後台不依賴外部 CDN
 - [x] 密碼雜湊比較改用 `hmac.compare_digest()`（消除 timing side channel，CWE-697）
 - [x] `delete_bg` / `delete_font` 消除 TOCTOU 競態（先 exists() 再 unlink() 改為直接 unlink() + 捕捉 FileNotFoundError，CWE-367）
 - [x] LINE API 呼叫設定 10 秒 timeout（防止 LINE 服務無回應時 worker 永久掛起）
@@ -559,7 +563,7 @@ LINE 交付沿用現有流程：客戶在 LINE 輸入取件碼取得 `/download/
 | `PORT` | `8000` | 伺服器監聽埠；`start.sh` / `start.bat` 與 ngrok 預設埠共用 |
 | `PB_INITIAL_ADMIN_PASSWORD` | 空（隨機產生） | 首次建立 `admin` 帳號的初始密碼，至少 12 字元；未設定時產生隨機密碼並寫入 `PB_INITIAL_ADMIN_PASSWORD_FILE`（不寫進日誌） |
 | `PB_INITIAL_ADMIN_PASSWORD_FILE` | `backend/logs/initial-admin-password.txt` | 隨機初始密碼的存放檔（權限 0600，不在 storage 內、不進備份）；admin 改密碼後自動刪除 |
-| `CORS_ORIGINS` | 空（不允許跨來源） | 逗號分隔的允許來源，例如 `https://example.ngrok.io`（後台可調） |
+| `CORS_ORIGINS` | 空（不允許跨來源） | 逗號分隔的允許來源，例如 `https://example.ngrok.io`（後台可調）；格式不完整或使用 `*` 時服務拒絕啟動 |
 | `PUBLIC_BASE_URL` | 空 | 固定公開網址；正式模式必須設定 HTTPS 網址 |
 | `NGROK_AUTHTOKEN` | — | ngrok Auth Token（優先序高於後台儲存的 Token；亦接受舊名 `NGROK_AUTH_TOKEN`）|
 | `NGROK_DOMAIN` | — | ngrok 自訂網域（需付費方案；優先序高於後台儲存的網域，留空則使用免費網域）|
@@ -635,9 +639,12 @@ cd /path/to/photobooth-core/backend
 | 防爬蟲 | `/robots.txt` 全站 `Disallow: /`；所有回應帶 `X-Robots-Tag: noindex, nofollow, noarchive, noimageindex`，每個 HTML 頁也有同內容的 `<meta name="robots">`。不影響 LINE 等聊天軟體的連結預覽。ngrok 使用者可再套用後台「擋掉搜尋引擎與 AI 爬蟲」範本，在邊緣直接擋下 |
 | Content-Security-Policy | `default-src 'self'`；`script-src` 使用 per-request nonce（`secrets.token_urlsafe(16)`），不允許任何外部腳本來源，無 `unsafe-inline`；HTML 模板所有 attribute event handler 已移除並改用 `addEventListener`；**`style-src` 所有路徑（含 `/admin`）皆使用 per-request nonce，無 `unsafe-inline`**，外部樣式僅允許 fonts.googleapis.com；`font-src` 白名單 fonts.gstatic.com；`img-src` 允許 `data:` / `blob:`；`connect-src 'self'`；`form-action 'self'`；`frame-ancestors 'none'`；`object-src 'none'`；`base-uri 'self'` |
 | HTTP 掃描探測限制 | 所有 HTTP 路徑（含一般網頁）共用來源 IP 探測記錄；達門檻後暫時封鎖該來源的所有 HTTP 請求。有效路由錯誤、靜態掛載與 `/.well-known` 不計入一般未匹配 404 探測；WebSocket 不在此 middleware 範圍內，另由 WebSocket 認證與來源檢查保護 |
-| 客戶自拍 API | `/api/v1/customer/*` 為免登入的客戶流程；自拍合成仍檢查活動開關、IP 速率限制、request body 限制、單張 12 MiB／50M 像素上限及最多 2 個並行合成工作 |
+| 客戶自拍 API | `/api/v1/customer/*` 為免登入的客戶流程；自拍合成仍檢查活動開關、IP 速率限制、request body 限制、JPEG／PNG／WebP 格式、單張 12 MiB、像素上限及最多 2 個並行合成工作 |
 | 第三方腳本 | Axios 與 QR code 函式庫都放在 `templates/vendor/` 隨頁面送出，瀏覽器不會從外部 CDN 載入任何腳本 |
-| 本機限定功能 | `open-incoming-folder` 端點驗證 TCP 連線來源 IP（非 `Host` header，防止 ngrok 環境下的 Host 偽造），非 localhost 回傳 403 |
+| 本機限定功能 | `open-incoming-folder` 只接受在伺服器本機直接開啟的請求：TCP 來源為 loopback、沒有轉送標頭、網址主機是 localhost 或 loopback 位址；其他情況回傳 403 |
+| 上傳內容檢查 | 圖片只用指定格式的解碼器開檔（自拍與底圖：JPEG／PNG／WebP；後台照片：JPEG／PNG；模板：PNG），並在解碼前檢查像素數；字型核對檔頭 |
+| 錯誤訊息 | 後台的錯誤訊息不含伺服器路徑，完整內容只寫進系統日誌 |
+| 套件漏洞檢查 | GitHub 在每個 PR 與主要分支更新時，比對 Python 鎖檔與 `templates/vendor/` 的 JS（`backend/tools/audit_dependencies.py`）；每週排程要等這個檔案進到預設分支才會執行 |
 | LINE Webhook | 驗證 `X-Line-Signature`（HMAC-SHA256）|
 | 公開照片存取 | **Gallery**：公開內容僅有 480px 浮水印縮圖；Canvas 與右鍵/拖曳攔截只能降低一般另存便利，不能阻止使用者擷取瀏覽器已取得的資料。原圖需有效取件碼或管理員 session。**取件頁面**：`<img>` 顯示縮圖；下載按鈕優先使用 Web Share API（iOS 15+ / Android 86+），不支援時以 blob URL 下載 |
 | 縮圖快取命名 | 公開縮圖以 `MD5(filename)` 命名（`pub_<hash>.webp` 或 `pub_<hash>.jpg`，依 `Accept` 格式協商），避免中文/特殊字元檔名在 Windows 路徑比對不一致；Pillow 讀圖改用 BytesIO，避免 Unicode path 相容問題 |

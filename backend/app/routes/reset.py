@@ -7,8 +7,8 @@ from typing import Any, Callable, Dict, Optional, Tuple
 from fastapi import APIRouter, Cookie
 
 from app import (
-    app_state, cloudflared_manager, config, connection_settings, ngrok_manager, ngrok_policy, photo_library,
-    photo_stats, pickup_codes, realtime, schemas, site_settings, template_store, thumbnails, web,
+    app_state, cloudflared_manager, config, connection_settings, errors, ngrok_manager, ngrok_policy,
+    photo_library, photo_stats, pickup_codes, realtime, schemas, site_settings, template_store, thumbnails, web,
 )
 from app.persistence import atomic_write_json
 
@@ -165,7 +165,8 @@ async def reset_system(
             results[name] = step()
         except Exception as exc:  # noqa: BLE001 — 逐項回報，不讓一項失敗中斷其餘項目
             failed.append(name)
-            results[name] = f"失敗: {exc}"
+            logger.exception("系統重置步驟失敗: %s", name)
+            results[name] = f"失敗: {errors.public_error(exc)}"
 
     if failed:
         app_state.audit_note(failed=failed)

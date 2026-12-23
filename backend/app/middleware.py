@@ -22,8 +22,6 @@ class RuntimeCORSMiddleware(CORSMiddleware):
     """允許的跨來源以後台系統參數為準，儲存後立即生效（環境變數 CORS_ORIGINS 仍優先）。"""
 
     def is_allowed_origin(self, origin: str) -> bool:
-        if self.allow_all_origins:
-            return True
         return origin.lower() in app_state.setting("cors_origins")
 
 

@@ -21,6 +21,7 @@ from typing import Any, Dict, Optional
 
 from app import backup
 from app.backup_crypto import new_backup_key
+from app.errors import public_error
 
 logger = logging.getLogger(__name__)
 
@@ -176,7 +177,7 @@ class BackupJobManager:
             if job.state == STATE_CANCELLED:
                 logger.info("✓ 已取消建立中的備份 %s", job.filename)
                 return
-            job.error = str(exc) if isinstance(exc, (ValueError, OSError)) else "建立備份失敗"
+            job.error = public_error(exc) if isinstance(exc, (ValueError, OSError)) else "建立備份失敗"
             job.state = STATE_FAILED
             job.finished_at = time.time()
             logger.exception("✗ 建立備份失敗")

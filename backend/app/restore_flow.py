@@ -9,9 +9,9 @@ from typing import Any, Dict, List, Optional, Tuple
 from fastapi import Request
 
 from app import (
-    app_state, auth, backup, cloudflared_manager, config, connection_settings, lifecycle, ngrok_manager,
-    ngrok_policy, photo_library, photo_stats, pickup_codes, realtime, request_security, site_settings, template_store,
-    thumbnails,
+    app_state, auth, backup, cloudflared_manager, config, connection_settings, errors, lifecycle,
+    ngrok_manager, ngrok_policy, photo_library, photo_stats, pickup_codes, realtime, request_security, site_settings,
+    template_store, thumbnails,
 )
 from app.runtime_settings import SettingsValidationError
 
@@ -37,7 +37,8 @@ def _reload_state_after_restore() -> List[str]:
         app_state.runtime_settings.load()
         app_state.apply_runtime_settings()
     except Exception as exc:  # noqa: BLE001
-        warnings.append(f"系統參數載入失敗: {exc}")
+        logger.exception("系統參數載入失敗")
+        warnings.append(f"系統參數載入失敗: {errors.public_error(exc)}")
     pickup_codes.code_by_file.clear()
     pickup_codes.code_to_file.clear()
     try:
@@ -48,11 +49,13 @@ def _reload_state_after_restore() -> List[str]:
     try:
         thumbnails.sync_wm_font_cache()
     except Exception as exc:  # noqa: BLE001
-        warnings.append(f"浮水印快取同步失敗: {exc}")
+        logger.exception("浮水印快取同步失敗")
+        warnings.append(f"浮水印快取同步失敗: {errors.public_error(exc)}")
     try:
         auth.init(config.ACCOUNTS_FILE)
     except Exception as exc:  # noqa: BLE001
-        warnings.append(f"帳號資料載入失敗: {exc}")
+        logger.exception("帳號資料載入失敗")
+        warnings.append(f"帳號資料載入失敗: {errors.public_error(exc)}")
     # 帳號可能已改變：所有人重新登入
     auth._sessions.clear()
     auth._failed_logins.clear()
@@ -152,7 +155,7 @@ async def run_restore(pending, encryption_key: bytes, username: str, request: Op
         result["error"] = "還原被中斷（服務正在關閉）"
         raise
     except Exception as exc:  # noqa: BLE001 — 失敗時 storage 維持原狀，錯誤回報後台
-        result["error"] = str(exc) if isinstance(exc, (ValueError, OSError)) else "還原失敗"
+        result["error"] = errors.public_error(exc) if isinstance(exc, (ValueError, OSError)) else "還原失敗"
         logger.exception("✗ 備份還原失敗，storage 維持原狀")
     finally:
         result["finished_at"] = time.time()

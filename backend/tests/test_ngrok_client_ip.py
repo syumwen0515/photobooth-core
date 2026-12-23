@@ -51,7 +51,7 @@ class NgrokClientIpTests(unittest.TestCase):
         for item in self.patches:
             item.start()
         self.tokens = []
-        self.client = TestClient(main.app, client=("127.0.0.1", 50000))
+        self.client = TestClient(main.app, base_url="http://localhost", client=("127.0.0.1", 50000))
 
     def tearDown(self):
         self.client.close()

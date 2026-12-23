@@ -259,11 +259,13 @@ class AccessSettingsApiTests(unittest.TestCase):
 
     def test_direct_local_access_is_rescue_but_proxied_loopback_is_not(self):
         self.settings.update({"admin_allowed_networks": ["203.0.113.0/24"]})
-        local = TestClient(main.app, client=("127.0.0.1", 1234))
+        local = TestClient(main.app, base_url="http://localhost", client=("127.0.0.1", 1234))
         self.assertEqual(local.get("/login").status_code, 200)
         # ngrok／反向代理從本機轉送進來，但會帶轉送標頭
         self.assertEqual(local.get("/login", headers={"X-Forwarded-For": "198.51.100.9"}).status_code, 403)
-        ipv6_local = TestClient(main.app, client=("::1", 1234))
+        # 代理漏加轉送標頭時，網址主機仍是對外網域，不能因此繞過白名單
+        self.assertEqual(local.get("/login", headers={"Host": "photo.example.com"}).status_code, 403)
+        ipv6_local = TestClient(main.app, base_url="http://[::1]:8000", client=("::1", 1234))
         self.assertEqual(ipv6_local.get("/login").status_code, 200)
 
     def test_ssh_tunnel_localhost_origin_works_in_production(self):
