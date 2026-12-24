@@ -298,6 +298,8 @@
         @media print { #snow-canvas { display: none !important; } }
         /* 推雪堆雪人：滑鼠移到積雪或雪球上才變成手形 */
         #hero-section.snow-grab { cursor: grab; }
+        /* 手機：首頁上下滑交給瀏覽器捲動，左右滑留給滾雪球（不然瀏覽器會中途把手勢接走）；雙指縮放照常 */
+        .snow-on #hero-section { touch-action: pan-y pinch-zoom; }
         #hero-section.snow-grabbing, #hero-section.snow-grabbing * { cursor: grabbing !important; }
 
         /* ── Hero layout ── */
@@ -722,6 +724,7 @@ function initSnow(mode) {
     var running = false, visible = true, rafId = 0, lastT = 0, smoothT = 0;
     var MAX_BALLS = 8, MAX_STACK = 3;
     var balls = [], held = null, heldPointer = null, grabDX = 0, grabDY = 0;
+    var pendingTouch = null;         /* 手指按在積雪上、還沒判斷是要滾雪球還是要捲動頁面 */
     var staticPile = false, nextBallId = 1;
     var debris = [];                 /* 摔碎的雪塊 */
     var puffs = [];                  /* 雪球落地、滾動時揚起的細雪，只是畫面效果，不算雪量 */
@@ -788,7 +791,7 @@ function initSnow(mode) {
         var landingRate = flakes.reduce(function (s, f) { return s + f.vy; }, 0) / H;
         depositUnit = landingRate > 0 ? maxPile * pile.length / (landingRate * FILL_SECONDS * 4) : 0;
         GRAVITY = Math.max(1200, H * 2.2);
-        balls.forEach(function (b) { b.r = Math.min(b.r, maxBallR()); if (!b.below) b.falling = true; });
+        balls.forEach(function (b) { b.r = Math.min(b.r, maxBallR()); if (!b.below && b !== held) b.falling = true; });
         settleInstantly();
     }
 
@@ -815,8 +818,13 @@ function initSnow(mode) {
             if (pend[i] < 0.0005) { pend[i] = 0; continue; }
             var move = pend[i] * t;
             pend[i] -= move;
-            pile[i] = Math.min(caps[i], pile[i] + move);
+            /* 只往上加到上限；摔碎堆出來、本來就高過上限的雪堆不會被削掉 */
+            if (pile[i] < caps[i]) pile[i] = Math.min(caps[i], pile[i] + move);
         }
+        /* 高過上限的雪（摔碎的雪堆、落地擠出的雪堤）約半分鐘內慢慢壓實回上限，
+         * 玩久了積雪也不會越堆越高、擋住畫面 */
+        var c = 1 - Math.exp(-dt / 25);
+        for (var j = 0; j < pile.length; j++) if (pile[j] > caps[j]) pile[j] -= (pile[j] - caps[j]) * c;
     }
 
     /* 鬆雪的安息角：相鄰兩欄最多差這麼多（約 25°），再陡就往低的那邊滑下去 */
@@ -1554,16 +1562,36 @@ function initSnow(mode) {
     document.addEventListener('visibilitychange', update);
 
     /* 只有按在積雪或雪球上才攔下手勢；按鈕、連結與其他區域照常 */
-    hero.addEventListener('pointerdown', function (e) {
-        if (held || (e.pointerType === 'mouse' && e.button !== 0) || isControl(e.target)) return;
-        if (!grab(localPoint(e), e.pointerType !== 'mouse')) return;
+    function startHold(e, p, touch) {
+        if (!grab(p, touch)) return false;
         heldPointer = e.pointerId;
         try { hero.setPointerCapture(e.pointerId); } catch (_) {}
         hero.classList.add('snow-grabbing');
-        e.preventDefault();
         requestDraw();
+        return true;
+    }
+    hero.addEventListener('pointerdown', function (e) {
+        if (held || (e.pointerType === 'mouse' && e.button !== 0) || isControl(e.target)) return;
+        var p = localPoint(e), touch = e.pointerType !== 'mouse';
+        /* 手機上按在積雪（不是雪球）上先不攔：往旁邊滑才開始滾雪球，往上下滑就照常捲動頁面。
+         * 不然從畫面底部往上滑到下一頁時，會被積雪擋住。 */
+        if (touch && !hitBall(p.x, p.y, 14)) {
+            if (onPile(p.x, p.y, 22) && balls.length < MAX_BALLS) pendingTouch = { id: e.pointerId, x: p.x, y: p.y };
+            return;
+        }
+        if (startHold(e, p, touch)) e.preventDefault();
     });
     hero.addEventListener('pointermove', function (e) {
+        if (pendingTouch && e.pointerId === pendingTouch.id) {
+            var p0 = pendingTouch, p1 = localPoint(e), mx = Math.abs(p1.x - p0.x), my = Math.abs(p1.y - p0.y);
+            if (mx > 8 && mx > my * 1.2) {
+                pendingTouch = null;
+                if (startHold(e, { x: p0.x, y: p0.y }, true)) { drag(p1); requestDraw(); }
+            } else if (my > 8) {
+                pendingTouch = null;                  /* 上下滑：交給頁面捲動 */
+            }
+            return;
+        }
         if (held && e.pointerId === heldPointer) {
             drag(localPoint(e));
             requestDraw();
@@ -1572,7 +1600,11 @@ function initSnow(mode) {
         }
     });
     function endDrag(e) {
+        if (pendingTouch && e.pointerId === pendingTouch.id) pendingTouch = null;
         if (!held || e.pointerId !== heldPointer) return;
+        /* 手機上滑動一段才抓起雪球時，指標從原本隱含擷取的子元素轉給 hero，
+         * 子元素那次 lostpointercapture 會冒泡上來，那不是放手 */
+        if (e.type === 'lostpointercapture' && e.target !== hero) return;
         heldPointer = null;
         hero.classList.remove('snow-grabbing');
         release();
@@ -1591,7 +1623,8 @@ function initSnow(mode) {
     /* 觸控：按在雪上時不要讓頁面捲動或觸發點擊 */
     hero.addEventListener('touchstart', function (e) {
         if (e.touches.length !== 1 || isControl(e.target)) return;
-        if (grabbable(localPoint(e.touches[0]), true)) e.preventDefault();
+        var p = localPoint(e.touches[0]);
+        if (hitBall(p.x, p.y, 14)) e.preventDefault();   /* 積雪上先不攔，等判斷方向（見 pointermove） */
     }, { passive: false });
     hero.addEventListener('touchmove', function (e) { if (held) e.preventDefault(); }, { passive: false });
 
