@@ -396,6 +396,10 @@ SELFIE_PAGE_ROUTE = "/app"
 # 前台（自拍／取件／照片頁）共用的深淺色模式片段：模板 <head> 內放佔位符，由 main._with_public_theme() 換成片段內容
 PUBLIC_THEME_PARTIAL = "partials/public_theme.html"
 PUBLIC_THEME_PLACEHOLDER = "<!-- __PB_PUBLIC_THEME__ -->"
+QR_CODE_GENERATOR_PLACEHOLDER = "__QR_CODE_GENERATOR__"
+PAGE_MARKER_PREFIX = "__PB_"
+# 含有這些標記的 <script> 是第三方程式，壓縮時原樣保留（要留下全域名稱與授權聲明）
+PAGE_VERBATIM_MARKERS = ("__PB_INCLUDE__ vendor/", QR_CODE_GENERATOR_PLACEHOLDER)
 TEMPLATE_ID_PREFIX = "tpl_"
 TEMPLATE_MAX_BYTES = 20 * 1024 * 1024     # 模板 PNG 大小上限
 TEMPLATE_MAX_PIXELS = 36_000_000          # 模板像素上限（防 decompression bomb）

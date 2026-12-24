@@ -408,7 +408,7 @@ sudo systemctl start photobooth
    ```
 
 3. 看一下新版 `deploy/photobooth.service` 與本文件是否有變動；有的話同步到 `/etc/systemd/system/` 並 `sudo systemctl daemon-reload`。
-4. `sudo systemctl restart photobooth`，確認 `curl -s http://127.0.0.1:8000/health/ready` 回 200，並看 `sudo journalctl -u photobooth -n 50` 沒有錯誤。方式 B1 記得重新啟動隧道。
+4. `sudo systemctl restart photobooth`，確認 `curl -s http://127.0.0.1:8000/health/ready` 回 200，並看 `sudo journalctl -u photobooth -n 50` 沒有錯誤；出現「無法壓縮混淆」代表步驟 2 的套件沒有更新。方式 B1 記得重新啟動隧道。
 5. 重啟後所有 Session 失效，大家需重新登入（這是正常的）。
 
 出問題時 `git checkout` 回舊版本、重新安裝依賴並重啟；資料格式有變動時，用步驟 1 的備份還原。

@@ -9,7 +9,7 @@ from typing import Dict, Optional
 from fastapi import HTTPException, UploadFile
 from fastapi.staticfiles import StaticFiles
 
-from app import auth, config
+from app import auth, config, page_minify
 
 
 class CachedStaticFiles(StaticFiles):
@@ -60,13 +60,27 @@ def _read_page(name: str) -> str:
     path = Path(config.TEMPLATE_DIR) / name
     if not path.exists():
         raise FileNotFoundError(f"找不到網頁檔案: {path}")
-    return _INCLUDE_LINE.sub(lambda match: _read_page(match.group(1)), path.read_text(encoding="utf-8"))
+    return path.read_text(encoding="utf-8")
+
+
+def _expand_includes(html: str, vendor: bool) -> str:
+    """vendor=False 時先留著第三方 JS 的標記，讓壓縮略過它們。"""
+    def expand(match: re.Match) -> str:
+        if match.group(1).startswith("vendor/") and not vendor:
+            return match.group(0)
+        return _expand_includes(_read_page(match.group(1)), vendor)
+
+    return _INCLUDE_LINE.sub(expand, html)
 
 
 def get_html(name: str) -> str:
+    """頁面內容，第一次讀取後快取。除開發模式外，送出的是壓縮混淆過的版本（見 page_minify）。"""
     reload_mode = os.getenv("RELOAD_ADMIN_HTML", "false").lower() == "true"
     if _html_cache.get(name) is None or reload_mode:
-        _html_cache[name] = _read_page(name)
+        html = _expand_includes(_read_page(name), vendor=False)
+        if name.endswith(".html") and not reload_mode:
+            html = page_minify.minify_page(html, name)
+        _html_cache[name] = _expand_includes(html, vendor=True)
     return _html_cache[name]
 
 

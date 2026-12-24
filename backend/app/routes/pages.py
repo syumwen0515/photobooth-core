@@ -37,7 +37,7 @@ async def get_index(request: Request) -> str:
 @router.get(config.SELFIE_PAGE_ROUTE, response_class=HTMLResponse, tags=["Pages"])
 async def get_selfie_page(request: Request) -> str:
     html = web.with_public_theme(web.get_html("app.html")).replace(
-        "__QR_CODE_GENERATOR__", web.get_html("vendor/qrcode-generator-1.4.4.js")
+        config.QR_CODE_GENERATOR_PLACEHOLDER, web.get_html("vendor/qrcode-generator-1.4.4.js")
     )
     return web.apply_nonce(html, request.state.csp_nonce)
 

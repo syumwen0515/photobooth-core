@@ -222,7 +222,7 @@ certifi==2026.11.20 \
     # via
     #   -c requirements.lock.txt
     #   requests
-cffi==2.1.1 ; platform_python_implementation != 'PyPy' \
+cffi==2.1.1 ; platform_python_implementation != 'PyPy' or sys_platform != 'darwin' \
     --hash=sha256:046bfc24911b37851ee1b51aab8bffe713d89c68c6a057b09484ce9fd5f69b4e \
     --hash=sha256:06c72bb76605a4b0cd0aad6930b69d4baf7dd5d806cfc409b824191099700e66 \
     --hash=sha256:0beceaabe56af686895136a2de78db54ecd8e4046b236b8fd6d6cb61389e9bf2 \
@@ -323,7 +323,10 @@ cffi==2.1.1 ; platform_python_implementation != 'PyPy' \
     --hash=sha256:f8ec5e643a9a937f64e1999eb9f75d072263751912dc5cd06d3c85f8f44be7c3 \
     --hash=sha256:fb92203a88b3d3053034db775110081c49d28be6551923805e039924093761e4 \
     --hash=sha256:fcd22650c908d7b7da162bbfaab594a1227a15d1643a98c68b122ac642fa2264
-    # via cryptography
+    # via
+    #   -c requirements.lock.txt
+    #   cryptography
+    #   tdewolff-minify
 charset-normalizer==3.5.3 \
     --hash=sha256:00edb7682962c596f774bfa126e6b6f885b7af2319f448d327591c284a482de8 \
     --hash=sha256:01b35bec964b92b89bdf94adf931d2e80a15f1c7b93bf850b4430cca23f7a2a2 \
@@ -569,7 +572,9 @@ cryptography==51.0.1 \
     --hash=sha256:f6fd4281d300fcdae8e26c8de037ad750eebba51a167199542d3b231992945eb \
     --hash=sha256:f9c18c710877eb0207015c39cc5bb13d923072e3410fa21c0f8dbccd78ca4ef7 \
     --hash=sha256:fe98363c62de07fa9ac1644432df4981eeefede15d14284b75dd365493b0a4dd
-    # via -r requirements.txt
+    # via
+    #   -c requirements.lock.txt
+    #   -r requirements.txt
 deprecated==3.0.1 \
     --hash=sha256:2f5a9fecc9961e26462846cf1e57f73a612b1d0b79c27dceeed8de647beadcee \
     --hash=sha256:eda314c115e8bc0fe52b90a6869e19240ac3cedb7449adfdba5981cf9ef693e1
@@ -1339,10 +1344,12 @@ propcache==0.5.4 \
     #   -c requirements.lock.txt
     #   aiohttp
     #   yarl
-pycparser==3.12 ; implementation_name != 'PyPy' and platform_python_implementation != 'PyPy' \
+pycparser==3.12 ; (implementation_name != 'PyPy' and platform_python_implementation != 'PyPy') or (implementation_name != 'PyPy' and sys_platform != 'darwin') \
     --hash=sha256:a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e \
     --hash=sha256:f03387877eab82ce01bbdfd0ba7252ee55a90b1c708d5129e2ce915475cf1db6
-    # via cffi
+    # via
+    #   -c requirements.lock.txt
+    #   cffi
 pydantic==2.14.4 \
     --hash=sha256:653a2ad9f6d8858529c77c72717d0ea991d6c6837fe683246b2f4b2bbfc3fadc \
     --hash=sha256:7c19f1d46f8accf55a4617a6116e1ade64840870f397b846a2c53fb9019414ba
@@ -1626,6 +1633,63 @@ starlette==1.10.0 \
     # via
     #   -c requirements.lock.txt
     #   fastapi
+tdewolff-minify==2.25.0 ; sys_platform != 'darwin' \
+    --hash=sha256:01f5b7c791ea724f44cc50032d31b001f7f7081b4420e33b8e5b66f76d7d9328 \
+    --hash=sha256:059f318e9e0fdf83bdebbc67591f8dbe4e4a00ded6f20166b78e73408191230f \
+    --hash=sha256:09e9eab9538c1980103dea3b331595ed6a6370fccd3b3217b27bee9b07042ea7 \
+    --hash=sha256:09f091b47843d50ed1ba921e0da9670c716103645a6f4bdd413977cc4620bfe0 \
+    --hash=sha256:0ad7fae6ba1580c289467cbd2ef53dd3a84ea0619eb649c1fd66b6a1072f4513 \
+    --hash=sha256:0eb42f1c82761c9ddccd558e98f0231e7cbface3287bd6a2954db96aecd189b6 \
+    --hash=sha256:17b8bf4130ca8d4d547fdd95a3cf070d63a3782689e73444aaedc1aee82c22b1 \
+    --hash=sha256:199dc01268e384020de1f8d53778a3c50559af6a9c1d1efa340060cf142587ea \
+    --hash=sha256:2134e4730dabe4982c760b429fd6d45931add1d30107248013ec426215a31a4e \
+    --hash=sha256:21e5560c72479270703818d26565c96cf2ae8f9e274786b8d0ed1c98de280e84 \
+    --hash=sha256:250997b35d2cd76f6fc39d3b881643c3bed9d791b0ca5547526d109c4c25d4df \
+    --hash=sha256:25e734000a9032afb2eae9c0c2883f96ac2d27aa3457cb6b4c5f10e6072153a1 \
+    --hash=sha256:2c815e3843aa7f95b21d75791ceee6784429bb36681e533bf3a8c73228034e51 \
+    --hash=sha256:2d0ec2deb1f80ed9b80cc06a2993c37dd6317322b81e0a12e6003ed04c05cdf9 \
+    --hash=sha256:3c729493ee8440e32ecb0f91f0b55dde608c002a1d730e47c84aaf9c25c99b0b \
+    --hash=sha256:3ca4edaeceb7d3991846434e43b69d0d1f978bc0de69b093c0c3bee52ae1c9a6 \
+    --hash=sha256:417aef94d219bc9eef1bb201da01f981ed8a0a319f39c9bc857018bfb5b8ff53 \
+    --hash=sha256:4b630283fcbc9b6eceacfd38efd6f4991fc0656049a31cc9103784e0a322f891 \
+    --hash=sha256:5cee460b5855663405fd865b891309fa7ec20b73f3080bca20205a9c538ad3de \
+    --hash=sha256:60b8bda1f2a8d15ad94197b310d862dd187eb2d680b77c59f15f6c437c151d06 \
+    --hash=sha256:62acb56f4757569e23bae45a79decb2c3e3d1ae9b2117f201eb67898b8633c29 \
+    --hash=sha256:689c74b3377a34dac82acf2647bd5daac1368982fd11636a35a71214c4c2b379 \
+    --hash=sha256:691f28141ae84573b706dc1a551e6efc26638e0c9fa2648ae227e4dbb9d0aa1c \
+    --hash=sha256:6be463bd4de388a570817c2d62d605f0a211aa29bc9df5c1702508cb4a6e7b8a \
+    --hash=sha256:83a20888bded3a0aa60cca1631eb04d8417c34c99480c3dbbc9738871d722625 \
+    --hash=sha256:8784436f3718136fd79a635eb914e61c7c1dbcfc7cba513806768763ec1ea6df \
+    --hash=sha256:8d6868472b9d6b303acca319da0c827593b1eaf0c93f3777c2d5ee8a6b089f57 \
+    --hash=sha256:928cc759e48e8d3c1ea2fbe432dc1fddeb9dd2b54e32ed1850aef28d44b41403 \
+    --hash=sha256:9e4d9a12287aad383701fe3d6b87b70694e3544f36e5bfce3e8a08270eb97542 \
+    --hash=sha256:9efc7940c36f248855a22c17d5c4c7f11e82c2ac0aed1c80f075f102f9756c8c \
+    --hash=sha256:a1f22d48e0e269e84c86215c11a273787ae315271063f954f804b4c2d823f77e \
+    --hash=sha256:a2440070a94c3eb2ce2a9fc29753b1fa2d74415b2a9c06389cd95d66d5941c20 \
+    --hash=sha256:b5db971b58dbe8c718d19fe21665d48ba23be00d4fb1806a0aa093bf875cd530 \
+    --hash=sha256:b7674fcfb9bfb9aae3ef62794e83bd178047b3ec6ae6ccb81e556cda33428366 \
+    --hash=sha256:b9df5d7b706fbce7319beaa3a0a0670084b42877187a3fb51443bcff0ca0a416 \
+    --hash=sha256:bb5a355825b8c1afccdf8c0bd8822a0c1a94cb84840ba1d87156ee8ca784f0c8 \
+    --hash=sha256:bf1b2abb5de6c1acb2beeb636a34f0365f0e4dc999da6871de76a81671984f21 \
+    --hash=sha256:bf31ce5a19888d1d603e72e5f9b00f59112aeecaac26a934b012edfc6da18bd2 \
+    --hash=sha256:c428ba2d7346d43a4ec0098181af87fce68750620d6bf087f0d28fdc02f55792 \
+    --hash=sha256:c46811dd18b8cb2b4ab5326e738893ffea0eba404f723f636485f1cc92ad4182 \
+    --hash=sha256:c5d9fcc75a34336e3359b8e309ef480e38ef0b99fcd6f28e1f9243511126ca0c \
+    --hash=sha256:cd5c7e215219949bcd4ab0b828345be5b6748c4e99900810f02ac554b58dc344 \
+    --hash=sha256:cdb4bcbf93a8b969f6fbefc7cbdc903e8d56ae7c3b61e2d7c26f6fe5fbb9b18a \
+    --hash=sha256:cf330af531787d5c06f8edf5de3c0bf6e3c43c91a23ea2a74fa9a8329c08f6ea \
+    --hash=sha256:d231c338be92bd6f12e0b17fa664715392fce9c7be3d530b48fa7a2a1c8ffcab \
+    --hash=sha256:d3c4e83fe1a125650bab73da63d822f58471af9d290b3d645644e0b657df84e0 \
+    --hash=sha256:dbdc8a9c31150a234bca1ca3da47740528b05d154857418b953d21439cd9f75e \
+    --hash=sha256:de99629138f0c7a603cea455eb899c7b6a234d0a44bcfc716368f6bb8a0e42ca \
+    --hash=sha256:e3ca532810c00f0c5773bae5ce6ed0006d99aa7606feac9fa719028c1f85379a \
+    --hash=sha256:e85c2fa59fd0711b1d42d391a74fe43a9b1588484e4a35a458c6e696231243d6 \
+    --hash=sha256:eda8b2c27775f8557245bcabce24a085536a25794ae4ef74bd1141cee393bdf7 \
+    --hash=sha256:f6bf7f77fff1fe82b98ce8aa7e4ca62fb1118a3efec08118590203d7deca6376 \
+    --hash=sha256:f8bea0c982bafa1f47c70e2c852a4c01c7bf3df70bd71bd7a3b42364fa041d29 \
+    --hash=sha256:f8f6d4ad6213a02b0e56b4c6023aaae99122da3baa0e4be36014d954c148d17e \
+    --hash=sha256:f98376c0dbb0d066907b1cbdb0ddca7d5597c871ae14cc395e6709a5b04d2b25
+    # via -r requirements.txt
 typing-extensions==4.16.0 \
     --hash=sha256:481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8 \
     --hash=sha256:dc983d19a509c94dba722ee6abd33940f7c05a89e243c47e907eb4db6f1a43e5

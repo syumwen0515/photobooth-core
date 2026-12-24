@@ -581,7 +581,7 @@ LINE 交付沿用現有流程：客戶在 LINE 輸入取件碼取得 `/download/
 | `LOG_FILE_BACKUP_COUNT` | `5` | 保留的舊日誌檔份數（1–20） |
 | `AUDIT_LOG_MAX_BYTES` | `2097152`（2 MiB） | 後台操作紀錄 `LOG_DIR/audit.log` 單檔上限，超過即輪替（至少 64 KiB） |
 | `AUDIT_LOG_BACKUP_COUNT` | `9` | 保留的舊操作紀錄檔份數（1–50） |
-| `RELOAD_ADMIN_HTML` | `false` | 設為 `true` 停用 HTML 快取（開發用）|
+| `RELOAD_ADMIN_HTML` | `false` | 設為 `true` 停用 HTML 快取，並送出未壓縮混淆的原始頁面（開發用，正式環境不要開）|
 | `LOGIN_RATE_LIMIT` | `10` | 每個 IP 每分鐘最多幾次登入嘗試（可調高，建議不低於 5）（後台可調） |
 | `SELFIE_RATE_LIMIT` | `20` | 客戶自拍合成端點每個 IP 每分鐘最多幾次（後台可調） |
 | `PUBLIC_RATE_LIMIT` | `300` | 每個 IP 每分鐘最多幾次取件查詢與照片下載；自拍頁讀取版型另外計數、上限相同。同一場地 Wi-Fi 的客人通常共用一個 IP，一位客人完整取件約 4 次請求（後台可調，30–5000） |
@@ -644,6 +644,7 @@ cd /path/to/photobooth-core/backend
 | 第三方腳本 | Axios 與 QR code 函式庫都放在 `templates/vendor/` 隨頁面送出，瀏覽器不會從外部 CDN 載入任何腳本 |
 | 本機限定功能 | `open-incoming-folder` 只接受在伺服器本機直接開啟的請求：TCP 來源為 loopback、沒有轉送標頭、網址主機是 localhost 或 loopback 位址；其他情況回傳 403 |
 | 上傳內容檢查 | 圖片只用指定格式的解碼器開檔（自拍與底圖：JPEG／PNG／WebP；後台照片：JPEG／PNG；模板：PNG），並在解碼前檢查像素數；字型核對檔頭 |
+| 前端原始碼 | 送出的頁面會移除註解並把 JS 變數與函式改成短名稱，任何啟動方式都自動生效。只能增加閱讀難度：介面文字與 API 路徑仍看得到，GitHub 專案若為公開也能直接看到原始碼 |
 | 錯誤訊息 | 後台的錯誤訊息不含伺服器路徑，完整內容只寫進系統日誌 |
 | 套件漏洞檢查 | GitHub 在每個 PR 與主要分支更新時，比對 Python 鎖檔與 `templates/vendor/` 的 JS（`backend/tools/audit_dependencies.py`）；每週排程要等這個檔案進到預設分支才會執行 |
 | LINE Webhook | 驗證 `X-Line-Signature`（HMAC-SHA256）|

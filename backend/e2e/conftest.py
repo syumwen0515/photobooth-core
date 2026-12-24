@@ -38,6 +38,7 @@ def server(tmp_path_factory):
     env = {
         **os.environ, "PB_INITIAL_ADMIN_PASSWORD": ADMIN_PASSWORD, "LOG_DIR": str(root / "logs"),
         "SECURE_COOKIES": "false", "PYTHONIOENCODING": "utf-8",
+        "RELOAD_ADMIN_HTML": "false",  # 測試實際送給瀏覽器的壓縮版
     }
     log_path = root / "server.log"
     with open(log_path, "wb") as log:
