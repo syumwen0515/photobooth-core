@@ -99,6 +99,7 @@ backend/app/
 │   └── pickup.py  selfie.py  templates.py  ← 取件／客人自拍／模板管理
 ├── schemas.py       ← 所有 request body 的 Pydantic 模型
 ├── web.py           ← 路由共用工具：require_auth()、confirm_password()、讀上傳、get_html()、靜態檔
+├── page_minify.py   ← 送出頁面前壓縮混淆（開發模式除外）
 ├── middleware.py    ← 所有 HTTP middleware；install() 決定執行順序
 ├── lifecycle.py     ← 啟動／關閉、背景工作、資料夾監聽、正式環境檢查
 ├── app_state.py     ← 共用執行狀態：日誌、操作紀錄、setting()、備份／還原工作、維護模式
@@ -236,6 +237,7 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 
 | 日期 | 決策 | 原因 |
 |------|------|------|
+| 2026-12-24 | 送出頁面前壓縮並混淆（`page_minify.py`，套件 tdewolff-minify）：移除註解與縮排，JS 變數與函式改成短名稱。預設啟用，不看 `PRODUCTION_MODE`；`RELOAD_ADMIN_HTML=true` 時送出原始碼 | 使用者要求 F12 不要直接看到完整原始碼。伺服器在第一次讀取頁面時處理，任何啟動方式都生效，不需要建置步驟。不用字串加密或打亂流程：會變慢、更難除錯，也擋不住有心人。壓縮失敗時記 WARNING 並送出原內容，頁面不會因此打不開 |
 | 2026-12-22 | 新增瀏覽器測試 `backend/e2e/`（Playwright，CI 的 `browser` 工作），外部網站一律不回應 | 使用者選定。後端測試不會操作畫面，前端壞掉時抓不到 |
 | 2026-12-22 | 所有頁面的 Google Fonts 改由 `partials/web_font.html` 以腳本加入 | 瀏覽器測試發現：字型站沒有回應時，`/`、`/app`、`/pickup`、照片頁會停在空白 |
 | 2026-12-22 | CI 以 `tools/audit_dependencies.py` 檢查 Python 鎖檔與本地 JS 的已知漏洞；axios 由 1.16.1 升到 1.22.0 | 使用者選定。首次執行就查出 axios 1.16.1 有 21 則公告。沒有修正版且不影響本服務的漏洞列在 `ACCEPTED_UNTIL_FIXED`，出現修正版後會重新失敗 |
@@ -477,6 +479,13 @@ async def public_thing(code: str, request: Request) -> ...:
 - 測試或工具要讀後台內容時用 `web.get_html("admin.html")`，直接讀檔只會看到外殼
 
 修改前端後，若伺服器已啟動，需設 `RELOAD_ADMIN_HTML=true` 或重啟伺服器（預設會快取 HTML）。
+
+瀏覽器收到的是 `page_minify.py` 壓縮混淆後的版本，用 `RELOAD_ADMIN_HTML=true` 啟動才會看到原始碼。因此：
+
+- 每段 `<script>` 會被包進一個函式：不同 `<script>` 之間要共用的東西必須明確寫到 `window`，也不能用函式名稱字串（`fn.name`、`window['名稱']`）找函式
+- 第三方 JS 原樣保留；新增替換標記時沿用 `__PB_` 開頭的註解，否則會被當成一般註解刪掉
+- `tests/` 比對原始碼，`e2e/` 測試壓縮版；修改前端後兩個都要跑
+- 混淆不是安全機制：頁面裡不得放密碼、金鑰或只靠前端擋的權限
 
 ### 本地第三方 JS
 

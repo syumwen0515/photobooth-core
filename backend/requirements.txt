@@ -12,3 +12,4 @@ PyYAML>=6.0
 line-bot-sdk>=3.0.0
 numpy>=1.26
 cryptography>=44.0.0
+tdewolff-minify>=2.25.0; sys_platform != "darwin"

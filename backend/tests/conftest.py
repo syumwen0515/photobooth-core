@@ -1,6 +1,11 @@
+import os
+
 import pytest
 
 from app import auth, photo_stats
+
+# 測試比對的是原始碼；送給瀏覽器的壓縮版由 test_page_minify.py 與 e2e/ 檢查
+os.environ["RELOAD_ADMIN_HTML"] = "true"
 
 
 @pytest.fixture(autouse=True)
