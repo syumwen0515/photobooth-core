@@ -166,3 +166,37 @@ def test_roll_snow_into_a_snowman_without_blocking_the_buttons(new_page):
     tag = page.evaluate("([x, y]) => document.elementFromPoint(x, y).tagName",
                         [button["x"] + button["width"] / 2, button["y"] + button["height"] / 2])
     assert tag == "A"
+
+
+def test_phone_swipe_up_from_the_snow_still_scrolls(new_page):
+    """手機：從積雪上往上滑要能捲到下一頁，往旁邊滑才滾雪球。"""
+    page = new_page(viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True)
+    page.clock.install(time="2026-12-24T20:00:00")
+    page.goto("/", wait_until="domcontentloaded")
+    page.clock.run_for(90_000)  # 讓雪積起來
+    # 預設沒有開相簿，首頁只有一頁；測試時打開第二頁，才有地方可以捲
+    page.evaluate("""() => { const g = document.getElementById('gallery-section');
+                             g.style.display = 'block'; g.style.minHeight = '100dvh'; }""")
+    cdp = page.context.new_cdp_session(page)
+    height = page.evaluate("innerHeight")
+    canvas = page.locator("#snow-canvas")
+
+    def swipe(x, y, dx, dy, slow=False):
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": x, "y": y}]})
+        for index in range(1, 11):
+            cdp.send("Input.dispatchTouchEvent", {"type": "touchMove", "touchPoints": [
+                {"x": x + dx * index / 10, "y": y + dy * index / 10}]})
+            if slow:
+                page.clock.run_for(16)
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+        page.clock.run_for(1_500)
+
+    # 往旁邊滑：滾出雪球，頁面不動
+    swipe(160, height - 8, 150, 0, slow=True)
+    expect(canvas).to_have_attribute("data-snowballs", "1")
+    assert page.evaluate("document.getElementById('scroll-root').scrollTop") == 0
+
+    # 往上滑（從還沒被滾過的積雪上）：捲到下一頁，不會多出雪球
+    swipe(40, height - 8, 0, -300)
+    page.wait_for_function("document.getElementById('scroll-root').scrollTop > 0")
+    expect(canvas).to_have_attribute("data-snowballs", "1")
