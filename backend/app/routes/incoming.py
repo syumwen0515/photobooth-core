@@ -5,7 +5,6 @@ import logging
 import re
 import subprocess
 import sys
-import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -44,8 +43,10 @@ async def list_incoming(
 ) -> Dict[str, Any]:
     """分頁列出照片（新到舊）。count = 符合條件的總數，total = 全部照片數。"""
     web.require_auth(pb_session)
+    loop = asyncio.get_running_loop()
     try:
-        names = await asyncio.get_running_loop().run_in_executor(None, photo_library.scan_incoming_names)
+        names = await loop.run_in_executor(None, photo_library.scan_incoming_names)
+        unsupported = await loop.run_in_executor(None, photo_library.scan_unsupported)
     except Exception as e:
         logger.exception("無法取得照片列表")
         raise HTTPException(status_code=500, detail=f"無法取得照片列表: {errors.public_error(e)}")
@@ -71,6 +72,7 @@ async def list_incoming(
         "page": page,
         "page_size": page_size,
         "pages": pages,
+        "unsupported": {"count": len(unsupported), "files": unsupported[:config.UNSUPPORTED_LIST_LIMIT]},
     }
 
 
@@ -150,8 +152,10 @@ async def clear_incoming(
     # 一次刪除所有照片與取件碼且無法復原：與備份還原一樣再次確認密碼
     username = web.require_auth(pb_session)
     await web.confirm_password(username, body.password if body else None)
+    # 不能使用的格式（HEIC 等）也是客人的照片，一起刪除
+    formats = (*config.SUPPORTED_IMAGE_FORMATS, *config.UNSUPPORTED_MEDIA_FORMATS)
     deleted, failed = photo_library.delete_photos(
-        path for path in list(config.INCOMING_DIR.iterdir()) if path.suffix.lower() in config.SUPPORTED_IMAGE_FORMATS
+        path for path in list(config.INCOMING_DIR.iterdir()) if path.suffix.lower() in formats
     )
     logger.warning("⚠ %s 清空了所有照片（%d 張）", username, len(deleted))
     return {"deleted": deleted, "errors": failed, "count": len(deleted)}
@@ -174,15 +178,8 @@ async def upload_incoming(
         await loop.run_in_executor(None, photo_metadata.validate_photo, content)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    raw_stem = re.sub(r'[^\w\-]', '', Path(file.filename).stem)[:32] or 'photo'
-    ts = int(time.time() * 1000)
-    safe_name = f"{ts}_{raw_stem}{ext}"
-    dest = config.INCOMING_DIR / safe_name
-    suffix = 0
-    while dest.exists():
-        suffix += 1
-        safe_name = f"{ts}_{raw_stem}_{suffix}{ext}"
-        dest = config.INCOMING_DIR / safe_name
+    dest = photo_library.new_photo_path(file.filename)
+    safe_name = dest.name
     try:
         await loop.run_in_executor(None, dest.write_bytes, content)
     except Exception as e:

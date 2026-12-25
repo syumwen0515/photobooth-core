@@ -1,9 +1,13 @@
 """incoming/ 照片的共用流程：列出、發布（取件碼 + 通知後台）與刪除。
 
-相機放入、後台上傳與客人自拍都走 publish()；單張刪除與全部清空都走 delete_photos()。
+相機放入的檔案先由 take_in() 改成不重複的檔名；相機放入、後台上傳與客人自拍都走 publish()；
+單張刪除、全部清空與系統重置都走 delete_photos()。
 """
 
+import asyncio
 import logging
+import re
+import time
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
@@ -26,6 +30,94 @@ def scan_incoming_names() -> List[str]:
     return [n for n, _ in paths]
 
 
+def scan_unsupported() -> List[Dict[str, str]]:
+    """相機資料夾裡不能使用的照片與影片；同一張另有可用的檔案時（RAW＋JPEG）不列。"""
+    paths = list(config.INCOMING_DIR.iterdir())
+    usable = {
+        re.sub(rf"^{config.INCOMING_NAME_PATTERN}", "", path.stem)
+        for path in paths if path.suffix.lower() in config.SUPPORTED_IMAGE_FORMATS
+    }
+    return [
+        {"filename": path.name, "reason": config.UNSUPPORTED_MEDIA_FORMATS[path.suffix.lower()]}
+        for path in sorted(paths)
+        if path.suffix.lower() in config.UNSUPPORTED_MEDIA_FORMATS
+        and path.stem not in usable and _clean_stem(path.stem) not in usable
+    ]
+
+
+def _clean_stem(stem: str) -> str:
+    return re.sub(r"[^\w\-]", "", stem)[:config.INCOMING_STEM_MAX_LENGTH] or "photo"
+
+
+def new_photo_path(original_name: str) -> Path:
+    """incoming/ 裡不重複的新檔名：毫秒時間戳 + 原檔名（去掉特殊字元）。"""
+    original = Path(original_name)
+    stem, ext = f"{int(time.time() * 1000)}_{_clean_stem(original.stem)}", original.suffix.lower()
+    path = config.INCOMING_DIR / f"{stem}{ext}"
+    suffix = 0
+    while path.exists():
+        suffix += 1
+        path = config.INCOMING_DIR / f"{stem}_{suffix}{ext}"
+    return path
+
+
+def _rename_to_unique(filename: str) -> str:
+    target = new_photo_path(filename)
+    (config.INCOMING_DIR / filename).rename(target)
+    if filename in pickup_codes.code_by_file:
+        # 相機重複使用舊檔名，舊照片已被蓋掉：舊取件碼不能領到新客人的照片
+        logger.warning("相機重複使用檔名，舊照片已被取代，原取件碼失效: %s", filename)
+        _forget([filename])
+    return target.name
+
+
+async def take_in(filename: str) -> Optional[str]:
+    """相機放入的照片改成不重複的檔名，回傳新檔名；檔案已不在時回傳 None。
+
+    相機的編號會重來（IMG_0001.jpg），留著原檔名時後面的照片會蓋掉前面的，前一位客人的取件碼
+    就會領到別人的照片。
+    """
+    if re.match(config.INCOMING_NAME_PATTERN, filename):
+        return filename  # 系統自己寫入或已改過名的照片
+    for attempt in range(config.INCOMING_RENAME_ATTEMPTS):
+        if attempt:
+            await asyncio.sleep(config.INCOMING_RENAME_RETRY_SECONDS)
+        try:
+            return _rename_to_unique(filename)
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            error = exc
+    logger.warning("照片無法改名，沿用相機檔名: %s（%s）", filename, error)
+    return filename
+
+
+def take_in_existing() -> None:
+    """啟動或還原後，處理服務停止期間放入、尚未有取件碼的照片。"""
+    try:
+        assigned = 0
+        for name in scan_incoming_names():
+            if name in pickup_codes.code_by_file:
+                continue
+            if not re.match(config.INCOMING_NAME_PATTERN, name):
+                try:
+                    name = _rename_to_unique(name)
+                except OSError as exc:
+                    logger.warning("照片無法改名，沿用相機檔名: %s（%s）", name, exc)
+            pickup_codes.assign_code(name)
+            photo_stats.record_capture(name, "camera")
+            assigned += 1
+        if assigned:
+            logger.info(f"✓ 已為 {assigned} 張現有照片補發取件碼")
+    except Exception as e:
+        logger.error("補發取件碼失敗，停止啟動以避免取件碼遺失: %s", e)
+        raise RuntimeError("無法為現有照片安全補發取件碼") from e
+
+
+async def announce_unsupported(filename: str) -> None:
+    await realtime.manager.broadcast({"type": config.WS_MESSAGE_TYPE_UNSUPPORTED_INCOMING, "filename": filename})
+
+
 async def publish(
     filename: str, source: str = "camera", template: Optional[Dict[str, Any]] = None,
 ) -> Tuple[str, bool]:
@@ -37,6 +129,27 @@ async def publish(
     return code, await realtime.photo_announcer.announce(filename, code)
 
 
+def _forget(filenames: List[str]) -> None:
+    """照片已不在：清掉縮圖、取件碼、待取件統計與照片集隱藏設定。"""
+    for name in filenames:
+        realtime.photo_announcer.forget(name)
+        pickup_codes.forget_code(name)
+        try:
+            thumbnails.delete_photo_thumbs(name)
+        except OSError as exc:
+            logger.warning("縮圖刪除失敗: %s（%s）", name, exc)
+    gallery_list_cache.clear()
+    if filenames:
+        pickup_codes.save_photo_codes()
+        photo_stats.forget(filenames)
+        site_settings.forget_gallery_hidden(filenames)
+
+
+def forget_missing() -> None:
+    """清掉檔案已經不在的取件碼。"""
+    _forget([name for name in pickup_codes.code_by_file if not (config.INCOMING_DIR / name).exists()])
+
+
 def delete_photos(paths: Iterable[Path]) -> Tuple[List[str], List[str]]:
     """刪除照片與它的縮圖、取件碼；回傳 (已刪除檔名, 失敗說明)。"""
     deleted: List[str] = []
@@ -45,17 +158,8 @@ def delete_photos(paths: Iterable[Path]) -> Tuple[List[str], List[str]]:
         try:
             path.unlink()
             deleted.append(path.name)
-            realtime.photo_announcer.forget(path.name)
-            code = pickup_codes.code_by_file.pop(path.name, None)
-            if code:
-                pickup_codes.code_to_file.pop(code, None)
-            thumbnails.delete_photo_thumbs(path.name)
         except OSError as exc:
             logger.warning("照片刪除失敗: %s（%s）", path.name, exc)
             failures.append(f"{path.name}: {errors.public_error(exc)}")
-    gallery_list_cache.clear()
-    if deleted:
-        pickup_codes.save_photo_codes()
-        photo_stats.forget(deleted)
-        site_settings.forget_gallery_hidden(deleted)
+    _forget(deleted)
     return deleted, failures

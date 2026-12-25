@@ -2,13 +2,14 @@ import time
 import asyncio
 import logging
 from pathlib import Path
-from typing import Awaitable, Callable
+from typing import Awaitable, Callable, Optional
 
 from watchdog.observers import Observer
 from watchdog.events import FileSystemEventHandler, FileCreatedEvent, FileMovedEvent
 
 from app.config import (
     SUPPORTED_IMAGE_FORMATS,
+    UNSUPPORTED_MEDIA_FORMATS,
     WATCHER_STABILITY_INTERVAL,
     WATCHER_STABILITY_CHECKS,
     WATCHER_STABILITY_TIMEOUT,
@@ -43,9 +44,13 @@ async def _wait_for_stable_file(filepath: Path) -> bool:
 class PhotoHandler(FileSystemEventHandler):
     """監聽 incoming 資料夾，新照片寫入完成後交給 on_photo 處理。"""
 
-    def __init__(self, on_photo: Callable[[str], Awaitable[None]], loop: asyncio.AbstractEventLoop):
+    def __init__(
+        self, on_photo: Callable[[str], Awaitable[None]], loop: asyncio.AbstractEventLoop,
+        on_unsupported: Optional[Callable[[str], Awaitable[None]]] = None,
+    ):
         self.on_photo = on_photo
         self.loop = loop
+        self.on_unsupported = on_unsupported
 
     def on_created(self, event: FileCreatedEvent) -> None:
         if not event.is_directory:
@@ -58,6 +63,10 @@ class PhotoHandler(FileSystemEventHandler):
 
     def _handle_new_file(self, filepath: Path) -> None:
         filename = filepath.name
+        if self.on_unsupported and filepath.suffix.lower() in UNSUPPORTED_MEDIA_FORMATS:
+            logger.warning(f"⚠ 相機資料夾出現不支援的檔案: {filename}")
+            asyncio.run_coroutine_threadsafe(self.on_unsupported(filename), self.loop)
+            return
         if not filename.lower().endswith(SUPPORTED_IMAGE_FORMATS):
             return
 
@@ -82,6 +91,7 @@ def start_watcher(
     incoming_dir: str | Path,
     on_photo: Callable[[str], Awaitable[None]],
     loop: asyncio.AbstractEventLoop,
+    on_unsupported: Optional[Callable[[str], Awaitable[None]]] = None,
 ) -> Observer:
     """
     啟動資料夾監聽服務。
@@ -90,9 +100,10 @@ def start_watcher(
         incoming_dir: 相片來源資料夾
         on_photo: async callable (filename)，照片寫入完成後呼叫
         loop: FastAPI 的 asyncio event loop
+        on_unsupported: async callable (filename)，出現看得出是照片但不能使用的檔案時呼叫
     """
     incoming_dir = Path(incoming_dir)
-    event_handler = PhotoHandler(on_photo, loop)
+    event_handler = PhotoHandler(on_photo, loop, on_unsupported)
     observer = Observer()
     observer.schedule(event_handler, path=str(incoming_dir), recursive=False)
     observer.start()

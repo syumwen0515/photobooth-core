@@ -238,7 +238,7 @@ python -m app.backup restore /secure/backups/photobooth-2026-12-01.zip
 4. **完成**：重新載入取件碼、Gallery／公告／自拍／模板快取、浮水印快取、帳號與 LINE 設定，重新啟動 Watchdog，所有人需重新登入。失敗時 storage 維持原狀。
 
 - 備份不含高敏感資料時，還原會沿用目前的帳號密碼、LINE、ngrok 與 Cloudflare Tunnel 設定；含的話會換成備份中的版本，需用備份當時的密碼登入。執行中的 ngrok 隧道不會中斷：還原後的 Traffic Policy 會立即套用，網域或 Token 改變則需重新啟動隧道；執行中的 Cloudflare Tunnel 設定改變時同樣提示重新啟動。若備份中的存取限制（IP 白名單、信任來源、CORS）會擋住正在執行還原的連線，會保留還原前的存取限制並在結果中提示。日誌、操作紀錄與初始密碼檔在 storage 外，不進備份。
-- 原 storage 保留為 `backend/.storage-pre-restore-*`，**不會自動刪除**；可在同一頁按「刪除」並在確認視窗輸入密碼後手動永久刪除。
+- 原 storage 保留為 `backend/.storage-pre-restore-*`，**不會自動刪除**；可在同一頁按「刪除」並在確認視窗輸入密碼後手動永久刪除，也可在系統重置的確認視窗勾選一起刪除。
 - Windows 上若 storage 內仍有開啟中的檔案導致整個目錄無法改名，會重試數次後改為逐項搬移；任一項搬移失敗即全部復原。
 - 需要的磁碟空間約為備份大小的三倍（上傳檔、解密暫存、解壓後的資料）。
 
@@ -270,14 +270,15 @@ HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/�
 
 ### 掃描探測限制
 
-同一來源在滑動視窗內探測敏感路徑或請求未匹配路由並收到 404，達到門檻後會暫時封鎖所有 HTTP 請求並回傳 429 和 `Retry-After`。敏感路徑在封鎖前回傳 404；有效路由本身回傳的 404、已掛載靜態目錄及 `/.well-known` 不計入一般 404 探測。巢狀敏感比對預設只針對路徑結尾 `/.env`、`/.git/config`、`/.git/head`，並排除已匹配路由、已掛載靜態目錄與 `/.well-known`；不會偵測所有巢狀變體。WebSocket 連線不受此 HTTP middleware 影響。封鎖依 IP 計算，共用 IP 的使用者可能一併受影響；狀態僅保留於單一程序記憶體，重啟後清除，多 worker 不共用。
+同一來源在滑動視窗內達到門檻後，會暫時封鎖所有 HTTP 請求並回傳 429 和 `Retry-After`；用瀏覽器開啟時顯示說明頁與剩餘時間。敏感路徑（預設 5 次）與不存在的網址（未匹配路由的 404，預設 30 次）分開計數，後者可能只是客人打錯字。瀏覽器與手機自動索取的圖示、`manifest.json` 等檔案不計入。已登入後台的人不計數，也不受同一個 IP 的封鎖影響。敏感路徑在封鎖前回傳 404；有效路由本身回傳的 404、已掛載靜態目錄及 `/.well-known` 不計入一般 404 探測。巢狀敏感比對預設只針對路徑結尾 `/.env`、`/.git/config`、`/.git/head`，並排除已匹配路由、已掛載靜態目錄與 `/.well-known`；不會偵測所有巢狀變體。WebSocket 連線不受此 HTTP middleware 影響。封鎖依 IP 計算，共用 IP 的使用者可能一併受影響；狀態僅保留於單一程序記憶體，重啟後清除，多 worker 不共用。
 
 此 middleware 套用於所有 HTTP 請求，不只 API：包括首頁、`/app`、`/login`、`/admin`、`/download/{code}`、API 與靜態檔案。來源 IP 達封鎖門檻後，其後所有 HTTP 請求（即使是有效頁面或 API）都會收到 429；這是掃描探測的暫時封鎖，不取代各路由本身的登入、取件碼、CSRF 或速率限制。它不處理 WebSocket，WebSocket 仍由獨立的來源、Origin 與 Session 檢查保護。自訂 `SCAN_SENSITIVE_PATHS` 時避免將有效路由列入，因直接命中敏感清單會在路由處理前回傳 404。
 
 | 環境變數 | 預設 | 說明 |
 |---|---:|---|
 | `SCAN_DETECT_WINDOW_SECONDS` | `60` | 滑動視窗秒數，必須大於 0（後台可調） |
-| `SCAN_BLOCK_THRESHOLD` | `5` | 視窗內達此次數即封鎖，必須大於 0（後台可調） |
+| `SCAN_BLOCK_THRESHOLD` | `5` | 視窗內碰到敏感路徑達此次數即封鎖，必須大於 0（後台可調） |
+| `SCAN_NOT_FOUND_THRESHOLD` | `30` | 視窗內開啟不存在的網址達此次數即封鎖，必須大於 0（後台可調） |
 | `SCAN_BLOCK_DURATION_SECONDS` | `300` | 封鎖秒數，必須大於 0（後台可調） |
 | `SCAN_SENSITIVE_PATHS` | 見 `backend/app/config.py` | 逗號分隔的敏感路徑；一般項目同時比對自身與子路徑，結尾 `*` 則比對字首。設定為空只停用直接清單比對，不影響巢狀後綴或未匹配路由的 404 計數（後台可調） |
 | `SCAN_NESTED_SENSITIVE_SUFFIXES` | `/.env,/.git/config,/.git/head` | 巢狀敏感路徑結尾，逗號分隔；設定為空可停用此比對，不影響其他偵測（後台可調） |
@@ -292,7 +293,7 @@ HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/�
 - [x] 管理員登入 / 登出 / Session 管理（5 次失敗鎖定 10 分鐘）
 - [x] 帳號管理（新增 / 刪除 / 改密碼，密碼最短 12 字元；改密碼使用頁內 Modal + 密碼遮罩 + 確認欄位，不使用明碼 `prompt()`）
 - [x] 首頁底圖上傳 / 刪除（自動輸出 JPEG + WebP 雙格式）
-- [x] 管理員上傳 / 移除網站圖示（ICO，最大 1 MB；未設定時 `/favicon.ico` 回傳 204）
+- [x] 管理員上傳 / 移除網站圖示（PNG 或 ICO，最大 1 MB；iPhone 主畫面圖示自動產生；未設定時 `/favicon.ico` 回傳 204）
 - [x] 首頁文字客製化（主標題 / 副標題 / 中段文字 / 字體）
 - [x] 首頁聖誕雪花特效：隨機飄落、停留約 3 分鐘底部積雪到上限（視窗高約 5%，最高 44px）；不攔截點擊、離開畫面或分頁隱藏時暫停、「減少動態」時只顯示靜態積雪。後台「網站 → 首頁內容」的「首頁文字」可選自動（12/1～1/6）／一律開啟／關閉
   - 堆雪人彩蛋：按住積雪左右拖動會滾出雪球（吃掉經過的積雪，半徑最多約視窗高 5%），雪球不是正圓、滾動時跟著轉。把小雪球拿到大雪球上方放開，會受重力掉下去，正好落在頂上才疊上去（帶一點下沉回彈），擦到邊或太大就從旁邊滑落；疊兩到三顆就融成一個雪人（仿 Claude 的雪人彩蛋：同色扁平雪層、柔軟相連的輪廓、平底、灰色小眼睛、由粗到細的胡蘿蔔鼻子、灰色 Y 字樹枝手；落定後手從身體裡伸出、眼睛彈出、鼻子伸長，電腦版眼睛和鼻子會跟著滑鼠轉）。只有按在積雪或雪球上才會攔下手勢，按鈕與其他區域照常點擊、捲動；雪人只存在這次瀏覽，沒有教學提示
@@ -327,7 +328,7 @@ HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/�
 - [x] Gallery 相片動畫（相片載入後 stagger 淡入 + scale 放大進場；hover 輕微浮起；gallery header 滑入動畫）
 - [x] **Gallery 管理後台控制**（管理員可開啟/關閉 Gallery 區塊；可自訂浮水印文字最多 40 字元；浮水印變更後伺服器自動清除公開縮圖快取，前端以 `?v={wm_version}` query 參數同步使瀏覽器快取失效）
 - [x] 並發刪除防護（`list_incoming` / `get_gallery_list` 的 `stat()` 逐項 try/except，避免並發刪除導致 500）
-- [x] **管理員網頁上傳照片**（管理後台照片 tab 新增「上傳照片」按鈕；支援多選 JPG / PNG，最大 50 MB；自動產生安全檔名（timestamp + 清除特殊字元）並立即指派取件碼；上傳完成後即時插入照片卡片並廣播 WebSocket，`prependIncomingCard` 加冪等防護避免 Watchdog 重複廣播造成雙卡片）
+- [x] **管理員網頁上傳照片**（管理後台照片 tab 新增「上傳照片」按鈕；支援多選 JPG / PNG / WebP，最大 50 MB；自動產生安全檔名（timestamp + 清除特殊字元）並立即指派取件碼；上傳完成後即時插入照片卡片並廣播 WebSocket，`prependIncomingCard` 加冪等防護避免 Watchdog 重複廣播造成雙卡片）
 - [x] **全域佇列上傳 + 右下角懸浮進度視窗**（前端全域 `_uploadQueue` + `_drainUploadQueue` 最多 2 線程並發消化；第一次點擊立即啟動 2 個 worker，第二次點擊（有上傳進行中）只追加到同一佇列等待，不再開啟新的 pool；後端單檔端點讓每個請求有獨立 `onUploadProgress` 回調；右下角懸浮面板逐檔顯示即時進度條、完成打勾（綠）/ 失敗顯示重傳按鈕（紅色循環箭頭，hover 旋轉）；**有失敗未處理時不自動關閉**（`data-upload-failed` 屬性標記，重傳後清除）；全部成功或取消後 3 秒自動收起；點 ✕ 有上傳進行中時跳出確認提示，確認後清空佇列並透過 `AbortController` 中止所有進行中請求）
 - [x] 取件頁面模板快取（`download.html` 改用 `get_html()` 記憶體快取，不再逐次讀磁碟）
 - [x] 浮水印字型備援強化（`_wm_font()` 新增 `msyh.ttc` / `simsun.ttc`，確保無日文語言包環境仍可渲染中文）
@@ -351,6 +352,8 @@ HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/�
 
 ```
 1. 照片進入 storage/incoming/（相機放入、後台上傳或客人自拍；先寫暫存檔再改名也可以）
+   相機放入的檔案會立刻改成不重複的檔名（毫秒時間戳＋原檔名），相機編號重來也不會蓋掉舊照片
+   HEIC、RAW、影片等不能使用的檔案會列在後台總覽並說明原因
 2. 指派 6 碼取件碼，並通知管理後台一次
 3. 管理後台即時顯示新照片 + 取件碼（斷線時會提示，恢復後自動補上）
 4. 客人在 /pickup 網頁或 LINE BOT 輸入取件碼，取得 /download/{code} 頁面下載照片
@@ -368,7 +371,7 @@ HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/�
 | GET | `/favicon.ico` | 公開網站圖示；尚未上傳時回傳 204 |
 | GET | `/admin` | 管理後台（需登入）|
 | GET | `/login` | 登入頁面 |
-| POST | `/api/admin/reset` | 系統一鍵重置（僅最高管理者 `admin`，需密碼）；回傳 `ok`、`failed` 與逐項結果 `details` |
+| POST | `/api/admin/reset` | 系統一鍵重置（僅最高管理者 `admin`，需密碼）；`delete_previous` 可列出要一起刪除的還原前保留資料；回傳 `ok`、`failed`、逐項結果 `details` 與仍保留的 `remaining_previous` |
 | GET/PUT | `/api/admin/system-settings` | 取得 / 更新系統參數與存取限制（僅 `admin`；存取限制需密碼）|
 | GET | `/api/admin/diagnostics` | 效能診斷（僅最高管理者 `admin`）|
 | GET | `/api/admin/logs` | 系統日誌（僅 `admin`；`level`、`q`、`hide_ips`、`limit`，往回翻頁用回傳的 `cursor`）|
@@ -421,13 +424,13 @@ HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/�
 | GET | `/api/admin/bg-status` | 底圖狀態（需登入） |
 
 ### 網站圖示
-管理後台「網站 → 首頁外觀」可上傳、替換或移除 ICO 網站圖示。上傳檔案會驗證 ICO 內容，大小上限為 1 MiB；已設定的圖示透過公開 `/favicon.ico` 提供，移除後回傳 204。
+管理後台「網站 → 首頁外觀」可上傳、替換或移除網站圖示（PNG 或 ICO）。PNG 會轉成多尺寸 ICO，iPhone 索取的 `/apple-touch-icon*.png` 由同一個圖示產生。上傳檔案會驗證 ICO 內容，大小上限為 1 MiB；已設定的圖示透過公開 `/favicon.ico` 提供，移除後回傳 204。
 
 | 方法 | 端點 | 說明 |
 |------|------|------|
 | GET | `/favicon.ico` | 取得網站圖示（公開；未設定時回傳 204）|
 | GET | `/api/admin/favicon-status` | 網站圖示狀態（需登入）|
-| POST | `/api/admin/favicon` | 上傳或替換 ICO（最大 1 MiB；需管理員 Session、CSRF token 及 Origin 驗證）|
+| POST | `/api/admin/favicon` | 上傳或替換圖示（PNG 或 ICO，最大 1 MiB；需管理員 Session、CSRF token 及 Origin 驗證）|
 | DELETE | `/api/admin/favicon` | 移除網站圖示（需管理員 Session、CSRF token 及 Origin 驗證）|
 
 ### 首頁文字
@@ -456,7 +459,7 @@ HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/�
 | 方法 | 端點 | 說明 |
 |------|------|------|
 | GET | `/api/admin/incoming` | 照片列表（含取件碼，新到舊分頁）。參數 `page`（預設 1，超出範圍回最後一頁）、`page_size`（預設 24，上限 200）、`q`（取件碼或檔名片段）；回傳 `photos`、`count`（符合數）、`total`（全部）、`page`、`pages` |
-| POST | `/api/admin/upload-incoming` | 單一請求上傳一張照片（JPG / PNG，最大 50 MB，內容不是照片時回 400）；管理介面支援多選並逐檔送出 |
+| POST | `/api/admin/upload-incoming` | 單一請求上傳一張照片（JPG / PNG / WebP，最大 50 MB，內容不是照片時回 400）；管理介面支援多選並逐檔送出 |
 | GET | `/api/admin/incoming/thumb/{filename}` | 取得縮圖（480px；依 `Accept` 回傳 WebP 或 JPEG，有快取）|
 | PUT | `/api/admin/incoming/{filename}/gallery` | 設定單張照片是否在首頁相簿公開（`{"hidden": true}`）；不影響取件 |
 | DELETE | `/api/admin/incoming/{filename}` | 刪除單張 |
@@ -643,7 +646,7 @@ cd /path/to/photobooth-core/backend
 | 客戶自拍 API | `/api/v1/customer/*` 為免登入的客戶流程；自拍合成仍檢查活動開關、IP 速率限制、request body 限制、JPEG／PNG／WebP 格式、單張 12 MiB、像素上限及最多 2 個並行合成工作 |
 | 第三方腳本 | Axios 與 QR code 函式庫都放在 `templates/vendor/` 隨頁面送出，瀏覽器不會從外部 CDN 載入任何腳本 |
 | 本機限定功能 | `open-incoming-folder` 只接受在伺服器本機直接開啟的請求：TCP 來源為 loopback、沒有轉送標頭、網址主機是 localhost 或 loopback 位址；其他情況回傳 403 |
-| 上傳內容檢查 | 圖片只用指定格式的解碼器開檔（自拍與底圖：JPEG／PNG／WebP；後台照片：JPEG／PNG；模板：PNG），並在解碼前檢查像素數；字型核對檔頭 |
+| 上傳內容檢查 | 圖片只用指定格式的解碼器開檔（自拍與底圖：JPEG／PNG／WebP；後台照片：JPEG／PNG／WebP；模板：PNG），並在解碼前檢查像素數；字型核對檔頭 |
 | 前端原始碼 | 送出的頁面會移除註解並把 JS 變數與函式改成短名稱，任何啟動方式都自動生效。只能增加閱讀難度：介面文字與 API 路徑仍看得到，GitHub 專案若為公開也能直接看到原始碼 |
 | 錯誤訊息 | 後台的錯誤訊息不含伺服器路徑，完整內容只寫進系統日誌 |
 | 套件漏洞檢查 | GitHub 在每個 PR 與主要分支更新時，比對 Python 鎖檔與 `templates/vendor/` 的 JS（`backend/tools/audit_dependencies.py`）；每週排程要等這個檔案進到預設分支才會執行 |
@@ -683,7 +686,7 @@ cd /path/to/photobooth-core/backend
 | Gallery 管理後台控制 | admin.html | ✅ 完成 | 首頁 tab 的 Gallery 設定卡片：開/關切換（toggle switch）+ 浮水印文字自訂；浮水印變更自動清伺服器快取並以 `wm_version` 使瀏覽器快取失效 |
 | 系統公告 | index.html / admin.html | ✅ 完成 | 後台設定首頁公告開關與最多 800 字 Markdown；首頁右上角顯示安全清理後的 CommonMark／表格內容，可關閉至重新載入頁面 |
 | 模板自動偵測 + 客戶自拍合成 | admin.html / app.html | ✅ 完成 | 後台上傳含透明區域的 PNG 自動偵測槽位（可微調）；`/app` 自拍頁依槽位順序拍攝後合成，結果進入取件碼流程；後台照片卡片可用瀏覽器列印，硬體相機控制未實作 |
-| 管理員網頁上傳照片 | admin.html | ✅ 完成 | 照片 tab 新增「上傳照片」按鈕；多選 JPG / PNG；自動安全命名 + 取件碼；即時插卡並廣播 WebSocket |
+| 管理員網頁上傳照片 | admin.html | ✅ 完成 | 照片 tab 新增「上傳照片」按鈕；多選 JPG / PNG / WebP；自動安全命名 + 取件碼；即時插卡並廣播 WebSocket |
 | 全域佇列上傳 + 懸浮進度視窗 | admin.html | ✅ 完成 | 2 線程並發全域佇列；第二次點擊繼續排隊不另開 pool；右下角懸浮面板逐檔顯示進度條；完成綠勾 / 失敗紅叉；3 秒自動收起 |
 | CSP `unsafe-inline` 移除（`script-src` / `style-src` nonce 化）| 全頁面 | ✅ 完成 | Nonce 方案：middleware 生成 per-request nonce，`apply_nonce()` 注入目前 6 個 HTML 頁面模板；`script-src` 全路徑移除 `unsafe-inline`；`style-src` 全路徑使用 nonce（`/admin` 原有的 Tailwind CDN 例外已移除）；原 4 個模板的 111 個 `style=""` inline attribute 全數轉為具名 CSS class；新增的 `app.html` 也使用 nonce 且無 inline style attribute；**所有 attribute event handler 已移除，改用 `addEventListener`** |
 | ZAP 弱點掃描修補 | 全頁面 | ✅ 完成 | style-src unsafe-inline 移除、SRI 問題（Tailwind CDN 移除）、管理端 CSRF token 與 Origin 驗證、跨域 JS 來源消除（index.html 無外部 JS） |

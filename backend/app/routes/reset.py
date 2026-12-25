@@ -1,26 +1,39 @@
 """系統重置。"""
 
+import asyncio
 import logging
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Cookie
 
 from app import (
-    app_state, cloudflared_manager, config, connection_settings, errors, ngrok_manager, ngrok_policy,
-    photo_library, photo_stats, pickup_codes, realtime, schemas, site_settings, template_store, thumbnails, web,
+    app_state, backup, cloudflared_manager, config, connection_settings, errors, ngrok_manager, ngrok_policy,
+    photo_library, photo_stats, realtime, schemas, site_settings, template_store, thumbnails, web,
 )
-from app.persistence import atomic_write_json
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
 def _delete_files_in(directory: Path) -> int:
-    files = [path for path in directory.iterdir() if path.is_file()]
-    for path in files:
-        path.unlink()
-    return len(files)
+    """刪除資料夾裡的所有檔案；有檔案刪不掉時仍會刪完其他的，最後才回報失敗的檔名。"""
+    deleted, failures = 0, []
+    for path in [path for path in directory.iterdir() if path.is_file()]:
+        try:
+            path.unlink()
+            deleted += 1
+        except OSError as exc:
+            logger.warning("檔案刪除失敗: %s（%s）", path, exc)
+            failures.append(f"{path.name}（{errors.public_error(exc)}）")
+    _raise_if_failed(deleted, failures)
+    return deleted
+
+
+def _raise_if_failed(deleted: int, failures: List[str]) -> None:
+    if failures:
+        raise ValueError(f"已刪除 {deleted} 個，還有 {len(failures)} 個刪不掉：{'、'.join(failures[:config.RESET_FAILURE_LIST_LIMIT])}"
+                         + ("…" if len(failures) > config.RESET_FAILURE_LIST_LIMIT else ""))
 
 
 def _reset_ngrok() -> str:
@@ -52,19 +65,14 @@ def _reset_line() -> str:
     return "已清除（繼續使用環境變數的憑證）" if connection_settings.reload_line_bot() else "已清除"
 
 
-def _reset_photo_codes() -> str:
-    atomic_write_json(config.PHOTO_CODES_FILE, {}, indent=None)
-    pickup_codes.code_by_file.clear()
-    pickup_codes.code_to_file.clear()
-    return "已清除"
-
-
 def _reset_photos() -> str:
-    deleted = _delete_files_in(config.INCOMING_DIR)
+    """刪掉的照片才清除取件碼：刪不掉的照片還在磁碟上，要留著取件碼才找得到、也才能再刪一次。"""
+    deleted, failures = photo_library.delete_photos(path for path in config.INCOMING_DIR.iterdir() if path.is_file())
+    photo_library.forget_missing()
+    _raise_if_failed(len(deleted), failures)
     realtime.photo_announcer.clear()
-    photo_library.gallery_list_cache.clear()
     _delete_files_in(config.THUMB_DIR)
-    return f"已刪除 {deleted} 張"
+    return f"已刪除 {len(deleted)} 張"
 
 
 def _reset_background() -> str:
@@ -130,12 +138,25 @@ def _reset_fonts() -> str:
     return f"已刪除 {cleared} 個字型" if cleared else "無自訂字型，略過"
 
 
+def _delete_previous(names: List[str]) -> str:
+    """刪除還原備份時保留的舊資料；其中一份刪不掉時仍繼續刪其他的。"""
+    deleted, failures = 0, []
+    for name in names:
+        try:
+            backup.delete_pre_restore_dir(name, config.STORAGE_DIR)
+            deleted += 1
+        except (OSError, ValueError) as exc:
+            logger.warning("還原前資料刪除失敗: %s（%s）", name, exc)
+            failures.append(f"{name}（{errors.public_error(exc)}）")
+    _raise_if_failed(deleted, failures)
+    return f"已刪除 {deleted} 份"
+
+
 # 依序執行；每一項各自成敗，其中一項失敗不影響其他項目。新增 storage 設定時在這裡加一項。
 _RESET_STEPS: Tuple[Tuple[str, Callable[[], str]], ...] = (
     ("ngrok_config", _reset_ngrok),
     ("cloudflare_config", _reset_cloudflare),
     ("line_config", _reset_line),
-    ("photo_codes", _reset_photo_codes),
     ("incoming_photos", _reset_photos),
     ("background", _reset_background),
     ("system_settings", _reset_system_settings),
@@ -152,7 +173,7 @@ _RESET_STEPS: Tuple[Tuple[str, Callable[[], str]], ...] = (
 
 @router.post(f"{config.API_ADMIN_PREFIX}/reset", tags=["System"])
 async def reset_system(
-    body: Optional[schemas.PasswordConfirmRequest] = None, pb_session: Optional[str] = Cookie(default=None),
+    body: Optional[schemas.ResetRequest] = None, pb_session: Optional[str] = Cookie(default=None),
 ) -> Dict[str, Any]:
     username = web.require_super_admin(pb_session, "僅 admin 可重置系統")
     # 重置會刪除所有照片、模板與設定且無法復原：再次確認密碼
@@ -168,6 +189,16 @@ async def reset_system(
             logger.exception("系統重置步驟失敗: %s", name)
             results[name] = f"失敗: {errors.public_error(exc)}"
 
+    loop = asyncio.get_running_loop()
+    if body and body.delete_previous:
+        try:
+            results["pre_restore"] = await loop.run_in_executor(None, _delete_previous, body.delete_previous)
+        except Exception as exc:  # noqa: BLE001
+            failed.append("pre_restore")
+            logger.exception("還原前保留的資料刪除失敗")
+            results["pre_restore"] = f"失敗: {errors.public_error(exc)}"
+    remaining = await loop.run_in_executor(None, backup.list_pre_restore_dirs, config.STORAGE_DIR)
+
     if failed:
         app_state.audit_note(failed=failed)
         logger.error("⚠ %s 已執行系統重置，但有 %d 項失敗: %s", username, len(failed), ", ".join(failed))
@@ -175,4 +206,4 @@ async def reset_system(
     else:
         logger.warning("⚠ %s 已執行系統重置", username)
         message = "系統已重置完成"
-    return {"ok": not failed, "message": message, "failed": failed, "details": results}
+    return {"ok": not failed, "message": message, "failed": failed, "details": results, "remaining_previous": remaining}

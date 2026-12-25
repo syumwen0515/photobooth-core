@@ -12,6 +12,7 @@
             ['pickup_fail_window_seconds', 'minutes'],
             ['pickup_block_duration_seconds', 'minutes'],
             ['scan_block_threshold', 'times'],
+            ['scan_not_found_threshold', 'times'],
             ['scan_detect_window_seconds', 'seconds'],
             ['scan_block_duration_seconds', 'seconds'],
         ] },
@@ -32,13 +33,30 @@
         return Number((value / (item.ui_scale || 1)).toFixed(2));
     }
 
-    function renderSystemSettings(items) {
-        _systemSettings = Object.fromEntries(items.map(item => [item.key, item]));
-        // 只儲存其中一張卡片時，保留另一張卡片尚未儲存的輸入
+    // 重新畫欄位前先記下還沒儲存的輸入，畫完再放回去；savedKeys 是這次送出的項目，改用伺服器回覆的值
+    function _pendingSettings(selector, savedKeys) {
         const pending = {};
-        document.querySelectorAll('.sys-row [data-setting-key]').forEach(input => {
-            if (input.dataset.dirty === 'true') pending[input.dataset.settingKey] = input.value;
+        document.querySelectorAll(selector).forEach(input => {
+            const key = input.dataset.settingKey;
+            if (input.dataset.dirty === 'true' && !savedKeys.includes(key)) pending[key] = input.value;
         });
+        return pending;
+    }
+
+    function _restorePendingSettings(ids, pending) {
+        ids.forEach(id => {
+            const input = document.getElementById(id);
+            const key = input.dataset.settingKey;
+            if (key in pending && pending[key] !== input.value) {
+                input.value = pending[key];
+                input.dataset.dirty = 'true';
+            }
+        });
+    }
+
+    function renderSystemSettings(items, savedKeys = []) {
+        _systemSettings = Object.fromEntries(items.map(item => [item.key, item]));
+        const pending = _pendingSettings('.sys-row [data-setting-key]', savedKeys);
         SYSTEM_SETTING_LAYOUT.forEach(({ group, list: listId, reset: resetId, keys }) => {
             const list = document.getElementById(listId);
             list.innerHTML = '';
@@ -106,14 +124,7 @@
                 if (!item.env_locked) ids.push(input.id);
             });
             trackFormGroup(`systemSettings.${group}`, ids);
-            ids.forEach(id => {
-                const input = document.getElementById(id);
-                const key = input.dataset.settingKey;
-                if (key in pending && pending[key] !== input.value) {
-                    input.value = pending[key];
-                    input.dataset.dirty = 'true';
-                }
-            });
+            _restorePendingSettings(ids, pending);
             document.getElementById(resetId).disabled =
                 !_systemLayoutKeys(group).some(key => _systemSettings[key]?.customized && !_systemSettings[key].env_locked);
         });
@@ -132,8 +143,8 @@
         const body = { values };
         if (password) body.password = password;
         const res = await axios.put(SYSTEM_SETTINGS_API, body);
-        renderSystemSettings(res.data.settings);
-        renderAccessSettings(res.data);
+        renderSystemSettings(res.data.settings, Object.keys(values));
+        renderAccessSettings(res.data, Object.keys(values));
         showToast(res.data.changed.length ? t('msg.saved') : t('sys.nothingChanged'));
     }
 
@@ -142,7 +153,8 @@
         { group: 'scan', keys: ['scan_sensitive_paths', 'scan_nested_sensitive_suffixes'] },
     ];
 
-    function renderAccessSettings(data) {
+    function renderAccessSettings(data, savedKeys = []) {
+        const pending = _pendingSettings('#accessSettingsList [data-setting-key]', savedKeys);
         const ipKey = data.direct_local ? 'access.clientLocal' : 'access.clientIp';
         document.getElementById('accessClientIp').textContent = t(ipKey, data.client_ip || '-');
         const proxyWarning = document.getElementById('accessProxyWarning');
@@ -199,6 +211,8 @@
             });
         });
         trackFormGroup('accessSettings', ids);
+        _restorePendingSettings(ids, pending);
+        updateUnsavedHints();
     }
 
     function _accessNeedsPassword(keys) {

@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException, Request
 
-from app import app_state, config, photo_stats, rate_limits, request_security, scan_guard
+from app import app_state, config, rate_limits, request_security, scan_guard
 from app.persistence import atomic_write_json
 
 logger = logging.getLogger(__name__)
@@ -103,10 +103,19 @@ def resolve_pickup_code(request: Request, raw_code: Any) -> Tuple[str, Path]:
     if remaining:
         raise HTTPException(
             status_code=429, detail="取件碼錯誤次數過多，請稍後再試",
-            headers={"Retry-After": str(remaining)},
+            headers={
+                "Retry-After": str(remaining),
+                config.RATE_LIMIT_REASON_HEADER: config.RATE_LIMIT_REASON_WRONG_CODES,
+            },
         )
     if not rate_limits.check_code_rate_limit(ip):
-        raise HTTPException(status_code=429, detail="請求過於頻繁，請稍後再試")
+        raise HTTPException(
+            status_code=429, detail="目前使用人數較多，請稍等一下再試",
+            headers={
+                "Retry-After": str(config.PUBLIC_RATE_WINDOW),
+                config.RATE_LIMIT_REASON_HEADER: config.RATE_LIMIT_REASON_BUSY,
+            },
+        )
     code = _normalize_pickup_code(raw_code)
     filename = code_to_file.get(code) if code else None
     if filename:
@@ -178,17 +187,8 @@ def lookup_code(code: str) -> Optional[str]:
     return code_to_file.get(stripped)
 
 
-def assign_codes_for_existing_incoming() -> None:
-    """啟動時為 incoming 目錄中尚未有取件碼的照片補碼。"""
-    try:
-        assigned = 0
-        for p in config.INCOMING_DIR.iterdir():
-            if p.suffix.lower() in config.SUPPORTED_IMAGE_FORMATS and p.name not in code_by_file:
-                assign_code(p.name)
-                photo_stats.record_capture(p.name, "camera")  # 服務停止期間由相機放入
-                assigned += 1
-        if assigned:
-            logger.info(f"✓ 已為 {assigned} 張現有照片補發取件碼")
-    except Exception as e:
-        logger.error("補發取件碼失敗，停止啟動以避免取件碼遺失: %s", e)
-        raise RuntimeError("無法為現有照片安全補發取件碼") from e
+def forget_code(filename: str) -> None:
+    """照片已經不在：取件碼失效（呼叫端負責 save_photo_codes()）。"""
+    code = code_by_file.pop(filename, None)
+    if code:
+        code_to_file.pop(code, None)

@@ -159,7 +159,7 @@ backend/app/
 
 `storage/` 目錄由程式自動建立，不應納入版本控制（`accounts.json` 含密碼雜湊，`line_config.json` 含 API Token）。
 
-網站圖示存於 `storage/favicon.ico`，由管理員在後台「網站 → 首頁外觀」上傳；`/favicon.ico` 對外提供目前圖示，尚未上傳時回傳 204。上傳僅接受有效 ICO，最大 1 MiB；系統重置會移除圖示。
+網站圖示存於 `storage/favicon.ico`，由管理員在後台「網站 → 首頁外觀」上傳；`/favicon.ico` 對外提供目前圖示，尚未上傳時回傳 204。上傳接受 PNG（轉成多尺寸 ICO）或有效 ICO，最大 1 MiB；系統重置會移除圖示。iPhone 的 `/apple-touch-icon*.png` 由同一個檔案產生，不另外存檔。
 
 **縮圖快取命名規則：**
 - 管理端縮圖：`storage/thumbs/{filename}.thumb.webp`（含原始檔名）
@@ -201,8 +201,9 @@ backend/app/
 - 不用 `include_router()`：掃描偵測、操作紀錄與掃描清單防呆會走訪 `app.router.routes`，新版 FastAPI 的 `include_router()` 會讓個別路由看不到（見 `main.py`）
 
 ### 照片的新增與刪除
+- 相機放入的檔案由 `photo_library.take_in()` 先改成 `new_photo_path()` 的不重複檔名；程式自己寫入 `incoming/` 的檔案也必須用這種「毫秒時間戳_」開頭的檔名，否則會被當成相機照片改名
 - 新增：檔案寫進 `incoming/` 後呼叫 `photo_library.publish(filename)`，由它指派取件碼並通知後台（相機、後台上傳、自拍共用）
-- 刪除：呼叫 `photo_library.delete_photos(paths)`，縮圖、取件碼與快取一起清
+- 刪除：呼叫 `photo_library.delete_photos(paths)`（包含系統重置），縮圖、取件碼與快取一起清；刪不掉的照片保留取件碼並回報檔名
 
 ### 圖片處理（Pillow）
 必須用 `run_in_executor` 包裝，避免阻塞 asyncio 事件迴圈：
@@ -237,6 +238,12 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 
 | 日期 | 決策 | 原因 |
 |------|------|------|
+| 2026-12-25 | 相機放入的照片立刻改成不重複的檔名；同名舊照片若已被蓋掉，舊取件碼失效 | 使用者同意。相機編號重來時，舊取件碼會領到新客人的照片 |
+| 2026-12-25 | 後台照片與相機照片接受 WebP（下載時同樣移除 EXIF／XMP）；HEIC、RAW、影片只在總覽提示檔名與原因，不轉檔 | 使用者同意。不支援的檔案原本完全沒有提示；轉 HEIC 需要新套件 |
+| 2026-12-25 | 掃描封鎖分成敏感路徑（5 次）與不存在的網址（`SCAN_NOT_FOUND_THRESHOLD`，30 次）；自動索取的圖示不計數；已登入者不受影響；封鎖時顯示說明頁 | 實測兩支 iPhone 自動索取圖示就會讓同一個 Wi-Fi 的所有人被擋 5 分鐘 |
+| 2026-12-25 | 取件連結無效或暫停查詢時直接回傳取件頁（`data-notice`），429 以 `X-Limit-Reason` 標明原因 | 原本是沒有樣式的錯誤頁或 JSON，且把人多與輸入錯誤說成同一件事 |
+| 2026-12-25 | 重置先刪照片再清取件碼，確認視窗列出還原前保留的資料並可一起刪除 | 照片刪不掉時取件碼已經消失；保留資料裡也有客人照片，重置後仍留在磁碟 |
+| 2026-12-25 | 測試以 `PB_TEST_STORAGE_DIR` 使用暫存資料夾，並檢查專案目錄沒有被改動 | 先跑測試再啟動時，測試建立的 admin 帳號密碼沒有人知道，無法登入 |
 | 2026-12-24 | 送出頁面前壓縮並混淆（`page_minify.py`，套件 tdewolff-minify）：移除註解與縮排，JS 變數與函式改成短名稱。預設啟用，不看 `PRODUCTION_MODE`；`RELOAD_ADMIN_HTML=true` 時送出原始碼 | 使用者要求 F12 不要直接看到完整原始碼。伺服器在第一次讀取頁面時處理，任何啟動方式都生效，不需要建置步驟。不用字串加密或打亂流程：會變慢、更難除錯，也擋不住有心人。壓縮失敗時記 WARNING 並送出原內容，頁面不會因此打不開 |
 | 2026-12-22 | 新增瀏覽器測試 `backend/e2e/`（Playwright，CI 的 `browser` 工作），外部網站一律不回應 | 使用者選定。後端測試不會操作畫面，前端壞掉時抓不到 |
 | 2026-12-22 | 所有頁面的 Google Fonts 改由 `partials/web_font.html` 以腳本加入 | 瀏覽器測試發現：字型站沒有回應時，`/`、`/app`、`/pickup`、照片頁會停在空白 |
@@ -379,7 +386,7 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 - **不得**讓系統日誌端點略過 `SUPER_ADMIN_USERNAME` 檢查，或移除日誌檔寫入時的 `Redactor` 遮蔽；新增會寫入憑證、Token 或取件碼的日誌時，確認格式能被遮蔽（`key=value` 或已知憑證值），新增憑證來源時加到 `_log_secret_values()`；不得把日誌目錄放進 storage（會進入備份）
 - **不得**移除 `redact_handlers()`，或在日誌寫出取件碼、取件網址與 LINE 使用者 ID — journald 不受後台權限保護
 - **不得**讓後台系統參數略過 `SUPER_ADMIN_USERNAME` 檢查、上下限驗證或環境變數優先序；新增可在後台調整的設定時，規格加到 `SYSTEM_SETTING_SPECS`，讀值一律經 `setting()`，不得在模組層級把值複製成常數（否則無法即時生效）
-- **不得**讓網站圖示上傳繞過管理端 Session／CSRF／Origin 保護或 ICO 格式與大小驗證；`/favicon.ico` 僅在 `storage/favicon.ico` 存在時公開回傳，否則回傳 204
+- **不得**讓網站圖示上傳繞過管理端 Session／CSRF／Origin 保護或圖片格式與大小驗證；`/favicon.ico` 僅在 `storage/favicon.ico` 存在時公開回傳，否則回傳 204
 - **不得**在公開 Gallery 端點改回 `<img src="...">` 渲染 — 必須維持 Canvas + blob URL 模式
 - **不得**對公開縮圖端點（`/api/gallery/thumb/{filename}`）加上 Auth 保護後省略浮水印 — 浮水印是防止 DevTools 直接取圖的最後防線
 - **不得**直接傳 `Path` 物件給 `Image.open()` — 必須改用 `io.BytesIO(path.read_bytes())`；開啟使用者上傳的圖片時要用 `formats=` 限定格式，並在解碼前檢查像素數（`photo_metadata.open_image()`）
@@ -405,6 +412,8 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 - **不得**移除 `protect_static_incoming` middleware — 此 middleware 是防止「/api/gallery 枚舉檔名 → /static/incoming/ 直接下載全解析度照片」攻擊鏈的關鍵；移除後攻擊者不需任何取件碼即可取得所有照片原檔
 - **不得**在 `get_client_ip()` 恢復無條件信任 `X-Forwarded-For` 的寫法 — 此 header 可被任何用戶端偽造；必須透過 `TRUSTED_PROXY_IPS` 環境變數明確設定可信代理後才信任；否則攻擊者可輪換假 IP 規避所有速率限制
 - **不得**啟用 Uvicorn 代理標頭處理或允許其他上游任意改寫 ASGI client 後再依 `get_client_ip()` 判斷來源 — 啟動使用 `--no-proxy-headers`；可信代理必須覆寫或附加真實來源（不可原樣轉送），並正確設定 `TRUSTED_PROXY_IPS`；取值必須維持從右邊往左
+- **不得**把敏感路徑與不存在的網址合併計數，或讓瀏覽器自動索取的圖示計入掃描 — 場地 Wi-Fi 的客人共用一個 IP，幾支 iPhone 就會讓全場被封鎖
+- **不得**沿用相機原檔名發取件碼 — 相機編號會重來，後面的照片蓋掉前面的，前一位客人的取件碼就會領到別人的照片
 - **不得**讓掃描偵測繞過既有來源 IP 白名單、CSP、`protect_static_incoming`、WebSocket 認證或既有速率限制；新增巢狀判定須維持精確後綴與已匹配路由、靜態掛載及 `/.well-known` 的例外，並保持過期紀錄與封鎖的背景清理
 - **不得**在 `login()` 端點移除 `check_login_rate_limit(client_ip)` 呼叫 — 帳號維度的鎖定（`is_account_locked`）無法防止帳號噴灑攻擊（攻擊者輪流嘗試大量帳號各試 4 次，永遠不觸發鎖定）；IP 維度速率限制是必要的補充防線
 - **不得**恢復 `admin/admin` 預設密碼 — 新安裝必須使用 `PB_INITIAL_ADMIN_PASSWORD`（至少 12 字元）或由 `secrets.token_urlsafe()` 產生一次性密碼；舊的 `admin/admin` 帳號在啟動時必須輪替

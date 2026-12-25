@@ -132,24 +132,25 @@ async def detect_scan_probes(request: Request, call_next):
     request_security.warn_if_forwarded_ip_ignored(request)
     ip = rate_limits.rate_limit_key(request_security.get_client_ip(request))
     now = time.monotonic()
-    if scan_guard.scan_is_blocked(ip, now):
-        return scan_guard.scan_block_response(ip, now)
+    # 已登入的管理員常和客人共用同一個 Wi-Fi IP：不計數，也不受別人觸發的封鎖影響
+    signed_in = bool(auth.validate_session(request.cookies.get(config.SESSION_COOKIE_NAME), touch=False))
+    if not signed_in and scan_guard.scan_is_blocked(ip, now):
+        return scan_guard.scan_block_response(request, ip, now)
 
     path = scan_guard.normalize_scan_path(request.url.path)
     if scan_guard.is_sensitive_scan_path(path) or scan_guard.is_nested_sensitive_scan_path(path, request):
-        if scan_guard.record_scan_probe(ip, path, now):
-            return scan_guard.scan_block_response(ip, now)
+        if not signed_in and scan_guard.record_scan_probe(ip, path, now):
+            return scan_guard.scan_block_response(request, ip, now)
         return JSONResponse(status_code=404, content={"detail": "Not Found"})
 
     # Mounted applications may update root_path in the shared scope.
     original_scope = request.scope.copy()
     response = await call_next(request)
-    ignored = any(path == prefix or path.startswith(prefix + "/") for prefix in config.SCAN_IGNORED_404_PREFIXES)
-    if response.status_code == 404 and not ignored:
+    if response.status_code == 404 and not signed_in and not scan_guard.is_ignored_missing_path(path):
         if all(route.matches(original_scope)[0] == Match.NONE for route in request.app.router.routes):
             now = time.monotonic()
-            if scan_guard.record_scan_probe(ip, path, now):
-                return scan_guard.scan_block_response(ip, now)
+            if scan_guard.record_not_found(ip, path, now):
+                return scan_guard.scan_block_response(request, ip, now)
     return response
 
 

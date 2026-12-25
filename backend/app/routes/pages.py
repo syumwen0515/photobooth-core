@@ -1,9 +1,13 @@
 """公開頁面、登入頁與管理後台頁面。"""
 
+import asyncio
+import functools
+import io
 from typing import Optional
 
 from fastapi import APIRouter, Cookie, HTTPException, Request
 from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
+from PIL import Image, ImageOps
 
 from app import auth, config, thumbnails, web
 
@@ -24,6 +28,34 @@ async def get_favicon(request: Request) -> Response:
         return thumbnails.cached_file_response(config.FAVICON_FILE, request, config.FAVICON_MEDIA_TYPE, "no-cache", vary=None)
     except FileNotFoundError:
         return Response(status_code=204, headers={"Cache-Control": "no-cache"})
+
+
+@functools.lru_cache(maxsize=1)
+def _apple_touch_icon(version: str) -> bytes:
+    """由目前的網站圖示產生；version 是檔案版本，換圖示後才重新產生。"""
+    with Image.open(io.BytesIO(config.FAVICON_FILE.read_bytes()), formats=("ICO",)) as source:
+        icon = source.convert("RGBA")  # 開啟 ICO 時預設就是最大的尺寸
+    size = (config.APPLE_TOUCH_ICON_SIZE, config.APPLE_TOUCH_ICON_SIZE)
+    icon = ImageOps.pad(icon, size, Image.LANCZOS, color=(0, 0, 0, 0))
+    canvas = Image.new("RGB", size, config.APPLE_TOUCH_ICON_BACKGROUND)
+    canvas.paste(icon, mask=icon.getchannel("A"))
+    buffer = io.BytesIO()
+    canvas.save(buffer, "PNG")
+    return buffer.getvalue()
+
+
+@router.get(config.APPLE_TOUCH_ICON_ROUTES[0], response_class=Response, include_in_schema=False)
+@router.get(config.APPLE_TOUCH_ICON_ROUTES[1], response_class=Response, include_in_schema=False)
+async def get_apple_touch_icon(variant: str = "") -> Response:
+    """iPhone 加入主畫面或書籤時會自動索取的圖示；尚未設定網站圖示時與 /favicon.ico 一樣回 204。"""
+    version = web.file_version(config.FAVICON_FILE)
+    if version is None:
+        return Response(status_code=204, headers={"Cache-Control": "no-cache"})
+    try:
+        content = await asyncio.get_running_loop().run_in_executor(None, _apple_touch_icon, version)
+    except (OSError, SyntaxError, ValueError):
+        return Response(status_code=204, headers={"Cache-Control": "no-cache"})
+    return Response(content, media_type=config.PNG_MEDIA_TYPE, headers={"Cache-Control": "no-cache"})
 
 
 @router.get("/", response_class=HTMLResponse, tags=["Pages"])

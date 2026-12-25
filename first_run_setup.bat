@@ -82,20 +82,18 @@ if exist "backend\storage\accounts.json"       del /f /q "backend\storage\accoun
 if exist "backend\storage\gallery_config.json" del /f /q "backend\storage\gallery_config.json"
 if exist "backend\storage\index_text.json"     del /f /q "backend\storage\index_text.json"
 if exist "backend\storage\fonts_meta.json"     del /f /q "backend\storage\fonts_meta.json"
-if exist "backend\storage\announcement_config.json"del /f /q "backend\storage\announcement_config.json"
+if exist "backend\storage\announcement_config.json" del /f /q "backend\storage\announcement_config.json"
 if exist "backend\storage\selfie_config.json"  del /f /q "backend\storage\selfie_config.json"
 if exist "backend\storage\templates.json"      del /f /q "backend\storage\templates.json"
-if exist "backend\storage\system_settings.json"del /f /q "backend\storage\system_settings.json"
-if exist "backend\storage\cloudflare_tunnel.json"del /f /q "backend\storage\cloudflare_tunnel.json"
+if exist "backend\storage\system_settings.json" del /f /q "backend\storage\system_settings.json"
+if exist "backend\storage\cloudflare_tunnel.json" del /f /q "backend\storage\cloudflare_tunnel.json"
 if exist "backend\storage\gallery_hidden.json" del /f /q "backend\storage\gallery_hidden.json"
 if exist "backend\storage\photo_stats.json" del /f /q "backend\storage\photo_stats.json"
-if exist "backend\storage\ngrok_traffic_policy.yml"del /f /q "backend\storage\ngrok_traffic_policy.yml"
+if exist "backend\storage\ngrok_traffic_policy.yml" del /f /q "backend\storage\ngrok_traffic_policy.yml"
 if exist "backend\storage\favicon.ico"         del /f /q "backend\storage\favicon.ico"
 if exist "backend\storage\bg\bg.jpg"           del /f /q "backend\storage\bg\bg.jpg"
 if exist "backend\storage\bg\bg.webp"          del /f /q "backend\storage\bg\bg.webp"
-del /f /q "backend\storage\incoming\*.jpg"     2>nul
-del /f /q "backend\storage\incoming\*.jpeg"    2>nul
-del /f /q "backend\storage\incoming\*.png"     2>nul
+del /f /q "backend\storage\incoming\*"         2>nul
 del /f /q "backend\storage\thumbs\*"           2>nul
 del /f /q "backend\storage\fonts\*"            2>nul
 del /f /q "backend\storage\templates\*"        2>nul

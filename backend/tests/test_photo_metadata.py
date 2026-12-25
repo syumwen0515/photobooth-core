@@ -78,6 +78,14 @@ class StripJpegTests(unittest.TestCase):
         with Image.open(io.BytesIO(self.path.read_bytes())) as a, Image.open(io.BytesIO(out)) as b:
             self.assertIsNone(ImageChops.difference(a.convert("RGB"), b.convert("RGB")).getbbox())
 
+    def test_kept_orientation_is_readable_by_browsers(self):
+        """EXIF 檔頭只能出現一次：重複時 Pillow 讀得到，瀏覽器卻讀不到，直拍照片會變橫的。"""
+        self.path.write_bytes(_camera_jpeg(orientation=6))
+        out = _materialize(self.path)
+        self.assertEqual(out.count(b"Exif\x00\x00"), 1)
+        start = out.index(b"Exif\x00\x00") + 6
+        self.assertIn(out[start:start + 2], (b"MM", b"II"))
+
     def test_upright_photo_gets_no_exif_at_all(self):
         self.path.write_bytes(_camera_jpeg(orientation=1))
         out = _materialize(self.path)
@@ -120,6 +128,40 @@ class StripPngTests(unittest.TestCase):
                 self.assertNotIn(secret, out)
             with Image.open(io.BytesIO(out)) as img:
                 self.assertEqual(img.getpixel((0, 0)), (1, 2, 3, 4))
+
+
+class StripWebpTests(unittest.TestCase):
+    def _photo(self, orientation, **options):
+        exif = Image.Exif()
+        exif[MAKE], exif[ORIENTATION] = "SecretCam", orientation
+        buffer = io.BytesIO()
+        Image.new("RGB", (33, 21), (200, 10, 10)).save(
+            buffer, "WEBP", exif=exif.tobytes(), xmp=b"<x>SecretXmp</x>", icc_profile=b"profile", **options)
+        return buffer.getvalue()
+
+    def test_removes_exif_and_xmp_but_keeps_pixels_profile_and_orientation(self):
+        for orientation, options in ((6, {"quality": 80}), (1, {"lossless": True})):
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "shot.webp"
+                original = self._photo(orientation, **options)
+                self.assertIn(b"SecretCam", original)
+                path.write_bytes(original)
+                with patch.object(photo_metadata, "_reencode_without_metadata", side_effect=AssertionError):
+                    out = _materialize(path)
+                self.assertNotIn(b"Secret", out)
+                self.assertEqual(struct.unpack("<I", out[4:8])[0], len(out) - 8)
+                with Image.open(io.BytesIO(out)) as img, Image.open(io.BytesIO(original)) as before:
+                    self.assertEqual(img.info["icc_profile"], b"profile")
+                    self.assertEqual(dict(img.getexif()), {ORIENTATION: 6} if orientation == 6 else {})
+                    self.assertEqual(img.convert("RGB").tobytes(), before.convert("RGB").tobytes())
+
+    def test_damaged_webp_is_reencoded_instead_of_passed_through(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "shot.webp"
+            path.write_bytes(self._photo(6)[:-3])
+            with patch.object(photo_metadata, "_reencode_without_metadata", return_value=b"clean") as fallback:
+                self.assertEqual(_materialize(path), b"clean")
+            fallback.assert_called_once()
 
 
 class PickupDownloadTests(unittest.TestCase):

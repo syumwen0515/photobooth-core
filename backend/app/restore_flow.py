@@ -43,7 +43,7 @@ def _reload_state_after_restore() -> List[str]:
     pickup_codes.code_to_file.clear()
     try:
         pickup_codes.load_photo_codes()
-        pickup_codes.assign_codes_for_existing_incoming()
+        photo_library.take_in_existing()
     except RuntimeError as exc:
         warnings.append(str(exc))
     try:

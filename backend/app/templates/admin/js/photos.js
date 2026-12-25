@@ -23,6 +23,7 @@
             });
             if (seq !== _incoming.requestSeq) return;  // 較新的請求已發出，丟掉舊結果
             const d = res.data;
+            setOverview({ unsupported: d.unsupported || null });
             _incoming.page  = d.page ?? 1;
             _incoming.pages = d.pages ?? 1;
             _incoming.count = d.count ?? d.photos.length;
@@ -299,11 +300,13 @@
         const password = await confirmAction(t('confirm.clearAll'), { requirePassword: true });
         if (!password) return;
         try {
-            await axios.delete(`${API_URL}/api/admin/incoming`, { data: { password } });
+            const res = await axios.delete(`${API_URL}/api/admin/incoming`, { data: { password } });
             _incoming.seen.clear();
             setIncomingNewHint(0);
             loadIncoming(1);
-            showToast(t('msg.saved'));
+            const failed = res.data.errors || [];
+            if (failed.length) showToast(t('err.clearPartial', failed.length, failed.slice(0, 5).join('、')), 'error');
+            else showToast(t('msg.saved'));
         } catch (err) {
             showToast(t('err.clearFail') + (err.response?.data?.detail || ''), 'error');
         }

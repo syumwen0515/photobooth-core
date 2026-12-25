@@ -68,6 +68,7 @@ def test_favicon_is_served_after_upload_and_returns_204_after_removal(admin_clie
     ("filename", "content"),
     [
         ("icon.png", _icon_bytes()),
+        ("icon.jpg", _icon_bytes()),
         ("invalid.ico", b"not an icon"),
     ],
 )
@@ -106,3 +107,26 @@ def test_favicon_upload_enforces_file_size_limit(admin_client, monkeypatch):
     )
 
     assert response.status_code == 413
+
+
+def test_png_becomes_site_icon_and_iphone_icon(admin_client):
+    client, headers = admin_client
+    assert client.get("/apple-touch-icon.png").status_code == 204
+    buffer = io.BytesIO()
+    image = Image.new("RGBA", (512, 256), (0, 0, 0, 0))
+    image.paste((200, 30, 30, 255), (128, 0, 384, 256))
+    image.save(buffer, "PNG")
+    uploaded = client.post(
+        "/api/admin/favicon", files={"file": ("logo.PNG", buffer.getvalue(), "image/png")}, headers=headers,
+    )
+    assert uploaded.status_code == 200, uploaded.text
+    with Image.open(io.BytesIO(client.get("/favicon.ico").content)) as icon:
+        assert icon.format == "ICO"
+        assert {(16, 16), (32, 32), (48, 48), (256, 256)} <= icon.ico.sizes()
+    for path in ("/apple-touch-icon.png", "/apple-touch-icon-precomposed.png", "/apple-touch-icon-120x120.png"):
+        response = client.get(path)
+        assert response.status_code == 200 and response.headers["content-type"] == "image/png", path
+        with Image.open(io.BytesIO(response.content)) as icon:
+            assert (icon.size, icon.mode) == ((180, 180), "RGB")
+            assert icon.getpixel((90, 90))[0] > 180
+            assert icon.getpixel((90, 5)) == (255, 255, 255)  # 透明處墊白，iPhone 不會變黑

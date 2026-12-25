@@ -71,6 +71,7 @@ class NgrokClientIpTests(unittest.TestCase):
         return response.json()
 
     def scan_until_blocked(self, visitor):
+        self.client.cookies.clear()  # 訪客沒有登入；已登入的管理員不計數
         for _ in range(3):
             response = self.client.get("/.env", headers=ngrok_headers(visitor))
         self.assertEqual(response.status_code, 429)

@@ -179,8 +179,26 @@ class WebPickupTests(unittest.TestCase):
     def test_download_page_404_has_link_back_to_pickup_page(self):
         response = self.client.get("/download/ZZZZZZ")
         self.assertEqual(response.status_code, 404)
-        self.assertIn('href=\'/pickup\'', response.text)
+        self.assertIn('id="pk-form"', response.text)
+        self.assertIn('data-notice="not-found"', response.text)
+        self.assertNotIn("過期", response.text)
+        self.assertNotIn("ZZZZZZ", response.text)
         self.assertIn("noindex", response.text)
+
+    def test_wrong_codes_and_busy_are_reported_differently(self):
+        with patch.object(rate_limits, "check_code_rate_limit", return_value=False):
+            busy = self.lookup(self.CODE)
+            page = self.client.get(f"/download/{self.CODE}")
+        self.assertEqual((busy.status_code, busy.headers["x-limit-reason"]), (429, "busy"))
+        self.assertEqual(page.status_code, 429)
+        self.assertIn('data-notice="busy"', page.text)
+        for code in ("ZZZZZZ", "YYYYYY", "XXXXXX"):
+            self.lookup(code)
+        blocked = self.lookup(self.CODE)
+        page = self.client.get(f"/download/{self.CODE}")
+        self.assertEqual((blocked.status_code, blocked.headers["x-limit-reason"]), (429, "wrong-codes"))
+        self.assertIn('data-notice="wrong-codes"', page.text)
+        self.assertIn(f'data-retry-after="{blocked.headers["retry-after"]}"', page.text)
 
     def test_download_page_only_embeds_normalized_code(self):
         response = self.client.get("/download/abc-def")
