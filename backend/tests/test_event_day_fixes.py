@@ -224,7 +224,11 @@ def test_first_run_setup_clears_every_settings_file():
     for name in dir(config):
         value = getattr(config, name)
         if name.endswith("_FILE") and isinstance(value, Path) and config.STORAGE_DIR in value.parents:
-            assert f"backend\\storage\\{value.name}" in script, f"{name} 沒有被清除"
+            path = f'"backend\\storage\\{value.name}"'
+            # 引號和 del 之間少一個空格時 cmd 會把整串當成檔名，結果什麼都沒刪
+            assert re.search(rf"^if exist {re.escape(path)} +del /f /q {re.escape(path)}$|{re.escape(value.name)}'", script, re.M), \
+                f"{name} 沒有被清除"
+    assert not re.search(r'"del ', script)
 
 
 # ── ngrok 程序意外結束 ──

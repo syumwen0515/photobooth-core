@@ -4,7 +4,7 @@
     const _ov = {
         photos: null, selfie: null, templates: null, ngrok: null, ngrokUrl: '', cloudflare: null, cloudflareUrl: '',
         line: null, lineWebhook: '',
-        gallery: null, announcement: null, snow: null, proxyWarning: false, recent: null, storage: null,
+        gallery: null, announcement: null, snow: null, proxyWarning: false, recent: null, storage: null, unsupported: null,
     };
     let _ovRenderQueued = false;
 
@@ -96,6 +96,17 @@
         if (_ov.storage?.low) {
             const row = _ovRow(t(_ov.storage.blocked ? 'ov.warn.storageFull' : 'ov.warn.storageLow'),
                 t('ov.storageFree', _formatFreeSpace(_ov.storage.free_bytes)));
+            row.classList.add('ov-row-warn');
+            attention.push(row);
+        }
+        if (_ov.unsupported?.count) {
+            const { count, files } = _ov.unsupported;
+            // 同一種原因只寫一次：HEIC 常常一次來好幾張
+            const reasons = [...new Set(files.map(file => file.reason))].map(reason => t('unsupported.item',
+                files.filter(file => file.reason === reason).map(file => file.filename).join('、'), t(`unsupported.${reason}`)));
+            const names = reasons.join('、');
+            const row = _ovRow(t('ov.warn.unsupported', count,
+                count > files.length ? t('ov.warn.unsupportedMore', names) : names));
             row.classList.add('ov-row-warn');
             attention.push(row);
         }

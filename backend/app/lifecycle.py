@@ -132,7 +132,10 @@ cleanup_task: Optional["asyncio.Task[None]"] = None
 perf_task: Optional["asyncio.Task[None]"] = None
 
 
-async def _handle_watched_photo(filename: str) -> None:
+async def _handle_watched_photo(original_name: str) -> None:
+    filename = await photo_library.take_in(original_name)
+    if filename is None:
+        return
     thumbnails.schedule_prewarm(filename)
     _, announced = await photo_library.publish(filename)
     if announced:
@@ -142,7 +145,9 @@ async def _handle_watched_photo(filename: str) -> None:
 
 def start_incoming_watcher(loop: asyncio.AbstractEventLoop) -> None:
     global incoming_observer
-    incoming_observer = start_watcher(config.INCOMING_DIR, _handle_watched_photo, loop)
+    incoming_observer = start_watcher(
+        config.INCOMING_DIR, _handle_watched_photo, loop, on_unsupported=photo_library.announce_unsupported,
+    )
 
 
 def stop_incoming_watcher() -> None:
@@ -169,7 +174,7 @@ async def lifespan(app: FastAPI):
     thumbnails.sync_wm_font_cache()
     photo_stats.init()
     pickup_codes.load_photo_codes()
-    pickup_codes.assign_codes_for_existing_incoming()
+    photo_library.take_in_existing()
     connection_settings.reload_line_bot()
     loop = asyncio.get_running_loop()
     start_incoming_watcher(loop)

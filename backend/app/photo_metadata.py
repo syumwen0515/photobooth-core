@@ -9,6 +9,7 @@
   各自帶有 EXIF）全部丟棄。原本的旋轉方向會寫成只含 Orientation 的最小 EXIF，
   避免直拍照片下載後變橫的。
 - PNG：丟棄 eXIf、tEXt、zTXt、iTXt、tIME 區塊。
+- WebP：只保留影像、色彩描述檔、透明與動畫區塊；旋轉方向同樣寫成最小 EXIF。
 
 解析失敗時改用 Pillow 重新編碼（不帶任何中繼資料），寧可多花一點 CPU，也不把
 原始中繼資料送出去。
@@ -27,7 +28,7 @@ from PIL import Image, ImageOps
 
 from app.config import (
     MAX_UPLOAD_FULL_DECODE_PIXELS, MAX_UPLOAD_JPEG_PIXELS, PHOTO_IMAGE_FORMATS,
-    PHOTO_STRIP_PNG_CHUNKS, PHOTO_STRIP_REENCODE_JPEG_QUALITY, PHOTO_STRIP_STREAM_CHUNK_BYTES,
+    PHOTO_KEEP_WEBP_CHUNKS, PHOTO_STRIP_PNG_CHUNKS, PHOTO_STRIP_REENCODE_JPEG_QUALITY, PHOTO_STRIP_STREAM_CHUNK_BYTES,
 )
 
 logger = logging.getLogger(__name__)
@@ -39,6 +40,9 @@ _ORIENTATION_TAG = 0x0112
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 # 沒有長度欄位的 JPEG 標記：SOI、EOI、RSTn、TEM
 _JPEG_STANDALONE = {0xD8, 0xD9, 0x01, *range(0xD0, 0xD8)}
+_EXIF_HEADER = b"Exif\x00\x00"
+_WEBP_EXIF_FLAG = 0x08
+_WEBP_METADATA_FLAGS = _WEBP_EXIF_FLAG | 0x04  # EXIF、XMP
 
 
 class _Unparseable(Exception):
@@ -74,11 +78,13 @@ def plan_clean_photo(path: Path) -> CleanedPhoto:
     """回傳去除中繼資料後的檔案組成方式；在 executor 中呼叫（會讀檔）。"""
     try:
         with open(path, "rb") as fh:
-            head = fh.read(8)
+            head = fh.read(12)
             if head[:2] == b"\xff\xd8":
                 return CleanedPhoto(path, _plan_jpeg(path, fh))
-            if head == _PNG_SIGNATURE:
+            if head[:8] == _PNG_SIGNATURE:
                 return CleanedPhoto(path, _plan_png(fh))
+            if head[:4] == b"RIFF" and head[8:] == b"WEBP":
+                return CleanedPhoto(path, _plan_webp(path, fh))
     except _Unparseable as exc:
         logger.warning("照片中繼資料解析失敗，改為重新編碼後提供下載: %s (%s)", path.name, exc)
     return CleanedPhoto(path, [_reencode_without_metadata(path)])
@@ -151,10 +157,15 @@ def _exif_orientation(app1_payload: bytes):
     return value if isinstance(value, int) and 1 <= value <= 8 else None
 
 
-def _orientation_app1(orientation: int) -> bytes:
+def _orientation_exif(orientation: int) -> bytes:
+    """只含旋轉方向的 EXIF（TIFF 內容，不含 Exif 檔頭；Pillow 的輸出有沒有檔頭依版本而定）。"""
     exif = Image.Exif()
     exif[_ORIENTATION_TAG] = orientation
-    body = b"Exif\x00\x00" + exif.tobytes()
+    return exif.tobytes().removeprefix(_EXIF_HEADER)
+
+
+def _orientation_app1(orientation: int) -> bytes:
+    body = _EXIF_HEADER + _orientation_exif(orientation)  # 檔頭重複時瀏覽器讀不到方向，直拍照片會變橫的
     return b"\xff\xe1" + struct.pack(">H", len(body) + 2) + body
 
 
@@ -173,6 +184,46 @@ def _plan_png(fh) -> List[Part]:
         pos += chunk_total
         if ctype == b"IEND":
             return _merge_ranges(parts)
+
+
+def _plan_webp(path: Path, fh) -> List[Part]:
+    size = path.stat().st_size
+    parts: List[Part] = []
+    header_index = None  # VP8X 的位置：旗標要和留下的區塊一致
+    orientation = None
+    pos = 12
+    while pos < size:
+        fh.seek(pos)
+        header = fh.read(8)
+        if len(header) < 8:
+            raise _Unparseable("WebP 區塊檔頭不完整")
+        kind, length = struct.unpack("<4sI", header)
+        total = 8 + length + (length & 1)
+        if pos + 8 + length > size:
+            raise _Unparseable("WebP 區塊長度錯誤")
+        if kind == b"EXIF":
+            payload = fh.read(length)
+            orientation = _exif_orientation(_EXIF_HEADER + payload.removeprefix(_EXIF_HEADER))
+        elif kind == b"VP8X":
+            flags = fh.read(length)
+            if length < 10:
+                raise _Unparseable("VP8X 區塊過短")
+            header_index = len(parts)
+            parts.append(header + bytes([flags[0] & ~_WEBP_METADATA_FLAGS]) + flags[1:] + b"\0" * (length & 1))
+        elif kind in PHOTO_KEEP_WEBP_CHUNKS:
+            parts.append((pos, 8 + length))
+            if length & 1:
+                parts.append(b"\0")  # 補齊用位元組自己寫，原檔最後一個區塊可能沒有
+        pos += total
+    if not parts:
+        raise _Unparseable("WebP 沒有影像區塊")
+    if orientation not in (None, 1) and header_index is not None:
+        chunk = parts[header_index]
+        parts[header_index] = chunk[:8] + bytes([chunk[8] | _WEBP_EXIF_FLAG]) + chunk[9:]
+        body = _orientation_exif(orientation)
+        parts.append(struct.pack("<4sI", b"EXIF", len(body)) + body + b"\0" * (len(body) & 1))
+    body_size = 4 + sum(len(part) if isinstance(part, bytes) else part[1] for part in parts)
+    return [struct.pack("<4sI4s", b"RIFF", body_size, b"WEBP"), *parts]
 
 
 def _merge_ranges(parts: List[Part]) -> List[Part]:
@@ -205,19 +256,21 @@ def validate_photo(content: bytes) -> None:
         try:
             img.verify()
         except Exception as exc:
-            raise ValueError("檔案不是有效的 JPG／PNG 照片") from exc
+            raise ValueError("檔案不是有效的 JPG／PNG／WebP 照片") from exc
 
 
 def _reencode_without_metadata(path: Path) -> bytes:
     with Image.open(io.BytesIO(path.read_bytes())) as img:
         img.load()
-        fmt = "PNG" if img.format == "PNG" else "JPEG"
+        fmt = img.format if img.format in ("PNG", "WEBP") else "JPEG"
         img = ImageOps.exif_transpose(img)
         if fmt == "JPEG" and img.mode not in ("RGB", "L"):
             img = img.convert("RGB")
         buf = io.BytesIO()
         if fmt == "JPEG":
             img.save(buf, "JPEG", quality=PHOTO_STRIP_REENCODE_JPEG_QUALITY)
+        elif fmt == "WEBP":
+            img.save(buf, "WEBP", quality=PHOTO_STRIP_REENCODE_JPEG_QUALITY, exif=b"", xmp=b"")
         else:
             img.save(buf, "PNG")
     return buf.getvalue()

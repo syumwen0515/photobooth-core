@@ -46,19 +46,19 @@
                         <span class="text-xs text-wa-blue font-light" data-i18n="favicon.current">目前使用中的網站圖示</span>
                     </div>
                     <div id="faviconEmpty" class="text-xs text-wa-blue font-light mb-3" data-i18n="favicon.empty">
-                        尚未上傳；瀏覽器請求網站圖示時會回傳 204。
+                        尚未上傳，瀏覽器會顯示預設圖示。
                     </div>
                     <div class="flex gap-2 flex-wrap btn-row">
                         <label class="cursor-pointer btn-primary">
-                            <span data-i18n="favicon.upload">上傳 ICO</span>
-                            <input type="file" id="faviconFile" accept=".ico" class="hidden">
+                            <span data-i18n="favicon.upload">上傳圖示</span>
+                            <input type="file" id="faviconFile" accept=".png,.ico" class="hidden">
                         </label>
                         <button id="deleteFaviconBtn" class="hidden btn-danger" data-i18n="favicon.delete">
                             移除圖示
                         </button>
                     </div>
                     <p class="text-xs text-wa-blue/60 font-light mt-2" data-i18n="favicon.hint">
-                        僅支援有效的 ICO 檔案，最大 1 MB。上傳後會公開提供給瀏覽器。
+                        支援 PNG 或 ICO，最大 1 MB，建議用 512×512 的正方形 PNG；瀏覽器與 iPhone 主畫面的圖示會自動產生。
                     </p>
                 </div>
             </div>

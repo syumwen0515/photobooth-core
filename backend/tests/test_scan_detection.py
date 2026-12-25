@@ -13,17 +13,19 @@ from fastapi.testclient import TestClient
 from fastapi.staticfiles import StaticFiles
 from uvicorn import Config
 
-from app import app_state, config, main, middleware, pickup_codes, rate_limits, scan_guard
+from app import app_state, auth, config, main, middleware, pickup_codes, rate_limits, scan_guard
 
 
 class ScanDetectionTests(unittest.TestCase):
     def setUp(self):
         scan_guard._scan_request_log.clear()
+        scan_guard._not_found_log.clear()
         scan_guard._scan_blocked_until.clear()
         self.clock = 1000.0
         self.patches = [
             patch.dict(app_state.runtime_settings._values, {
                 "scan_block_threshold": 3,
+                "scan_not_found_threshold": 5,
                 "scan_detect_window_seconds": 60,
                 "scan_block_duration_seconds": 300,
             }),
@@ -41,6 +43,7 @@ class ScanDetectionTests(unittest.TestCase):
         for item in reversed(self.patches):
             item.stop()
         scan_guard._scan_request_log.clear()
+        scan_guard._not_found_log.clear()
         scan_guard._scan_blocked_until.clear()
 
     def test_favicon_request_returns_no_content_without_scan_probe(self):
@@ -84,9 +87,58 @@ class ScanDetectionTests(unittest.TestCase):
             self.assertEqual(self.client.get("/.well-known/acme-challenge/missing").status_code, 404)
             self.assertEqual(self.client.get("/static/bg/missing.jpg").status_code, 404)
         self.assertEqual(scan_guard._scan_request_log, {})
-        self.assertEqual(self.client.get("/nonexistent-one").status_code, 404)
-        self.assertEqual(self.client.get("/nonexistent-two").status_code, 404)
-        self.assertEqual(self.client.get("/nonexistent-three").status_code, 429)
+        self.assertEqual(scan_guard._not_found_log, {})
+        for number in range(4):
+            self.assertEqual(self.client.get(f"/nonexistent-{number}").status_code, 404)
+        self.assertEqual(self.client.get("/nonexistent-last").status_code, 429)
+
+    def test_mistyped_urls_and_attack_paths_are_counted_separately(self):
+        for number in range(4):
+            self.assertEqual(self.client.get(f"/typo-{number}").status_code, 404)
+        self.assertEqual(self.client.get("/.env").status_code, 404)
+        self.assertEqual(self.client.get("/.git/config").status_code, 404)
+        self.assertEqual(self.client.get("/").status_code, 200)
+        self.assertEqual(self.client.get("/wp-login.php").status_code, 429)
+
+    def test_files_browsers_ask_for_on_their_own_never_count(self):
+        with patch.object(config, "FAVICON_FILE", Path("/nonexistent/favicon.ico")):
+            for _ in range(3):
+                for path in ("/apple-touch-icon.png", "/apple-touch-icon-precomposed.png",
+                             "/apple-touch-icon-120x120.png", "/apple-touch-icon-120x120-precomposed.png"):
+                    self.assertEqual(self.client.get(path).status_code, 204, path)
+                for path in ("/favicon.png", "/site.webmanifest", "/browserconfig.xml", "/sitemap.xml"):
+                    self.assertEqual(self.client.get(path).status_code, 404, path)
+        self.assertEqual(scan_guard._not_found_log, {})
+        self.assertEqual(self.client.get("/").status_code, 200)
+
+    def test_signed_in_admin_is_not_blocked_by_others_on_the_same_wifi(self):
+        for _ in range(3):
+            self.client.get("/.env")
+        self.assertEqual(self.client.get("/login").status_code, 429)
+        token = auth.create_session("staff")
+        self.addCleanup(auth.destroy_session, token)
+        admin = TestClient(main.app, cookies={config.SESSION_COOKIE_NAME: token})
+        self.addCleanup(admin.close)
+        self.assertEqual(admin.get("/admin").status_code, 200)
+        self.assertEqual(admin.get("/.env").status_code, 404)
+        scan_guard._scan_blocked_until.clear()
+        for number in range(20):
+            admin.get(f"/typo-{number}")
+        self.assertEqual(self.client.get("/").status_code, 200)
+
+    def test_blocked_page_is_a_web_page_with_the_remaining_time(self):
+        for _ in range(3):
+            self.client.get("/.env")
+        self.clock += 100
+        page = self.client.get("/", headers={"Accept": "text/html,*/*"})
+        self.assertEqual(page.status_code, 429)
+        self.assertIn("text/html", page.headers["content-type"])
+        self.assertIn('data-seconds="200"', page.text)
+        self.assertNotIn("__CSP_NONCE__", page.text)
+        self.assertEqual(page.headers["cache-control"], "no-store")
+        api = self.client.get("/api/gallery")
+        self.assertEqual(api.headers["content-type"], "application/json")
+        self.assertEqual(api.headers["x-limit-reason"], "blocked")
 
     def test_existing_routes_and_static_protection_are_unchanged(self):
         self.assertEqual(self.client.get("/debug").status_code, 404)

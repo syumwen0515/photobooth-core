@@ -17,7 +17,9 @@ APP_DESCRIPTION = "支援 WebSocket 即時預覽、取件碼系統、LINE BOT �
 
 # 目錄路徑配置
 BASE_DIR = Path(__file__).resolve().parent.parent
-STORAGE_DIR = BASE_DIR / "storage"
+# PB_TEST_STORAGE_DIR 只給自動測試使用（tests/conftest.py），避免測試在正式資料夾建立帳號或照片；
+# 正式環境要換位置請照 deploy/README.md 2.3 用符號連結
+STORAGE_DIR = Path(os.getenv("PB_TEST_STORAGE_DIR") or BASE_DIR / "storage")
 INCOMING_DIR = STORAGE_DIR / "incoming"
 TEMPLATE_DIR = BASE_DIR / "app" / "templates"
 
@@ -25,9 +27,20 @@ for directory in [INCOMING_DIR, TEMPLATE_DIR]:
     directory.mkdir(parents=True, exist_ok=True)
 
 # 檔案類型設定
-SUPPORTED_IMAGE_FORMATS = ('.jpg', '.jpeg', '.png')
+SUPPORTED_IMAGE_FORMATS = ('.jpg', '.jpeg', '.png', '.webp')
+# 相機資料夾裡看得出是照片或影片、但系統不能使用的檔案：後台總覽會列出檔名與原因（副檔名 → 原因代碼）
+UNSUPPORTED_MEDIA_FORMATS = {
+    **dict.fromkeys(('.heic', '.heif', '.hif', '.avif'), "heic"),
+    **dict.fromkeys(('.cr2', '.cr3', '.nef', '.arw', '.raf', '.orf', '.rw2', '.dng', '.pef', '.srw'), "raw"),
+    **dict.fromkeys(('.mp4', '.mov', '.avi', '.mts', '.m4v'), "video"),
+    **dict.fromkeys(('.tif', '.tiff', '.bmp', '.gif', '.jxl'), "other"),
+}
+RESET_FAILURE_LIST_LIMIT = 10  # 重置結果最多列出幾個刪不掉的檔名
+UNSUPPORTED_LIST_LIMIT = 5  # 後台一次最多列出幾個檔名（另附總數）
 # 取件下載前移除的中繼資料（app/photo_metadata.py）：PNG 丟棄的區塊、串流讀檔大小、解析失敗時重新編碼的 JPEG 品質
 PHOTO_STRIP_PNG_CHUNKS = frozenset({b"eXIf", b"tEXt", b"zTXt", b"iTXt", b"tIME"})
+# WebP 只保留顯示影像需要的區塊，其餘（EXIF、XMP 與不認識的區塊）一律丟棄
+PHOTO_KEEP_WEBP_CHUNKS = frozenset({b"VP8 ", b"VP8L", b"VP8X", b"ICCP", b"ALPH", b"ANIM", b"ANMF"})
 PHOTO_STRIP_STREAM_CHUNK_BYTES = 256 * 1024
 PHOTO_STRIP_REENCODE_JPEG_QUALITY = 95
 WEBP_FORMAT = "WEBP"
@@ -43,6 +56,7 @@ THUMB_JPEG_QUALITY = 82
 # WebSocket 設定
 WS_PHOTO_ROUTE = "/ws/photos"
 WS_MESSAGE_TYPE_NEW_INCOMING = "new_incoming"
+WS_MESSAGE_TYPE_UNSUPPORTED_INCOMING = "unsupported_incoming"
 
 # 檔案上傳設定
 MAX_FILE_SIZE_BYTES = 50 * 1024 * 1024  # 50 MB
@@ -51,6 +65,12 @@ MAX_FILE_SIZE_BYTES = 50 * 1024 * 1024  # 50 MB
 WATCHER_STABILITY_INTERVAL = 0.5  # 檢查照片檔案大小的間隔（秒）
 WATCHER_STABILITY_CHECKS = 3  # 大小連續不變的檢查次數
 WATCHER_STABILITY_TIMEOUT = 120.0  # 等待檔案寫入完成的最長時間（秒）
+# 相機照片寫入完成後改成不重複的檔名；Windows 上同步軟體可能還占用檔案，等一下再試
+INCOMING_RENAME_ATTEMPTS = 10
+INCOMING_RENAME_RETRY_SECONDS = 1.0
+# 系統自己產生的照片檔名：毫秒時間戳 + 底線（後台上傳、客戶自拍與改名後的相機照片）
+INCOMING_NAME_PATTERN = r"\d{13}_"
+INCOMING_STEM_MAX_LENGTH = 32
 # 同一個檔名在這段時間內只通知後台一次（路由與 Watchdog 都會看到同一張照片），須長於上面的等待時間
 PHOTO_ANNOUNCE_DEDUP_SECONDS = WATCHER_STABILITY_TIMEOUT + 30.0
 
@@ -116,8 +136,15 @@ ADMIN_FAVICON_ROUTE = f"{API_ADMIN_PREFIX}/favicon"
 ADMIN_FAVICON_STATUS_ROUTE = f"{API_ADMIN_PREFIX}/favicon-status"
 FAVICON_FILE = STORAGE_DIR / "favicon.ico"
 FAVICON_MEDIA_TYPE = "image/x-icon"
+FAVICON_UPLOAD_EXTENSIONS = (".ico", ".png")
+FAVICON_ICO_SIZES = (16, 32, 48, 64, 128, 256)  # 上傳 PNG 時產生的 ICO 尺寸
+MAX_FAVICON_PNG_DIMENSION = 4096
+# iPhone／iPad 加入主畫面的圖示：由網站圖示產生，不另外存檔。路由涵蓋各種尺寸與 -precomposed 的檔名
+APPLE_TOUCH_ICON_ROUTES = ("/apple-touch-icon.png", "/apple-touch-icon{variant}.png")
+APPLE_TOUCH_ICON_SIZE = 180
+APPLE_TOUCH_ICON_BACKGROUND = (255, 255, 255)  # iPhone 會把透明處塗黑，先墊白底
 # 圖片上傳：只讓 Pillow 用這些解碼器開檔（部分手機的 MPO 多圖 JPEG 由 JPEG 解碼器處理）
-PHOTO_IMAGE_FORMATS = ("JPEG", "PNG")
+PHOTO_IMAGE_FORMATS = ("JPEG", "PNG", "WEBP")
 BG_IMAGE_FORMATS = ("JPEG", "PNG", "WEBP")
 COMPOSITE_IMAGE_FORMATS = ("JPEG", "PNG", "WEBP")
 BG_MAX_WIDTH = 1920
@@ -329,6 +356,11 @@ PICKUP_CODE_LENGTHS = (6, 8)
 PICKUP_CODE_INPUT_MAX_LENGTH = 32
 # 使用者常多打的分隔字元（空白、Tab、連字號與全形空白／破折號），正規化時移除
 PICKUP_CODE_SEPARATORS = " \t-\u3000\uff0d\u2010\u2011\u2012\u2013\u2014"
+# 429 回應附上的原因，頁面依此分開說明：輸入錯誤太多次／使用人數較多／來源被掃描偵測封鎖
+RATE_LIMIT_REASON_HEADER = "X-Limit-Reason"
+RATE_LIMIT_REASON_WRONG_CODES = "wrong-codes"
+RATE_LIMIT_REASON_BUSY = "busy"
+RATE_LIMIT_REASON_SCAN = "blocked"
 PICKUP_NOT_FOUND_DETAIL = "找不到照片，請確認取件碼是否正確"
 # 取件碼「猜錯」鎖定：同一來源 IP（IPv6 以 /64 計）在時間內輸入錯誤達門檻，暫停該來源的所有取件查詢。
 # 只算錯誤次數：正常客人輸入正確取件碼後載入縮圖、下載原圖都不會累計。
@@ -339,6 +371,8 @@ PICKUP_BLOCK_DURATION_SECONDS = int(os.getenv("PICKUP_BLOCK_DURATION_SECONDS", "
 # 敏感路徑及未匹配路由的掃描偵測；路徑以逗號分隔，結尾 * 表示字首。
 SCAN_DETECT_WINDOW_SECONDS = int(os.getenv("SCAN_DETECT_WINDOW_SECONDS", "60"))
 SCAN_BLOCK_THRESHOLD = int(os.getenv("SCAN_BLOCK_THRESHOLD", "5"))
+# 不存在但也不可疑的網址（打錯字、舊連結）另外計數：客人常共用同一個 Wi-Fi IP，門檻要寬鬆得多
+SCAN_NOT_FOUND_THRESHOLD = int(os.getenv("SCAN_NOT_FOUND_THRESHOLD", "30"))
 SCAN_BLOCK_DURATION_SECONDS = int(os.getenv("SCAN_BLOCK_DURATION_SECONDS", "300"))
 SCAN_SENSITIVE_PATHS = tuple(
     path.strip().lower().rstrip("/") for path in os.getenv(
@@ -358,8 +392,14 @@ SCAN_LOG_PATH_MAX_LENGTH = 160
 SCAN_LOG_KEY_BYTES = 16
 SCAN_LOG_DIGEST_BYTES = 8
 SCAN_IGNORED_404_PREFIXES = ("/.well-known",)
-if min(SCAN_DETECT_WINDOW_SECONDS, SCAN_BLOCK_THRESHOLD, SCAN_BLOCK_DURATION_SECONDS) <= 0:
-    raise ValueError("SCAN_DETECT_WINDOW_SECONDS, SCAN_BLOCK_THRESHOLD and SCAN_BLOCK_DURATION_SECONDS must be positive")
+# 瀏覽器與手機系統自己會要的檔案（圖示、網站資訊），不是使用者輸入的網址，沒有也不計數
+SCAN_IGNORED_404_PATTERN = (
+    r"/(?:apple-touch-icon|favicon|android-chrome|mstile)[^/]*\.(?:png|ico|svg)"
+    r"|/(?:manifest\.json|site\.webmanifest|browserconfig\.xml|sitemap\.xml|ads\.txt|security\.txt|sw\.js|service-worker\.js)"
+)
+if min(SCAN_DETECT_WINDOW_SECONDS, SCAN_BLOCK_THRESHOLD, SCAN_NOT_FOUND_THRESHOLD, SCAN_BLOCK_DURATION_SECONDS) <= 0:
+    raise ValueError("SCAN_DETECT_WINDOW_SECONDS, SCAN_BLOCK_THRESHOLD, SCAN_NOT_FOUND_THRESHOLD "
+                     "and SCAN_BLOCK_DURATION_SECONDS must be positive")
 if MIN_FREE_STORAGE_BYTES < 0 or MAX_FONT_UPLOAD_FILES <= 0:
     raise ValueError("MIN_FREE_STORAGE_BYTES must be non-negative and MAX_FONT_UPLOAD_FILES must be positive")
 if LOW_STORAGE_WARNING_BYTES < 0:
@@ -527,6 +567,8 @@ SYSTEM_SETTING_SPECS = (
      "default": SCAN_DETECT_WINDOW_SECONDS, "min": 10, "max": 3600, "ui_scale": 1},
     {"key": "scan_block_threshold", "env": "SCAN_BLOCK_THRESHOLD", "kind": "int",
      "default": SCAN_BLOCK_THRESHOLD, "min": 2, "max": 100, "ui_scale": 1},
+    {"key": "scan_not_found_threshold", "env": "SCAN_NOT_FOUND_THRESHOLD", "kind": "int",
+     "default": SCAN_NOT_FOUND_THRESHOLD, "min": 5, "max": 1000, "ui_scale": 1},
     {"key": "scan_block_duration_seconds", "env": "SCAN_BLOCK_DURATION_SECONDS", "kind": "int",
      "default": SCAN_BLOCK_DURATION_SECONDS, "min": 30, "max": 24 * 60 * 60, "ui_scale": 1},
     {"key": "min_free_storage_bytes", "env": "MIN_FREE_STORAGE_BYTES", "kind": "int",

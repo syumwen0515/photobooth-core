@@ -3,7 +3,7 @@
 import asyncio
 import json
 import logging
-from typing import Dict
+from typing import Dict, Mapping, Optional
 from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Request
@@ -19,9 +19,19 @@ router = APIRouter()
 async def get_pickup_page(request: Request) -> HTMLResponse:
     """網頁取件：輸入取件碼領取照片（LINE Bot 以外的另一個入口）。"""
     try:
-        return HTMLResponse(web.apply_nonce(web.with_public_theme(web.get_html("pickup.html")), request.state.csp_nonce))
+        return _pickup_page(request)
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail="頁面不存在")
+
+
+def _pickup_page(
+    request: Request, status_code: int = 200, notice: str = "", headers: Optional[Mapping[str, str]] = None,
+) -> HTMLResponse:
+    """輸入取件碼的頁面；notice 是一開啟就顯示的說明（取件連結無效或暫停查詢時）。"""
+    headers = dict(headers or {})
+    html = web.with_public_theme(web.get_html("pickup.html"))
+    html = html.replace("{notice}", notice).replace("{retry_after}", headers.get("Retry-After", ""))
+    return HTMLResponse(web.apply_nonce(html, request.state.csp_nonce), status_code=status_code, headers=headers)
 
 
 @router.post(config.API_PICKUP_ROUTE, tags=["Photo Pickup"])
@@ -56,15 +66,12 @@ async def photo_download_page(code: str, request: Request) -> HTMLResponse:
     try:
         code, _ = pickup_codes.resolve_pickup_code(request, code)
     except pickup_codes.PickupNotFound:
-        return HTMLResponse(
-            "<!DOCTYPE html><html lang='zh-TW'><head><meta charset='utf-8'>"
-            "<meta name='viewport' content='width=device-width, initial-scale=1'>"
-            "<meta name='robots' content='noindex, nofollow, noarchive, noimageindex'>"
-            "<title>找不到照片</title></head><body>"
-            "<h3>找不到照片，取件碼可能已過期或不存在。</h3>"
-            f"<p><a href='{config.PICKUP_PAGE_ROUTE}'>重新輸入取件碼</a></p></body></html>",
-            status_code=404,
-        )
+        # 直接給可以重新輸入的頁面，不必先按連結
+        return _pickup_page(request, 404, "not-found")
+    except HTTPException as exc:
+        if exc.status_code != 429:
+            raise
+        return _pickup_page(request, 429, exc.headers[config.RATE_LIMIT_REASON_HEADER], exc.headers)
     try:
         html = web.apply_nonce(web.with_public_theme(web.get_html("download.html")), request.state.csp_nonce).replace(
             "{code}", code

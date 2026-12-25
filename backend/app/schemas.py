@@ -67,6 +67,11 @@ class PasswordConfirmRequest(BaseModel):
     password: str = Field(min_length=1, max_length=config.BACKUP_PASSWORD_MAX_LENGTH)
 
 
+class ResetRequest(PasswordConfirmRequest):
+    # 要一起刪除的「還原前保留的資料」名稱（管理員在確認視窗看到的那幾份）
+    delete_previous: List[str] = Field(default_factory=list, max_length=1000)
+
+
 class BackupKeyFileRequest(BaseModel):
     content: str = Field(min_length=1, max_length=config.BACKUP_KEY_FILE_MAX_BYTES)
 

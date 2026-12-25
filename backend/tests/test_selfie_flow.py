@@ -72,7 +72,7 @@ class SelfieFlowTests(unittest.TestCase):
         with patch.object(
             auth,
             "validate_session",
-            side_effect=lambda token: "admin" if token == "valid-session" else None,
+            side_effect=lambda token, touch=True: "admin" if token == "valid-session" else None,
         ):
             anonymous = self.client.get("/login")
             invalid = self.client.get("/login", cookies={config.SESSION_COOKIE_NAME: "expired-session"})

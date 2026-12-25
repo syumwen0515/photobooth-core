@@ -40,7 +40,16 @@
                 });
             }
 
+            // 重建選項會讓下拉選單跳回第一個字體：記住目前選的（可能還沒儲存）再選回去
+            const select = document.getElementById('idxFont');
+            const selected = select.value;
             optgroup.replaceChildren(...fonts.map(f => new Option(f.family, f.family)));
+            select.value = selected;
+            if (select.selectedIndex === -1) {
+                // 選用中的字型剛被刪除：改用預設字體，並提示尚未儲存
+                select.selectedIndex = 0;
+                select.dispatchEvent(new Event('change'));
+            }
         } catch (_) {}
     }
 

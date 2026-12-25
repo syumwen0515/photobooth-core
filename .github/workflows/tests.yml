@@ -74,6 +74,27 @@ jobs:
         env:
           PB_SETUP_CLEAR_DATA: N
         run: first_run_setup.bat < nul
+      - name: first_run_setup.bat (answer Y, clear data)
+        shell: powershell
+        timeout-minutes: 10
+        env:
+          PB_SETUP_CLEAR_DATA: Y
+        run: |
+          # Seed every settings file and photo folder; all of them must be gone afterwards
+          $storage = 'backend\storage'
+          foreach ($dir in 'incoming', 'thumbs', 'fonts', 'templates', 'bg') { New-Item -ItemType Directory -Force "$storage\$dir" | Out-Null }
+          $files = @('line_config.json', 'ngrok_config.json', 'accounts.json', 'gallery_config.json', 'index_text.json',
+            'fonts_meta.json', 'announcement_config.json', 'selfie_config.json', 'templates.json', 'system_settings.json',
+            'cloudflare_tunnel.json', 'gallery_hidden.json', 'photo_stats.json', 'ngrok_traffic_policy.yml', 'favicon.ico',
+            'bg\bg.jpg', 'bg\bg.webp', 'incoming\a.jpg', 'incoming\b.jpeg', 'incoming\c.png', 'incoming\d.webp', 'incoming\e.heic',
+            'thumbs\t.webp', 'fonts\f.ttf', 'templates\t.png')
+          foreach ($name in $files) { Set-Content "$storage\$name" 'old data' }
+          Set-Content "$storage\photo_codes.json" '{"a.jpg": "ABCDEF"}'
+          cmd /c "first_run_setup.bat < nul"
+          if ($LASTEXITCODE -ne 0) { throw "first_run_setup.bat failed: $LASTEXITCODE" }
+          $left = @($files | Where-Object { Test-Path "$storage\$_" })
+          if ($left.Count) { throw "not cleared: $($left -join ', ')" }
+          if ((Get-Content "$storage\photo_codes.json" -Raw) -ne '{}') { throw 'photo_codes.json was not reset' }
       - name: Run deploy\start-service.ps1 and probe health
         shell: powershell
         env:

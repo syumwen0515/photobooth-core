@@ -23,8 +23,8 @@
     let _confirmReturnFocus = null;
     let _confirmNeedsPassword = false;
 
-    // requirePassword: true 時多顯示密碼欄，確認後回傳輸入的密碼（取消回傳 false）
-    function confirmAction(message, { requirePassword = false } = {}) {
+    // requirePassword: true 時多顯示密碼欄，確認後回傳輸入的密碼（取消回傳 false）；extra 是顯示在訊息下方的元素
+    function confirmAction(message, { requirePassword = false, extra = null } = {}) {
         if (_confirmResolver) return Promise.resolve(false);
         return new Promise(resolve => {
             const modal = document.getElementById('confirmModal');
@@ -35,6 +35,7 @@
             pwWrap.value = '';
             document.getElementById('confirmPasswordWrap').classList.toggle('hidden', !requirePassword);
             document.getElementById('confirmMessage').textContent = message;
+            document.getElementById('confirmExtra').replaceChildren(...(extra ? [extra] : []));
             modal.classList.remove('hidden');
             (requirePassword ? pwWrap : document.getElementById('confirmAcceptBtn')).focus();
         });
@@ -70,6 +71,7 @@
         }
         if (event.key !== 'Tab') return;
         const buttons = [
+            ...document.querySelectorAll('#confirmExtra input'),
             ...(_confirmNeedsPassword ? [document.getElementById('confirmPassword')] : []),
             document.getElementById('confirmCancelBtn'),
             document.getElementById('confirmAcceptBtn'),

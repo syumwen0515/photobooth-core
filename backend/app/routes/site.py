@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from PIL import Image
+from PIL import Image, ImageOps
 from fastapi import APIRouter, Cookie, File, HTTPException, UploadFile
 
 from app import config, photo_metadata, schemas, site_settings, web
@@ -35,6 +35,19 @@ def _validate_favicon(content: bytes) -> bool:
         return False
 
 
+def _png_to_ico(content: bytes) -> bytes:
+    """PNG 轉成多尺寸 ICO；不是正方形時補透明邊，不裁掉內容。"""
+    with Image.open(io.BytesIO(content), formats=("PNG",)) as source:
+        if max(source.size) > config.MAX_FAVICON_PNG_DIMENSION:
+            raise ValueError(f"圖片太大，邊長上限 {config.MAX_FAVICON_PNG_DIMENSION} 像素")
+        image = source.convert("RGBA")
+    side = max(config.FAVICON_ICO_SIZES)
+    image = ImageOps.pad(image, (side, side), Image.LANCZOS, color=(0, 0, 0, 0))
+    buffer = io.BytesIO()
+    image.save(buffer, "ICO", sizes=[(size, size) for size in config.FAVICON_ICO_SIZES])
+    return buffer.getvalue()
+
+
 @router.post(config.ADMIN_FAVICON_ROUTE, tags=["Favicon"])
 async def upload_favicon(
     file: UploadFile = File(...),
@@ -43,13 +56,21 @@ async def upload_favicon(
     web.require_auth(pb_session)
     if not file.filename:
         raise HTTPException(status_code=400, detail="請選擇檔案")
-    if Path(file.filename).suffix.lower() != ".ico":
-        raise HTTPException(status_code=400, detail="僅支援 ICO 格式")
+    ext = Path(file.filename).suffix.lower()
+    if ext not in config.FAVICON_UPLOAD_EXTENSIONS:
+        raise HTTPException(status_code=400, detail="僅支援 PNG 或 ICO 格式")
     content = await web.read_upload_limited(
         file, config.MAX_FAVICON_SIZE_BYTES, "檔案超過 1MB 限制"
     )
     loop = asyncio.get_running_loop()
-    if not await loop.run_in_executor(None, _validate_favicon, content):
+    if ext == ".png":
+        try:
+            content = await loop.run_in_executor(None, _png_to_ico, content)
+        except (Image.DecompressionBombError, Image.DecompressionBombWarning, OSError, SyntaxError):
+            raise HTTPException(status_code=400, detail="無效的 PNG 圖片")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+    elif not await loop.run_in_executor(None, _validate_favicon, content):
         raise HTTPException(status_code=400, detail="無效的 ICO 圖示檔案")
     atomic_write_bytes(config.FAVICON_FILE, content)
     return {"message": "網站圖示已更新"}

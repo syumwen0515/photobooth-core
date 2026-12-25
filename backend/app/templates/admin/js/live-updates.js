@@ -24,6 +24,9 @@
             const data = JSON.parse(event.data);
             if (data.type === 'new_incoming') {
                 prependIncomingCard(data.filename, data.code);
+            } else if (data.type === 'unsupported_incoming') {
+                showToast(t('unsupported.arrived', data.filename), 'error');
+                loadIncoming();
             }
         };
         socket.onerror = () => socket.close();
