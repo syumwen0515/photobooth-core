@@ -89,15 +89,19 @@ async def list_accounts(pb_session: Optional[str] = Cookie(default=None)) -> Dic
 async def add_account(request: schemas.AddAccountRequest, pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, str]:
     # 只有 admin 能新增帳號：一般帳號被盜用時，不能藉此建立後門帳號
     web.require_super_admin(pb_session, "僅 admin 可新增帳號")
+    app_state.audit_note(username=request.username)
     ok, msg = auth.add_account(request.username, request.password)
     if not ok:
         raise HTTPException(status_code=400, detail=msg)
     return {"message": msg}
 
 
-@router.put(f"{config.API_ADMIN_PREFIX}/accounts/{{username}}/password", tags=["Accounts"])
-async def change_password(username: str, request: schemas.ChangePasswordRequest, pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, str]:
+# 帳號名稱放在內容或查詢參數，不放在路徑：舊版建立的名稱可能含有斜線等符號，放在路徑會找不到
+@router.put(f"{config.API_ADMIN_PREFIX}/accounts/password", tags=["Accounts"])
+async def change_password(request: schemas.ChangePasswordRequest, pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, str]:
     operator = web.require_auth(pb_session)
+    username = request.username
+    app_state.audit_note(username=username)
     if operator != config.SUPER_ADMIN_USERNAME and operator != username:
         raise HTTPException(status_code=403, detail="只能修改自己的密碼")
     await web.confirm_password(operator, request.current_password)
@@ -108,9 +112,10 @@ async def change_password(username: str, request: schemas.ChangePasswordRequest,
     return {"message": msg}
 
 
-@router.delete(f"{config.API_ADMIN_PREFIX}/accounts/{{username}}", tags=["Accounts"])
+@router.delete(f"{config.API_ADMIN_PREFIX}/accounts", tags=["Accounts"])
 async def delete_account(username: str, pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, str]:
     operator = web.require_auth(pb_session)
+    app_state.audit_note(username=username)
     if operator != config.SUPER_ADMIN_USERNAME:
         raise HTTPException(status_code=403, detail="僅 admin 可刪除帳號")
     if username == config.SUPER_ADMIN_USERNAME:

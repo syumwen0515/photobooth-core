@@ -59,7 +59,7 @@
         let kept = null;
         try { kept = (await axios.get(`${RESTORE_API}/previous`)).data.entries; } catch (_) {}
         const extra = kept?.length === 0 ? null : _keptCopiesNotice(kept);
-        const password = await confirmAction(t('confirm.reset'), { requirePassword: true, extra });
+        const password = await confirmAction(t('confirm.reset', _incoming.total), { accept: t('reset.btn'), danger: true, requirePassword: true, extra });
         if (!password) return;
         const deleteKept = extra?.querySelector('#resetDeleteKept')?.checked ? kept.map(entry => entry.name) : [];
         const btn = document.getElementById('resetBtn');
@@ -75,7 +75,7 @@
                 ...(remaining.length ? [_keptRemainRow(remaining)] : []),
             );
             resultEl.classList.remove('hidden');
-            if (res.data.ok) showToast(t('msg.saved'));
+            if (res.data.ok) showToast(t('reset.done'));
             else showToast(res.data.message, 'error');
             _incoming.seen.clear();
             loadIncoming();
@@ -93,7 +93,7 @@
             loadSystemSettings();
             loadPreviousStorage();
         } catch (err) {
-            showToast(t('err.resetFail') + (err.response?.data?.detail || ''), 'error');
+            showToast(t('err.resetFail') + errorText(err), 'error');
         } finally {
             btn.disabled = false;
             btn.textContent = t('reset.btn');

@@ -10,14 +10,13 @@
             document.getElementById('idxFont').value       = res.data.font        || 'Noto Sans JP';
             document.getElementById('idxSnowEffect').value = res.data.snow_effect || 'auto';
             saveFormSnapshot('homeText');
-            _settingsLoaded.add('homeText');
+            setLoadState('homeText', 'ready');
         } catch (_) {
-            settingsLoadFailed('homeText');
+            setLoadState('homeText', 'failed');
         }
     }
 
     async function saveIndexText() {
-        if (!(await ensureSettingsLoaded('homeText', loadIndexText))) return;
         try {
             await axios.post(`${API_URL}/api/admin/index-text`, {
                 main_title:  document.getElementById('idxMainTitle').value.trim(),
@@ -29,17 +28,8 @@
             saveFormSnapshot('homeText');
             showToast(t('msg.saved'));
         } catch (err) {
-            showToast(t('err.saveFail') + (err.response?.data?.detail || ''), 'error');
+            showToast(t('err.saveFail') + errorText(err), 'error');
         }
-    }
-
-    function updateAnnouncementCharCount() {
-        const content = document.getElementById('announcementContent').value;
-        const length = Array.from(content).length;
-        const counter = document.getElementById('announcementCharCount');
-        counter.textContent = `${length}/800`;
-        counter.classList.toggle('text-danger', length > 800);
-        document.getElementById('saveAnnouncementBtn').disabled = length > 800;
     }
 
     async function loadAnnouncementSettings() {
@@ -47,22 +37,15 @@
             const res = await axios.get(`${API_URL}/api/admin/announcement-settings`);
             document.getElementById('announcementEnabled').checked = res.data.enabled === true;
             document.getElementById('announcementContent').value = res.data.content || '';
-            updateAnnouncementCharCount();
             saveFormSnapshot('announcement');
-            _settingsLoaded.add('announcement');
-        } catch (err) {
-            _settingsLoaded.delete('announcement');
-            showToast(t('announcement.loadFail') + (err.response?.data?.detail || ''), 'error');
+            setLoadState('announcement', 'ready');
+        } catch (_) {
+            setLoadState('announcement', 'failed');
         }
     }
 
     async function saveAnnouncementSettings() {
-        if (!(await ensureSettingsLoaded('announcement', loadAnnouncementSettings))) return;
         const content = document.getElementById('announcementContent').value;
-        if (Array.from(content).length > 800) {
-            showToast(t('announcement.tooLong'), 'error');
-            return;
-        }
         try {
             await axios.post(`${API_URL}/api/admin/announcement-settings`, {
                 enabled: document.getElementById('announcementEnabled').checked,
@@ -71,7 +54,7 @@
             saveFormSnapshot('announcement');
             showToast(t('msg.saved'));
         } catch (err) {
-            showToast(t('err.saveFail') + (err.response?.data?.detail || ''), 'error');
+            showToast(t('err.saveFail') + errorText(err), 'error');
         }
     }
 

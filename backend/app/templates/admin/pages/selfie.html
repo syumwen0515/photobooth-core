@@ -19,8 +19,8 @@
                         </label>
                     </div>
                     <div class="space-y-1.5">
-                        <label for="selfiePrivacy" class="block text-xs text-sub font-light" data-i18n="selfie.privacy">照片使用說明（顯示在自拍頁，最多 500 字）</label>
-                        <textarea id="selfiePrivacy" class="wa-input w-full" rows="3" maxlength="500" data-i18n-placeholder="selfie.privacyPlaceholder"></textarea>
+                        <label for="selfiePrivacy" class="block text-xs text-sub font-light" data-i18n="selfie.privacy">照片使用說明（顯示在自拍頁）</label>
+                        <textarea id="selfiePrivacy" class="wa-input w-full" rows="3" data-limit="500" data-limit-trim data-limit-save="saveSelfieBtn" data-i18n-placeholder="selfie.privacyPlaceholder"></textarea>
                     </div>
                     <div class="space-y-1.5">
                         <span class="block text-xs text-sub font-light" data-i18n="selfie.kiosk">現場共用平板請開啟這個網址，閒置後會自動回到開始畫面</span>
@@ -65,7 +65,7 @@
             <div class="card-head">
                 <div class="card-title-group tpl-ed-titlebar">
                     <button type="button" id="tplEdBack" class="btn-secondary tpl-ed-back" data-i18n="tpled.back">← 模板列表</button>
-                    <input id="tplEdName" class="wa-input tpl-ed-name" maxlength="40" data-i18n-aria="tpled.name" aria-label="模板名稱">
+                    <input id="tplEdName" class="wa-input tpl-ed-name" data-i18n-aria="tpled.name" aria-label="模板名稱">
                     <span id="tplEdMeta" class="card-desc"></span>
                 </div>
                 <div class="card-head-actions">

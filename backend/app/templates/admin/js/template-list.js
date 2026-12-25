@@ -18,7 +18,10 @@
             _tplList.items = res.data.templates;
             setOverview({ templates: _tplList.items.length });
             renderTemplateList();
-        } catch (_) {}
+            setLoadState('templates', 'ready');
+        } catch (_) {
+            setLoadState('templates', 'failed');
+        }
     }
 
     function renderTemplateList() {
@@ -76,12 +79,13 @@
         delBtn.className = 'btn-secondary';
         delBtn.textContent = t('tpl.delete');
         delBtn.addEventListener('click', async () => {
-            if (!await confirmAction(t('tpl.deleteConfirm', tpl.name))) return;
+            if (!await confirmAction(t('tpl.deleteConfirm', tpl.name), { accept: t('tpl.deleteAccept'), danger: true })) return;
             try {
                 await axios.delete(`${API_URL}/api/admin/templates/${tpl.id}`);
+                showToast(t('tpl.deleted', tpl.name));
                 loadTemplates();
             } catch (err) {
-                showToast(t('err.delFail') + (err.response?.data?.detail || ''), 'error');
+                showToast(t('err.delFail') + errorText(err), 'error');
             }
         });
         btns.append(editBtn, delBtn);
@@ -104,10 +108,17 @@
         row.replaceChildren(name, pen);
     }
 
+    const TEMPLATE_NAME_MAX = 40;  // 與 config.py 相同
+
+    function templateNameTooLong(name) {
+        const length = Array.from(name).length;
+        if (length > TEMPLATE_NAME_MAX) showToast(t('tpl.nameTooLong', length, TEMPLATE_NAME_MAX), 'error');
+        return length > TEMPLATE_NAME_MAX;
+    }
+
     function _renderNameEdit(row, tpl) {
         const input = document.createElement('input');
         input.className = 'wa-input';
-        input.maxLength = 40;
         input.value = tpl.name;
         input.setAttribute('aria-label', t('tpled.name'));
         const ok = document.createElement('button');
@@ -119,6 +130,7 @@
         const save = async () => {
             const value = input.value.trim();
             if (!value) { showToast(t('tpl.nameEmpty'), 'error'); input.focus(); return; }
+            if (templateNameTooLong(value)) { input.focus(); return; }
             if (value === tpl.name) { _renderNameView(row, tpl); return; }
             ok.disabled = true;
             try {
@@ -128,7 +140,7 @@
                 _renderNameView(row, tpl);
             } catch (err) {
                 ok.disabled = false;
-                showToast(t('err.saveFail') + (err.response?.data?.detail || ''), 'error');
+                showToast(t('err.saveFail') + errorText(err), 'error');
             }
         };
         ok.addEventListener('click', save);
@@ -169,7 +181,7 @@
         const form = new FormData();
         form.append('file', file);
         try {
-            const res = await axios.post(`${API_URL}/api/admin/templates`, form);
+            const res = await trackTransfer(axios.post(`${API_URL}/api/admin/templates`, form));
             await loadTemplates();
             if (res.data.slots.length) {
                 showToast(t('tpl.uploaded'));
@@ -178,7 +190,7 @@
                 openTemplateEditor(res.data.id);
             }
         } catch (err) {
-            showToast(t('tpl.uploadFail') + (err.response?.data?.detail || ''), 'error');
+            showToast(t('tpl.uploadFail') + errorText(err), 'error');
         }
     }
 

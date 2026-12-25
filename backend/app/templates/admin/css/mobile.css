@@ -81,7 +81,6 @@
 
             /* 帳號列：按鈕縮小一點以容納名稱 */
             .account-row .account-action { min-height: 40px; padding: 0 12px; }
-            .account-row > span { min-width: 0; overflow-wrap: anywhere; }
 
             /* 日誌／操作紀錄篩選：下拉並排、搜尋獨立一行 */
             .logs-toolbar { gap: 0.5rem 0.75rem; }
@@ -89,5 +88,7 @@
             .logs-query { flex: 1 1 100%; min-width: 0; }
             .logs-check { min-height: 32px; }
 
-            .toast { left: 0.75rem; right: 0.75rem; bottom: calc(0.75rem + env(safe-area-inset-bottom)); max-width: none; }
+            .toast-stack { left: 0.75rem; right: 0.75rem; bottom: calc(0.75rem + env(safe-area-inset-bottom)); align-items: stretch; max-width: none; }
+            #toastErrors { align-items: stretch; }
+            .toast-close { width: 44px; height: 44px; margin: -12px -8px -12px 0; }
         }

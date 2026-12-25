@@ -183,7 +183,7 @@
         btn.disabled = true;
         _setRestoreProgress(`${t('restore.uploading')} 0%`, 0);
         try {
-            const res = await axios.post(`${RESTORE_API}/upload`, file, {
+            const res = await trackTransfer(axios.post(`${RESTORE_API}/upload`, file, {
                 headers: {
                     'Content-Type': 'application/octet-stream',
                     'X-Backup-Filename': encodeURIComponent(file.name),
@@ -194,13 +194,13 @@
                     _setRestoreProgress(
                         `${t('restore.uploading')} ${pct}%（${_formatBytes(e.loaded)} / ${_formatBytes(e.total || file.size)}）`, pct);
                 },
-            });
+            }));
             document.getElementById('restoreFile').value = '';
             document.getElementById('restoreKeyFile').value = '';
             await _submitRestoreKey(res.data.pending.id, keyContent);
         } catch (err) {
             _setRestoreProgress(null);
-            showToast(t('restore.failedAction') + (err.response?.data?.detail || err.message || ''), 'error');
+            showToast(t('restore.failedAction') + errorText(err), 'error');
         } finally {
             btn.disabled = false;
         }
@@ -212,7 +212,7 @@
             _setRestoreProgress(t('restore.verifying'), 100);
             _scheduleRestorePoll();
         } catch (err) {
-            showToast(t('restore.failedAction') + (err.response?.data?.detail || err.message || ''), 'error');
+            showToast(t('restore.failedAction') + errorText(err), 'error');
             loadRestoreStatus();
         }
     }
@@ -241,7 +241,7 @@
 
     async function confirmRestore() {
         if (!_restorePendingId) return;
-        const password = await confirmAction(t('restore.confirmDialog'), { requirePassword: true });
+        const password = await confirmAction(t('restore.confirmDialog'), { accept: t('restore.confirmAccept'), danger: true, requirePassword: true });
         if (!password) return;
         const btn = document.getElementById('restoreConfirmBtn');
         btn.disabled = true;
@@ -252,7 +252,7 @@
             _setRestoreProgress(t('restore.running'), 100);
             _scheduleRestorePoll();
         } catch (err) {
-            showToast(t('restore.failedAction') + (err.response?.data?.detail || ''), 'error');
+            showToast(t('restore.failedAction') + errorText(err), 'error');
         } finally {
             btn.disabled = false;
         }
@@ -261,8 +261,11 @@
     async function cancelRestore() {
         try {
             await axios.delete(`${RESTORE_API}/upload`);
-        } catch (_) {}
-        renderRestorePending(null);
+            renderRestorePending(null);
+            showToast(t('restore.cancelled'));
+        } catch (err) {
+            showToast(t('restore.failedAction') + errorText(err), 'error');
+        }
     }
 
     async function loadPreviousStorage() {
@@ -301,7 +304,7 @@
     }
 
     async function deletePreviousStorage(name, btn) {
-        const password = await confirmAction(t('restore.previousConfirm'), { requirePassword: true });
+        const password = await confirmAction(t('restore.previousConfirm'), { accept: t('restore.previousAccept'), danger: true, requirePassword: true });
         if (!password) return;
         btn.disabled = true;
         try {
@@ -310,7 +313,7 @@
             loadPreviousStorage();
         } catch (err) {
             btn.disabled = false;
-            showToast(t('restore.failedAction') + (err.response?.data?.detail || ''), 'error');
+            showToast(t('restore.failedAction') + errorText(err), 'error');
         }
     }
 

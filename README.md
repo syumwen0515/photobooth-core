@@ -81,7 +81,7 @@ photobooth-core/
 │       ├── selfie_config.json     # 自拍活動開關、隱私告知、平板閒置秒數（按需生成）
 │       ├── line_config.json
 │       ├── ngrok_config.json
-│       ├── tunnel_state.json      # 外網通道是否執行中，重開後用來恢復（按需生成）
+│       ├── tunnel_state.json      # 外網連線是否執行中，重開後用來恢復（按需生成）
 │       ├── photo_codes.json
 │       └── index_text.json        # 首頁文字設定（按需生成）
 ├── .github/workflows/tests.yml
@@ -140,7 +140,7 @@ set PORT=8080 && start.bat    # Windows (cmd)
 ```
 ngrok 隧道會自動使用伺服器實際監聽的 port，無須手動填寫。
 
-若已訂閱 ngrok 並設定自訂網域（Domains），可在後台「外網穿透」填入「自訂網域」（如 `photo.example.com`），或以 `NGROK_DOMAIN` 環境變數指定；留空則使用 ngrok 免費隨機網域。
+若已訂閱 ngrok 並設定自訂網域（Domains），可在後台「連線 → 外網連線（ngrok）」填入「自訂網域」（如 `photo.example.com`），或以 `NGROK_DOMAIN` 環境變數指定；留空則使用 ngrok 免費隨機網域。
 
 ### Cloudflare Tunnel（ngrok 以外的另一種對外發布方式）
 
@@ -182,7 +182,7 @@ ngrok 隧道會自動使用伺服器實際監聽的 port，無須手動填寫。
 - 將服務交由 OS service manager / process supervisor 常駐並自動重啟；將 stdout/stderr 收集至受控、有輪替與容量限制的日誌系統。部署監控應輪詢 `/health/live` 和 `/health/ready`，並對非 200 與磁碟空間告警。
 - 定期備份整個 `backend/storage/`（後台「系統 → 備份與還原」或 CLI，見下節），並在正式使用前演練還原；完整備份含帳號雜湊、LINE/ngrok 憑證及照片，應儲存在 repository 外的受限或加密位置。加密備份的 `.pbkey` 金鑰檔須與備份檔分開保存。
 - 目前不會自動清除照片；上線前應制定保留期限與人工清理流程，並監控 `storage/` 所在磁碟空間。
-- 在使用客戶自拍或公開 Gallery 前，營運方應提供拍攝目的、公開範圍、保存期限、刪除方式及聯絡窗口的清楚告知；不要假設瀏覽器端防另存能阻止用戶保存已收到的影像。
+- 在使用客戶自拍或公開相簿 前，營運方應提供拍攝目的、公開範圍、保存期限、刪除方式及聯絡窗口的清楚告知；不要假設瀏覽器端防另存能阻止用戶保存已收到的影像。
 - 正式部署前執行回歸測試：`cd backend && ../.venv/bin/python -m pytest -q tests`（開發環境依賴見 `backend/requirements-dev.lock.txt`）。
 - 瀏覽器測試（選用）：在開發用的虛擬環境安裝 `backend/requirements-e2e.lock.txt` 並執行 `python -m playwright install chromium`，再於 `backend/` 執行 `python -m pytest -q e2e`。測試使用暫存資料夾，不會動到現有照片。
 - 完整步驟見 [`deploy/README.md`](deploy/README.md)。不可使用多個 Uvicorn worker；狀態不會跨程序共享。
@@ -295,10 +295,10 @@ HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/�
 - [x] 帳號管理（新增 / 刪除 / 改密碼，密碼最短 12 字元；改密碼使用頁內 Modal + 密碼遮罩 + 確認欄位，不使用明碼 `prompt()`）
 - [x] 首頁底圖上傳 / 刪除（自動輸出 JPEG + WebP 雙格式）
 - [x] 管理員上傳 / 移除網站圖示（PNG 或 ICO，最大 1 MB；iPhone 主畫面圖示自動產生；未設定時 `/favicon.ico` 回傳 204）
-- [x] 首頁文字客製化（主標題 / 副標題 / 中段文字 / 字體）
+- [x] 首頁文字客製化（主標題 / 副標題 / 中段文字 / 字型）
 - [x] 首頁聖誕雪花特效：隨機飄落、停留約 3 分鐘底部積雪到上限（視窗高約 5%，最高 44px）；不攔截點擊、離開畫面或分頁隱藏時暫停、「減少動態」時只顯示靜態積雪。後台「網站 → 首頁內容」的「首頁文字」可選自動（12/1～1/6）／一律開啟／關閉
   - 堆雪人彩蛋：按住積雪左右拖動會滾出雪球（吃掉經過的積雪，半徑最多約視窗高 5%），雪球不是正圓、滾動時跟著轉。把小雪球拿到大雪球上方放開，會受重力掉下去，正好落在頂上才疊上去（帶一點下沉回彈），擦到邊或太大就從旁邊滑落；疊兩到三顆就融成一個雪人（仿 Claude 的雪人彩蛋：同色扁平雪層、柔軟相連的輪廓、平底、灰色小眼睛、由粗到細的胡蘿蔔鼻子、灰色 Y 字樹枝手；落定後手從身體裡伸出、眼睛彈出、鼻子伸長，電腦版眼睛和鼻子會跟著滑鼠轉）。只有按在積雪或雪球上才會攔下手勢，按鈕與其他區域照常點擊、捲動；雪人只存在這次瀏覽，沒有教學提示
-- [x] 自訂字型上傳（TTF / OTF / WOFF / WOFF2，最大 20 MB，**支援多選批次上傳**，可在字體選單選用）
+- [x] 自訂字型上傳（TTF / OTF / WOFF / WOFF2，最大 20 MB，**支援多選批次上傳**，可在字型選單選用）
 - [x] 相機照片自動監聽（Watchdog）
 - [x] WebSocket 即時推播到管理後台（連線管理使用 set，斷線移除 O(1)）
 - [x] 取件碼自動指派（6 碼，去除易混淆字元 0/O/1/I）
@@ -306,7 +306,7 @@ HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/�
 - [x] 網頁取件（`/pickup`）：不經 LINE，直接在網頁輸入取件碼領取照片；首頁有入口
 - [x] 縮圖快取系統（480px WebP，`storage/thumbs/`，新照片預先生成、缺少時按需生成；以 `FileResponse` 串流回傳；刪除/清除照片時同步移除管理端與公開縮圖兩份快取）
 - [x] LINE BOT 整合（Webhook / 輸入取件碼查詢）
-- [x] ngrok 外網穿透（API + 管理 UI）
+- [x] ngrok 外網連線（API + 管理 UI）
 - [x] Cloudflare Tunnel 對外發布（快速／具名通道、後台下載 cloudflared、真實客人 IP）
 - [x] 系統一鍵重置（僅 `admin`；清除所有照片與縮圖、取件碼、底圖、首頁文字、公告、Gallery／自拍設定與模板、自訂字型、網站圖示、LINE、ngrok 與 Cloudflare Tunnel 設定；帳號不受影響）
 - [x] 後台加密備份（僅 `admin`；每份備份配一把專屬 `.pbkey` 金鑰，伺服器不保存金鑰）與上傳還原（維護模式、完整解密驗證、保留還原前資料），詳見[備份與還原](#備份與還原)
@@ -322,8 +322,8 @@ HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/�
 - [x] 管理後台多語系（正體中文 / 英文，`data-i18n` 屬性 + `TRANSLATIONS` 物件，偏好存 `localStorage`）
 - [x] **全頁面多語系擴展**（login / index / download 全部支援 zh-TW / en；自動偵測 `navigator.language`，`zh` 開頭→繁中，其餘→英文；`localStorage('pb-lang')` 跨頁持久化，admin.html 手動切換後其他頁面跟隨）
 - [x] login.html / download.html UI 改版（移除 Tailwind CDN；統一 frame-corner / vertical-label 視覺語言）
-- [x] 公開照片集 Gallery（首頁向下捲動切換；scroll-snap 兩區塊設計）
-- [x] 公開 Gallery 縮圖保護（Canvas + 浮水印 + 480px 低解析度；前端攔截只降低一般另存便利，不能阻止使用者擷取已傳至瀏覽器的資料）
+- [x] 公開相簿（首頁向下捲動切換；scroll-snap 兩區塊設計）
+- [x] 公開相簿 縮圖保護（Canvas + 浮水印 + 480px 低解析度；前端攔截只降低一般另存便利，不能阻止使用者擷取已傳至瀏覽器的資料）
 - [x] 取件頁下載流程（`<img>` 顯示縮圖，fetch 下載原圖；**下載按鈕優先使用 Web Share API**，iOS 15+ / Android 86+ 可直接分享或存入相簿；不支援時使用 blob URL 下載）
 - [x] 取件頁下載進度條（`ReadableStream` 逐塊讀取；有 `Content-Length` 顯示 0–100% 進度條；無則顯示 shimmer 動畫 + 已接收 bytes；完成後自動淡出；**Web Share API 僅在觸控設備觸發**，桌機直接下載不跳分享視窗）
 - [x] 取件頁照片顯示修正（`<img>` + WebP/JPEG 自動切換 + ngrok 攔截繞過）：`<img>` 取代 canvas + blob URL；`/api/photo/{code}/thumb` 依 `Accept` header 自動回 WebP 或 JPEG；預覽圖改用 `fetch()` 載入並帶 `ngrok-skip-browser-warning: 1` header（ngrok free tier 對子資源也可能回 HTML 警告頁），下載按鈕同步修正；`-webkit-touch-callout: none` 阻止 iOS 長按儲存
@@ -350,6 +350,9 @@ HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/�
   - **CSRF 防護**：登入及管理端狀態變更須提供與 Cookie 綁定的 CSRF token；有 Origin 時也會驗證。login form 由 axios 提交，不使用原生 `method`／`action`
   - **跨域 JS 來源消除**（Low/Medium）：`index.html` 移除 Tailwind CDN 後，公開頁面不再載入外部 JS（當時 admin.html 保留 Tailwind CDN，之後已移除）
 - [x] **admin.html 互動功能回歸修復**（ZAP 修補後遺症）：ZAP 修補將 `style="display:none"` 移至 CSS 規則後，JS 中 `element.style.display = ''` 無法再顯示元素（空字串只清除 inline style，CSS 規則仍生效）；修復：`#gallerySettingsMsg` 的顯示改為 `style.display = 'inline'`；`showUploadPanel()` 的可見性判斷改用 `getComputedStyle(panel).display === 'none'`，且改為 `style.display = 'block'`
+- [x] 後台操作防呆：刪除類視窗預設停在「取消」並寫明張數與後果；設定讀取失敗時顯示「重試」，讀到之前不能儲存；文字超過上限時說明超過幾個字；錯誤訊息保留到手動關閉或重做同一個操作
+- [x] 後台「上一頁」回到剛才的頁面（有未儲存的變更會先詢問），視窗開著時只關閉視窗；上傳中關閉分頁會提醒
+- [x] 照片、首頁底圖與網站圖示共用右下角的上傳進度；其他管理員刪除照片時畫面同步更新
 
 ## 工作流程
 
@@ -415,14 +418,14 @@ HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/�
 | 方法 | 端點 | 說明 |
 |------|------|------|
 | GET | `/api/admin/accounts` | 帳號列表（含 `current` 目前登入者、`super_admin`）|
-| POST | `/api/admin/accounts` | 新增帳號 |
-| PUT | `/api/admin/accounts/{username}/password` | 改密碼（僅本人；`admin` 可改任何人，否則 403）|
-| DELETE | `/api/admin/accounts/{username}` | 刪除帳號（僅 `admin` 可刪，且 `admin` 本身不可刪）|
+| POST | `/api/admin/accounts` | 新增子帳號（僅 `admin`；名稱 2 到 32 個字，只能使用中文、英文、數字、`_`、`-` 與 `.`）|
+| PUT | `/api/admin/accounts/password` | 改密碼，帳號放在 body 的 `username`（僅本人；`admin` 可改任何人，否則 403）|
+| DELETE | `/api/admin/accounts?username=` | 刪除帳號，舊規則建立的任何名稱都能刪（僅 `admin` 可刪，且 `admin` 本身不可刪）|
 
 ### 首頁底圖
 | 方法 | 端點 | 說明 |
 |------|------|------|
-| POST | `/api/admin/upload-bg` | 上傳底圖 |
+| POST | `/api/admin/upload-bg` | 上傳底圖（依照片方向轉正；處理完成後才替換舊圖）|
 | DELETE | `/api/admin/bg` | 刪除底圖 |
 | GET | `/api/admin/bg-status` | 底圖狀態（需登入） |
 
@@ -440,10 +443,10 @@ HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/�
 | 方法 | 端點 | 說明 |
 |------|------|------|
 | GET | `/api/index-text` | 取得首頁文字設定（公開）|
-| POST | `/api/admin/index-text` | 儲存首頁文字設定（含 `snow_effect`: `auto`／`on`／`off`，省略時沿用原設定）|
+| POST | `/api/admin/index-text` | 儲存首頁文字設定（含 `snow_effect`: `auto`／`on`／`off`，省略時沿用原設定；主標題與副標題最多 30 字、中段文字最多 60 字，超過時回 400）|
 
 ### 系統公告
-後台「網站 → 首頁內容」可啟用／停用首頁右上角公告，並編輯最多 800 字的 Markdown。公告預設停用；首頁只在開關啟用且內容非空時顯示。訪客關閉公告後，它只會在目前頁面載入期間隱藏，重新整理後會再依管理員設定顯示。支援 CommonMark 與表格等擴充語法；渲染結果經 HTML allowlist 清理後才呈現。
+後台「網站 → 首頁內容」可啟用／停用首頁右上角公告，並編輯最多 800 字的 Markdown。公告預設停用；首頁只在開關啟用且內容非空時顯示。訪客關閉公告後，同一則不再顯示，內容更新後才會再出現。支援 CommonMark 與表格等擴充語法；渲染結果經 HTML allowlist 清理後才呈現。
 
 | 方法 | 端點 | 說明 |
 |------|------|------|
@@ -466,7 +469,7 @@ HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/�
 | GET | `/api/admin/incoming/thumb/{filename}` | 取得縮圖（480px；依 `Accept` 回傳 WebP 或 JPEG，有快取）|
 | PUT | `/api/admin/incoming/{filename}/gallery` | 設定單張照片是否在首頁相簿公開（`{"hidden": true}`）；不影響取件 |
 | DELETE | `/api/admin/incoming/{filename}` | 刪除單張 |
-| DELETE | `/api/admin/incoming` | 清除全部 |
+| DELETE | `/api/admin/incoming` | 清除全部（需要密碼）|
 | POST | `/api/admin/open-incoming-folder` | 以系統檔案總管開啟 incoming 資料夾（僅限本機，遠端回傳 403）|
 
 ### ngrok
@@ -492,7 +495,7 @@ HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/�
 | POST | `/api/admin/cloudflare/start` | 啟動（ngrok 執行中回 409）|
 | POST | `/api/admin/cloudflare/stop` | 停止 |
 
-### 外網通道狀態
+### 外網連線狀態
 | 方法 | 端點 | 說明 |
 |------|------|------|
 | GET | `/api/admin/tunnel/status` | ngrok 與 Cloudflare 共用的狀態：執行中、重試中、已中斷、網址、確認時間（後台每 30 秒查詢，不延長登入時間）|
@@ -506,17 +509,17 @@ HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/�
 | POST | `/api/admin/line/verify` | 重新測試目前的憑證（僅 admin）|
 | POST | `/api/line/webhook` | LINE Webhook 接收端 |
 
-### 公開照片集（Gallery）
+### 公開相簿
 | 方法 | 端點 | 說明 |
 |------|------|------|
 | GET | `/api/gallery` | 照片列表（公開，新的在前；`offset`、`limit` 分批，一批預設 60 張、最多 200 張；含 `enabled`、總張數 `count`、`wm_version`；每個 IP 的次數上限同 `PUBLIC_RATE_LIMIT`，另外計數）|
 | GET | `/api/gallery/thumb/{filename}` | 公開縮圖（480px；依 `Accept` 回傳含浮水印的 WebP 或 JPEG，MD5 hash 快取；接受 `?v=` query 用於瀏覽器快取失效）|
 
-### Gallery 設定
+### 公開相簿設定
 | 方法 | 端點 | 說明 |
 |------|------|------|
-| GET | `/api/admin/gallery-settings` | 取得 Gallery 設定（需登入）|
-| POST | `/api/admin/gallery-settings` | 儲存 Gallery 設定（`enabled`、`watermark_text`）；浮水印變更時自動清除公開縮圖快取 |
+| GET | `/api/admin/gallery-settings` | 取得公開相簿設定（需登入）|
+| POST | `/api/admin/gallery-settings` | 儲存公開相簿設定（`enabled`、`watermark_text`，最多 40 字）；浮水印變更時自動清除公開縮圖快取 |
 
 ### 活動統計與儲存空間
 | 方法 | 端點 | 說明 |
@@ -571,7 +574,7 @@ LINE 交付沿用現有流程：客戶在 LINE 輸入取件碼取得 `/download/
 ### 即時通訊
 | 方法 | 端點 | 說明 |
 |------|------|------|
-| WS | `/ws/photos` | 新照片即時推播（需登入）|
+| WS | `/ws/photos` | 新照片（`new_incoming`）、不能使用的檔案（`unsupported_incoming`）與照片已刪除（`photos_deleted`，含張數 `count`）的即時通知（需登入）|
 
 ## 環境變數
 
@@ -683,13 +686,13 @@ cd /path/to/photobooth-core/backend
 
 ### LINE BOT 無法收到訊息
 1. 到後台「連線 → LINE BOT」按「重新測試」，確認顯示官方帳號名稱
-2. 確認外網通道（ngrok 或 Cloudflare Tunnel）已啟動
+2. 確認外網連線（ngrok 或 Cloudflare Tunnel）已啟動
 3. 在 LINE Developers Console 設定 Webhook URL 為管理後台顯示的網址
 4. 啟用 Use webhook 選項
 5. 後台提醒 Channel Secret 不符時，請重新填入（Secret 要等 LINE 送來第一則訊息才能確認）
 6. 群組裡只回覆取件碼，不回其他訊息
 
-### 外網通道中斷
+### 外網連線中斷
 - 意外中斷會自動重試 10 次，間隔逐漸拉長，全部約 30 分鐘；都失敗時總覽會顯示警告，請檢查網路後手動啟動
 - 服務停止時通道還在執行，重新啟動後會自動恢復；手動停止的不會恢復
 - 沒有固定網域的通道（ngrok 免費隨機網址、Cloudflare 快速通道）恢復後網址可能改變，已印出或已分享的 QR code 會失效；正式活動請用固定網域
@@ -709,7 +712,7 @@ cd /path/to/photobooth-core/backend
 | 深/淺色模式切換 | login / index | 🚧 規劃中 | 尚未擴展 |
 | 多語系（i18n）| admin.html | ✅ 完成 | `TRANSLATIONS` 物件 + `data-i18n`，支援 zh-TW / en |
 | 多語系（i18n）| login / index / download | ✅ 完成 | 自動偵測瀏覽器語言；TRANSLATIONS + applyLang + data-i18n；偏好跨頁持久化 |
-| Gallery 管理後台控制 | admin.html | ✅ 完成 | 首頁 tab 的 Gallery 設定卡片：開/關切換（toggle switch）+ 浮水印文字自訂；浮水印變更自動清伺服器快取並以 `wm_version` 使瀏覽器快取失效 |
+| 公開相簿後台控制 | admin.html | ✅ 完成 | 「網站 → 首頁內容」的「公開相簿」卡片：開/關切換（toggle switch）+ 浮水印文字自訂；浮水印變更自動清伺服器快取並以 `wm_version` 使瀏覽器快取失效 |
 | 系統公告 | index.html / admin.html | ✅ 完成 | 後台設定首頁公告開關與最多 800 字 Markdown；首頁右上角顯示安全清理後的 CommonMark／表格內容，可關閉至重新載入頁面 |
 | 模板自動偵測 + 客戶自拍合成 | admin.html / app.html | ✅ 完成 | 後台上傳含透明區域的 PNG 自動偵測槽位（可微調）；`/app` 自拍頁依槽位順序拍攝後合成，結果進入取件碼流程；後台照片卡片可用瀏覽器列印，硬體相機控制未實作 |
 | 管理員網頁上傳照片 | admin.html | ✅ 完成 | 照片 tab 新增「上傳照片」按鈕；多選 JPG / PNG / WebP；自動安全命名 + 取件碼；即時插卡並廣播 WebSocket |

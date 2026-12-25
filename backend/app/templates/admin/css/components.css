@@ -210,11 +210,10 @@
 
         /* Upload float panel */
         #uploadFloatPanel {
-            position: fixed;
-            bottom: 1.5rem;
-            right: 1.5rem;
-            z-index: 9999;
-            width: 300px;
+            flex: none;
+            align-self: flex-end;
+            width: min(300px, 100%);
+            pointer-events: auto;
         }
         @keyframes slideUpIn {
             from { opacity: 0; transform: translateY(10px); }

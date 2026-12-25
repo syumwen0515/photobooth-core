@@ -56,7 +56,7 @@
             }
         } catch (err) {
             if (seq === _logsSeq && err.response?.status !== 403) {
-                showToast(t('logs.loadFail') + (err.response?.data?.detail || ''), 'error');
+                showToast(t('logs.loadFail') + errorText(err), 'error');
             }
         }
     }
@@ -87,7 +87,7 @@
             const res = await axios.get(`${LOGS_API}/download`, {params: _logsParams(), responseType: 'blob'});
             _saveBlob(res, 'photobooth.log');
         } catch (err) {
-            showToast(t('logs.downloadFail') + (await _errorDetail(err)), 'error');
+            showToast(t('logs.downloadFail') + await _errorDetail(err), 'error');
         } finally {
             btn.disabled = false;
         }

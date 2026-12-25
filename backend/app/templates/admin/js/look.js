@@ -5,14 +5,20 @@
         try {
             const res = await axios.get(`${API_URL}/api/admin/bg-status`);
             applyBgUI(res.data.exists, res.data.url, res.data.version);
-        } catch (_) {}
+            setLoadState('background', 'ready');
+        } catch (_) {
+            setLoadState('background', 'failed');
+        }
     }
 
     async function loadFaviconStatus() {
         try {
             const res = await axios.get(`${API_URL}/api/admin/favicon-status`);
             applyFaviconUI(res.data.exists, res.data.version);
-        } catch (_) {}
+            setLoadState('favicon', 'ready');
+        } catch (_) {
+            setLoadState('favicon', 'failed');
+        }
     }
 
     // 網址帶檔案版本：同一張圖重新整理時直接用瀏覽器快取，換圖後版本改變才重新下載
@@ -28,30 +34,23 @@
         else img.removeAttribute('src');
     }
 
-    async function uploadFavicon(input) {
-        const file = input.files[0];
-        if (!file) return;
-        const formData = new FormData();
-        formData.append('file', file);
-        try {
-            await axios.post(`${API_URL}/api/admin/favicon`, formData, {
-                headers: { 'Content-Type': 'multipart/form-data' }
-            });
-            await loadFaviconStatus();
-        } catch (err) {
-            showToast(t('err.uploadFail') + (err.response?.data?.detail || ''), 'error');
-        } finally {
-            input.value = '';
-        }
+    function uploadFavicon(input) {
+        const files = Array.from(input.files);
+        input.value = '';
+        enqueueUploads(files, '/api/admin/favicon', () => {
+            showToast(t('favicon.updated'));
+            return loadFaviconStatus();
+        });
     }
 
     async function deleteFavicon() {
-        if (!await confirmAction(t('confirm.deleteFavicon'))) return;
+        if (!await confirmAction(t('confirm.deleteFavicon'), { accept: t('favicon.delete'), danger: true })) return;
         try {
             await axios.delete(`${API_URL}/api/admin/favicon`);
             applyFaviconUI(false);
+            showToast(t('favicon.deleted'));
         } catch (err) {
-            showToast(t('err.faviconDeleteFail') + (err.response?.data?.detail || ''), 'error');
+            showToast(t('err.faviconDeleteFail') + errorText(err), 'error');
         }
     }
 
@@ -83,30 +82,23 @@
         }
     }
 
-    async function uploadBg(input) {
-        const file = input.files[0];
-        if (!file) return;
-        const formData = new FormData();
-        formData.append('file', file);
-        try {
-            await axios.post(`${API_URL}/api/admin/upload-bg`, formData, {
-                headers: { 'Content-Type': 'multipart/form-data' }
-            });
-            await loadBgStatus();
-        } catch (err) {
-            showToast(t('err.uploadFail') + (err.response?.data?.detail || ''), 'error');
-        } finally {
-            input.value = '';
-        }
+    function uploadBg(input) {
+        const files = Array.from(input.files);
+        input.value = '';
+        enqueueUploads(files, '/api/admin/upload-bg', () => {
+            showToast(t('bg.updated'));
+            return loadBgStatus();
+        });
     }
 
     async function deleteBg() {
-        if (!await confirmAction(t('confirm.deleteBg'))) return;
+        if (!await confirmAction(t('confirm.deleteBg'), { accept: t('bg.delete'), danger: true })) return;
         try {
             await axios.delete(`${API_URL}/api/admin/bg`);
             applyBgUI(false, null);
+            showToast(t('bg.deleted'));
         } catch (err) {
-            showToast(t('err.bgDeleteFail') + (err.response?.data?.detail || ''), 'error');
+            showToast(t('err.bgDeleteFail') + errorText(err), 'error');
         }
     }
 

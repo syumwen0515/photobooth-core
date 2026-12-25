@@ -37,6 +37,13 @@ async def read_upload_limited(file: UploadFile, max_bytes: int, detail: str) -> 
     return content
 
 
+def check_length(label: str, value: str, limit: int) -> str:
+    """超過上限時說明原因，不自動切掉使用者打的字。"""
+    if len(value) > limit:
+        raise HTTPException(status_code=400, detail=f"「{label}」最多 {limit} 字，目前 {len(value)} 字")
+    return value
+
+
 def require_auth(pb_session: Optional[str], *, touch: bool = True) -> str:
     """touch=False：頁面在背景定時查詢用，不延長閒置期限。"""
     username = auth.validate_session(pb_session, touch=touch)

@@ -62,14 +62,14 @@
     }
 
     async function resetStats() {
-        if (!await confirmAction(t('stats.resetConfirm'))) return;
+        if (!await confirmAction(t('stats.resetConfirm'), { accept: t('stats.reset'), danger: true })) return;
         try {
             const res = await axios.post(`${API_URL}/api/admin/stats/reset`);
             _stats = res.data;
             renderStats();
             showToast(t('stats.resetDone'));
         } catch (err) {
-            showToast(t('err.saveFail') + (err.response?.data?.detail || ''), 'error');
+            showToast(t('err.saveFail') + errorText(err), 'error');
         }
     }
 

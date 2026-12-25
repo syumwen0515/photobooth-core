@@ -55,7 +55,7 @@
             clearTimeout(_backupPollTimer);
             renderBackupJob(res.data.job);
         } catch (err) {
-            showToast(t('backup.failed') + (err.response?.data?.detail || ''), 'error');
+            showToast(t('backup.failed') + errorText(err), 'error');
             loadBackupStatus();
         } finally {
             btn.disabled = false;
@@ -72,7 +72,7 @@
                 if (job.state === 'ready' && _backupLastRunning === job.id) _backupLastRunning = null;
             } catch (err) {
                 renderBackupJob(null);
-                showToast(t('backup.failed') + (err.response?.data?.detail || ''), 'error');
+                showToast(t('backup.failed') + errorText(err), 'error');
             }
         }, 1000);
     }

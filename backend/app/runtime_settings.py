@@ -121,19 +121,32 @@ class RuntimeSettings:
         return items
 
     # ── 驗證 ────────────────────────────────────────────────
+    @staticmethod
+    def _label(spec: Mapping[str, Any]) -> str:
+        return spec.get("label", spec["key"])
+
+    @staticmethod
+    def _shown(spec: Mapping[str, Any], value: int) -> str:
+        """換算成畫面上的單位，例如 300 秒顯示成 5。"""
+        shown = value / spec.get("ui_scale", 1)
+        return str(int(shown)) if shown == int(shown) else str(round(shown, 2))
+
     def _validate(self, key: str, value: Any) -> Any:
         spec = self._specs.get(key)
         if spec is None:
             raise SettingsValidationError(f"未知的設定：{key}")
+        label = self._label(spec)
         if spec["kind"] == "int":
             if isinstance(value, bool) or not isinstance(value, int):
-                raise SettingsValidationError(f"{key} 必須是整數")
+                raise SettingsValidationError(f"「{label}」必須是整數")
             if not spec["min"] <= value <= spec["max"]:
-                raise SettingsValidationError(f"{key} 必須介於 {spec['min']} 到 {spec['max']} 之間")
+                raise SettingsValidationError(
+                    f"「{label}」必須介於 {self._shown(spec, spec['min'])} 到 {self._shown(spec, spec['max'])} "
+                    f"{spec['unit'] + ' ' if spec.get('unit') else ''}之間")
             return value
         if spec["kind"] == "list":
             if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
-                raise SettingsValidationError(f"{key} 必須是文字清單")
+                raise SettingsValidationError(f"「{label}」必須是文字清單")
             normalize = LIST_ITEM_NORMALIZERS[spec["item"]]
             result: list[str] = []
             for raw in value:
@@ -141,15 +154,18 @@ class RuntimeSettings:
                 if not raw:
                     continue
                 if len(raw) > LIST_ITEM_MAX_LENGTH:
-                    raise SettingsValidationError(f"{key} 的項目過長（最多 {LIST_ITEM_MAX_LENGTH} 字元）")
-                item = normalize(raw)
+                    raise SettingsValidationError(f"「{label}」的項目過長（最多 {LIST_ITEM_MAX_LENGTH} 字元）")
+                try:
+                    item = normalize(raw)
+                except SettingsValidationError as exc:
+                    raise SettingsValidationError(f"「{label}」：{exc}") from exc
                 if item not in result:
                     result.append(item)
             if len(result) > spec["max_items"]:
-                raise SettingsValidationError(f"{key} 最多 {spec['max_items']} 項")
+                raise SettingsValidationError(f"「{label}」最多 {spec['max_items']} 項")
             return result
         if not isinstance(value, str) or value.strip().upper() not in spec["choices"]:
-            raise SettingsValidationError(f"{key} 必須是 {', '.join(spec['choices'])} 之一")
+            raise SettingsValidationError(f"「{label}」必須是 {', '.join(spec['choices'])} 之一")
         return value.strip().upper()
 
     # ── 載入與儲存 ──────────────────────────────────────────
@@ -215,7 +231,7 @@ class RuntimeSettings:
                     raise SettingsValidationError(f"未知的設定：{key}")
                 if self.env_locked(key):
                     raise SettingsValidationError(
-                        f"{key} 由環境變數 {self._specs[key]['env']} 設定，無法在後台修改"
+                        f"「{self._label(self._specs[key])}」由環境變數 {self._specs[key]['env']} 設定，無法在後台修改"
                     )
                 if value is None:
                     stored.pop(key, None)

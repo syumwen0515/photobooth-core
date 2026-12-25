@@ -2,6 +2,8 @@
     // Init
     // ═══════════════════════════════════════════════
     window.addEventListener('DOMContentLoaded', async () => {
+        Object.keys(LOAD_BLOCKS).forEach(key => setLoadState(key, 'loading'));
+        initLimits();
         trackFormGroup('gallery', ['galleryEnabled', 'galleryWatermark']);
         trackFormGroup('selfie', ['selfieEnabled', 'selfieKioskIdle', 'selfiePrivacy']);
         trackFormGroup('ngrok', ['ngrokTokenInput', 'ngrokDomainInput']);
@@ -13,21 +15,6 @@
         applyTheme(_theme);
         applyLang(_lang);
         initNavigation();
-        loadIncoming();
-        loadGallerySettings();
-        loadSelfieSettings();
-        loadTemplates();
-        loadTunnelStatus();
-        loadNgrokStatus();
-        loadCloudflareStatus();
-        loadLineConfig();
-        loadBgStatus();
-        loadFaviconStatus();
-        loadAccounts();
-        await loadCustomFonts();
-        loadIndexText();
-        loadAnnouncementSettings();
-        connectWebSocket();
 
         document.getElementById('themeToggle').addEventListener('click', toggleTheme);
         document.getElementById('langToggle').addEventListener('click', toggleLang);
@@ -38,7 +25,6 @@
         document.getElementById('deleteFaviconBtn').addEventListener('click', deleteFavicon);
         document.getElementById('fontFile').addEventListener('change', e => uploadFont(e.target));
         bindLoadingAction('saveIndexTextBtn', 'btn.saveApply', saveIndexText);
-        document.getElementById('announcementContent').addEventListener('input', updateAnnouncementCharCount);
         document.getElementById('copyWebhookBtn').addEventListener('click', copyWebhookUrl);
         bindLoadingAction('saveLineConfigBtn', 'btn.saveApply', saveLineConfig);
         bindLoadingAction('lineVerifyBtn', 'line.verify', verifyLine);
@@ -66,7 +52,7 @@
         document.getElementById('cfTokenToggle').addEventListener('click', toggleCfTokenVisibility);
         document.getElementById('copyCfUrlBtn').addEventListener('click', () => {
             const url = tunnelIsUp(tunnelState('cloudflare')) && _tunnel.public_url;
-            if (url) navigator.clipboard.writeText(url);
+            if (url) copyText(url, document.getElementById('cfUrlLink'));
         });
         bindLoadingAction('saveGalleryBtn', 'btn.saveApply', saveGallerySettings);
         SYSTEM_SETTING_LAYOUT.forEach(({ group, save, reset }) => {
@@ -112,7 +98,7 @@
         });
         document.addEventListener('keydown', handleConfirmationKeydown);
         window.addEventListener('beforeunload', e => {
-            if (hasUnsavedChanges()) {
+            if (hasUnsavedChanges() || hasActiveUploads()) {
                 e.preventDefault();
                 e.returnValue = '';
             }
@@ -122,4 +108,21 @@
             const btn = e.target.closest('.upload-retry-btn');
             if (btn && btn.dataset.uid) _retryUpload(btn.dataset.uid);
         });
+
+        // 按鈕都能按之後才開始讀取：讀取很慢或卡住時，已經讀到的部分仍可操作
+        loadIncoming();
+        loadGallerySettings();
+        loadSelfieSettings();
+        loadTemplates();
+        loadTunnelStatus();
+        loadNgrokStatus();
+        loadCloudflareStatus();
+        loadLineConfig();
+        loadBgStatus();
+        loadFaviconStatus();
+        loadAccounts();
+        loadAnnouncementSettings();
+        connectWebSocket();
+        await loadCustomFonts();  // 字型選單有了自訂字型，才能選到目前使用的字型
+        loadIndexText();
     });

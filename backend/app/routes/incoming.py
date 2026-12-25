@@ -12,7 +12,7 @@ from fastapi import APIRouter, Cookie, File, HTTPException, Query, Request, Uplo
 from fastapi.responses import Response
 
 from app import (
-    config, errors, photo_library, photo_metadata, pickup_codes, request_security, schemas,
+    config, errors, photo_library, photo_metadata, pickup_codes, realtime, request_security, schemas,
     site_settings, thumbnails, web,
 )
 
@@ -59,8 +59,8 @@ async def list_incoming(
     try:
         hidden = site_settings.load_gallery_hidden()
     except (OSError, ValueError, RuntimeError):
-        logger.exception("照片集隱藏清單無法讀取")
-        hidden = frozenset()  # 照片管理仍要能用；公開照片集則會停止提供
+        logger.exception("公開相簿隱藏清單無法讀取")
+        hidden = frozenset()  # 照片管理仍要能用；公開相簿則會停止提供
     photos = [
         {"filename": n, "code": pickup_codes.code_by_file.get(n), "gallery_hidden": n in hidden}
         for n in matched[start:start + page_size]
@@ -117,7 +117,7 @@ async def set_photo_gallery_visibility(
     request: schemas.PhotoGalleryRequest,
     pb_session: Optional[str] = Cookie(default=None),
 ) -> Dict[str, Any]:
-    """設定單張照片要不要出現在公開照片集；不影響取件。"""
+    """設定單張照片要不要出現在公開相簿；不影響取件。"""
     web.require_auth(pb_session)
     if not web.validate_filename_safety(filename):
         raise HTTPException(status_code=400, detail="無效的檔案名稱")
@@ -142,6 +142,7 @@ async def delete_incoming(filename: str, pb_session: Optional[str] = Cookie(defa
     _, failed = photo_library.delete_photos([file_path])
     if failed:
         raise HTTPException(status_code=500, detail=f"刪除失敗: {failed[0]}")
+    await realtime.announce_deleted(1)
     return {"message": f"已刪除 {filename}", "filename": filename}
 
 
@@ -158,6 +159,7 @@ async def clear_incoming(
         path for path in list(config.INCOMING_DIR.iterdir()) if path.suffix.lower() in formats
     )
     logger.warning("⚠ %s 清空了所有照片（%d 張）", username, len(deleted))
+    await realtime.announce_deleted(len(deleted))
     return {"deleted": deleted, "errors": failed, "count": len(deleted)}
 
 

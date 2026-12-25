@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import io
 import logging
+import math
 import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -96,15 +97,21 @@ async def get_favicon_status(pb_session: Optional[str] = Cookie(default=None)) -
 
 def _process_bg_image(content: bytes) -> tuple[int, int]:
     with photo_metadata.open_image(content, config.BG_IMAGE_FORMATS) as source:
-        if source.width > config.BG_MAX_WIDTH:
-            # JPEG 在解碼時就先縮小（保留 2 倍供下面的縮圖取樣），大圖不會在記憶體裡完整展開
-            source.draft("RGB", (config.BG_MAX_WIDTH * 2, 2 * config.BG_MAX_WIDTH * source.height // source.width))
-        img = source.convert("RGB")
+        # JPEG 在解碼時就先縮小（保留 2 倍供下面的縮圖取樣），大圖不會在記憶體裡完整展開。
+        # 照片可能依方向資訊轉 90°，用短邊估算，轉正後的寬度仍然足夠
+        scale = config.BG_MAX_WIDTH * 2 / min(source.size)
+        if scale < 1:
+            source.draft("RGB", (math.ceil(source.width * scale), math.ceil(source.height * scale)))
+        img = ImageOps.exif_transpose(source).convert("RGB")
     if img.width > config.BG_MAX_WIDTH:
         ratio = config.BG_MAX_WIDTH / img.width
         img = img.resize((config.BG_MAX_WIDTH, int(img.height * ratio)), Image.LANCZOS)
-    img.save(str(config.BG_DIR / "bg.jpg"), "JPEG", quality=82, optimize=True, progressive=True)
-    img.save(str(config.BG_DIR / "bg.webp"), "WEBP", quality=78, method=6)
+    # 兩種格式都處理完才替換舊圖：客人不會讀到寫到一半的檔案，處理失敗時也保留原本的底圖
+    jpeg, webp = io.BytesIO(), io.BytesIO()
+    img.save(jpeg, "JPEG", quality=82, optimize=True, progressive=True)
+    img.save(webp, "WEBP", quality=78, method=6)
+    atomic_write_bytes(config.BG_DIR / "bg.webp", webp.getvalue())
+    atomic_write_bytes(config.BG_DIR / "bg.jpg", jpeg.getvalue())
     return img.width, img.height
 
 
@@ -164,11 +171,10 @@ async def save_index_text(request: schemas.IndexTextRequest, pb_session: Optiona
     if request.font not in config.GOOGLE_FONTS:
         custom_families = {f["family"] for f in site_settings.load_fonts_meta()}
         if request.font not in custom_families:
-            raise HTTPException(status_code=400, detail="字體不存在")
+            raise HTTPException(status_code=400, detail="字型不存在")
     data = {
-        "main_title": request.main_title[:30],
-        "subtitle": request.subtitle[:30],
-        "middle_text": request.middle_text[:60],
+        **{key: web.check_length(label, getattr(request, key), limit)
+           for key, (label, limit) in config.INDEX_TEXT_LIMITS.items()},
         "font": request.font,
         "snow_effect": request.snow_effect or site_settings.load_index_text()["snow_effect"],
     }

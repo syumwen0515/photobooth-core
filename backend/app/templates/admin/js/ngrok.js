@@ -40,7 +40,10 @@
                 saveFormSnapshot('ngrok');
             }
             applyNgrokUI();
-        } catch (_) {}
+            setLoadState('ngrok', 'ready');
+        } catch (_) {
+            setLoadState('ngrok', 'failed');
+        }
     }
 
     function renderServiceStates() {
@@ -69,7 +72,7 @@
             showToast(t(await storeNgrokSettings() ? 'msg.saved' : 'msg.noChange'));
             await loadNgrokStatus();
         } catch (err) {
-            showToast(t('err.saveFail') + (err.response?.data?.detail || ''), 'error');
+            showToast(t('err.saveFail') + errorText(err), 'error');
         }
     }
 
@@ -83,7 +86,10 @@
 
     function stopNgrok() {
         return runTunnelAction('ngrok', 'StopBtn', 'err.ngrokStopFail',
-            () => axios.post(`${API_URL}/api/admin/ngrok/stop`));
+            async () => {
+                await axios.post(`${API_URL}/api/admin/ngrok/stop`);
+                showToast(t('tunnel.stopped', TUNNEL_LABELS.ngrok));
+            });
     }
 
     function clearNgrokCredentials() {
@@ -99,7 +105,7 @@
     }
 
     function copyNgrokUrl() {
-        const url = document.getElementById('ngrokUrlLink').href;
-        if (url && url !== location.href) navigator.clipboard.writeText(url);
+        const link = document.getElementById('ngrokUrlLink');
+        copyText(link.textContent, link);
     }
 

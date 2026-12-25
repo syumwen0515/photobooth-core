@@ -130,7 +130,7 @@ async def publish(
 
 
 def _forget(filenames: List[str]) -> None:
-    """照片已不在：清掉縮圖、取件碼、待取件統計與照片集隱藏設定。"""
+    """照片已不在：清掉縮圖、取件碼、待取件統計與公開相簿隱藏設定。"""
     for name in filenames:
         realtime.photo_announcer.forget(name)
         pickup_codes.forget_code(name)

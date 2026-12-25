@@ -1,4 +1,4 @@
-"""離線登入、儲存空間提醒、照片集單張隱藏、自拍頁設定與活動統計。"""
+"""離線登入、儲存空間提醒、公開相簿單張隱藏、自拍頁設定與活動統計。"""
 import io
 import json
 import shutil
@@ -121,7 +121,7 @@ def test_new_admin_endpoints_require_login(client, monkeypatch):
     assert client.put(f"{ADMIN}/incoming/a.jpg/gallery", json={"hidden": True}).status_code == 401
 
 
-# ── 照片集單張隱藏 ──
+# ── 公開相簿單張隱藏 ──
 
 def test_hidden_photo_leaves_gallery_but_can_still_be_picked_up(client):
     site_settings.save_gallery_config({"enabled": True, "watermark_text": "x"})

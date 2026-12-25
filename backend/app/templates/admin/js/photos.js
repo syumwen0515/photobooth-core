@@ -9,25 +9,32 @@
         pages: 1,
         count: 0,
         total: 0,
+        unusable: 0,  // 相機資料夾裡不能使用的檔案數，清除全部時會一起刪除
         pendingNew: 0,
         requestSeq: 0,
+        arrivals: 0,  // 收到過幾張新照片，用來發現載入期間又有新照片
         seen: new Set(),  // 已計入的新照片檔名：上傳完成與即時通知會各觸發一次
     };
 
     async function loadIncoming(page = _incoming.page) {
         const grid = document.getElementById('incomingGrid');
         const seq = ++_incoming.requestSeq;
+        const { arrivals } = _incoming;
         try {
             const res = await axios.get(`${API_URL}/api/admin/incoming`, {
                 params: { page, page_size: _incoming.pageSize, q: _incoming.query || undefined },
             });
             if (seq !== _incoming.requestSeq) return;  // 較新的請求已發出，丟掉舊結果
+            // 載入期間有新照片：這份清單可能還沒有它，直接顯示會讓剛出現的照片消失
+            if (arrivals !== _incoming.arrivals) return loadIncoming(page);
             const d = res.data;
             setOverview({ unsupported: d.unsupported || null });
             _incoming.page  = d.page ?? 1;
             _incoming.pages = d.pages ?? 1;
             _incoming.count = d.count ?? d.photos.length;
             _incoming.total = d.total ?? _incoming.count;
+            _incoming.unusable = d.unsupported?.count || 0;
+            _incoming.pendingNew = Math.min(_incoming.pendingNew, _incoming.total);
             setIncomingNewHint(_incoming.page === 1 && !_incoming.query ? 0 : _incoming.pendingNew);
             updateIncomingCount();
             renderIncomingPager();
@@ -38,7 +45,14 @@
             grid.replaceChildren(...d.photos.map(p => renderIncomingCard(p.filename, p.code, p.gallery_hidden)));
         } catch (_) {
             if (seq !== _incoming.requestSeq) return;
-            grid.replaceChildren(createIncomingMessage('photos.loadFail'));
+            const retry = document.createElement('button');
+            retry.type = 'button';
+            retry.className = 'btn-secondary inc-retry';
+            retry.textContent = t('load.retry');
+            retry.addEventListener('click', () => loadIncoming(page));
+            const message = createIncomingMessage('load.failed');
+            message.append(retry);
+            grid.replaceChildren(message);
             document.getElementById('incomingPager').classList.add('hidden');
         }
     }
@@ -195,6 +209,7 @@
         galleryBtn.dataset.action = 'gallery';
         const deleteBtn = document.createElement('button');
         deleteBtn.dataset.filename = filename;
+        deleteBtn.dataset.code = code || '';
         deleteBtn.className = 'btn-danger photo-action';
         deleteBtn.dataset.action = 'delete';
         deleteBtn.textContent = t('photos.delete');
@@ -222,8 +237,9 @@
         try {
             await axios.put(`${API_URL}/api/admin/incoming/${encodeURIComponent(btn.dataset.filename)}/gallery`, { hidden });
             applyGalleryHidden(card, hidden);
+            showToast(t(hidden ? 'photos.galleryHiddenDone' : 'photos.galleryShownDone'));
         } catch (err) {
-            showToast(t('err.saveFail') + (err.response?.data?.detail || ''), 'error');
+            showToast(t('err.saveFail') + errorText(err), 'error');
         } finally {
             btn.disabled = false;
         }
@@ -231,7 +247,7 @@
 
     document.getElementById('incomingGrid').addEventListener('click', (e) => {
         const btn = e.target.closest('[data-action="delete"]');
-        if (btn) deleteIncomingPhoto(btn.dataset.filename);
+        if (btn) deleteIncomingPhoto(btn.dataset.filename, btn.dataset.code);
         const printBtn = e.target.closest('[data-action="print"]');
         if (printBtn) printIncomingPhoto(printBtn);
         const galleryBtn = e.target.closest('[data-action="gallery"]');
@@ -259,6 +275,7 @@
         const grid  = document.getElementById('incomingGrid');
         if (_incoming.seen.has(filename) || findIncomingCard(filename)) return;
         _incoming.seen.add(filename);
+        _incoming.arrivals += 1;
         _incoming.total += 1;
         if (_incoming.page !== 1 || _incoming.query) {
             // 不在第一頁或正在搜尋：不打亂目前畫面，只提示有新照片
@@ -283,21 +300,30 @@
             .find(card => card.dataset.filename === filename);
     }
 
-    async function deleteIncomingPhoto(filename) {
-        if (!await confirmAction(t('confirm.deletePhoto'))) return;
+    async function deleteIncomingPhoto(filename, code) {
+        if (!await confirmAction(t('confirm.deletePhoto', code || filename), { accept: t('photos.deleteAccept'), danger: true })) return;
         try {
             await axios.delete(`${API_URL}/api/admin/incoming/${encodeURIComponent(filename)}`);
             findIncomingCard(filename)?.remove();
             _incoming.seen.delete(filename);
+            showToast(t('photos.deleted'));
             // 重新載入目前頁，讓下一頁的照片補上空位；伺服器會把超出範圍的頁碼夾回最後一頁
             await loadIncoming(_incoming.page);
         } catch (err) {
-            showToast(t('err.delFail') + (err.response?.data?.detail || ''), 'error');
+            showToast(t('err.delFail') + errorText(err), 'error');
         }
     }
 
     async function clearIncoming() {
-        const password = await confirmAction(t('confirm.clearAll'), { requirePassword: true });
+        await loadIncoming();  // 張數以現在為準
+        const { total, unusable, query } = _incoming;
+        if (!total && !unusable) { showToast(t('photos.noPhotos')); return; }
+        const message = [t('confirm.clearAll', total)];
+        if (query) message.push(t('confirm.clearAllSearch'));
+        if (unusable) message.push(t('confirm.clearAllUnusable', unusable));
+        const password = await confirmAction(message.join('\n'), {
+            accept: total ? t('photos.clearAccept', total) : t('photos.clearUnusableAccept'), danger: true, requirePassword: true,
+        });
         if (!password) return;
         try {
             const res = await axios.delete(`${API_URL}/api/admin/incoming`, { data: { password } });
@@ -306,9 +332,9 @@
             loadIncoming(1);
             const failed = res.data.errors || [];
             if (failed.length) showToast(t('err.clearPartial', failed.length, failed.slice(0, 5).join('、')), 'error');
-            else showToast(t('msg.saved'));
+            else showToast(t('photos.cleared', res.data.count));
         } catch (err) {
-            showToast(t('err.clearFail') + (err.response?.data?.detail || ''), 'error');
+            showToast(t('err.clearFail') + errorText(err), 'error');
         }
     }
 
@@ -323,8 +349,9 @@
     async function openIncomingFolder() {
         try {
             await axios.post(`${API_URL}/api/admin/open-incoming-folder`);
+            showToast(t('photos.folderOpened'));
         } catch (err) {
-            showToast(t('err.openFolderFail') + (err.response?.data?.detail || ''), 'error');
+            showToast(t('err.openFolderFail') + errorText(err), 'error');
         }
     }
 

@@ -233,7 +233,7 @@ server {
 
 先在 ngrok 後台申請一個固定網域，把它設成 `PUBLIC_BASE_URL=https://<網域>`。有兩種跑法：
 
-**B1. 由後台啟動（最簡單）**：環境變數設 `NGROK_AUTHTOKEN`、`NGROK_DOMAIN`（或在後台「外網穿透」填），再從後台按啟動。第一次啟動時 pyngrok 會下載 ngrok 執行檔到服務帳號家目錄（`~/.config/ngrok/`），所以 2.1 建立的家目錄必須可寫、伺服器要能連外。服務停止時隧道還在執行，重啟後會自動恢復；手動停止的不會。
+**B1. 由後台啟動（最簡單）**：環境變數設 `NGROK_AUTHTOKEN`、`NGROK_DOMAIN`（或在後台「連線 → 外網連線（ngrok）」填），再從後台按啟動。第一次啟動時 pyngrok 會下載 ngrok 執行檔到服務帳號家目錄（`~/.config/ngrok/`），所以 2.1 建立的家目錄必須可寫、伺服器要能連外。服務停止時隧道還在執行，重啟後會自動恢復；手動停止的不會。
 
 **B2. ngrok 自己當一個 systemd 服務（建議無人看管的伺服器使用）**：依 ngrok 官方文件安裝 ngrok agent、`ngrok config add-authtoken`，再建立一個 unit 執行：
 
@@ -242,7 +242,7 @@ ExecStart=/usr/local/bin/ngrok http 127.0.0.1:8000 --url=https://<網域>
 Restart=always
 ```
 
-（舊版 ngrok 用 `--domain=<網域>`。）這種跑法隧道跟著開機自動起來；後台「外網穿透」卡片會顯示未啟動，這是正常的，取件連結與 LINE Webhook 網址改由 `PUBLIC_BASE_URL` 產生。B2 不需要在環境變數或後台設定 ngrok Token。
+（舊版 ngrok 用 `--domain=<網域>`。）這種跑法隧道跟著開機自動起來；後台「連線 → 外網連線（ngrok）」卡片會顯示未啟動，這是正常的，取件連結與 LINE Webhook 網址改由 `PUBLIC_BASE_URL` 產生。B2 不需要在環境變數或後台設定 ngrok Token。
 
 ngrok 不會覆寫 `X-Forwarded-For`，而是把客人真實 IP **附加在最後**、保留客人自己送的值（[ngrok 文件](https://ngrok.com/docs/universal-gateway/http)）。服務從右邊取值，所以這樣是安全的：
 
@@ -253,7 +253,7 @@ ngrok 不會覆寫 `X-Forwarded-For`，而是把客人真實 IP **附加在最�
 
 #### ngrok 防護規則（Traffic Policy，僅 B1）
 
-後台「連線 → 外網 ngrok」的「ngrok 防護規則」卡片可以用 YAML 編輯 [ngrok Traffic Policy](https://ngrok.com/docs/traffic-policy/)，規則在 ngrok 邊緣執行，被擋下的請求不會進到伺服器。內建四個範本：後台只允許指定 IP（`restrict-ips`）、每個 IP 請求上限（`rate-limit`）、擋掉常見掃描路徑（`deny`）、擋掉搜尋引擎與 AI 爬蟲（依 User-Agent `deny` 403，不擋 LINE／Facebook 等連結預覽與 LINE Webhook）。
+後台「連線 → 外網連線（ngrok）」的「ngrok 防護規則」卡片可以用 YAML 編輯 [ngrok Traffic Policy](https://ngrok.com/docs/traffic-policy/)，規則在 ngrok 邊緣執行，被擋下的請求不會進到伺服器。內建四個範本：後台只允許指定 IP（`restrict-ips`）、每個 IP 請求上限（`rate-limit`）、擋掉常見掃描路徑（`deny`）、擋掉搜尋引擎與 AI 爬蟲（依 User-Agent `deny` 403，不擋 LINE／Facebook 等連結預覽與 LINE Webhook）。
 
 - 只有 admin 能檢視與修改，儲存要再輸入密碼；伺服器會先檢查結構（階段、規則、動作），動作細節由 ngrok 判斷，ngrok 拒絕時後台會顯示原因（部分動作可能需要付費方案）。
 - 啟動 ngrok 時套用；ngrok 執行中儲存會呼叫 agent API 即時替換，失敗時檔案仍會儲存，停止再啟動 ngrok 即可。
@@ -303,7 +303,7 @@ curl -s -o /dev/null -w '%{http_code}\n' https://photo.example.com/health/live
 - [ ] 建立一份加密備份，並在另一台測試機實際還原過一次。
 - [ ] `systemctl restart photobooth` 後服務自己回來（方式 B1 記得重啟隧道）。
 - [ ] 回歸測試（需開發依賴）：`cd backend && ../.venv/bin/python -m pip install --require-hashes -r requirements-dev.lock.txt && ../.venv/bin/python -m pytest -q tests`。建議在測試機或 CI 跑，正式機不必裝開發依賴。
-- [ ] 若開放客人自拍或公開 Gallery，已公告拍攝目的、公開範圍、保存期限、刪除方式與聯絡窗口。照片不會自動刪除，需自訂保留期限與人工清理流程。
+- [ ] 若開放客人自拍或公開相簿，已公告拍攝目的、公開範圍、保存期限、刪除方式與聯絡窗口。照片不會自動刪除，需自訂保留期限與人工清理流程。
 
 ---
 
@@ -316,7 +316,7 @@ curl -s -o /dev/null -w '%{http_code}\n' https://photo.example.com/health/live
 | 只能用環境變數 | `PRODUCTION_MODE`、`SECURE_COOKIES`、`PUBLIC_BASE_URL`、`WEB_CONCURRENCY`、`TRUSTED_PROXY_IPS`、`PB_INITIAL_ADMIN_PASSWORD`（只在建立 admin 時用）、`PB_INITIAL_ADMIN_PASSWORD_FILE` | 環境變數檔 | 重啟服務 |
 | 只能用環境變數（路徑與上限） | `LOG_DIR`、`LOG_FILE_ENABLED`、`LOG_FILE_MAX_BYTES`、`LOG_FILE_BACKUP_COUNT`、`BACKUP_WORK_DIR`、`BACKUP_RESTORE_MAX_UPLOAD_BYTES`；埠號改 unit 的 `--port` | 環境變數檔／unit | 重啟服務 |
 | 正式環境保持預設 | `ENABLE_API_DOCS=false`、`RELOAD_ADMIN_HTML=false` | — | — |
-| 憑證（兩邊都可，環境變數優先） | `NGROK_AUTHTOKEN`、`NGROK_DOMAIN`、`CLOUDFLARE_TUNNEL_TOKEN`、`CLOUDFLARE_TUNNEL_HOSTNAME`、`LINE_CHANNEL_SECRET`、`LINE_CHANNEL_ACCESS_TOKEN` | 建議環境變數檔；或後台「外網穿透」「Cloudflare Tunnel」「LINE BOT」 | 重啟／下次啟動隧道 |
+| 憑證（兩邊都可，環境變數優先） | `NGROK_AUTHTOKEN`、`NGROK_DOMAIN`、`CLOUDFLARE_TUNNEL_TOKEN`、`CLOUDFLARE_TUNNEL_HOSTNAME`、`LINE_CHANNEL_SECRET`、`LINE_CHANNEL_ACCESS_TOKEN` | 建議環境變數檔；或後台「連線 → 外網連線（ngrok）」「Cloudflare Tunnel」「LINE BOT」 | 重啟／下次啟動隧道 |
 | 後台「安全 → 防護參數」／「系統 → 維運參數」 | `LOGIN_RATE_LIMIT`、`SELFIE_RATE_LIMIT`、`PUBLIC_RATE_LIMIT`、`PICKUP_FAIL_LIMIT`、`PICKUP_FAIL_WINDOW_SECONDS`、`PICKUP_BLOCK_DURATION_SECONDS`、`SCAN_DETECT_WINDOW_SECONDS`、`SCAN_BLOCK_THRESHOLD`、`SCAN_NOT_FOUND_THRESHOLD`、`SCAN_BLOCK_DURATION_SECONDS`／`MIN_FREE_STORAGE_BYTES`、`LOW_STORAGE_WARNING_BYTES`、`BACKUP_RESTORE_WINDOW_SECONDS`、`LOG_LEVEL` | 後台 | 立即 |
 | 後台「安全 → 存取限制」 | `ADMIN_ALLOWED_NETWORKS`、`CSRF_TRUSTED_ORIGINS`、`CORS_ORIGINS`、`SCAN_SENSITIVE_PATHS`、`SCAN_NESTED_SENSITIVE_SUFFIXES` | 後台（白名單、信任網址、CORS 需重新輸入密碼） | 立即 |
 

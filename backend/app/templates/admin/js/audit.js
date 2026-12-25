@@ -96,7 +96,7 @@
                 : t('audit.info', _formatBytes(data.size_bytes), _formatBytes(data.max_bytes));
         } catch (err) {
             if (seq === _auditSeq && err.response?.status !== 403) {
-                showToast(t('audit.loadFail') + (err.response?.data?.detail || ''), 'error');
+                showToast(t('audit.loadFail') + errorText(err), 'error');
             }
         }
     }
@@ -109,7 +109,7 @@
             _saveBlob(res, 'photobooth-audit.csv');
             loadAudit();  // 下載本身也會留下一筆紀錄
         } catch (err) {
-            showToast(t('audit.downloadFail') + (await _errorDetail(err)), 'error');
+            showToast(t('audit.downloadFail') + await _errorDetail(err), 'error');
         } finally {
             btn.disabled = false;
         }

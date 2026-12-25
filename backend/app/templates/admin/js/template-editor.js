@@ -104,7 +104,7 @@
 
     async function openTemplateEditor(id) {
         if (_ed.tpl && _ed.tpl.id !== id && document.getElementById('templateEditorCard').dataset.dirty === 'true') {
-            if (!await confirmAction(t('unsaved.confirm'))) return;
+            if (!await confirmDiscard()) return;
         }
         let tpl = _tplList.items.find(item => item.id === id);
         if (!tpl) {
@@ -197,7 +197,7 @@
 
     async function _edRequestClose() {
         if (document.getElementById('templateEditorCard').dataset.dirty === 'true'
-            && !await confirmAction(t('unsaved.confirm'))) return;
+            && !await confirmDiscard()) return;
         closeTemplateEditor();
     }
 
@@ -308,7 +308,7 @@
             canvas.appendChild(line);
         });
 
-        document.getElementById('tplEdMeta').textContent = t('tpled.meta', W, H, _ed.slots.length);
+        document.getElementById('tplEdMeta').textContent = t('tpled.meta', W, H, _ed.slots.length, _edMaxSlots());
         document.getElementById('tplEdZoom').textContent = `${Math.round(_ed.zoom * 100)}%`;
         document.getElementById('tplEdSnap').setAttribute('aria-pressed', String(_ed.snap));
         document.getElementById('tplEdPreview').setAttribute('aria-pressed', String(_ed.preview));
@@ -642,6 +642,7 @@
     async function _edSave() {
         const body = _edSerialize();
         if (!body.name) { showToast(t('tpl.nameEmpty'), 'error'); document.getElementById('tplEdName').focus(); return false; }
+        if (templateNameTooLong(body.name)) { document.getElementById('tplEdName').focus(); return false; }
         if (!body.slots.length) { showToast(t('tpled.needSlot'), 'error'); return false; }
         try {
             const res = await axios.put(`${API_URL}/api/admin/templates/${_ed.tpl.id}`, body);
@@ -654,7 +655,7 @@
             showToast(t('tpled.saved'));
             return true;
         } catch (err) {
-            showToast(t('err.saveFail') + (err.response?.data?.detail || ''), 'error');
+            showToast(t('err.saveFail') + errorText(err), 'error');
             return false;
         }
     }
@@ -664,7 +665,7 @@
         input.value = '';
         if (!file || !_ed.tpl) return;
         if (document.getElementById('templateEditorCard').dataset.dirty === 'true') {
-            if (!await confirmAction(t('tpled.replaceConfirm'))) return;
+            if (!await confirmAction(t('tpled.replaceConfirm'), { accept: t('tpled.replaceAccept') })) return;
             if (!await _edSave()) return;
         }
         const form = new FormData();
@@ -680,7 +681,7 @@
             renderEditor();
             showToast(t('tpled.replaced'));
         } catch (err) {
-            showToast(t('tpl.uploadFail') + (err.response?.data?.detail || ''), 'error');
+            showToast(t('tpl.uploadFail') + errorText(err), 'error');
         }
     }
 

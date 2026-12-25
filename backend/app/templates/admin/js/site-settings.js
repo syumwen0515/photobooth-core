@@ -6,12 +6,12 @@
             await axios.post('/api/auth/logout');
             window.location.href = '/login';
         } catch (err) {
-            showToast(t('err.logoutFail') + (err.response?.data?.detail || ''), 'error');
+            showToast(t('err.logoutFail') + errorText(err), 'error');
         }
     }
 
     // ═══════════════════════════════════════════════
-    // Gallery 設定
+    // 公開相簿設定
     // ═══════════════════════════════════════════════
     async function loadGallerySettings() {
         try {
@@ -19,14 +19,13 @@
             document.getElementById('galleryEnabled').checked = res.data.enabled !== false;
             document.getElementById('galleryWatermark').value = res.data.watermark_text || '';
             saveFormSnapshot('gallery');
-            _settingsLoaded.add('gallery');
+            setLoadState('gallery', 'ready');
         } catch (_) {
-            settingsLoadFailed('gallery');
+            setLoadState('gallery', 'failed');
         }
     }
 
     async function saveGallerySettings() {
-        if (!(await ensureSettingsLoaded('gallery', loadGallerySettings))) return;
         try {
             await axios.post(`${API_URL}/api/admin/gallery-settings`, {
                 enabled: document.getElementById('galleryEnabled').checked,
@@ -35,7 +34,7 @@
             saveFormSnapshot('gallery');
             showToast(t('msg.saved'));
         } catch (err) {
-            showToast(t('err.saveFail') + (err.response?.data?.detail || ''), 'error');
+            showToast(t('err.saveFail') + errorText(err), 'error');
         }
     }
 
@@ -56,13 +55,8 @@
         warning.classList.toggle('hidden', !warning.textContent);
     }
 
-    async function copyKioskUrl() {
-        try {
-            await navigator.clipboard.writeText(kioskUrl());
-            showToast(t('selfie.kioskCopied'));
-        } catch (_) {
-            showToast(t('selfie.kioskCopyFail'), 'error');
-        }
+    function copyKioskUrl() {
+        copyText(kioskUrl(), document.getElementById('kioskLink'));
     }
 
     async function loadSelfieSettings() {
@@ -72,14 +66,13 @@
             document.getElementById('selfieKioskIdle').value = String(res.data.kiosk_idle_seconds);
             document.getElementById('selfiePrivacy').value = res.data.privacy_notice || '';
             saveFormSnapshot('selfie');
-            _settingsLoaded.add('selfie');
+            setLoadState('selfie', 'ready');
         } catch (_) {
-            settingsLoadFailed('selfie');
+            setLoadState('selfie', 'failed');
         }
     }
 
     async function saveSelfieSettings() {
-        if (!(await ensureSettingsLoaded('selfie', loadSelfieSettings))) return;
         const idle = document.getElementById('selfieKioskIdle');
         if (!idle.reportValidity()) return;
         try {
@@ -91,7 +84,7 @@
             saveFormSnapshot('selfie');
             showToast(t('msg.saved'));
         } catch (err) {
-            showToast(t('err.saveFail') + (err.response?.data?.detail || ''), 'error');
+            showToast(t('err.saveFail') + errorText(err), 'error');
         }
     }
 

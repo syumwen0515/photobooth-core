@@ -10,9 +10,12 @@
             const res = await axios.get(`${LINE_API}/config`);
             _line = res.data;
             applyLineUI();
+            setLoadState('line', 'ready');
             // 服務剛啟動時還在背景驗證，稍後再看結果
             if (_line.configured && !_line.verification.checked_at) setTimeout(loadLineConfig, LINE_VERIFY_WAIT_MS);
-        } catch (_) {}
+        } catch (_) {
+            setLoadState('line', 'failed');
+        }
     }
 
     function lineWarnings() {
@@ -73,7 +76,7 @@
             showLineVerification(res.data.verification, t('line.savedPrefix'));
             loadLineConfig();
         } catch (err) {
-            showToast(t('err.saveFail') + (err.response?.data?.detail || ''), 'error');
+            showToast(t('err.saveFail') + errorText(err), 'error');
         }
     }
 
@@ -82,7 +85,7 @@
             const res = await axios.post(`${LINE_API}/verify`);
             showLineVerification(res.data.verification);
         } catch (err) {
-            showToast(err.response?.data?.detail || t('err.loadFail'), 'error');
+            showToast(errorText(err), 'error');
         }
         await loadLineConfig();
     }
@@ -93,7 +96,7 @@
     }
 
     function copyWebhookUrl() {
-        const url = document.getElementById('lineWebhookUrl').value;
-        if (url) navigator.clipboard.writeText(url);
+        const input = document.getElementById('lineWebhookUrl');
+        copyText(input.value, input);
     }
 

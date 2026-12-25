@@ -11,18 +11,18 @@
                     <div class="pt-4 space-y-3">
                         <div>
                             <label class="block text-xs text-sub font-light mb-1" data-i18n="idxtext.main">主標題</label>
-                            <input type="text" id="idxMainTitle" maxlength="30" class="wa-input">
+                            <input type="text" id="idxMainTitle" data-limit="30" data-limit-trim data-limit-save="saveIndexTextBtn" class="wa-input">
                         </div>
                         <div>
                             <label class="block text-xs text-sub font-light mb-1" data-i18n="idxtext.sub">副標題</label>
-                            <input type="text" id="idxSubtitle" maxlength="30" class="wa-input">
+                            <input type="text" id="idxSubtitle" data-limit="30" data-limit-trim data-limit-save="saveIndexTextBtn" class="wa-input">
                         </div>
                         <div>
                             <label class="block text-xs text-sub font-light mb-1" data-i18n="idxtext.middle">中段文字</label>
-                            <input type="text" id="idxMiddleText" maxlength="60" class="wa-input">
+                            <input type="text" id="idxMiddleText" data-limit="60" data-limit-trim data-limit-save="saveIndexTextBtn" class="wa-input">
                         </div>
                         <div>
-                            <label class="block text-xs text-sub font-light mb-1" data-i18n="idxtext.font">字體</label>
+                            <label class="block text-xs text-sub font-light mb-1" data-i18n="idxtext.font">字型</label>
                             <select id="idxFont" class="wa-select">
                                 <optgroup label="Google Fonts">
                                     <option value="Noto Sans JP">Noto Sans JP — 現代無襯線</option>
@@ -67,13 +67,10 @@
                 </div>
                 <div class="space-y-1.5">
                     <label for="announcementContent" class="block text-xs text-sub font-light" data-i18n="announcement.content">公告內容（Markdown）</label>
-                    <textarea id="announcementContent" class="wa-input w-full" rows="6"
+                    <textarea id="announcementContent" class="wa-input w-full" rows="6" data-limit="800" data-limit-save="saveAnnouncementBtn"
                               data-i18n="announcement.placeholder"
                               placeholder="輸入公告，可使用 Markdown 語法"></textarea>
-                    <div class="flex items-center justify-between gap-3">
-                        <span class="text-xs text-sub font-light" data-i18n="announcement.hint">支援 CommonMark 與表格等擴充格式，最多 800 字。</span>
-                        <span id="announcementCharCount" class="text-xs text-sub font-light" aria-live="polite">0/800</span>
-                    </div>
+                    <span class="block text-xs text-sub font-light" data-i18n="announcement.hint">支援 CommonMark 與表格等擴充格式。</span>
                 </div>
                 <div class="flex items-center gap-3 card-actions">
                     <button id="saveAnnouncementBtn" class="btn-primary" data-i18n="btn.saveApply">儲存並套用</button>
@@ -81,19 +78,19 @@
             </div>
         </div>
 
-        <!-- ▸ Gallery 設定 -->
+        <!-- ▸ 公開相簿 -->
         <div id="galleryCard" class="wa-card">
             <div class="card-head">
                 <div class="card-title-group">
-                    <span class="card-title" data-i18n="gallery.title">Gallery 設定</span>
+                    <span class="card-title" data-i18n="gallery.title">公開相簿</span>
                 </div>
             </div>
             <div>
                 <div class="px-5 pb-5 space-y-4">
                     <div class="flex items-center justify-between pt-4">
                         <div>
-                            <span class="text-sm font-light text-wa-gray" data-i18n="gallery.enable">顯示 Gallery 區塊</span>
-                            <span class="block text-xs text-sub font-light mt-0.5" data-i18n="gallery.enableHint">開啟後所有照片（含客人自拍）都會以浮水印縮圖公開在首頁，任何人都看得到；請先向來賓告知。個別照片可在「照片」頁設為不公開。關閉時首頁只顯示 Hero 畫面</span>
+                            <span class="text-sm font-light text-wa-gray" data-i18n="gallery.enable">在首頁顯示公開相簿</span>
+                            <span class="block text-xs text-sub font-light mt-0.5" data-i18n="gallery.enableHint">開啟後所有照片（含客人自拍）都會以浮水印縮圖公開在首頁，任何人都看得到；請先向來賓告知。個別照片可在「照片」頁設為不公開。</span>
                         </div>
                         <label class="toggle-switch">
                             <input type="checkbox" id="galleryEnabled">
@@ -102,9 +99,9 @@
                     </div>
                     <div class="space-y-1.5">
                         <label class="text-xs text-sub font-light" data-i18n="gallery.watermark">浮水印文字</label>
-                        <input id="galleryWatermark" type="text" class="wa-input w-full" maxlength="40"
+                        <input id="galleryWatermark" type="text" class="wa-input w-full" data-limit="40" data-limit-trim data-limit-save="saveGalleryBtn"
                                placeholder="風嶺拍貼機">
-                        <span class="block text-xs text-sub font-light" data-i18n="gallery.watermarkHint">顯示於公開 Gallery 縮圖，最多 40 字元</span>
+                        <span class="block text-xs text-sub font-light" data-i18n="gallery.watermarkHint">顯示在公開相簿的縮圖上</span>
                     </div>
                     <div class="flex items-center gap-3 card-actions">
                         <button id="saveGalleryBtn" class="btn-primary" data-i18n="btn.saveApply">儲存並套用</button>

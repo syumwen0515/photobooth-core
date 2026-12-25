@@ -1,13 +1,28 @@
     // ═══════════════════════════════════════════════
-    // 上傳進度懸浮視窗
+    // 上傳進度懸浮視窗：照片、首頁底圖與網站圖示共用
     // ═══════════════════════════════════════════════
     let _uploadAutoCloseTimer = null;
     const _uploadControllers  = new Map(); // uid → AbortController（進行中的請求）
     const _cancelledUids      = new Set(); // 已取消的 uid
-    const _uploadFileMap      = new Map(); // uid → File（供失敗後重傳使用）
-    const _uploadQueue        = [];        // 全域等待佇列 {file, uid}
+    const _uploadTasks        = new Map(); // uid → {file, url, onDone}（供失敗後重傳使用）
+    const _uploadQueue        = [];        // 全域等待佇列（uid）
     let _uploadActiveCount    = 0;         // 進行中的上傳數
     const _UPLOAD_CONCURRENCY = 2;        // 最大並發數
+    let _transferCount        = 0;         // 不在這個視窗顯示的上傳（還原檔、字型、模板）
+
+    // 上傳中關閉分頁會中斷，離開前提醒（見 init.js 的 beforeunload）
+    function hasActiveUploads() {
+        return _uploadActiveCount > 0 || _uploadQueue.length > 0 || _transferCount > 0;
+    }
+
+    async function trackTransfer(request) {
+        _transferCount++;
+        try {
+            return await request;
+        } finally {
+            _transferCount--;
+        }
+    }
 
     function showUploadPanel() {
         const panel = document.getElementById('uploadFloatPanel');
@@ -24,14 +39,14 @@
         clearTimeout(_uploadAutoCloseTimer);
         document.getElementById('uploadFloatPanel').style.display = 'none';
         document.getElementById('uploadFloatList').innerHTML = '';
-        _uploadFileMap.clear();
+        _uploadTasks.clear();
     }
 
     // X 按鈕進入點：有進行中的上傳才詢問確認，否則直接關閉
     async function _onUploadPanelClose() {
         const active = document.querySelectorAll('.upload-bar-active').length;
         if (active > 0) {
-            if (!await confirmAction(t('confirm.cancelUpload'))) return;
+            if (!await confirmAction(t('confirm.cancelUpload', active), { accept: t('upload.cancelAccept'), cancel: t('upload.keep'), danger: true })) return;
             _cancelAllUploads();
         }
         closeUploadPanel();
@@ -124,7 +139,7 @@
         const bar   = document.getElementById(`upload-bar-${uid}`);
         const pctEl = document.getElementById(`upload-pct-${uid}`);
         if (bar)   bar.style.width    = `${pct}%`;
-        if (pctEl) pctEl.textContent  = `${pct}%`;
+        if (pctEl) pctEl.textContent  = pct < 100 ? `${pct}%` : t('upload.processing');
     }
 
     function _setUploadDone(uid) {
@@ -159,8 +174,7 @@
     }
 
     function _retryUpload(uid) {
-        const file = _uploadFileMap.get(uid);
-        if (!file) return;
+        if (!_uploadTasks.has(uid)) return;
 
         const bar   = document.getElementById(`upload-bar-${uid}`);
         const pctEl = document.getElementById(`upload-pct-${uid}`);
@@ -180,18 +194,19 @@
         _cancelledUids.delete(uid);
 
         // 重新排隊
-        _uploadQueue.push({ file, uid });
+        _uploadQueue.push(uid);
         _drainUploadQueue();
     }
 
-    async function _uploadSingleFile(file, uid) {
+    async function _uploadSingleFile(uid) {
         if (_cancelledUids.has(uid)) return;
+        const { file, url, onDone } = _uploadTasks.get(uid);
         const controller = new AbortController();
         _uploadControllers.set(uid, controller);
         const formData = new FormData();
         formData.append('file', file);
         try {
-            const res = await axios.post(`${API_URL}/api/admin/upload-incoming`, formData, {
+            const res = await axios.post(`${API_URL}${url}`, formData, {
                 headers: { 'Content-Type': 'multipart/form-data' },
                 signal: controller.signal,
                 onUploadProgress: (e) => {
@@ -200,18 +215,18 @@
                 },
             });
             _setUploadDone(uid);
-            prependIncomingCard(res.data.filename, res.data.code);
+            onDone(res.data);
         } finally {
             _uploadControllers.delete(uid);
         }
     }
 
-    async function _uploadOneSafe(file, uid) {
+    async function _uploadOneSafe(uid) {
         try {
-            await _uploadSingleFile(file, uid);
+            await _uploadSingleFile(uid);
         } catch (err) {
             if (err.code !== 'ERR_CANCELED' && !axios.isCancel(err)) {
-                _setUploadError(uid, err.response?.data?.detail || t('err.uploadFail').replace(': ', ''));
+                _setUploadError(uid, errorText(err));
             }
         }
     }
@@ -221,9 +236,9 @@
     // 第二次點擊（有上傳進行中）：只把檔案加入佇列，現有 worker 完成後自動取用
     function _drainUploadQueue() {
         while (_uploadActiveCount < _UPLOAD_CONCURRENCY && _uploadQueue.length > 0) {
-            const { file, uid } = _uploadQueue.shift();
+            const uid = _uploadQueue.shift();
             _uploadActiveCount++;
-            _uploadOneSafe(file, uid).finally(() => {
+            _uploadOneSafe(uid).finally(() => {
                 _uploadActiveCount--;
                 _drainUploadQueue();
                 if (_uploadActiveCount === 0 && _uploadQueue.length === 0) {
@@ -236,10 +251,10 @@
     function uploadIncomingPhotos(input) {
         const files = Array.from(input.files);
         input.value = '';
-        enqueueUploads(files);
+        enqueueUploads(files, '/api/admin/upload-incoming', photo => prependIncomingCard(photo.filename, photo.code));
     }
 
-    function enqueueUploads(files) {
+    function enqueueUploads(files, url, onDone) {
         if (!files.length) return;
 
         showUploadPanel();
@@ -248,8 +263,8 @@
         files.forEach(file => {
             const uid = Math.random().toString(36).slice(2, 9);
             _addUploadItem(uid, file.name);
-            _uploadFileMap.set(uid, file);
-            _uploadQueue.push({ file, uid });
+            _uploadTasks.set(uid, { file, url, onDone });
+            _uploadQueue.push(uid);
         });
 
         // 嘗試啟動 worker；若已有 2 個進行中則不做任何事，新項目會排隊等待

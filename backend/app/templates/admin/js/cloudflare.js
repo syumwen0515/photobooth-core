@@ -84,9 +84,9 @@
                 saveFormSnapshot('cloudflare');
             }
             applyCloudflareUI();
-            _settingsLoaded.add('cloudflare');
+            setLoadState('cloudflare', 'ready');
         } catch (_) {
-            settingsLoadFailed('cloudflare');
+            setLoadState('cloudflare', 'failed');
         }
     }
 
@@ -101,20 +101,18 @@
     }
 
     async function saveCloudflareSettings() {
-        if (!(await ensureSettingsLoaded('cloudflare', loadCloudflareStatus))) return;
         try {
             await storeCloudflareSettings();
             showToast(t('msg.saved'));
             await loadCloudflareStatus();
         } catch (err) {
-            showToast(t('err.saveFail') + (err.response?.data?.detail || ''), 'error');
+            showToast(t('err.saveFail') + errorText(err), 'error');
         }
     }
 
     async function startCloudflare() {
-        if (_logsIsSuperAdmin && !(await ensureSettingsLoaded('cloudflare', loadCloudflareStatus))) return;
         await runTunnelAction('cf', 'StartBtn', 'err.cfStartFail', async () => {
-            if (_logsIsSuperAdmin) await storeCloudflareSettings();
+            if (_logsIsSuperAdmin && _cf) await storeCloudflareSettings();  // 沒讀到目前設定時不覆蓋
             const res = await axios.post(`${CF_API}/start`);
             showToast(res.data.message, res.data.public_url ? 'success' : 'error');
         });
@@ -122,7 +120,10 @@
     }
 
     function stopCloudflare() {
-        return runTunnelAction('cf', 'StopBtn', 'err.cfStopFail', () => axios.post(`${CF_API}/stop`));
+        return runTunnelAction('cf', 'StopBtn', 'err.cfStopFail', async () => {
+            await axios.post(`${CF_API}/stop`);
+            showToast(t('tunnel.stopped', TUNNEL_LABELS.cloudflare));
+        });
     }
 
     function clearCloudflareCredentials() {
@@ -136,7 +137,7 @@
             showToast(res.data.message);
             await loadCloudflareStatus();
         } catch (err) {
-            showToast(t('err.cfInstallFail') + (err.response?.data?.detail || ''), 'error');
+            showToast(t('err.cfInstallFail') + errorText(err), 'error');
         }
     }
 

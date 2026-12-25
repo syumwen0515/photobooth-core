@@ -1,4 +1,4 @@
-"""網站內容的設定讀寫：照片集、公告、自拍活動、首頁文字與自訂字型。"""
+"""網站內容的設定讀寫：公開相簿、公告、自拍活動、首頁文字與自訂字型。"""
 
 import json
 import logging
@@ -57,19 +57,19 @@ def save_gallery_config(data: Dict[str, Any]) -> None:
     gallery_config_cache = dict(data)
 
 
-# 不放進公開照片集的照片檔名
+# 不放進公開相簿的照片檔名
 gallery_hidden_cache: Optional[Set[str]] = None
 
 
 def load_gallery_hidden() -> FrozenSet[str]:
-    """讀不出清單時拋出例外：寧可照片集暫時打不開，也不把管理員隱藏的照片公開出去。"""
+    """讀不出清單時拋出例外：寧可公開相簿暫時打不開，也不把管理員隱藏的照片公開出去。"""
     global gallery_hidden_cache
     if gallery_hidden_cache is None:
         names: Any = []
         if config.GALLERY_HIDDEN_FILE.exists():
             names = json.loads(config.GALLERY_HIDDEN_FILE.read_text(encoding="utf-8"))
             if not isinstance(names, list):
-                raise RuntimeError("照片集隱藏清單格式錯誤")
+                raise RuntimeError("公開相簿隱藏清單格式錯誤")
         gallery_hidden_cache = {str(name) for name in names}
     return frozenset(gallery_hidden_cache)
 
@@ -91,7 +91,7 @@ def forget_gallery_hidden(filenames: Iterable[str]) -> None:
     try:
         current = load_gallery_hidden()
     except (OSError, ValueError, RuntimeError):
-        logger.exception("照片集隱藏清單無法讀取")
+        logger.exception("公開相簿隱藏清單無法讀取")
         return
     remaining = current.difference(filenames)
     if remaining != current:

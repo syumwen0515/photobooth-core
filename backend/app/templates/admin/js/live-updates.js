@@ -3,6 +3,8 @@
     // ═══════════════════════════════════════════════
     const WS_RETRY_MS = 3000;
     let ws = null;
+    const PHOTOS_DELETED_WAIT_MS = 300;  // 連續刪除多張時只重新載入一次
+    let _photosDeletedTimer = null;
     let _wsRetryTimer = null;
     let _wsMissedPhotos = false;  // 曾經斷線：連回來後要補抓這段期間的照片
 
@@ -25,8 +27,11 @@
             if (data.type === 'new_incoming') {
                 prependIncomingCard(data.filename, data.code);
             } else if (data.type === 'unsupported_incoming') {
-                showToast(t('unsupported.arrived', data.filename), 'error');
+                showToast(t('unsupported.arrived', data.filename), 'error', null);
                 loadIncoming();
+            } else if (data.type === 'photos_deleted') {
+                clearTimeout(_photosDeletedTimer);
+                _photosDeletedTimer = setTimeout(loadIncoming, PHOTOS_DELETED_WAIT_MS);
             }
         };
         socket.onerror = () => socket.close();
