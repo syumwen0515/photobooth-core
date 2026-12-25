@@ -33,7 +33,7 @@
         .tpl-ed-titlebar { align-items: center; flex: 1 1 22rem; }
         .tpl-ed-back { padding: 5px 12px; }
         .tpl-ed-name { width: 16rem; max-width: 100%; font-size: 0.95rem; }
-        .tpl-ed-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; padding: 10px 1.25rem; border-bottom: 1px solid var(--border); }
+        .tpl-ed-tools { touch-action: manipulation; display: flex; flex-wrap: wrap; align-items: center; gap: 5px; padding: 10px 1.25rem; border-bottom: 1px solid var(--border); }
         .tpl-ed-tools > .btn-primary, .tpl-ed-tools > .btn-secondary { padding: 5px 9px; letter-spacing: 0.02em; }
         .tpl-ed-tools > button:disabled { opacity: 0.4; cursor: default; }
         .tpl-ed-sep { width: 1px; height: 22px; margin: 0 2px; background: var(--border); }

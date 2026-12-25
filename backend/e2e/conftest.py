@@ -117,9 +117,9 @@ def admin_page(new_page):
     return page
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture(scope="session")
 def admin_session(browser, server):
-    """整個檔案共用一次登入，避免碰到登入次數限制。"""
+    """所有測試共用一次登入，避免碰到登入次數限制。"""
     context = browser.new_context(base_url=server, locale="zh-TW")
     context.route(EXTERNAL_HOSTS, lambda route: route.abort())
     log_in(context.new_page())

@@ -1,6 +1,7 @@
 """照片管理與模板編輯器：看大圖、多選、拖曳上傳、模板顯示與順序、觸控操作、復原。"""
 
 import re
+import time
 
 import pytest
 from playwright.sync_api import expect
@@ -180,6 +181,14 @@ def _slots(page) -> list:
     })""")
 
 
+def _wait_for_slots(page, expected) -> None:
+    """觸控的點擊由瀏覽器稍後才送出，tap() 回來時畫面不一定已經改變。"""
+    deadline = time.monotonic() + 5
+    while _slots(page) != expected and time.monotonic() < deadline:
+        page.wait_for_timeout(50)
+    assert _slots(page) == expected
+
+
 def _center(page, index) -> tuple:
     page.locator(".tpl-ed-slot").nth(index).scroll_into_view_if_needed()
     box = page.locator(".tpl-ed-slot").nth(index).bounding_box()
@@ -199,6 +208,7 @@ def test_frames_are_edited_by_touch_and_undone(templates):
     page = templates(**PHONE)
     _open_editor(page)
     before = _slots(page)
+    undo, redo = page.locator('[data-ed-action="undo"]'), page.locator('[data-ed-action="redo"]')
 
     # 還沒選取時滑動是捲動頁面，相片框不動也不會被選取
     top = page.evaluate("scrollY")
@@ -218,23 +228,26 @@ def test_frames_are_edited_by_touch_and_undone(templates):
 
     # 選取後拖曳，兩個框一起移動
     _swipe(page, *_center(page, 0), 0, 25)
+    expect(undo).to_be_enabled()
     moved = _slots(page)
     assert moved[0][1] - before[0][1] == moved[1][1] - before[1][1] > 0
     assert moved[2] == before[2]
-    page.locator('[data-ed-action="align-top"]').tap()
-    aligned = _slots(page)
-    assert aligned[0][1] == aligned[1][1]
+    aligned = [moved[0], [moved[1][0], moved[0][1], *moved[1][2:]], moved[2]]
+    align = page.locator('[data-ed-action="align-top"]')
+    align.scroll_into_view_if_needed()
+    page.wait_for_timeout(200)  # 工具列剛捲動的那一刻，瀏覽器會把觸控當成捲動而不送出點擊
+    align.tap()
+    _wait_for_slots(page, aligned)
 
-    undo, redo = page.locator('[data-ed-action="undo"]'), page.locator('[data-ed-action="redo"]')
     undo.tap()
-    assert _slots(page) == moved
+    _wait_for_slots(page, moved)
     undo.tap()
-    assert _slots(page) == before
+    _wait_for_slots(page, before)
     expect(undo).to_be_disabled()
     expect(page.locator("#tplEdActions")).not_to_have_attribute("data-unsaved", re.compile("."))
     redo.tap()
     redo.tap()
-    assert _slots(page) == aligned
+    _wait_for_slots(page, aligned)
     expect(redo).to_be_disabled()
 
 
