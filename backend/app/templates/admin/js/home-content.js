@@ -38,7 +38,7 @@
         const length = Array.from(content).length;
         const counter = document.getElementById('announcementCharCount');
         counter.textContent = `${length}/800`;
-        counter.classList.toggle('text-red-500', length > 800);
+        counter.classList.toggle('text-danger', length > 800);
         document.getElementById('saveAnnouncementBtn').disabled = length > 800;
     }
 

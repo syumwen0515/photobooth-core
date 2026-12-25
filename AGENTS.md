@@ -154,7 +154,8 @@ backend/app/
     ├── download.html
     ├── pickup.html  ← 網頁取件：輸入取件碼（/pickup → POST /api/pickup → /download/{code}）
     ├── partials/web_font.html ← 以腳本加入網頁字型（所有頁面共用）
-    ├── partials/public_theme.html ← 前台深淺色模式共用片段（/app、/pickup、/download）
+    ├── partials/storage.html ← `window.pbStore`：瀏覽器禁止儲存時改放記憶體（所有頁面，須在其他腳本之前）
+    ├── partials/public_theme.html ← 深淺色模式共用片段（/app、/pickup、/download、/login、封鎖頁）
     └── vendor/      ← 本地第三方 JS（axios 供登入頁與後台、qrcode-generator 供 /app）
 ```
 
@@ -241,6 +242,11 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 
 | 日期 | 決策 | 原因 |
 |------|------|------|
+| 2026-12-25 | 一般文字至少 13px、對比至少 4.5:1，客人頁面的按鈕與所有手機輸入框 16px；`#b8c5d6` 只當底色與線條，文字改用 `--text-sub`／`--pb-muted`，主要按鈕改深色字。由 `e2e/test_readability.py` 自動測量 | 使用者同意。原本多處只有 8～12px、對比不到 2:1，手機上看不清楚 |
+| 2026-12-25 | `/api/gallery` 分批回傳並限制次數；首頁每 60 秒更新，點照片放大仍用有浮水印的縮圖；手機直放改成兩欄 | 使用者同意。一次送出所有檔名會隨照片變多而變慢；放大不能繞過浮水印 |
+| 2026-12-25 | 公告帶 `version`，關閉後同一則不再顯示 | 使用者同意。原本每次打開首頁都要再關一次 |
+| 2026-12-25 | 登入失效導向 `/login?reason=expired`，網址的 `#` 保留後台頁面，登入後回到該頁；登入頁與後台共用 `pb-theme`，沒有選過時跟隨裝置 | 使用者同意。原本默默跳回登入頁，看不出是逾時還是服務重開 |
+| 2026-12-25 | 所有頁面以 `pbStore`（`partials/storage.html`）讀寫瀏覽器儲存 | 使用者同意。瀏覽器禁止儲存時，直接用 `localStorage` 會讓整頁停止運作 |
 | 2026-12-25 | 通道操作集中到 `tunnels.py`：停止服務時還在執行就於重開後恢復，手動停止不恢復；意外中斷重試 10 次（約 30 分鐘）後改為總覽警告；進行中的操作未完成前，另一個操作回 409 | 使用者同意。原本斷線或重開後沒人發現，客人就打不開網址；一直重試則會掩蓋真正的問題 |
 | 2026-12-25 | Cloudflare 是否已連線改看 cloudflared 的 `/ready`；後台每 30 秒查 `/api/admin/tunnel/status`，此查詢不延長登入時間 | 使用者同意。程序還在不代表連得上；定時查詢若延長登入，後台就永遠不會自動登出 |
 | 2026-12-25 | LINE 憑證儲存時向 LINE 驗證：無效不儲存，連不到仍儲存並標示尚未驗證。Channel Secret 只能在收到第一則訊息時確認 | 使用者同意。原本填錯也顯示已設定，要等客人反應才知道 |
@@ -644,7 +650,7 @@ html = apply_nonce(get_html("download.html"), request.state.csp_nonce).replace("
 
 #### admin.html
 - CSS 自訂屬性（variables）方案：在 `:root` 定義 `--wa-cream`、`--wa-gray`、`--wa-light`、`--bg-card`、`--bg-input`、`--border`、`--text-main`、`--shadow-sm` 等 token；深色模式套用 `[data-theme="dark"]` selector 覆寫
-- 偏好以 `localStorage.getItem('pb-theme')` 持久化（`"light"` / `"dark"`，預設 `"light"`）
+- 偏好以 `pbStore` 的 `pb-theme` 持久化（`"light"` / `"dark"`），沒有選過時跟隨裝置；登入頁以 `<html data-theme-key="pb-theme">` 共用同一個設定
 - 切換按鈕（`.btn-icon`）放在 admin header 右上角，登出按鈕左側
 
 #### 前台（自拍 `/app`、取件 `/pickup`、照片 `/download/{code}`）
@@ -656,6 +662,8 @@ html = apply_nonce(get_html("download.html"), request.state.csp_nonce).replace("
 - 首頁（底圖 + 深色遮罩 + 雪花，照片集也是深底）本來就是深色，不插入片段；若日後做淺色版，雪花與積雪顏色需一起調整
 
 #### 規則
+- 讀寫瀏覽器儲存一律用 `pbStore.get/set/remove`，不直接用 `localStorage`
+- 小字用 `--text-sub`（後台）或 `--pb-muted`（前台），警告與錯誤用 `--warn-text`、`--danger-text`、`--pb-error`；不用 `#b8c5d6` 當文字顏色
 - 不引入額外函式庫；`document.documentElement.setAttribute('data-theme', theme)` 套用
 - 顏色與 layout 均由頁面內 CSS variables 和具名 class 管理，不載入 Tailwind CDN
 
@@ -699,7 +707,7 @@ navigator.language               ← zh 開頭 → 'zh-TW'；其餘 → 'en'
 | `.vert-label` | 垂直排列的裝飾文字（login / download）；`writing-mode: vertical-rl`，字重 300，低對比 |
 | Noto Sans JP | 字重引入 100 / 200 / 300 / 400；標題用 100，一般文字用 300 |
 | `fadeUp` animation | `.anim .d1`–`.d5` 依序延遲淡入；admin 各區塊使用 |
-| 色調 | `#b8c5d6`（wa-blue）為主強調色；主文字 `#2b2b2b`；背景 `#f5f5f0` |
+| 色調 | `#b8c5d6`（wa-blue）為主強調色（底色與線條，不當文字顏色）；主文字 `#2b2b2b`；背景 `#f5f5f0` |
 
 窄螢幕可隱藏裝飾，避免壓住內容。
 

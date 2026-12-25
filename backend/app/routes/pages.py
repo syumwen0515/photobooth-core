@@ -82,7 +82,7 @@ async def get_login_page(
     if auth.validate_session(pb_session):
         return RedirectResponse(url="/admin", status_code=302)
     try:
-        return HTMLResponse(web.apply_nonce(web.get_html("login.html"), request.state.csp_nonce))
+        return HTMLResponse(web.apply_nonce(web.with_public_theme(web.get_html("login.html")), request.state.csp_nonce))
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail="頁面不存在")
 
@@ -90,7 +90,8 @@ async def get_login_page(
 @router.get("/admin", response_class=HTMLResponse, tags=["Pages"])
 async def get_admin_page(request: Request, pb_session: Optional[str] = Cookie(default=None)) -> Response:
     if not auth.validate_session(pb_session):
-        return RedirectResponse(url="/login", status_code=302)
+        # 帶著舊的登入 Cookie：曾經登入過，登入頁要說明為什麼得重新登入。網址的 # 由瀏覽器保留
+        return RedirectResponse(url="/login?reason=expired" if pb_session else "/login", status_code=302)
     try:
         return HTMLResponse(web.apply_nonce(web.get_html("admin.html"), request.state.csp_nonce))
     except FileNotFoundError:

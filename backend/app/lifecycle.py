@@ -32,6 +32,7 @@ async def _session_cleanup_task() -> None:
         for log, window in (
             (rate_limits.code_request_log, config.PUBLIC_RATE_WINDOW),
             (rate_limits.template_request_log, config.PUBLIC_RATE_WINDOW),
+            (rate_limits.gallery_request_log, config.PUBLIC_RATE_WINDOW),
             (rate_limits.login_request_log, config.LOGIN_RATE_WINDOW),
             (rate_limits.selfie_request_log, config.SELFIE_RATE_WINDOW),
         ):

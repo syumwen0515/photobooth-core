@@ -62,7 +62,7 @@ def test_every_admin_part_is_included_exactly_once():
     files = [path.relative_to(config.TEMPLATE_DIR).as_posix()
              for path in (config.TEMPLATE_DIR / "admin").rglob("*") if path.is_file()]
     shared = [name for name in included if not name.startswith("admin/")]
-    assert len(shared) == 2 and shared[0].startswith("vendor/axios-") and shared[1] == "partials/web_font.html"
+    assert shared[0].startswith("vendor/axios-") and shared[1:] == ["partials/storage.html", "partials/web_font.html"]
     assert sorted(set(included) - set(shared)) == sorted(files)
     assert len(included) == len(set(included))
     assert "__PB_INCLUDE__" not in HTML

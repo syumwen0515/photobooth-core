@@ -1,14 +1,14 @@
         /* ── 活動統計 ── */
         .stats-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr)); gap: 0.75rem; }
         .stats-tile { display: flex; flex-direction: column; gap: 0.25rem; padding: 0.8rem 1rem; border: 1px solid var(--border); border-radius: 0.5rem; color: var(--text-main); }
-        .stats-tile-label { font-size: 0.72rem; font-weight: 300; color: #9aa8ba; }
+        .stats-tile-label { font-size: 0.8125rem; font-weight: 300; color: var(--text-sub); }
         .stats-tile-value { font-size: 1.4rem; font-weight: 300; }
         .stats-bars { display: flex; flex-direction: column; gap: 0.8rem; }
-        .stats-bar-head { display: flex; justify-content: space-between; gap: 1rem; margin-bottom: 0.3rem; font-size: 0.8rem; font-weight: 300; color: var(--text-main); }
+        .stats-bar-head { display: flex; justify-content: space-between; gap: 1rem; margin-bottom: 0.3rem; font-size: 0.8125rem; font-weight: 300; color: var(--text-main); }
         .stats-bar-head > :first-child { min-width: 0; overflow-wrap: anywhere; }
         .stats-bar-head > :last-child { flex: none; }
         .stats-bar-track { height: 8px; border-radius: 4px; background: rgba(184, 197, 214, 0.2); overflow: hidden; }
         .stats-bar-fill { height: 100%; min-width: 4px; border-radius: 4px; background: #7f93ad; }
-        .stats-empty { font-size: 0.78rem; font-weight: 300; color: #9aa8ba; }
+        .stats-empty { font-size: 0.8125rem; font-weight: 300; color: var(--text-sub); }
         .inc-thumb-wrap { position: relative; }
-        .inc-hidden-badge { position: absolute; left: 0.4rem; top: 0.4rem; padding: 2px 8px; border-radius: 999px; background: rgba(0, 0, 0, 0.6); color: #fff; font-size: 0.7rem; font-weight: 300; }
+        .inc-hidden-badge { position: absolute; left: 0.4rem; top: 0.4rem; padding: 2px 8px; border-radius: 999px; background: rgba(0, 0, 0, 0.6); color: #fff; font-size: 0.8125rem; font-weight: 300; }

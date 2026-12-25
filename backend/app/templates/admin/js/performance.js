@@ -50,7 +50,7 @@
             val.className = 'text-base font-light text-wa-gray';
             val.textContent = v;
             const lab = document.createElement('div');
-            lab.className = 'text-xs text-wa-blue font-light';
+            lab.className = 'text-xs text-sub font-light';
             lab.textContent = t(k);
             box.append(val, lab);
             return box;
@@ -61,7 +61,7 @@
             const cur = vals.length ? vals[vals.length - 1] : null;
             const wrap = document.createElement('div');
             const head = document.createElement('div');
-            head.className = 'flex justify-between text-xs font-light text-wa-blue';
+            head.className = 'flex justify-between text-xs font-light text-sub';
             const l = document.createElement('span');
             l.textContent = t(c.label);
             const r = document.createElement('span');

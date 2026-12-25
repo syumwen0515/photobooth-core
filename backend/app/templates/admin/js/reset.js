@@ -37,7 +37,7 @@
     function _resetResultRow(name, value) {
         const row = document.createElement('div');
         const label = document.createElement('span');
-        label.className = 'text-wa-blue';
+        label.className = 'text-sub';
         label.textContent = name;
         row.append(label, document.createTextNode(`：${value}`));
         return row;

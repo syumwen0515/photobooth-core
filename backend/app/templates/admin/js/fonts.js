@@ -11,7 +11,7 @@
             listEl.replaceChildren();
             if (fonts.length === 0) {
                 const empty = document.createElement('div');
-                empty.className = 'text-xs text-wa-blue/60 font-light';
+                empty.className = 'text-xs text-sub font-light';
                 empty.textContent = t('fonts.empty');
                 listEl.appendChild(empty);
             } else {
@@ -26,7 +26,7 @@
                     family.className = 'text-sm font-light font-name';
                     family.textContent = f.family;
                     const extension = document.createElement('span');
-                    extension.className = 'text-xs text-wa-blue/50 font-light';
+                    extension.className = 'text-xs text-sub font-light';
                     extension.textContent = `.${ext}`;
                     info.append(family, extension);
                     const btn = document.createElement('button');
@@ -67,7 +67,7 @@
             });
             await loadCustomFonts();
             const n = res.data.uploaded?.length ?? 0;
-            const isEn = (localStorage.getItem('pb-lang') || 'zh-TW') === 'en';
+            const isEn = (pbStore.get('pb-lang') || 'zh-TW') === 'en';
             if (res.data.errors?.length) {
                 const errList = res.data.errors.map(e => `${e.filename}: ${e.error}`).join('\n');
                 showToast((isEn ? 'Some fonts failed:\n' : '部分字型上傳失敗：\n') + errList, 'error');

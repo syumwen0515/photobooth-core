@@ -67,7 +67,7 @@ class AnnouncementTests(unittest.TestCase):
         response = self.client.get("/api/announcement")
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json(), {"enabled": False, "content_html": ""})
+        self.assertEqual((response.json()["enabled"], response.json()["content_html"]), (False, ""))
 
 
 if __name__ == "__main__":

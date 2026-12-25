@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="robots" content="noindex, nofollow, noarchive, noimageindex">
     <title>風嶺拍貼機 — 自拍拍貼</title>
+    <!-- __PB_INCLUDE__ partials/storage.html -->
     <!-- __PB_INCLUDE__ partials/web_font.html -->
     <!-- __PB_PUBLIC_THEME__ -->
     <style nonce="__CSP_NONCE__">
@@ -35,8 +36,8 @@
         .app-card { width: 100%; max-width: 360px; display: flex; flex-direction: column; gap: 18px; }
         .app-card section { display: flex; flex-direction: column; gap: 14px; }
         .title { text-align: center; font-weight: 200; font-size: 1.1rem; letter-spacing: 0.3em; text-indent: 0.3em; }
-        .hint  { text-align: center; font-size: 0.62rem; letter-spacing: 0.14em; line-height: 1.8; color: rgba(var(--pb-ink), 0.55); font-weight: 300; }
-        .error { text-align: center; font-size: 0.62rem; letter-spacing: 0.1em; color: var(--pb-error); min-height: 1em; }
+        .hint  { text-align: center; font-size: 0.875rem; letter-spacing: 0.08em; line-height: 1.7; color: rgba(var(--pb-ink), 0.75); font-weight: 300; }
+        .error { text-align: center; font-size: 0.875rem; letter-spacing: 0.04em; line-height: 1.6; color: var(--pb-error); min-height: 1em; }
 
         .tpl-list { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; }
         .tpl-card {
@@ -54,7 +55,7 @@
         }
         .tpl-card:active { transform: scale(0.98); }
         .tpl-card img { width: 100%; display: block; background: rgba(var(--pb-ink), 0.04); }
-        .tpl-name { font-size: 0.6rem; letter-spacing: 0.14em; color: rgba(var(--pb-ink), 0.65); }
+        .tpl-name { font-size: 0.875rem; letter-spacing: 0.04em; overflow-wrap: anywhere; color: rgba(var(--pb-ink), 0.8); }
 
         .cam-box {
             position: relative;
@@ -95,7 +96,7 @@
             font-size: 4rem; font-weight: 100; color: #fff; text-shadow: 0 2px 12px rgba(0, 0, 0, 0.5);
             pointer-events: none;
         }
-        .progress { text-align: center; font-size: 0.6rem; letter-spacing: 0.22em; color: rgba(var(--pb-ink), 0.55); }
+        .progress { text-align: center; font-size: 0.875rem; letter-spacing: 0.1em; color: rgba(var(--pb-ink), 0.75); }
         .progress.detail { font-size: 0.85rem; letter-spacing: 0.04em; line-height: 1.7; color: rgba(var(--pb-ink), 0.85); }
         .shots { display: flex; gap: 6px; justify-content: center; flex-wrap: wrap; }
         .shot {
@@ -111,16 +112,16 @@
         }
         .shots.removing .shot::after { content: '✕'; background: #b45454; }
         .shot[aria-pressed="true"] { outline: 2px solid rgba(var(--pb-ink), 0.8); outline-offset: 2px; }
-        .shots-hint { text-align: center; font-size: 0.72rem; line-height: 1.6; color: rgba(var(--pb-ink), 0.65); font-weight: 300; }
-        .privacy { display: flex; flex-direction: column; gap: 6px; padding-top: 14px; border-top: 1px solid rgba(var(--pb-ink), 0.12); font-size: 0.75rem; line-height: 1.7; font-weight: 300; color: rgba(var(--pb-ink), 0.7); }
-        .privacy h2 { font-size: 0.75rem; font-weight: 400; color: rgba(var(--pb-ink), 0.85); }
+        .shots-hint { text-align: center; font-size: 0.8125rem; line-height: 1.6; color: rgba(var(--pb-ink), 0.75); font-weight: 300; }
+        .privacy { display: flex; flex-direction: column; gap: 6px; padding-top: 14px; border-top: 1px solid rgba(var(--pb-ink), 0.12); font-size: 0.8125rem; line-height: 1.7; font-weight: 300; color: rgba(var(--pb-ink), 0.8); }
+        .privacy h2 { font-size: 0.875rem; font-weight: 400; color: rgba(var(--pb-ink), 0.85); }
         .privacy p { white-space: pre-line; overflow-wrap: anywhere; }
-        .idle-notice { text-align: center; font-size: 0.8rem; line-height: 1.6; font-weight: 400; color: rgba(var(--pb-ink), 0.85); }
+        .idle-notice { text-align: center; font-size: 0.875rem; line-height: 1.6; font-weight: 400; color: rgba(var(--pb-ink), 0.85); }
 
         .btn {
             display: block; width: 100%; padding: 12px 0;
-            font-size: 0.72rem; font-weight: 300; letter-spacing: 0.22em; text-indent: 0.22em; text-align: center;
-            border: 1px solid rgba(var(--pb-ink), 0.18); color: rgba(var(--pb-ink), 0.7);
+            font-size: 1rem; font-weight: 300; letter-spacing: 0.14em; text-indent: 0.14em; text-align: center;
+            border: 1px solid rgba(var(--pb-ink), 0.18); color: rgba(var(--pb-ink), 0.85);
             border-radius: 2px; background: none; cursor: pointer; font-family: inherit;
             -webkit-appearance: none; appearance: none; transition: all 0.3s ease;
         }
@@ -415,7 +416,7 @@
         }
     };
     const _browserLang = (navigator.language || '').toLowerCase().startsWith('zh') ? 'zh-TW' : 'en';
-    let _lang = localStorage.getItem('pb-lang') || _browserLang;
+    let _lang = pbStore.get('pb-lang') || _browserLang;
     function t(key, vars) {
         var s = (TRANSLATIONS[_lang] || TRANSLATIONS['zh-TW'])[key] || key;
         Object.keys(vars || {}).forEach(function (k) { s = s.replace('{' + k + '}', vars[k]); });
@@ -424,7 +425,7 @@
     /* 共用平板的客人切換語言時不寫入裝置（remember 為 false），閒置後才能回到預設語言 */
     function applyLang(lang, remember) {
         _lang = lang;
-        if (remember) localStorage.setItem('pb-lang', lang);
+        if (remember) pbStore.set('pb-lang', lang);
         document.documentElement.lang = lang;
         document.querySelectorAll('[data-i18n]').forEach(function (el) { el.textContent = t(el.dataset.i18n); });
         document.querySelectorAll('[data-i18n-alt]').forEach(function (el) { el.alt = t(el.dataset.i18nAlt); });
@@ -493,20 +494,18 @@
 
     /* ── 記住上一張拍貼：只在客人自己的裝置，共用平板不留 ── */
     function loadLastPickup() {
-        try {
-            if (KIOSK) { localStorage.removeItem(LAST_PICKUP_KEY); return; }
-            var code = localStorage.getItem(LAST_PICKUP_KEY) || '';
-            _lastPickup = /^[A-Z0-9]{4,12}$/.test(code) ? code : null;
-        } catch (e) { _lastPickup = null; }
+        if (KIOSK) { pbStore.remove(LAST_PICKUP_KEY); return; }
+        var code = pbStore.get(LAST_PICKUP_KEY) || '';
+        _lastPickup = /^[A-Z0-9]{4,12}$/.test(code) ? code : null;
         if (_lastPickup) $('last-pickup-link').href = '/download/' + _lastPickup;
     }
     function rememberPickup(code) {
         if (KIOSK) return;
-        try { localStorage.setItem(LAST_PICKUP_KEY, code); } catch (e) { return; }
+        pbStore.set(LAST_PICKUP_KEY, code);
         loadLastPickup();
     }
     $('btn-clear-last').addEventListener('click', function () {
-        try { localStorage.removeItem(LAST_PICKUP_KEY); } catch (e) {}
+        pbStore.remove(LAST_PICKUP_KEY);
         _lastPickup = null;
         $('last-pickup').hidden = true;
     });

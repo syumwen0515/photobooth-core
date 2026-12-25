@@ -4,7 +4,7 @@
     // 照片清單分頁：伺服器回傳一頁；新照片在第一頁且沒有搜尋時才直接插入，否則顯示提示
     const _incoming = {
         page: 1,
-        pageSize: Number(localStorage.getItem('pb-incoming-page-size')) || 24,
+        pageSize: Number(pbStore.get('pb-incoming-page-size')) || 24,
         query: '',
         pages: 1,
         count: 0,
@@ -45,7 +45,7 @@
 
     function createIncomingMessage(key) {
         const message = document.createElement('div');
-        message.className = 'col-span-full text-center py-12 text-wa-blue font-light text-sm';
+        message.className = 'col-span-full text-center py-12 text-sub font-light text-sm';
         message.textContent = t(key);
         return message;
     }
@@ -140,7 +140,7 @@
         sizeSel.value = String(_incoming.pageSize);
         sizeSel.addEventListener('change', () => {
             _incoming.pageSize = Number(sizeSel.value) || 24;
-            localStorage.setItem('pb-incoming-page-size', String(_incoming.pageSize));
+            pbStore.set('pb-incoming-page-size', String(_incoming.pageSize));
             loadIncoming(1);
         });
         let timer = null;
@@ -177,7 +177,7 @@
         const codeWrap = document.createElement('div');
         codeWrap.className = 'flex items-center justify-between rounded px-2.5 py-1.5 inc-code-bg inc-code';
         const codeLabel = document.createElement('span');
-        codeLabel.className = 'text-xs text-wa-blue font-light';
+        codeLabel.className = 'text-xs text-sub font-light';
         codeLabel.textContent = t('photos.code');
         const codeValue = document.createElement('span');
         codeValue.className = 'font-mono text-base font-medium tracking-[0.2em] text-wa-gray select-all';

@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="robots" content="noindex, nofollow, noarchive, noimageindex">
     <title>風嶺拍貼機 — 請稍後再試</title>
+    <!-- __PB_INCLUDE__ partials/storage.html -->
     <!-- __PB_INCLUDE__ partials/web_font.html -->
     <!-- __PB_PUBLIC_THEME__ -->
     <style nonce="__CSP_NONCE__">
@@ -48,20 +49,20 @@
         .deco-diamond { width: 5px; height: 5px; border: 1px solid rgba(184,197,214,0.6); transform: rotate(45deg); }
 
         .pk-title { text-align: center; font-size: 1rem; font-weight: 300; letter-spacing: 0.35em; text-indent: 0.35em; color: rgba(var(--pb-ink), 0.78); }
-        .pk-desc  { text-align: center; font-size: 0.66rem; font-weight: 300; letter-spacing: 0.12em; line-height: 1.9; color: var(--pb-muted); }
+        .pk-desc  { text-align: center; font-size: 0.875rem; font-weight: 300; letter-spacing: 0.06em; line-height: 1.8; color: var(--pb-muted); }
 
         .bk-wait { text-align: center; font-size: 1.6rem; font-weight: 200; letter-spacing: 0.08em; font-variant-numeric: tabular-nums; color: rgba(var(--pb-ink), 0.8); }
         .btn-submit {
             display: block;
             width: 100%;
             padding: 12px 0;
-            font-size: 0.72rem;
+            font-size: 1rem;
             font-weight: 300;
-            letter-spacing: 0.22em;
-            text-indent: 0.22em;
+            letter-spacing: 0.14em;
+            text-indent: 0.14em;
             text-align: center;
             border: 1px solid rgba(var(--pb-ink), 0.18);
-            color: rgba(var(--pb-ink), 0.6);
+            color: rgba(var(--pb-ink), 0.85);
             border-radius: 2px;
             transition: all 0.3s ease;
             font-family: 'Noto Sans JP', sans-serif;
@@ -136,8 +137,7 @@
             'bk.wait':  '{0} min {1} s left',
         }
     };
-    let _lang = null;
-    try { _lang = localStorage.getItem('pb-lang'); } catch (e) { /* 瀏覽器封鎖網站儲存 */ }
+    let _lang = pbStore.get('pb-lang');
     if (!TRANSLATIONS[_lang]) _lang = (navigator.language || '').toLowerCase().startsWith('zh') ? 'zh-TW' : 'en';
     document.documentElement.lang = _lang;
     document.querySelectorAll('[data-i18n]').forEach(function (el) { el.textContent = TRANSLATIONS[_lang][el.dataset.i18n]; });

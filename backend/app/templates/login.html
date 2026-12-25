@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-TW">
+<html lang="zh-TW" data-theme-key="pb-theme">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -9,7 +9,9 @@
 /* __PB_INCLUDE__ vendor/axios-1.22.0.min.js */
     </script>
     <!-- 字型由腳本加入：外部字型站連不上或很慢時，不會擋住頁面與登入 -->
+    <!-- __PB_INCLUDE__ partials/storage.html -->
     <!-- __PB_INCLUDE__ partials/web_font.html -->
+    <!-- __PB_PUBLIC_THEME__ -->
     <style nonce="__CSP_NONCE__">
         * { box-sizing: border-box; margin: 0; padding: 0; }
         body {
@@ -19,8 +21,8 @@
             align-items: center;
             justify-content: center;
             padding: 1rem;
-            background: #f5f5f0;
-            overflow: hidden;
+            background: var(--pb-bg);
+            overflow-x: hidden;
         }
 
         /* Corner bracket decoration */
@@ -53,30 +55,35 @@
 
         .wa-input {
             width: 100%;
-            background: #ffffff;
-            border: 1px solid rgba(184, 197, 214, 0.4);
+            background: var(--pb-input-bg);
+            border: 1px solid rgba(184, 197, 214, 0.6);
             border-radius: 3px;
             padding: 0.625rem 0.75rem;
-            font-size: 0.78rem;
+            font-size: 1rem;
             font-weight: 300;
             font-family: 'Noto Sans JP', sans-serif;
-            color: #2b2b2b;
+            color: rgb(var(--pb-ink));
             transition: border-color 0.2s;
             outline: none;
         }
-        .wa-input:focus { border-color: rgba(184, 197, 214, 0.7); }
-        .wa-input::placeholder { color: rgba(184, 197, 214, 0.55); }
+        .wa-input:focus { border-color: var(--pb-muted); }
+        .pw-wrap { position: relative; }
+        .pw-wrap .wa-input { padding-right: 4.5rem; }
+        .pw-toggle {
+            position: absolute; top: 0; right: 0; min-width: 4rem; height: 100%; padding: 0 0.75rem;
+            border: 0; background: none; color: var(--pb-muted); font: 300 0.875rem 'Noto Sans JP', sans-serif; cursor: pointer;
+        }
 
         .btn-login {
             display: block;
             width: 100%;
             padding: 11px 0;
-            font-size: 0.72rem;
+            font-size: 1rem;
             font-weight: 300;
-            letter-spacing: 0.22em;
-            text-indent: 0.22em;
-            border: 1px solid rgba(43, 43, 43, 0.18);
-            color: rgba(43, 43, 43, 0.6);
+            letter-spacing: 0.14em;
+            text-indent: 0.14em;
+            border: 1px solid rgba(var(--pb-ink), 0.18);
+            color: rgba(var(--pb-ink), 0.85);
             border-radius: 2px;
             transition: all 0.3s ease;
             cursor: pointer;
@@ -84,17 +91,18 @@
             font-family: 'Noto Sans JP', sans-serif;
         }
         .btn-login:hover {
-            border-color: rgba(43, 43, 43, 0.4);
-            color: rgba(43, 43, 43, 0.88);
-            background: rgba(43, 43, 43, 0.04);
+            border-color: rgba(var(--pb-ink), 0.4);
+            color: rgba(var(--pb-ink), 0.88);
+            background: rgba(var(--pb-ink), 0.04);
         }
         .btn-login:active { transform: scale(0.98); }
         .btn-login:disabled { opacity: 0.45; cursor: not-allowed; transform: none; }
 
         .wa-back-link {
-            font-size: 0.65rem;
-            letter-spacing: 0.12em;
-            color: rgba(184, 197, 214, 0.65);
+            display: inline-flex; align-items: center; min-height: 44px;
+            font-size: 0.875rem;
+            letter-spacing: 0.08em;
+            color: var(--pb-muted);
             font-weight: 300;
             text-decoration: none;
             transition: opacity 0.2s;
@@ -122,7 +130,7 @@
         .deco-line       { width: 36px; height: 1px; background: rgba(184,197,214,0.45); }
         .deco-diamond    { width: 5px; height: 5px; border: 1px solid rgba(184,197,214,0.6); transform: rotate(45deg); }
         .brand-block     { text-align: center; margin-bottom: 32px; }
-        .brand-title     { font-size: clamp(1.6rem,6vw,2.4rem); font-weight: 100; letter-spacing: 0.4em; text-indent: 0.4em; color: #2b2b2b; line-height: 1; }
+        .brand-title     { font-size: clamp(1.6rem,6vw,2.4rem); font-weight: 100; letter-spacing: 0.4em; text-indent: 0.4em; color: rgb(var(--pb-ink)); line-height: 1; }
         .brand-deco-col  { display: flex; flex-direction: column; align-items: center; margin-top: 14px; }
         .deco-line-v-top { width: 1px; height: 20px; background: linear-gradient(to bottom, rgba(184,197,214,0.45), rgba(184,197,214,0.1)); }
         .brand-tagline   { font-size: 0.58rem; letter-spacing: 0.4em; text-indent: 0.4em; color: rgba(184,197,214,0.7); font-weight: 300; margin: 8px 0; }
@@ -130,14 +138,25 @@
 
         /* ── Form ── */
         .login-form { display: flex; flex-direction: column; gap: 16px; }
-        .form-label { display: block; font-size: 0.65rem; color: rgba(43,43,43,0.5); font-weight: 300; letter-spacing: 0.12em; margin-bottom: 7px; }
-        .error-msg  { display: none; text-align: center; font-size: 0.65rem; color: rgba(220,60,60,0.75); font-weight: 300; }
+        .form-label { display: block; font-size: 0.875rem; color: rgba(var(--pb-ink), 0.8); font-weight: 300; letter-spacing: 0.08em; margin-bottom: 7px; }
+        .error-msg  { text-align: center; font-size: 0.875rem; line-height: 1.6; color: var(--pb-error); font-weight: 400; }
+        .login-notice { margin-bottom: 20px; padding: 10px 12px; border: 1px solid rgba(184,197,214,0.6); border-radius: 3px; font-size: 0.875rem; line-height: 1.6; color: rgba(var(--pb-ink), 0.85); }
+        [hidden] { display: none !important; }
         .submit-row { padding-top: 4px; }
-        .back-row   { text-align: right; margin-top: 20px; }
+        .back-row   { text-align: right; margin-top: 8px; }
 
         /* ── Footer ── */
         .bottom-label { position: fixed; bottom: 20px; left: 0; right: 0; text-align: center; pointer-events: none; z-index: 10; }
         .bottom-text  { font-size: 0.52rem; letter-spacing: 0.28em; color: rgba(184,197,214,0.5); font-weight: 300; }
+        /* 手機橫放：高度不夠，收起裝飾讓表單完整，仍不夠時可以捲動 */
+        @media (max-height: 560px) {
+            .deco-top-row, .brand-deco-col, .frame-wrapper, .side-left, .side-right, .bottom-label { display: none; }
+            .brand-block { margin-bottom: 14px; }
+            .brand-title { font-size: 1.3rem; }
+            .login-form { gap: 10px; }
+            .pb-theme-toggle { top: 14px; right: 14px; }
+        }
+        @media (max-width: 480px) { .side-left, .side-right { display: none; } }
     </style>
 </head>
 <body>
@@ -181,6 +200,7 @@
     </div>
 
     <!-- Form (no method/action — JS handles submission via axios JSON POST) -->
+    <p id="loginNotice" class="login-notice" role="status" hidden></p>
     <form id="loginForm" class="anim d3 login-form" autocomplete="on">
         <div>
             <label for="username" class="form-label" data-i18n="login.username">帳號</label>
@@ -189,11 +209,14 @@
         </div>
         <div>
             <label for="password" class="form-label" data-i18n="login.password">密碼</label>
-            <input type="password" id="password" name="password" required autocomplete="current-password"
-                   class="wa-input">
+            <div class="pw-wrap">
+                <input type="password" id="password" name="password" required autocomplete="current-password"
+                       class="wa-input">
+                <button type="button" id="pwToggle" class="pw-toggle" aria-controls="password" aria-pressed="false" data-i18n="login.show">顯示</button>
+            </div>
         </div>
 
-        <p id="errorMsg" class="error-msg"></p>
+        <p id="errorMsg" class="error-msg" role="alert" hidden></p>
 
         <div class="anim d4 submit-row">
             <button type="submit" id="loginBtn" class="btn-login" data-i18n="login.btn">登入</button>
@@ -223,7 +246,17 @@
             'login.btn':      '登入',
             'login.loading':  '登入中...',
             'login.back':     '← 首頁',
-            'login.error':    '登入失敗，請確認帳號密碼',
+            'login.show':     '顯示',
+            'login.hide':     '隱藏',
+            'login.showPw':   '顯示密碼',
+            'login.credentials': '帳號或密碼錯誤',
+            'login.tooMany':  '嘗試次數過多，請稍後再試',
+            'login.forbidden': '這個網址或網路不允許登入後台',
+            'login.cookie':   '瀏覽器沒有保留登入狀態。請允許這個網站使用 Cookie，並改用 https 開頭的網址',
+            'login.network':  '連不到伺服器，請檢查網路後再試',
+            'login.server':   '伺服器暫時無法登入，請稍後再試',
+            'login.expired':  '登入已過期，或服務重新啟動過。請重新登入，會回到剛才的頁面',
+            'login.password.changed': '密碼已變更，請用新密碼登入',
         },
         'en': {
             'vert.login':     'Admin · LOGIN',
@@ -232,17 +265,27 @@
             'login.btn':      'Sign In',
             'login.loading':  'Signing in...',
             'login.back':     '← Home',
-            'login.error':    'Login failed. Please check your credentials.',
+            'login.show':     'Show',
+            'login.hide':     'Hide',
+            'login.showPw':   'Show password',
+            'login.credentials': 'Wrong username or password',
+            'login.tooMany':  'Too many attempts. Please try again later.',
+            'login.forbidden': 'Signing in is not allowed from this address or network.',
+            'login.cookie':   'Your browser did not keep the sign-in. Allow cookies for this site and use an https address.',
+            'login.network':  'Cannot reach the server. Check your network and try again.',
+            'login.server':   'The server cannot sign you in right now. Please try again later.',
+            'login.expired':  'Your session expired or the server restarted. Sign in again to return to where you were.',
+            'login.password.changed': 'Password changed. Sign in with your new password.',
         }
     };
     const _browserLang = (navigator.language || '').toLowerCase().startsWith('zh') ? 'zh-TW' : 'en';
-    let _lang = localStorage.getItem('pb-lang') || _browserLang;
+    let _lang = pbStore.get('pb-lang') || _browserLang;
     function t(key) {
         return (TRANSLATIONS[_lang] || TRANSLATIONS['zh-TW'])[key] || key;
     }
     function applyLang(lang) {
         _lang = lang;
-        localStorage.setItem('pb-lang', lang);
+        pbStore.set('pb-lang', lang);
         document.documentElement.lang = lang;
         document.querySelectorAll('[data-i18n]').forEach(el => {
             el.textContent = t(el.dataset.i18n);
@@ -250,32 +293,70 @@
     }
     applyLang(_lang);
 
+    /* 被登出的原因 */
+    const NOTICES = { expired: 'login.expired', password: 'login.password.changed' };
+    const noticeKey = NOTICES[new URLSearchParams(location.search).get('reason')];
+    if (noticeKey) {
+        document.getElementById('loginNotice').textContent = t(noticeKey);
+        document.getElementById('loginNotice').hidden = false;
+    }
+
+    /* ── 顯示密碼 ── */
+    const pwInput = document.getElementById('password');
+    const pwToggle = document.getElementById('pwToggle');
+    function showPassword(visible) {
+        pwInput.type = visible ? 'text' : 'password';
+        pwToggle.textContent = t(visible ? 'login.hide' : 'login.show');
+        pwToggle.setAttribute('aria-pressed', String(visible));
+    }
+    pwToggle.setAttribute('aria-label', t('login.showPw'));
+    pwToggle.addEventListener('click', () => { showPassword(pwInput.type === 'password'); pwInput.focus(); });
+
     /* ── Login form ── */
+    function loginErrorKey(err) {
+        const status = err.response?.status;
+        if (!status) return 'login.network';
+        if (status === 401) return 'login.credentials';
+        if (status === 429) return 'login.tooMany';
+        if (status === 403) return String(err.response.data?.detail).includes('CSRF') ? 'login.cookie' : 'login.forbidden';
+        return status === 422 ? 'login.credentials' : 'login.server';
+    }
+
     document.getElementById('loginForm').addEventListener('submit', async (e) => {
         e.preventDefault();
         const btn      = document.getElementById('loginBtn');
         const errMsg   = document.getElementById('errorMsg');
         const username = document.getElementById('username').value.trim();
-        const password = document.getElementById('password').value;
 
         btn.disabled    = true;
         btn.textContent = t('login.loading');
-        errMsg.style.display = 'none';
+        errMsg.hidden   = true;
+        showPassword(false);
 
+        let error = null;
         try {
             const csrf = await axios.get('/api/auth/csrf');
-            await axios.post('/api/auth/login', { username, password }, {
+            await axios.post('/api/auth/login', { username, password: pwInput.value }, {
                 headers: { 'X-CSRF-Token': csrf.data.token }
             });
-            window.location.href = '/admin';
+            /* 瀏覽器不收 Cookie 時，直接進後台只會默默回到這一頁 */
+            await axios.get('/api/auth/me').catch(err => {
+                if (err.response?.status === 401) error = 'login.cookie';
+            });
         } catch (err) {
-            errMsg.textContent   = err.response?.data?.detail || t('login.error');
-            errMsg.style.display = 'block';
-        } finally {
-            btn.disabled    = false;
-            btn.textContent = t('login.btn');
+            error = loginErrorKey(err);
         }
+        if (!error) {
+            /* 網址的 # 是登入前的後台頁面 */
+            window.location.href = '/admin' + (/^#[a-z]+$/.test(location.hash) ? location.hash : '');
+            return;
+        }
+        errMsg.textContent = t(error);
+        errMsg.hidden   = false;
+        btn.disabled    = false;
+        btn.textContent = t('login.btn');
     });
+    window.addEventListener('pageshow', (event) => { if (event.persisted) location.reload(); });
 </script>
 </body>
 </html>
