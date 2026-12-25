@@ -162,7 +162,7 @@ class SelfieFlowTests(unittest.TestCase):
             data={"template_id": tpl["id"]},
             files=[("files", ("a.jpg", _jpeg(), "image/jpeg")), ("files", ("b.jpg", _jpeg(), "image/jpeg"))],
         )
-        self.assertEqual(wrong_count.status_code, 400)
+        self.assertEqual(wrong_count.status_code, 409)
         garbage = self.client.post(
             f"{config.API_CUSTOMER_PREFIX}/composite",
             data={"template_id": tpl["id"]},
@@ -269,7 +269,7 @@ class SelfieFlowTests(unittest.TestCase):
                 files=[("files", (f"{i}.jpg", _jpeg(), "image/jpeg")) for i in range(n)],
             )
 
-        self.assertEqual(submit(6).status_code, 400)
+        self.assertEqual(submit(6).status_code, 409)
         self.assertEqual(submit(3).status_code, 200)
 
     def test_admin_page_does_not_allow_camera(self):

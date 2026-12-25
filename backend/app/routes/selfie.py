@@ -1,9 +1,10 @@
 """自拍活動開關與客人端的版型、合成。"""
 
 import asyncio
+import json
 import logging
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Cookie, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import Response
@@ -78,13 +79,32 @@ async def customer_template_image(template_id: str, request: Request) -> Respons
     return await thumbnails.template_image_response(template_id, request)
 
 
-def _composite_job(template_id: str, groups: List[List[Dict[str, int]]], raw_photos: List[bytes]) -> str:
+def _parse_positions(raw: str, count: int) -> List[Tuple[float, float]]:
+    """客人拖曳相簿照片後的裁切位置：每張照片一組 [x, y]，0～1；沒有帶時全部置中。"""
+    if not raw:
+        return [config.COMPOSITE_DEFAULT_POSITION] * count
+    try:
+        positions = [(float(x), float(y)) for x, y in json.loads(raw)]
+    except (TypeError, ValueError, OverflowError, RecursionError):
+        positions = []
+    # 範圍比較同時排除 NaN 與無限大
+    if len(positions) != count or not all(0 <= value <= 1 for position in positions for value in position):
+        raise HTTPException(status_code=422, detail="照片位置格式錯誤")
+    return positions
+
+
+def _composite_job(
+    template_id: str,
+    groups: List[List[Dict[str, int]]],
+    raw_photos: List[bytes],
+    positions: List[Tuple[float, float]],
+) -> str:
     """同步合成並寫入 incoming/，回傳檔名；供 run_in_executor 呼叫。"""
     if sum(composite_service.photo_pixels(data) for data in raw_photos) > config.COMPOSITE_MAX_REQUEST_PIXELS:
         raise ValueError("照片像素總和過大")
     template = template_service.open_template(template_store.template_path(template_id).read_bytes())
-    photos = {}
-    for group, data in zip(groups, raw_photos):
+    photos, slot_positions = {}, {}
+    for group, data, position in zip(groups, raw_photos, positions):
         # 一次只解碼一張，而且解碼時就縮到槽位大小（的 COMPOSITE_SLOT_OVERSAMPLE 倍），不保留原尺寸影像
         cover = (
             max(slot["width"] for slot in group) * config.COMPOSITE_SLOT_OVERSAMPLE,
@@ -93,8 +113,9 @@ def _composite_job(template_id: str, groups: List[List[Dict[str, int]]], raw_pho
         photo = composite_service.decode_photo(data, cover=cover)
         for slot in group:
             photos[slot["slot_id"]] = photo
+            slot_positions[slot["slot_id"]] = position
     slots = [slot for group in groups for slot in group]
-    jpeg = composite_service.encode_jpeg(composite_service.compose(template, slots, photos))
+    jpeg = composite_service.encode_jpeg(composite_service.compose(template, slots, photos, slot_positions))
     ts = int(time.time() * 1000)
     suffix = 0
     while True:
@@ -111,6 +132,7 @@ def _composite_job(template_id: str, groups: List[List[Dict[str, int]]], raw_pho
 async def customer_composite(
     template_id: str = Form(...),
     files: List[UploadFile] = File(...),
+    positions: str = Form(default=""),
 ) -> Dict[str, Any]:
     # 開放狀態、速率限制與磁碟空間已在 gate_customer_composite 於讀取上傳前檢查；
     # 這裡再確認一次開關，避免上傳途中管理員剛好關閉自拍
@@ -119,7 +141,9 @@ async def customer_composite(
     tpl = template_store.get_template_or_404(template_id)
     groups = template_service.photo_groups(tpl)
     if len(files) != len(groups):
-        raise HTTPException(status_code=400, detail=f"此模板需要 {len(groups)} 張照片")
+        # 409：客人拍到一半時後台改了張數；自拍頁據此保留照片並說明要補拍或拿掉幾張
+        raise HTTPException(status_code=409, detail=f"此模板需要 {len(groups)} 張照片")
+    crop_positions = _parse_positions(positions, len(files))
     loop = asyncio.get_running_loop()
     try:
         async with _composite_semaphore:
@@ -127,9 +151,11 @@ async def customer_composite(
                 await web.read_upload_limited(f, config.COMPOSITE_MAX_UPLOAD_BYTES, "照片檔案過大")
                 for f in files
             ]
-            filename = await loop.run_in_executor(None, _composite_job, template_id, groups, raw_photos)
+            filename = await loop.run_in_executor(None, _composite_job, template_id, groups, raw_photos, crop_positions)
     except ValueError:
         raise HTTPException(status_code=400, detail="照片格式不支援或尺寸過大")
+    except FileNotFoundError:  # 合成途中模板剛好被刪除
+        raise HTTPException(status_code=404, detail="找不到模板")
     code, _ = await photo_library.publish(filename, source="selfie", template=tpl)
     logger.info(f"✓ 客戶自拍合成: {filename}")
     return {"code": code, "download_url": f"/download/{code}"}

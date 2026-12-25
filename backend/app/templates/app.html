@@ -66,15 +66,40 @@
         }
         .cam-video { width: 100%; height: 100%; object-fit: cover; display: block; }
         .cam-video.mirror { transform: scaleX(-1); }
+        .cam-switch {
+            position: absolute; right: 8px; bottom: 8px; width: 44px; height: 44px; padding: 10px;
+            border: 0; border-radius: 50%; color: #fff; background: rgba(0, 0, 0, 0.5); cursor: pointer;
+            -webkit-appearance: none; appearance: none;
+        }
+        .cam-switch svg { display: block; width: 24px; height: 24px; }
+        .crop-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; cursor: grab; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+        .crop-img:active { cursor: grabbing; }
+        .crop-img:focus-visible { outline: 3px solid #fff; outline-offset: -6px; }
+        .cam-help { display: flex; flex-direction: column; gap: 10px; padding: 18px 16px; border: 1px solid rgba(var(--pb-ink), 0.15); border-radius: 4px; background: var(--pb-surface); font-size: 0.85rem; line-height: 1.7; font-weight: 300; }
+        .cam-help-title { font-size: 0.95rem; font-weight: 400; }
+        .notice { text-align: center; font-size: 0.85rem; line-height: 1.7; font-weight: 400; color: rgba(var(--pb-ink), 0.85); }
+        .last-pickup { display: flex; gap: 8px; }
+        .last-pickup .btn { flex: 1; }
+        .last-pickup .btn-clear { flex: 0 0 auto; width: auto; padding: 12px 14px; letter-spacing: 0.08em; text-indent: 0; }
+        .lang-toggle {
+            position: fixed; top: 30px; left: 30px; z-index: 20; min-width: 72px; height: 44px; padding: 0 12px;
+            border: 1px solid rgba(184, 197, 214, 0.6); border-radius: 2px; background: transparent;
+            color: rgba(var(--pb-ink), 0.8); font: inherit; font-size: 0.85rem; cursor: pointer;
+            -webkit-appearance: none; appearance: none;
+        }
+        .dialog-backdrop { position: fixed; inset: 0; z-index: 30; display: flex; align-items: center; justify-content: center; padding: 24px; background: rgba(0, 0, 0, 0.55); }
+        .dialog { width: 100%; max-width: 320px; display: flex; flex-direction: column; gap: 18px; padding: 22px 18px; border-radius: 4px; background: var(--pb-surface); }
+        .dialog p { text-align: center; font-size: 0.95rem; line-height: 1.7; }
         .countdown {
             position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
             font-size: 4rem; font-weight: 100; color: #fff; text-shadow: 0 2px 12px rgba(0, 0, 0, 0.5);
             pointer-events: none;
         }
         .progress { text-align: center; font-size: 0.6rem; letter-spacing: 0.22em; color: rgba(var(--pb-ink), 0.55); }
+        .progress.detail { font-size: 0.85rem; letter-spacing: 0.04em; line-height: 1.7; color: rgba(var(--pb-ink), 0.85); }
         .shots { display: flex; gap: 6px; justify-content: center; flex-wrap: wrap; }
         .shot {
-            position: relative; width: 56px; height: 56px; padding: 0; overflow: hidden; cursor: pointer;
+            position: relative; min-width: 44px; max-width: 120px; height: 56px; padding: 0; overflow: hidden; cursor: pointer;
             border: 1px solid rgba(var(--pb-ink), 0.15); border-radius: 2px; background: none;
             -webkit-appearance: none; appearance: none;
         }
@@ -84,6 +109,7 @@
             font-size: 12px; line-height: 18px; text-align: center; border-radius: 50%;
             color: #fff; background: rgba(0, 0, 0, 0.55);
         }
+        .shots.removing .shot::after { content: '✕'; background: #b45454; }
         .shot[aria-pressed="true"] { outline: 2px solid rgba(var(--pb-ink), 0.8); outline-offset: 2px; }
         .shots-hint { text-align: center; font-size: 0.72rem; line-height: 1.6; color: rgba(var(--pb-ink), 0.65); font-weight: 300; }
         .privacy { display: flex; flex-direction: column; gap: 6px; padding-top: 14px; border-top: 1px solid rgba(var(--pb-ink), 0.12); font-size: 0.75rem; line-height: 1.7; font-weight: 300; color: rgba(var(--pb-ink), 0.7); }
@@ -102,19 +128,25 @@
         .btn:disabled { opacity: 0.45; cursor: default; transform: none; }
         .btn-primary { background: rgba(var(--pb-ink), 0.82); color: var(--pb-on-ink); border-color: transparent; }
         .actions { display: flex; flex-direction: column; gap: 10px; }
-        .result-layout, .result-qr-panel, .result-pickup, .result-code-group {
-            display: flex; flex-direction: column; gap: 14px;
-        }
+        .result-layout, .result-pickup, .result-code-group { display: flex; flex-direction: column; gap: 14px; }
+        .result-photo { display: block; max-width: 100%; max-height: 42svh; margin: 0 auto; border-radius: 4px; box-shadow: 0 4px 24px var(--pb-shadow); }
+        /* 自己的手機先看到取件按鈕；共用平板先看到 QR code */
+        .kiosk .result-qr-group { order: -1; }
+        /* 固定在畫面上的裝飾會疊在 QR code 上，影響掃描 */
+        .showing-result .bottom-label, .showing-result .frame-wrapper { display: none; }
         .result-code { text-align: center; font-size: 1.4rem; letter-spacing: 0.2em; font-weight: 400; }
         .result-qr { display: block; width: min(100%, 240px); height: auto; margin: 0 auto; image-rendering: pixelated; }
+        .result-qr-group { display: flex; flex-direction: column; gap: 10px; }
         .result-link { text-decoration: none; }
 
         @media (orientation: landscape) and (min-width: 700px) {
+            .showing-result .bottom-label, .showing-result .frame-wrapper { display: block; }
             .app-card.result-active { max-width: 760px; }
-            .result-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 280px); gap: 32px; align-items: stretch; }
-            .result-qr-panel { justify-content: center; }
-            .result-qr { width: auto; height: 100%; max-width: 100%; aspect-ratio: 1; object-fit: contain; }
-            .result-pickup { justify-content: space-between; }
+            .with-photo, .result-layout:not(.with-photo) .result-pickup { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 280px); column-gap: 32px; align-items: center; }
+            .result-photo { max-height: 74svh; }
+            /* 手機橫放：沒有成品，QR code 在左、其餘在右 */
+            .result-layout:not(.with-photo) .result-qr-group { grid-column: 1; grid-row: 1 / span 3; }
+            .result-layout:not(.with-photo) .result-pickup > :not(.result-qr-group) { grid-column: 2; }
         }
 
         @keyframes fadeUp {
@@ -135,6 +167,8 @@
     <div class="frame-corner br"></div>
 </div>
 
+<button id="btn-lang" class="lang-toggle" type="button" aria-label="切換語言 / Change language" hidden>中 / EN</button>
+
 <div class="app-card anim">
     <h1 class="title" data-i18n="app.title">自拍拍貼</h1>
 
@@ -142,8 +176,16 @@
         <p class="hint" data-i18n="app.loading">載入中…</p>
         <button id="btn-retry-templates" class="btn" data-i18n="app.retry" hidden>重新載入</button>
     </section>
-    <section id="view-closed" hidden><p class="hint" data-i18n="app.closed">自拍活動目前尚未開放</p></section>
-    <section id="view-insecure" hidden><p class="hint" data-i18n="app.insecure">需要 HTTPS 連線才能使用相機，請改用安全連結開啟</p></section>
+    <section id="view-closed" hidden>
+        <p class="hint" data-i18n="app.closed">自拍活動目前尚未開放</p>
+        <p class="notice" data-i18n="app.closedWait">開放後會自動進入，不用重新整理</p>
+        <button id="btn-check-open" class="btn" data-i18n="app.checkOpen">重新確認</button>
+    </section>
+
+    <div id="last-pickup" class="last-pickup" hidden>
+        <a id="last-pickup-link" class="btn result-link" data-i18n="app.lastPickup">查看上一張拍貼</a>
+        <button id="btn-clear-last" class="btn btn-clear" type="button" data-i18n="app.clearLast">清除紀錄</button>
+    </div>
 
     <section id="view-select" hidden>
         <p class="hint" data-i18n="app.pick">請選擇版型</p>
@@ -158,16 +200,29 @@
     <section id="view-camera" hidden>
         <div id="cam-box" class="cam-box">
             <video id="cam-video" class="cam-video mirror" playsinline autoplay muted></video>
+            <img id="crop-img" class="crop-img" alt="" draggable="false" tabindex="0" hidden>
             <div id="countdown" class="countdown" hidden></div>
+            <button id="btn-switch" class="cam-switch" type="button" hidden>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9a8.5 8.5 0 0 1 14.5-3L21 8.5M21 4v4.5h-4.5M20 15a8.5 8.5 0 0 1-14.5 3L3 15.5M3 20v-4.5h4.5"/></svg>
+            </button>
+        </div>
+        <div id="cam-help" class="cam-help" role="status" hidden>
+            <p id="cam-help-title" class="cam-help-title"></p>
+            <p id="cam-help-ios" data-i18n="app.camHelpIos"></p>
+            <p id="cam-help-android" data-i18n="app.camHelpAndroid"></p>
+            <p data-i18n="app.camHelpUpload">也可以直接從相簿選取照片。</p>
+            <button id="btn-reopen-cam" class="btn btn-primary" type="button" data-i18n="app.camReopen">重新開啟相機</button>
         </div>
         <p id="progress" class="progress"></p>
         <div id="shots" class="shots"></div>
         <p id="shots-hint" class="shots-hint" data-i18n="app.tapToRetake" hidden>點一張照片，可以只重拍那一張</p>
         <div class="actions">
             <button id="btn-shoot" class="btn btn-primary" data-i18n="app.shoot">拍攝</button>
+            <button id="btn-crop-done" class="btn btn-primary" data-i18n="app.cropDone" hidden>使用這個位置</button>
             <button id="btn-submit" class="btn btn-primary" data-i18n="app.submit" hidden>完成並合成</button>
             <button id="btn-upload" class="btn" data-i18n="app.upload">從相簿選取照片</button>
             <input id="file-input" type="file" accept="image/*" multiple hidden>
+            <button id="btn-adjust" class="btn" data-i18n="app.adjust" hidden>調整照片位置</button>
             <button id="btn-cancel-retake" class="btn" data-i18n="app.cancelRetake" hidden>保留原本的照片</button>
             <button id="btn-retake" class="btn" data-i18n="app.retake" hidden>全部重拍</button>
             <button id="btn-back" class="btn" data-i18n="app.back">重新選擇版型</button>
@@ -176,28 +231,38 @@
 
     <section id="view-result" hidden>
         <p class="hint" data-i18n="app.result">拍貼完成</p>
-        <div class="result-layout">
-            <div class="result-qr-panel">
-                <canvas id="result-qr" class="result-qr" role="img" aria-label="QR code" hidden></canvas>
-            </div>
+        <div id="result-layout" class="result-layout">
+            <img id="result-photo" class="result-photo" data-i18n-alt="app.photoAlt" alt="你的拍貼" hidden>
             <div class="result-pickup">
-                <p id="result-qr-error" class="error" hidden data-i18n="app.qrFail">QR code 產生失敗，請使用取件碼或連結。</p>
-                <p id="result-qr-hint" class="hint" hidden data-i18n="app.qrHint">掃描 QR code 取件；掃描裝置需能連線至此網站。</p>
-                <p id="result-local-hint" class="hint" hidden data-i18n="app.localHint">localhost 無法供其他裝置掃描取件，請改用可連線的 HTTPS 網址。</p>
+                <a id="result-link" class="btn btn-primary result-link" data-i18n="app.openPickup">查看並下載照片</a>
                 <div class="result-code-group">
                     <p class="hint" data-i18n="app.pickupCode">取件碼</p>
                     <p id="result-code" class="result-code"></p>
                 </div>
-                <div class="actions">
-                    <a id="result-link" class="btn result-link" data-i18n="app.openPickup">開啟取件頁</a>
-                    <button id="btn-again" class="btn btn-primary" data-i18n="app.again">再次拍攝</button>
+                <div class="result-qr-group">
+                    <canvas id="result-qr" class="result-qr" role="img" aria-label="QR code" hidden></canvas>
+                    <p id="result-qr-error" class="error" hidden data-i18n="app.qrFail">QR code 產生失敗，請使用取件碼或連結。</p>
+                    <p id="result-qr-hint" class="hint" hidden data-i18n="app.qrHint">掃描 QR code 取件；掃描裝置需能連線至此網站。</p>
+                    <p id="result-local-hint" class="hint" hidden data-i18n="app.localHint">localhost 無法供其他裝置掃描取件，請改用可連線的 HTTPS 網址。</p>
                 </div>
+                <button id="btn-again" class="btn" data-i18n="app.again">再次拍攝</button>
             </div>
         </div>
     </section>
 
     <p id="idle-notice" class="idle-notice" role="status" hidden></p>
-    <p id="error" class="error"></p>
+    <p id="notice" class="notice" role="status" hidden></p>
+    <p id="error" class="error" role="alert"></p>
+</div>
+
+<div id="leave-dialog" class="dialog-backdrop" hidden>
+    <div class="dialog" role="alertdialog" aria-modal="true" aria-labelledby="leave-text">
+        <p id="leave-text" data-i18n="app.leaveText">離開後，已拍的照片會消失。</p>
+        <div class="actions">
+            <button id="btn-leave-stay" class="btn btn-primary" type="button" data-i18n="app.leaveStay">繼續拍攝</button>
+            <button id="btn-leave-go" class="btn" type="button" data-i18n="app.leaveGo">捨棄照片並離開</button>
+        </div>
+    </div>
 </div>
 
 <div class="bottom-label">
@@ -212,7 +277,42 @@
             'app.title': '自拍拍貼',
             'app.loading': '載入中…',
             'app.closed': '自拍活動目前尚未開放',
-            'app.insecure': '需要 HTTPS 連線才能使用相機，請改用安全連結開啟',
+            'app.closedWait': '開放後會自動進入，不用重新整理',
+            'app.checkOpen': '重新確認',
+            'app.lastPickup': '查看上一張拍貼',
+            'app.clearLast': '清除紀錄',
+            'app.photoAlt': '你的拍貼',
+            'app.leaveText': '離開後，已拍的照片會消失。',
+            'app.leaveStay': '繼續拍攝',
+            'app.leaveGo': '捨棄照片並離開',
+            'app.camOpening': '正在開啟相機…',
+            'app.camInsecure': '這個網址不是 HTTPS，瀏覽器不允許使用相機。請向工作人員索取 https:// 開頭的網址。',
+            'app.camUnsupported': '這個瀏覽器不能使用相機，請改用 Safari 或 Chrome 開啟這個網頁。',
+            'app.camMissing': '這台裝置找不到相機。',
+            'app.camBusy': '相機無法啟動，可能正被其他 App 使用。請關閉其他 App 後再試一次。',
+            'app.camHelpIos': 'iPhone：點網址列旁的選單圖示 → 網站設定 → 相機，改成「允許」，再按下面的按鈕。',
+            'app.camHelpAndroid': 'Android：點網址左側的圖示 → 權限 → 相機，改成「允許」，再按下面的按鈕。',
+            'app.camHelpUpload': '也可以直接從相簿選取照片。',
+            'app.camReopen': '重新開啟相機',
+            'app.camSwitch': '切換鏡頭',
+            'app.cropHint': '第 {n} 張：框外的部分會裁掉，拖曳照片可以調整位置',
+            'app.cropDone': '使用這個位置',
+            'app.adjust': '調整照片位置',
+            'app.shootFail': '沒有拍到照片，請再試一次',
+            'app.fileFail': '有 {n} 張照片無法讀取，請改選其他照片（建議用 JPG 或 PNG）',
+            'app.fileExtra': '選了 {n} 張，只使用前 {used} 張',
+            'app.photoRejected': '有照片無法使用（格式不支援或太大），請點照片換一張',
+            'app.storageFull': '主機空間不足，暫時無法合成。請通知現場工作人員，照片會先留在這個畫面。',
+            'app.maintenance': '網站正在維護，請稍後再按一次。照片會先留在這個畫面。',
+            'app.offline': '網路連線中斷，請確認網路後再按一次。照片會先留在這個畫面。',
+            'app.nowClosed': '自拍活動已經關閉，請洽現場工作人員。',
+            'app.tplUpdated': '版型剛剛更新過。',
+            'app.tplSame': '已拍的照片都還在，請按「完成並合成」。',
+            'app.tplMore': '已拍的照片都還在，還需要 {n} 張。',
+            'app.tplFewer': '這個版型只需要 {total} 張，請點選不要的照片。',
+            'app.tplGone': '這個版型已經停用，請選擇其他版型。已拍的照片會保留。',
+            'app.removeProgress': '請再拿掉 {n} 張照片',
+            'app.removeLabel': '拿掉第 {n} 張',
             'app.pick': '請選擇版型',
             'app.shoot': '拍攝',
             'app.submit': '完成並合成',
@@ -230,7 +330,7 @@
             'app.progress': '第 {n} / {total} 張',
             'app.done': '已拍完 {total} 張，確認後即可合成',
             'app.composing': '合成中，請稍候…',
-            'app.camDenied': '無法使用相機，請允許瀏覽器的相機權限',
+            'app.camDenied': '瀏覽器沒有允許使用相機。',
             'app.fail': '合成失敗，請稍後再試',
             'app.templateFail': '無法載入版型，請重新載入。',
             'app.rate': '操作過於頻繁，請稍後再試',
@@ -240,14 +340,49 @@
             'app.qrFail': 'QR code 產生失敗，請使用取件碼或連結。',
             'app.qrHint': '掃描 QR code 取件；掃描裝置需能連線至此網站。',
             'app.localHint': 'localhost 無法供其他裝置掃描取件，請改用可連線的 HTTPS 網址。',
-            'app.openPickup': '開啟取件頁',
+            'app.openPickup': '查看並下載照片',
             'app.again': '再次拍攝',
         },
         'en': {
             'app.title': 'Selfie Photo Booth',
             'app.loading': 'Loading…',
             'app.closed': 'The selfie event is not open yet',
-            'app.insecure': 'HTTPS is required to use the camera. Please open the secure link.',
+            'app.closedWait': 'This page opens by itself once the event starts',
+            'app.checkOpen': 'Check again',
+            'app.lastPickup': 'View your last photo',
+            'app.clearLast': 'Clear',
+            'app.photoAlt': 'Your photo strip',
+            'app.leaveText': 'If you leave, the photos you have taken will be lost.',
+            'app.leaveStay': 'Keep shooting',
+            'app.leaveGo': 'Discard and leave',
+            'app.camOpening': 'Opening the camera…',
+            'app.camInsecure': 'This address is not HTTPS, so the browser blocks the camera. Ask the staff for the address that starts with https://.',
+            'app.camUnsupported': 'This browser cannot use the camera. Please open this page in Safari or Chrome.',
+            'app.camMissing': 'No camera was found on this device.',
+            'app.camBusy': 'The camera could not start. Another app may be using it. Close other apps and try again.',
+            'app.camHelpIos': 'iPhone: tap the menu icon beside the address → Website Settings → Camera → Allow, then use the button below.',
+            'app.camHelpAndroid': 'Android: tap the icon left of the address → Permissions → Camera → Allow, then use the button below.',
+            'app.camHelpUpload': 'You can also choose photos from your library.',
+            'app.camReopen': 'Reopen camera',
+            'app.camSwitch': 'Switch camera',
+            'app.cropHint': 'Photo {n}: parts outside the frame are cut off. Drag to adjust.',
+            'app.cropDone': 'Use this position',
+            'app.adjust': 'Adjust photo position',
+            'app.shootFail': 'No photo was taken. Please try again.',
+            'app.fileFail': '{n} photo(s) could not be read. Please choose others (JPG or PNG works best).',
+            'app.fileExtra': 'You chose {n} photos; only the first {used} are used.',
+            'app.photoRejected': 'A photo cannot be used (unsupported format or too large). Tap a photo to replace it.',
+            'app.storageFull': 'The server is out of space. Please tell the staff. Your photos stay on this screen.',
+            'app.maintenance': 'The site is under maintenance. Please try again shortly. Your photos stay on this screen.',
+            'app.offline': 'Connection lost. Check your network and try again. Your photos stay on this screen.',
+            'app.nowClosed': 'The selfie event has closed. Please ask the staff.',
+            'app.tplUpdated': 'The layout was just updated. ',
+            'app.tplSame': 'Your photos are kept. Please tap "Finish & Compose".',
+            'app.tplMore': 'Your photos are kept. {n} more needed.',
+            'app.tplFewer': 'This layout needs only {total} photo(s). Tap the ones you do not want.',
+            'app.tplGone': 'This layout is no longer available. Please choose another. Your photos are kept.',
+            'app.removeProgress': 'Remove {n} more photo(s)',
+            'app.removeLabel': 'Remove photo {n}',
             'app.pick': 'Choose a layout',
             'app.shoot': 'Shoot',
             'app.submit': 'Finish & Compose',
@@ -265,7 +400,7 @@
             'app.progress': 'Photo {n} / {total}',
             'app.done': 'All {total} photos taken. Confirm to compose.',
             'app.composing': 'Composing, please wait…',
-            'app.camDenied': 'Camera unavailable. Please allow camera permission in your browser.',
+            'app.camDenied': 'Camera permission is blocked in this browser.',
             'app.fail': 'Composition failed. Please try again later.',
             'app.templateFail': 'Could not load layouts. Please retry.',
             'app.rate': 'Too many requests. Please try again later.',
@@ -275,7 +410,7 @@
             'app.qrFail': 'QR code unavailable. Use the pickup code or link instead.',
             'app.qrHint': 'Scan the QR code to retrieve your photo. The scanning device must be able to reach this website.',
             'app.localHint': 'Other devices cannot scan a localhost link. Use a reachable HTTPS address instead.',
-            'app.openPickup': 'Open pickup page',
+            'app.openPickup': 'View and download photo',
             'app.again': 'Take another',
         }
     };
@@ -286,13 +421,16 @@
         Object.keys(vars || {}).forEach(function (k) { s = s.replace('{' + k + '}', vars[k]); });
         return s;
     }
-    function applyLang(lang) {
+    /* 共用平板的客人切換語言時不寫入裝置（remember 為 false），閒置後才能回到預設語言 */
+    function applyLang(lang, remember) {
         _lang = lang;
-        localStorage.setItem('pb-lang', lang);
+        if (remember) localStorage.setItem('pb-lang', lang);
         document.documentElement.lang = lang;
         document.querySelectorAll('[data-i18n]').forEach(function (el) { el.textContent = t(el.dataset.i18n); });
+        document.querySelectorAll('[data-i18n-alt]').forEach(function (el) { el.alt = t(el.dataset.i18nAlt); });
     }
-    applyLang(_lang);
+    const DEFAULT_LANG = _lang;
+    applyLang(_lang, true);
 
     /* ── State ── */
     var API = '/api/v1/customer';
@@ -306,12 +444,24 @@
     var COUNTDOWN_SECONDS = 3;
     var _template = null;
     var _stream = null;
-    var _shots = [];          // [{blob, url, img, btn}]
+    var _shots = [];          // [{blob, url, img, btn, x, y, uploaded}]；x、y 是裁切位置（0～1，0.5 為置中）
+    var _cropQueue = [];      // 還要讓客人調整位置的相簿照片
+    var _facing = 'user';     // user = 前鏡頭；environment = 後鏡頭
+    var _deviceId = null;     // 電腦的多個鏡頭沒有前後之分，改用裝置代號切換
+    var _camTicket = 0;       // 每次開關相機加一，讓較早送出的授權結果作廢
+    var _camOpening = false;
+    var _camProblem = '';     // 相機不能用的原因（翻譯鍵）；空字串 = 沒有問題
+    var _camEndedAt = -Infinity;
+    var _privacyNotice = '';
+    var _lastPickup = null;
     var _retakeIndex = -1;    // 正在重拍第幾張（從 0 起算）；-1 = 一般拍攝
     var _view = 'loading';
     /* 共用平板：/app?kiosk=1，閒置後自動回到開始畫面；客人自己的手機不會，避免取件碼消失 */
     var KIOSK = new URLSearchParams(window.location.search).get('kiosk') === '1';
     var IDLE_NOTICE_SECONDS = 15;
+    var OPEN_CHECK_MS = 30000;        // 尚未開放時，多久確認一次
+    var CAMERA_RETRY_GAP_MS = 5000;   // 相機在這段時間內又中斷就不再自動重開
+    var LAST_PICKUP_KEY = 'pb-last-pickup';
     var _idleSeconds = 60;
     var _lastActivity = Date.now();
     var _busy = false;
@@ -322,45 +472,93 @@
     function showView(name) {
         _view = name;
         _lastActivity = Date.now();
-        ['loading', 'closed', 'insecure', 'select', 'camera', 'result'].forEach(function (v) {
+        ['loading', 'closed', 'select', 'camera', 'result'].forEach(function (v) {
             $('view-' + v).hidden = (v !== name);
         });
         document.querySelector('.app-card').classList.toggle('result-active', name === 'result');
+        document.body.classList.toggle('showing-result', name === 'result');
+        $('last-pickup').hidden = !_lastPickup || (name !== 'select' && name !== 'closed');
     }
-    function setError(msg) { $('error').textContent = msg || ''; }
+    /* 訊息在按鈕下方，手機上可能在畫面外，所以有內容時捲到看得見 */
+    function setError(msg) {
+        $('error').textContent = msg || '';
+        if (msg) $('error').scrollIntoView({ block: 'nearest' });
+    }
+    function setNotice(msg) {
+        $('notice').textContent = msg || '';
+        $('notice').hidden = !msg;
+        if (msg) $('notice').scrollIntoView({ block: 'nearest' });
+    }
+    function clearMessages() { setError(''); setNotice(''); }
+
+    /* ── 記住上一張拍貼：只在客人自己的裝置，共用平板不留 ── */
+    function loadLastPickup() {
+        try {
+            if (KIOSK) { localStorage.removeItem(LAST_PICKUP_KEY); return; }
+            var code = localStorage.getItem(LAST_PICKUP_KEY) || '';
+            _lastPickup = /^[A-Z0-9]{4,12}$/.test(code) ? code : null;
+        } catch (e) { _lastPickup = null; }
+        if (_lastPickup) $('last-pickup-link').href = '/download/' + _lastPickup;
+    }
+    function rememberPickup(code) {
+        if (KIOSK) return;
+        try { localStorage.setItem(LAST_PICKUP_KEY, code); } catch (e) { return; }
+        loadLastPickup();
+    }
+    $('btn-clear-last').addEventListener('click', function () {
+        try { localStorage.removeItem(LAST_PICKUP_KEY); } catch (e) {}
+        _lastPickup = null;
+        $('last-pickup').hidden = true;
+    });
 
     /* ── Template list ── */
-    async function loadTemplates() {
-        showView('loading');
-        setError('');
-        $('btn-retry-templates').hidden = true;
-        _templateGeneration += 1;
-        _templateUrls.forEach(function (url) { URL.revokeObjectURL(url); });
-        _templateUrls = [];
-        $('tpl-list').textContent = '';
-        if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-            showView('insecure');
-            return;
+    async function fetchTemplates() {
+        var r = await fetch(API + '/templates', { headers: HEADERS });
+        if (r.status === 429) throw new Error('rate');
+        if (!r.ok) throw new Error('fail');
+        return r.json();
+    }
+
+    /* quiet：在「尚未開放」畫面背景確認，沒有開放就維持原畫面 */
+    async function loadTemplates(quiet) {
+        if (!quiet) {
+            showView('loading');
+            clearMessages();
+            $('btn-retry-templates').hidden = true;
         }
+        var generation = ++_templateGeneration;
         try {
-            var r = await fetch(API + '/templates', { headers: HEADERS });
-            if (r.status === 429) throw new Error('rate');
-            if (!r.ok) throw new Error('fail');
-            var data = await r.json();
-            if (!data.enabled || !data.templates.length) { showView('closed'); return; }
-            _idleSeconds = data.kiosk_idle_seconds || _idleSeconds;
-            $('privacy-text').textContent = data.privacy_notice || t('app.privacyDefault');
-            $('privacy-gallery').hidden = !data.gallery_public;
-            await renderTemplates(data.templates);
-            showView('select');
+            var data = await fetchTemplates();
+            if (generation !== _templateGeneration) return;
+            if (!data.enabled || !data.templates.length) {
+                if (!quiet) showView('closed');
+                return;
+            }
+            showTemplates(data);
         } catch (e) {
+            if (quiet || generation !== _templateGeneration) return;
             setError(e.message === 'rate' ? t('app.rate') : t('app.templateFail'));
             $('btn-retry-templates').hidden = false;
         }
     }
-    $('btn-retry-templates').addEventListener('click', loadTemplates);
 
-    async function renderTemplates(list) {
+    function showTemplates(data) {
+        _idleSeconds = data.kiosk_idle_seconds || _idleSeconds;
+        _privacyNotice = data.privacy_notice || '';
+        $('privacy-text').textContent = _privacyNotice || t('app.privacyDefault');
+        $('privacy-gallery').hidden = !data.gallery_public;
+        _templateUrls.forEach(function (url) { URL.revokeObjectURL(url); });
+        _templateUrls = [];
+        renderTemplates(data.templates);
+        showView('select');
+    }
+    $('btn-retry-templates').addEventListener('click', function () { loadTemplates(); });
+    $('btn-check-open').addEventListener('click', function () { loadTemplates(); });
+    setInterval(function () {
+        if (_view === 'closed' && !document.hidden) loadTemplates(true);
+    }, OPEN_CHECK_MS);
+
+    function renderTemplates(list) {
         var box = $('tpl-list');
         box.textContent = '';
         window._tplById = {};
@@ -400,36 +598,123 @@
     });
 
     /* ── Camera ── */
-    async function startCamera(tpl) {
-        setError('');
+    /* 版型停用後重選時，已拍的照片留著用 */
+    function startCamera(tpl) {
+        clearMessages();
         _template = tpl;
-        resetShots();
-        var stream = null;
+        _retakeIndex = -1;
+        showView('camera');
+        pushCameraHistory();
+        openCamera();
+        describeKeptShots('');
+    }
+
+    function cameraProblem() {
+        if (!window.isSecureContext) return 'app.camInsecure';
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return 'app.camUnsupported';
+        return '';
+    }
+
+    async function openCamera() {
+        stopCamera();
+        var ticket = _camTicket;
+        _camProblem = cameraProblem();
+        _camOpening = !_camProblem;
+        updateProgress();
+        if (_camProblem) return;
+        var video = { width: { ideal: 1280 }, height: { ideal: 960 } };
+        if (_deviceId) video.deviceId = { exact: _deviceId };
+        else video.facingMode = _facing;
+        var stream = null, problem = '';
         try {
-            stream = await navigator.mediaDevices.getUserMedia({
-                video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 960 } },
-                audio: false
-            });
+            stream = await navigator.mediaDevices.getUserMedia({ video: video, audio: false });
         } catch (e) {
-            if (_template === tpl) setError(t('app.camDenied'));
+            var reason = e && e.name;
+            problem = reason === 'NotFoundError' || reason === 'OverconstrainedError' ? 'app.camMissing'
+                : reason === 'NotAllowedError' || reason === 'SecurityError' ? 'app.camDenied'
+                : 'app.camBusy';
+            _deviceId = null;   /* 選過的鏡頭可能已拔除，下次從預設鏡頭開始 */
         }
-        if (_template !== tpl) {
-            /* 等待相機授權時已離開這個版型 */
+        if (ticket !== _camTicket) {
+            /* 等待相機授權時已經離開或重新開啟 */
             if (stream) stream.getTracks().forEach(function (tr) { tr.stop(); });
             return;
         }
-        stopCamera();
+        _camOpening = false;
+        _camProblem = problem;
         _stream = stream;
-        var video = $('cam-video');
-        video.srcObject = _stream;
-        var slot = _template.slots[0];
-        $('cam-box').style.aspectRatio = slot.width + ' / ' + slot.height;
-        showView('camera');
+        if (stream) {
+            var track = stream.getVideoTracks()[0];
+            track.addEventListener('ended', function () { if (_stream === stream) cameraInterrupted(); });
+            var el = $('cam-video');
+            el.srcObject = stream;
+            el.classList.toggle('mirror', !isRearCamera());
+            el.play().catch(function () {});
+            showSwitchButton(ticket);
+        }
         updateProgress();
-        video.play().catch(function () {});
     }
 
+    function cameraSettings() {
+        var track = _stream && _stream.getVideoTracks()[0];
+        return track && track.getSettings ? track.getSettings() : {};
+    }
+    function isRearCamera() {
+        return cameraSettings().facingMode === 'environment' || (!_deviceId && !cameraSettings().facingMode && _facing === 'environment');
+    }
+    async function listCameras() {
+        try {
+            return (await navigator.mediaDevices.enumerateDevices()).filter(function (d) { return d.kind === 'videoinput'; });
+        } catch (e) { return []; }
+    }
+    var _manyCameras = false;
+    async function showSwitchButton(ticket) {
+        var many = (await listCameras()).length > 1;
+        if (ticket !== _camTicket) return;
+        _manyCameras = many;
+        updateProgress();
+    }
+
+    $('btn-switch').addEventListener('click', async function () {
+        if (_busy || _camOpening) return;
+        var now = cameraSettings();
+        if (now.facingMode === 'user' || now.facingMode === 'environment') {
+            _facing = now.facingMode === 'user' ? 'environment' : 'user';
+            _deviceId = null;
+        } else {
+            var ticket = _camTicket;
+            var ids = (await listCameras()).map(function (d) { return d.deviceId; });
+            if (ticket !== _camTicket || !ids.length) return;
+            _deviceId = ids[(ids.indexOf(now.deviceId) + 1) % ids.length];
+        }
+        openCamera();
+    });
+    $('btn-reopen-cam').addEventListener('click', function () { if (!_camOpening) openCamera(); });
+
+    /* 鎖定螢幕、來電或其他 App 搶走相機後自動重開；剛重開又中斷時改請客人自己按，避免反覆重試 */
+    function cameraInterrupted() {
+        stopCamera();
+        if (document.hidden) return;   /* 回到頁面時由 resumeCamera 處理 */
+        if (performance.now() - _camEndedAt < CAMERA_RETRY_GAP_MS) {
+            _camProblem = 'app.camBusy';
+            updateProgress();
+            return;
+        }
+        _camEndedAt = performance.now();
+        openCamera();
+    }
+    function resumeCamera() {
+        if (_view !== 'camera' || document.hidden || _camOpening || _camProblem) return;
+        var track = _stream && _stream.getVideoTracks()[0];
+        if (!track || track.readyState !== 'live' || track.muted) openCamera();
+        else $('cam-video').play().catch(function () {});
+    }
+    document.addEventListener('visibilitychange', resumeCamera);
+    window.addEventListener('pageshow', function (e) { if (e.persisted) resumeCamera(); });
+
     function stopCamera() {
+        _camTicket += 1;
+        _camOpening = false;
         if (_stream) {
             _stream.getTracks().forEach(function (tr) { tr.stop(); });
             _stream = null;
@@ -437,38 +722,125 @@
         $('cam-video').srcObject = null;
     }
 
+    function showCameraHelp(visible) {
+        $('cam-help').hidden = !visible;
+        $('cam-box').hidden = visible;
+        if (!visible) return;
+        var denied = _camProblem === 'app.camDenied';
+        var ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+        var android = /Android/.test(navigator.userAgent);
+        $('cam-help-title').textContent = t(_camProblem);
+        $('cam-help-ios').hidden = !denied || android;
+        $('cam-help-android').hidden = !denied || ios;
+        $('btn-reopen-cam').hidden = _camProblem === 'app.camInsecure' || _camProblem === 'app.camUnsupported';
+    }
+
+    /* ── 離開前提醒：返回手勢、重新選擇版型、重新整理 ── */
+    var _ignorePop = false;
+    function inCameraHistory() { return !!(history.state && history.state.pbCamera); }
+    function pushCameraHistory() { if (!inCameraHistory()) history.pushState({ pbCamera: true }, ''); }
+    function popCameraHistory() {
+        if (!inCameraHistory()) return;
+        _ignorePop = true;
+        history.back();
+    }
+    if (inCameraHistory()) history.replaceState(null, '');   /* 拍照途中重新整理後，從頭開始 */
+    window.addEventListener('popstate', function () {
+        if (_ignorePop) { _ignorePop = false; return; }
+        if (_view === 'result') { backToStart(); return; }
+        if (_view !== 'camera') return;
+        if (_busy || _shots.length) pushCameraHistory();
+        if (!_busy) leaveCamera();
+    });
+    window.addEventListener('beforeunload', function (e) {
+        if (!_shots.length) return;
+        e.preventDefault();
+        e.returnValue = '';
+    });
+    function leaveCamera() {
+        if (!_shots.length) { discardAndSelect(); return; }
+        $('leave-dialog').hidden = false;
+        $('btn-leave-stay').focus();
+    }
+    function discardAndSelect() {
+        closeLeaveDialog();
+        _template = null;
+        stopCamera();
+        resetShots();
+        clearMessages();
+        popCameraHistory();
+        showView('select');
+    }
+    function closeLeaveDialog() { $('leave-dialog').hidden = true; }
+    $('btn-leave-stay').addEventListener('click', closeLeaveDialog);
+    $('btn-leave-go').addEventListener('click', discardAndSelect);
+    $('leave-dialog').addEventListener('keydown', function (e) {
+        if (e.key === 'Escape') { closeLeaveDialog(); return; }
+        if (e.key !== 'Tab') return;
+        e.preventDefault();
+        (document.activeElement === $('btn-leave-stay') ? $('btn-leave-go') : $('btn-leave-stay')).focus();
+    });
+
     function resetShots() {
         _shots.forEach(function (s) { URL.revokeObjectURL(s.url); });
         _shots = [];
+        _cropQueue = [];
         _retakeIndex = -1;
         $('shots').textContent = '';
     }
 
     function updateProgress() {
+        if (!_template) return;
         var total = _template.slots.length;
-        var retaking = _retakeIndex >= 0;
-        var done = !retaking && _shots.length >= total;
-        $('progress').textContent = retaking
+        var cropping = _cropQueue.length > 0;
+        var retaking = !cropping && _retakeIndex >= 0;
+        var extra = _shots.length - total;            /* 版型改少張數後，多出來的照片 */
+        var done = !cropping && !retaking && extra === 0;
+        var shooting = !cropping && !done && extra <= 0;
+        $('progress').textContent = cropping
+            ? t('app.cropHint', { n: _shots.indexOf(_cropQueue[0]) + 1 })
+            : extra > 0
+            ? t('app.removeProgress', { n: extra })
+            : retaking
             ? t('app.retaking', { n: _retakeIndex + 1 })
             : done
             ? t('app.done', { total: total })
+            : _camOpening
+            ? t('app.camOpening')
             : t('app.progress', { n: _shots.length + 1, total: total });
-        $('btn-shoot').hidden = done || !_stream;
-        $('btn-upload').hidden = done;
+        $('progress').classList.toggle('detail', cropping || extra > 0);
+        $('btn-shoot').hidden = !shooting || !_stream;
+        $('btn-upload').hidden = !shooting;
         $('btn-submit').hidden = !done;
-        $('btn-retake').hidden = _shots.length === 0 || retaking;
+        $('btn-crop-done').hidden = !cropping;
+        $('btn-adjust').hidden = !retaking || !_shots[_retakeIndex].uploaded;
+        $('btn-retake').hidden = _shots.length === 0 || retaking || cropping;
         $('btn-cancel-retake').hidden = !retaking;
-        $('btn-back').hidden = retaking;
-        $('shots-hint').hidden = _shots.length === 0 || retaking;
-        _shots.forEach(function (s, i) { s.btn.setAttribute('aria-pressed', String(i === _retakeIndex)); });
-        var slot = _template.slots[Math.min(currentShotIndex(), total - 1)];
+        $('btn-back').hidden = retaking || cropping;
+        $('btn-switch').hidden = !_manyCameras || !_stream || !shooting;
+        $('btn-switch').setAttribute('aria-label', t('app.camSwitch'));
+        $('shots').hidden = cropping;
+        $('shots').classList.toggle('removing', extra > 0);
+        $('shots-hint').hidden = _shots.length === 0 || retaking || cropping || extra > 0;
+        _shots.forEach(function (s, i) {
+            /* 縮圖用相片框的比例，看到的就是會留下的範圍 */
+            var frame = _template.slots[Math.min(i, total - 1)];
+            s.btn.style.aspectRatio = frame.width + ' / ' + frame.height;
+            s.btn.setAttribute('aria-pressed', String(i === _retakeIndex));
+            s.btn.setAttribute('aria-label', t(extra > 0 ? 'app.removeLabel' : 'app.shotLabel', { n: i + 1 }));
+        });
+        var index = cropping ? _shots.indexOf(_cropQueue[0]) : currentShotIndex();
+        var slot = _template.slots[Math.min(index, total - 1)];
         $('cam-box').style.aspectRatio = slot.width + ' / ' + slot.height;
+        showCameraHelp(!!_camProblem && shooting);
+        showCrop(cropping ? _cropQueue[0] : null);
     }
 
     function currentShotIndex() { return _retakeIndex >= 0 ? _retakeIndex : _shots.length; }
 
     function captureFrame() {
         var video = $('cam-video');
+        if (!_stream) return Promise.reject(new Error('camera stopped'));
         var slot = _template.slots[currentShotIndex()];
         var vw = video.videoWidth, vh = video.videoHeight;
         if (!vw || !vh) return Promise.reject(new Error('no video'));
@@ -482,9 +854,11 @@
         canvas.width = Math.round(sw * scale);
         canvas.height = Math.round(sh * scale);
         var ctx = canvas.getContext('2d');
-        /* Horizontal flip so the saved photo matches the mirrored preview */
-        ctx.translate(canvas.width, 0);
-        ctx.scale(-1, 1);
+        /* Horizontal flip so the saved photo matches the mirrored preview (front camera only) */
+        if (!isRearCamera()) {
+            ctx.translate(canvas.width, 0);
+            ctx.scale(-1, 1);
+        }
         ctx.drawImage(video, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
         return new Promise(function (resolve, reject) {
             canvas.toBlob(function (b) { b ? resolve(b) : reject(new Error('toBlob')); }, 'image/jpeg', 0.92);
@@ -496,7 +870,7 @@
             var url = URL.createObjectURL(file);
             var img = new Image();
             img.onload = function () {
-                /* Keep the whole photo (no crop); the server fits it inside the slot without distortion */
+                /* 這裡只縮小、不裁切；伺服器合成時依相片框比例與 positions 裁切，與畫面預覽一致 */
                 var vw = img.naturalWidth, vh = img.naturalHeight;
                 var scale = Math.min(1, MAX_SIDE / Math.max(vw, vh));
                 var canvas = document.createElement('canvas');
@@ -504,44 +878,122 @@
                 canvas.height = Math.round(vh * scale);
                 canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
                 URL.revokeObjectURL(url);
-                canvas.toBlob(function (b) { b ? resolve(b) : reject(new Error('toBlob')); }, 'image/jpeg', 0.92);
+                canvas.toBlob(function (b) {
+                    b ? resolve({ blob: b, width: canvas.width, height: canvas.height }) : reject(new Error('toBlob'));
+                }, 'image/jpeg', 0.92);
             };
             img.onerror = function () { URL.revokeObjectURL(url); reject(new Error('decode')); };
             img.src = url;
         });
     }
 
-    async function addShot(blob) {
+    function addShot(blob, uploaded) {
         var url = URL.createObjectURL(blob);
-        if (_retakeIndex >= 0) {
-            var old = _shots[_retakeIndex];
-            URL.revokeObjectURL(old.url);
-            old.blob = blob;
-            old.url = url;
-            old.img.src = url;
+        var shot = _shots[_retakeIndex];
+        if (shot) {
+            URL.revokeObjectURL(shot.url);
             _retakeIndex = -1;
-            updateProgress();
-            return;
+        } else {
+            var btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'shot';
+            var thumb = document.createElement('img');
+            thumb.alt = '';
+            btn.appendChild(thumb);
+            $('shots').appendChild(btn);
+            shot = { img: thumb, btn: btn };
+            _shots.push(shot);
         }
-        var btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'shot';
-        btn.setAttribute('aria-label', t('app.shotLabel', { n: _shots.length + 1 }));
-        var thumb = document.createElement('img');
-        thumb.src = url;
-        thumb.alt = '';
-        btn.appendChild(thumb);
-        $('shots').appendChild(btn);
-        _shots.push({ blob: blob, url: url, img: thumb, btn: btn });
+        shot.blob = blob;
+        shot.url = url;
+        shot.uploaded = !!uploaded;
+        shot.img.src = url;
+        moveShot(shot, 0.5, 0.5);
+        updateProgress();
+        return shot;
+    }
+
+    function removeShot(index) {
+        var shot = _shots.splice(index, 1)[0];
+        URL.revokeObjectURL(shot.url);
+        shot.btn.remove();
+        if (_shots.length === _template.slots.length) setNotice('');
         updateProgress();
     }
+
+    /* ── 相簿照片的裁切位置 ── */
+    function moveShot(shot, x, y) {
+        shot.x = Math.min(1, Math.max(0, x));
+        shot.y = Math.min(1, Math.max(0, y));
+        var position = shot.x * 100 + '% ' + shot.y * 100 + '%';
+        shot.img.style.objectPosition = position;
+        if (_cropQueue[0] === shot) $('crop-img').style.objectPosition = position;
+    }
+    function showCrop(shot) {
+        var img = $('crop-img');
+        img.hidden = !shot;
+        if (!shot) { img.removeAttribute('src'); return; }
+        if (img.src !== shot.url) img.src = shot.url;
+        img.setAttribute('aria-label', $('progress').textContent);
+        moveShot(shot, shot.x, shot.y);
+        /* 左右可調時保留上下滑動捲頁；上下可調時才接管整個手勢 */
+        img.style.touchAction = cropRoom(shot).x > 1 ? 'pan-y' : 'none';
+    }
+    /* 照片蓋滿相片框後，兩個方向各超出多少畫面像素 */
+    function cropRoom(shot) {
+        var box = $('cam-box').getBoundingClientRect();
+        var scale = Math.max(box.width / shot.width, box.height / shot.height);
+        return { x: shot.width * scale - box.width, y: shot.height * scale - box.height };
+    }
+    /* 比例差不到 1% 時看不出裁切，不必多問一步 */
+    function needsCrop(shot) {
+        var slot = _template.slots[_shots.indexOf(shot)];
+        return Math.abs(Math.log((shot.width / shot.height) / (slot.width / slot.height))) > 0.01;
+    }
+    var _drag = null;
+    $('crop-img').addEventListener('pointerdown', function (e) {
+        var shot = _cropQueue[0];
+        if (!shot || _drag) return;
+        e.preventDefault();
+        $('crop-img').setPointerCapture(e.pointerId);
+        _drag = { id: e.pointerId, px: e.clientX, py: e.clientY, x: shot.x, y: shot.y, room: cropRoom(shot), shot: shot };
+    });
+    $('crop-img').addEventListener('pointermove', function (e) {
+        if (!_drag || e.pointerId !== _drag.id || _cropQueue[0] !== _drag.shot) return;
+        moveShot(_drag.shot,
+            _drag.room.x > 1 ? _drag.x - (e.clientX - _drag.px) / _drag.room.x : _drag.x,
+            _drag.room.y > 1 ? _drag.y - (e.clientY - _drag.py) / _drag.room.y : _drag.y);
+    });
+    ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(function (type) {
+        $('crop-img').addEventListener(type, function (e) { if (_drag && e.pointerId === _drag.id) _drag = null; });
+    });
+    $('crop-img').addEventListener('keydown', function (e) {
+        var step = { ArrowLeft: [-0.05, 0], ArrowRight: [0.05, 0], ArrowUp: [0, -0.05], ArrowDown: [0, 0.05] }[e.key];
+        var shot = _cropQueue[0];
+        if (!step || !shot) return;
+        e.preventDefault();
+        moveShot(shot, shot.x + step[0], shot.y + step[1]);
+    });
+    $('btn-crop-done').addEventListener('click', function () {
+        _cropQueue.shift();
+        _drag = null;
+        updateProgress();
+    });
+    $('btn-adjust').addEventListener('click', function () {
+        if (_busy || _retakeIndex < 0) return;
+        _cropQueue = [_shots[_retakeIndex]];
+        _retakeIndex = -1;
+        clearMessages();
+        updateProgress();
+    });
 
     $('shots').addEventListener('click', function (e) {
         var btn = e.target.closest('.shot');
         if (!btn || _busy) return;
         var index = _shots.findIndex(function (s) { return s.btn === btn; });
+        if (_shots.length > _template.slots.length) { removeShot(index); return; }
         _retakeIndex = index === _retakeIndex ? -1 : index;
-        setError('');
+        clearMessages();
         updateProgress();
     });
 
@@ -557,18 +1009,26 @@
         var files = Array.prototype.slice.call(e.target.files || []);
         e.target.value = '';
         if (_busy || !files.length) return;
-        if (_retakeIndex >= 0) files = files.slice(0, 1);
         _busy = true;
-        setError('');
-        try {
-            for (var i = 0; i < files.length && currentShotIndex() < _template.slots.length; i++) {
-                await addShot(await prepareImageFile(files[i]));
+        clearMessages();
+        var room = _retakeIndex >= 0 ? 1 : _template.slots.length - _shots.length;
+        var added = [], failed = 0;
+        for (var i = 0; i < files.length && added.length < room; i++) {
+            try {
+                var photo = await prepareImageFile(files[i]);
+                var shot = addShot(photo.blob, true);
+                shot.width = photo.width;
+                shot.height = photo.height;
+                added.push(shot);
+            } catch (err) {
+                failed += 1;
             }
-        } catch (err) {
-            setError(t('app.fail'));
-        } finally {
-            _busy = false;
         }
+        _busy = false;
+        _cropQueue = added.filter(needsCrop);
+        updateProgress();
+        if (files.length - failed > room) setNotice(t('app.fileExtra', { n: files.length, used: added.length }));
+        if (failed) setError(t('app.fileFail', { n: failed }));
     });
 
     function runCountdown() {
@@ -588,14 +1048,14 @@
     $('btn-shoot').addEventListener('click', async function () {
         if (_busy) return;
         _busy = true;
-        setError('');
+        clearMessages();
         $('btn-shoot').disabled = true;
         try {
             await runCountdown();
             var blob = await captureFrame();
-            await addShot(blob);
+            addShot(blob);
         } catch (e) {
-            setError(t('app.fail'));
+            setError(t('app.shootFail'));
         } finally {
             $('btn-shoot').disabled = false;
             _busy = false;
@@ -609,12 +1069,7 @@
     });
 
     $('btn-back').addEventListener('click', function () {
-        if (_busy) return;
-        _template = null;
-        stopCamera();
-        resetShots();
-        setError('');
-        showView('select');
+        if (!_busy) leaveCamera();
     });
 
     /* ── Result ── */
@@ -624,6 +1079,30 @@
         $('result-qr-error').hidden = true;
         $('result-link').removeAttribute('href');
         $('result-code').textContent = '';
+        $('result-photo').hidden = true;
+        $('result-photo').removeAttribute('src');
+        if (_resultUrl) URL.revokeObjectURL(_resultUrl);
+        _resultUrl = null;
+    }
+
+    /* 只在平板與電腦顯示成品：手機放成品會讓這一頁太長，客人到下載頁看。載入失敗時仍可用取件碼與 QR code 取件 */
+    var RESULT_PHOTO_SCREEN = window.matchMedia('(min-width: 700px) and (min-height: 600px)');
+    var _resultUrl = null;
+    async function showResultPhoto(code) {
+        var wanted = RESULT_PHOTO_SCREEN.matches;
+        $('result-layout').classList.toggle('with-photo', wanted);
+        if (!wanted) return;
+        try {
+            var r = await fetch('/api/photo/' + code + '/thumb', { headers: IMAGE_HEADERS });
+            if (!r.ok) throw new Error('photo');
+            var blob = await r.blob();
+            if ($('result-code').textContent !== code) return;   /* 已經回到開始畫面 */
+            _resultUrl = URL.createObjectURL(blob);
+            $('result-photo').src = _resultUrl;
+            $('result-photo').hidden = false;
+        } catch (e) {
+            if ($('result-code').textContent === code) $('result-layout').classList.remove('with-photo');
+        }
     }
 
     function renderQr(url) {
@@ -650,6 +1129,8 @@
     function showResult(data) {
         clearResult();
         $('result-code').textContent = data.code;
+        rememberPickup(data.code);
+        showResultPhoto(data.code);
         var pickupUrl = new URL(data.download_url, window.location.origin);
         $('result-link').href = pickupUrl.href;
         $('result-link').hidden = KIOSK;   /* 共用平板不離開自拍頁，客人用自己的手機掃 QR code */
@@ -665,10 +1146,12 @@
     }
 
     function backToStart() {
+        closeLeaveDialog();
         stopCamera();
         clearResult();
         _template = null;
         resetShots();
+        popCameraHistory();
         loadTemplates();
     }
     $('btn-again').addEventListener('click', backToStart);
@@ -678,21 +1161,38 @@
         var notice = $('idle-notice');
         if (_busy) _lastActivity = Date.now();
         /* 開始畫面不用重來；版型還在載入時也不打斷 */
-        if (_view === 'select' || (_view === 'loading' && $('btn-retry-templates').hidden)) {
+        var left = Math.ceil(_idleSeconds - (Date.now() - _lastActivity) / 1000);
+        var waiting = (_view === 'select' && !_shots.length) || _view === 'closed'
+            || (_view === 'loading' && $('btn-retry-templates').hidden);
+        if (waiting) {
             notice.hidden = true;
+            if (left <= 0 && _lang !== DEFAULT_LANG) changeLang(DEFAULT_LANG);
             return;
         }
-        var left = Math.ceil(_idleSeconds - (Date.now() - _lastActivity) / 1000);
         if (left <= 0) {
             notice.hidden = true;
+            if (_lang !== DEFAULT_LANG) changeLang(DEFAULT_LANG);
             backToStart();
             return;
         }
         /* 只有客人的照片或取件碼還在畫面上時才需要預告 */
-        notice.hidden = left > IDLE_NOTICE_SECONDS || (_view !== 'camera' && _view !== 'result');
+        notice.hidden = left > IDLE_NOTICE_SECONDS || (!_shots.length && _view !== 'camera' && _view !== 'result');
         notice.textContent = t('app.idle', { n: left });
     }
+    /* 只有共用平板可以切換語言；客人自己的手機依裝置語言顯示 */
+    function changeLang(lang) {
+        applyLang(lang, false);
+        if (!_privacyNotice) $('privacy-text').textContent = t('app.privacyDefault');
+        clearMessages();
+        updateProgress();
+    }
+    $('btn-lang').addEventListener('click', function () {
+        if (!_busy) changeLang(_lang === 'en' ? 'zh-TW' : 'en');
+    });
     if (KIOSK) {
+        $('btn-lang').hidden = false;
+        document.querySelector('.app-card').classList.add('kiosk');
+        $('btn-again').classList.add('btn-primary');
         ['pointerdown', 'keydown', 'wheel', 'touchmove'].forEach(function (type) {
             document.addEventListener(type, function () { _lastActivity = Date.now(); checkIdle(); }, { passive: true, capture: true });
         });
@@ -700,10 +1200,47 @@
     }
 
     /* ── Submit ── */
+    /* 換版型或後台改過版型後，說明已拍的照片夠不夠 */
+    function describeKeptShots(prefix) {
+        var missing = _template.slots.length - _shots.length;
+        if (!_shots.length) return;
+        setNotice(prefix + (missing > 0 ? t('app.tplMore', { n: missing })
+            : missing < 0 ? t('app.tplFewer', { total: _template.slots.length })
+            : t('app.tplSame')));
+    }
+
+    async function reloadChangedTemplate() {
+        var data = await fetchTemplates();
+        _retakeIndex = -1;
+        var fresh = data.enabled && data.templates.find(function (item) { return item.id === _template.id; });
+        if (fresh) {
+            _template = fresh;
+            updateProgress();
+            describeKeptShots(t('app.tplUpdated'));
+        } else if (data.enabled && data.templates.length) {
+            stopCamera();
+            popCameraHistory();
+            _templateGeneration += 1;
+            showTemplates(data);
+            setNotice(t('app.tplGone'));
+        } else {
+            setError(t('app.nowClosed'));
+        }
+    }
+
+    async function submitError(r) {
+        if (r.status === 429) return 'app.rate';
+        if (r.status === 403) return 'app.nowClosed';
+        if (r.status === 400 || r.status === 413) return 'app.photoRejected';
+        if (r.status !== 503) return 'app.fail';
+        var body = await r.json().catch(function () { return {}; });
+        return body.storage ? 'app.storageFull' : body.maintenance ? 'app.maintenance' : 'app.fail';
+    }
+
     $('btn-submit').addEventListener('click', async function () {
         if (_busy) return;
         _busy = true;
-        setError('');
+        clearMessages();
         var btn = $('btn-submit');
         btn.disabled = true;
         ['btn-upload', 'btn-retake', 'btn-cancel-retake', 'btn-back', 'btn-shoot'].forEach(function (id) { $(id).disabled = true; });
@@ -712,15 +1249,23 @@
             var form = new FormData();
             form.append('template_id', _template.id);
             _shots.forEach(function (s, i) { form.append('files', s.blob, 'shot' + (i + 1) + '.jpg'); });
+            form.append('positions', JSON.stringify(_shots.map(function (s) { return [s.x, s.y]; })));
             var r = await fetch(API + '/composite', { method: 'POST', body: form, headers: HEADERS });
-            if (r.status === 429) throw new Error('rate');
-            if (!r.ok) throw new Error('fail');
+            if (r.status === 404 || r.status === 409) {
+                await reloadChangedTemplate();
+                return;
+            }
+            if (!r.ok) {
+                setError(t(await submitError(r)));
+                return;
+            }
             var data = await r.json();
             stopCamera();
             resetShots();
             showResult(data);
         } catch (e) {
-            setError(e.message === 'rate' ? t('app.rate') : t('app.fail'));
+            /* fetch 連不上時丟出 TypeError */
+            setError(t(e instanceof TypeError ? 'app.offline' : e.message === 'rate' ? 'app.rate' : 'app.fail'));
         } finally {
             btn.disabled = false;
             btn.textContent = t('app.submit');
@@ -730,6 +1275,7 @@
     });
 
     window.addEventListener('pagehide', stopCamera);
+    loadLastPickup();
     loadTemplates();
 </script>
 </body>

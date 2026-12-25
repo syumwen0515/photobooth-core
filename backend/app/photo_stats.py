@@ -86,7 +86,7 @@ def record_capture(filename: str, source: str, template: Optional[Dict[str, Any]
 
 
 def record_pickup(filename: str) -> None:
-    """客人載入原圖時呼叫；每張照片只算第一次，並記在拍攝那天。"""
+    """客人下載原圖時呼叫；每張照片只算第一次，並記在拍攝那天。"""
     data = _load()
     day = data["pending"].pop(filename, None)
     if day is None:
