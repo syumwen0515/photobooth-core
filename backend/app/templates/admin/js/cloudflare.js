@@ -10,7 +10,8 @@
 
     function updateCloudflareFormRows() {
         const isAdmin = _logsIsSuperAdmin;
-        const running = Boolean(_cf && (_cf.active || _cf.starting));
+        const state = tunnelState('cloudflare');
+        const running = tunnelIsUp(state) || tunnelIsBusy(state);
         const mode = document.getElementById('cfModeSelect').value;
         document.querySelectorAll('#cloudflareCard .cf-admin-row').forEach(row => {
             const tokenOnly = row.classList.contains('cf-token-row');
@@ -18,21 +19,16 @@
         });
         const port = _cf?.port || location.port || '8000';
         document.getElementById('cfHint').textContent =
-            (running ? _cf.mode : mode) === 'token' ? t('cf.hintToken', port) : t('cf.hintQuick');
+            (running && _cf?.mode || mode) === 'token' ? t('cf.hintToken', port) : t('cf.hintQuick');
     }
 
-    function applyCloudflareUI(data) {
-        if (data) _cf = data;
+    function applyCloudflareUI() {
         const cf = _cf || {};
-        const active = Boolean(cf.active);
-        const url = cf.public_url || '';
-        setOverview({ cloudflare: active, cloudflareUrl: url });
-        const dot = document.getElementById('cfDot');
-        dot.style.background = active ? (url ? '#4ade80' : '#f59e0b') : 'var(--wa-light)';
-        document.getElementById('cfStatus').textContent = active ? t('cf.modeRunning', _cfModeLabel(cf.mode)) : t('status.stopped');
-        document.getElementById('cfBadge').textContent = active ? t('status.connected') : '';
-        document.getElementById('cfStartBtn').classList.toggle('hidden', active);
-        document.getElementById('cfStopBtn').classList.toggle('hidden', !active);
+        const active = tunnelIsUp(tunnelState('cloudflare'));
+        const url = active ? _tunnel.public_url || '' : '';
+        renderTunnelCard('cloudflare', 'cf', cf.mode ? t('cf.modeRunning', _cfModeLabel(cf.mode)) : t('status.running'));
+        document.getElementById('cfClearBtn').classList.toggle('hidden', !cf.has_stored);
+        if (!_cf) { updateCloudflareFormRows(); return; }
 
         const binaryStatus = document.getElementById('cfBinaryStatus');
         const installBtn = document.getElementById('cfInstallBtn');
@@ -54,7 +50,7 @@
 
         const tokenInput = document.getElementById('cfTokenInput');
         tokenInput.disabled = Boolean(cf.token_from_env);
-        tokenInput.placeholder = t(cf.token_from_env ? 'cf.tokenEnv' : 'cf.tokenPlaceholder');
+        tokenInput.placeholder = t(cf.token_from_env ? 'cf.tokenEnv' : cf.has_token ? 'ngrok.tokenKeep' : 'cf.tokenPlaceholder');
         document.getElementById('cfTokenSaved').classList.toggle('hidden', !cf.has_token || Boolean(cf.token_from_env));
         const hostInput = document.getElementById('cfHostnameInput');
         hostInput.disabled = Boolean(cf.hostname_from_env);
@@ -81,63 +77,57 @@
     async function loadCloudflareStatus() {
         try {
             const res = await axios.get(`${CF_API}/status`);
-            const modeSelect = document.getElementById('cfModeSelect');
-            const hostInput = document.getElementById('cfHostnameInput');
-            if (!res.data.active && document.activeElement !== hostInput && document.activeElement !== modeSelect) {
-                modeSelect.value = res.data.configured_mode || 'quick';
-                hostInput.value = res.data.hostname || '';
-                document.getElementById('cfTokenInput').value = '';
+            _cf = res.data;
+            if (!isFormDirty('cloudflare')) {
+                document.getElementById('cfModeSelect').value = res.data.configured_mode || 'quick';
+                document.getElementById('cfHostnameInput').value = res.data.hostname || '';
                 saveFormSnapshot('cloudflare');
             }
-            applyCloudflareUI(res.data);
+            applyCloudflareUI();
             _settingsLoaded.add('cloudflare');
         } catch (_) {
             settingsLoadFailed('cloudflare');
         }
     }
 
-    async function startCloudflare() {
-        if (_logsIsSuperAdmin && !(await ensureSettingsLoaded('cloudflare', loadCloudflareStatus))) return;
-        const btn = document.getElementById('cfStartBtn');
-        btn.disabled = true;
-        btn.textContent = t('loading');
+    async function storeCloudflareSettings() {
+        await axios.post(`${CF_API}/config`, {
+            mode: document.getElementById('cfModeSelect').value,
+            token: document.getElementById('cfTokenInput').value.trim(),
+            hostname: document.getElementById('cfHostnameInput').value.trim(),
+        });
+        document.getElementById('cfTokenInput').value = '';
+        saveFormSnapshot('cloudflare');
+    }
+
+    async function saveCloudflareSettings() {
+        if (!(await ensureSettingsLoaded('cloudflare', loadCloudflareStatus))) return;
         try {
-            if (_logsIsSuperAdmin) {
-                await axios.post(`${CF_API}/config`, {
-                    mode: document.getElementById('cfModeSelect').value,
-                    token: document.getElementById('cfTokenInput').value.trim(),
-                    hostname: document.getElementById('cfHostnameInput').value.trim(),
-                });
-                document.getElementById('cfTokenInput').value = '';
-                saveFormSnapshot('cloudflare');
-            }
-            const res = await axios.post(`${CF_API}/start`);
-            applyCloudflareUI(res.data);
-            showToast(res.data.message, res.data.public_url ? 'success' : 'error');
-            loadLineConfig();
+            await storeCloudflareSettings();
+            showToast(t('msg.saved'));
+            await loadCloudflareStatus();
         } catch (err) {
-            showToast(t('err.cfStartFail') + (err.response?.data?.detail || ''), 'error');
-            loadCloudflareStatus();
-        } finally {
-            btn.disabled = false;
-            btn.textContent = t('cf.start');
+            showToast(t('err.saveFail') + (err.response?.data?.detail || ''), 'error');
         }
     }
 
-    async function stopCloudflare() {
-        const btn = document.getElementById('cfStopBtn');
-        btn.disabled = true;
-        btn.textContent = t('loading');
-        try {
-            await axios.post(`${CF_API}/stop`);
-            await loadCloudflareStatus();
-            loadLineConfig();
-        } catch (err) {
-            showToast(t('err.cfStopFail') + (err.response?.data?.detail || ''), 'error');
-        } finally {
-            btn.disabled = false;
-            btn.textContent = t('cf.stop');
-        }
+    async function startCloudflare() {
+        if (_logsIsSuperAdmin && !(await ensureSettingsLoaded('cloudflare', loadCloudflareStatus))) return;
+        await runTunnelAction('cf', 'StartBtn', 'err.cfStartFail', async () => {
+            if (_logsIsSuperAdmin) await storeCloudflareSettings();
+            const res = await axios.post(`${CF_API}/start`);
+            showToast(res.data.message, res.data.public_url ? 'success' : 'error');
+        });
+        loadCloudflareStatus();  // 失敗時也要更新「最近輸出」與原因
+    }
+
+    function stopCloudflare() {
+        return runTunnelAction('cf', 'StopBtn', 'err.cfStopFail', () => axios.post(`${CF_API}/stop`));
+    }
+
+    function clearCloudflareCredentials() {
+        return clearCredentials('cf.clearConfirm', `${CF_API}/config`, 'cloudflare',
+            ['cfTokenInput', 'cfHostnameInput'], loadCloudflareStatus);
     }
 
     async function installCloudflared() {

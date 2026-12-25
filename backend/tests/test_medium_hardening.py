@@ -115,15 +115,15 @@ def test_rate_limited_line_user_gets_no_lookup():
         def __init__(self, _client):
             pass
 
-        def reply_message(self, request):
+        def reply_message(self, request, **_kwargs):
             replies.append(request.messages[0].text)
 
     with patch.object(line_bot, "LINE_CODE_RATE_LIMIT", 1), \
          patch.object(line_bot, "_code_lookup", lambda code: lookups.append(code)), \
          patch.object(line_bot, "MessagingApi", FakeApi), \
          patch.object(line_bot, "ApiClient", lambda _cfg: __import__("contextlib").nullcontext()):
-        line_bot._handle_text(event)
-        line_bot._handle_text(event)
+        line_bot._on_message(event)
+        line_bot._on_message(event)
     assert lookups == ["ABC234"]
     assert "頻繁" in replies[-1]
     line_bot._user_attempts.clear()

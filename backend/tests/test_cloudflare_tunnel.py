@@ -10,6 +10,8 @@ import os
 import sys
 import tempfile
 import textwrap
+import threading
+import time
 import time
 import unittest
 from collections import defaultdict
@@ -191,6 +193,19 @@ FAKE_CLOUDFLARED = textwrap.dedent('''\
         if behaviour != "no-hostname":
             out('INF Updated to new configuration config="{\\\\"ingress\\\\":[{\\\\"hostname\\\\":\\\\"photo.example.com\\\\", '
                 '\\\\"service\\\\":\\\\"http://localhost:8000\\\\"}, {\\\\"service\\\\":\\\\"http_status:404\\\\"}]}" version=1')
+    if "--metrics" in args:
+        # 與真的 cloudflared 相同：/ready 有連線時回 200，斷線時回 503
+        import http.server, threading
+        down = os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), "edge-down")
+        class Ready(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(503 if os.path.exists(down) else 200)
+                self.end_headers()
+            def log_message(self, *args):
+                pass
+        server = http.server.HTTPServer(("127.0.0.1", 0), Ready)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        out(f"INF Starting metrics server on 127.0.0.1:{server.server_port}/metrics")
     out("INF Registered tunnel connection connIndex=0 location=tpe01 protocol=quic")
     while True:
         time.sleep(0.2)
@@ -227,6 +242,32 @@ class CloudflaredProcessTests(unittest.TestCase):
         cloudflared_manager.stop()
         self.assertFalse(cloudflared_manager.is_running())
         self.assertIsNone(cloudflared_manager.get_tunnel_url())
+
+    def test_lost_edge_connection_is_not_reported_as_connected(self):
+        cloudflared_manager.start(8000, "quick")
+        cloudflared_manager.refresh_connection()
+        self.assertTrue(cloudflared_manager.is_active())
+        (self.bin_dir / "edge-down").touch()
+        cloudflared_manager.refresh_connection()
+        state = cloudflared_manager.status()
+        self.assertFalse(state["active"])
+        self.assertTrue(state["reconnecting"])
+        self.assertFalse(state["starting"])
+        # cloudflared 會以同一個網址重新連上，程序不重啟
+        self.assertEqual(state["public_url"], "https://quiet-snow-example.trycloudflare.com")
+        (self.bin_dir / "edge-down").unlink()
+        cloudflared_manager.refresh_connection()
+        self.assertTrue(cloudflared_manager.is_active())
+
+    def test_stop_cancels_waiting_retry(self):
+        with self.refuse_env("refuse-always"), patch.object(cloudflared_manager, "QUICK_RETRY_DELAYS_SECONDS", (30, 30)):
+            timer = threading.Timer(1.0, cloudflared_manager.stop)
+            timer.start()
+            started = time.monotonic()
+            with self.assertRaises(cloudflared_manager.CloudflaredError):
+                cloudflared_manager.start(8000, "quick")
+            timer.join()
+        self.assertLess(time.monotonic() - started, 15)
 
     def test_named_tunnel_token_not_on_command_line_and_hostname_from_ingress(self):
         state = cloudflared_manager.start(8000, "token", token="secret-token-value")
@@ -308,6 +349,7 @@ class CloudflareAdminApiTests(unittest.IsolatedAsyncioTestCase):
         self.config_file = Path(self.temp.name) / "cloudflare_tunnel.json"
         self.patches = [
             patch.object(config, "CLOUDFLARE_CONFIG_FILE", self.config_file),
+            patch.object(config, "TUNNEL_STATE_FILE", Path(self.temp.name) / "tunnel_state.json"),
             patch.dict(os.environ, {}, clear=False),
         ]
         for item in self.patches:

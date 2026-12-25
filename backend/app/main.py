@@ -7,12 +7,12 @@ from fastapi import FastAPI
 from app import config, lifecycle, middleware
 from app.routes import (
     accounts, backups, cloudflare, gallery, incoming, line, live, logs, ngrok, pages, pickup, reset,
-    selfie, settings, site, stats, system, templates,
+    selfie, settings, site, stats, system, templates, tunnel,
 )
 from app.web import CachedStaticFiles
 
 ROUTE_MODULES = (
-    pages, live, system, accounts, site, backups, gallery, incoming, ngrok, cloudflare, line, pickup,
+    pages, live, system, accounts, site, backups, gallery, incoming, tunnel, ngrok, cloudflare, line, pickup,
     templates, selfie, settings, stats, logs, reset,
 )
 

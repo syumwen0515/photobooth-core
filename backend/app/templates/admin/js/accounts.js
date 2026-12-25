@@ -53,8 +53,7 @@
             document.getElementById('opsSettingsCard').classList.toggle('hidden', !isSuperAdmin);
             _logsIsSuperAdmin = isSuperAdmin;
             renderStats();
-            applyNgrokUI(_ngrokUiState.active, _ngrokUiState.url, _ngrokUiState.hasToken);
-            if (_cf) applyCloudflareUI();
+            renderServiceStates();
             document.getElementById('sidebarUser').textContent =
                 t(isSuperAdmin ? 'nav.roleAdmin' : 'nav.roleSub', res.data.current);
             updateNavVisibility();

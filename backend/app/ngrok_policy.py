@@ -176,7 +176,7 @@ TEMPLATES: List[Dict[str, str]] = [
     {
         "id": "rate-limit-per-ip",
         "title": "每個 IP 請求上限",
-        "description": "每個訪客 IP 每 60 秒最多 300 個請求，超過回 429。拍貼牆縮圖較多，上限不要設太低。",
+        "description": "每個 IP 每 60 秒最多 3000 個請求，超過回 429。現場共用同一個 Wi-Fi 的客人會合併計算成一個 IP，上限設太低會把所有人一起擋住。",
         "yaml": """on_http_request:
   - name: 每個 IP 請求上限
     actions:
@@ -184,7 +184,7 @@ TEMPLATES: List[Dict[str, str]] = [
         config:
           name: per-client-ip
           algorithm: sliding_window
-          capacity: 300
+          capacity: 3000  # 共用 Wi-Fi 的客人算同一個 IP，不要設太低
           rate: 60s
           bucket_key:
             - conn.client_ip

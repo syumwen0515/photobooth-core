@@ -29,7 +29,7 @@ def _generate_code(length: int = 6) -> str:
     return "".join(secrets.choice(_CODE_CHARS) for _ in range(length))
 
 
-def _normalize_pickup_code(raw: Any) -> Optional[str]:
+def normalize_pickup_code(raw: Any) -> Optional[str]:
     """把使用者輸入轉成標準取件碼；格式不符一律回傳 None（白名單：只接受取件碼字元表與既定長度）。
 
     全形英數會先轉半形（手機中文輸入法常打出全形），其餘任何字元（引號、斜線、%、控制字元、
@@ -92,7 +92,7 @@ class PickupNotFound(Exception):
 
 
 def resolve_pickup_code(request: Request, raw_code: Any) -> Tuple[str, Path]:
-    """所有公開取件入口（網頁輸入、/download、/api/photo、LINE 以外）共用的查詢流程。
+    """所有公開取件入口（網頁輸入、/download、/api/photo；LINE 另計次數）共用的查詢流程。
 
     順序：被暫停 → 429；超過每分鐘查詢次數 → 429；格式或查無 → 記一次錯誤並拋 _PickupNotFound。
     成功查詢不會清除錯誤紀錄，避免攻擊者夾帶自己的有效取件碼重設計數。
@@ -116,7 +116,7 @@ def resolve_pickup_code(request: Request, raw_code: Any) -> Tuple[str, Path]:
                 config.RATE_LIMIT_REASON_HEADER: config.RATE_LIMIT_REASON_BUSY,
             },
         )
-    code = _normalize_pickup_code(raw_code)
+    code = normalize_pickup_code(raw_code)
     filename = code_to_file.get(code) if code else None
     if filename:
         file_path = config.INCOMING_DIR / filename
@@ -177,14 +177,8 @@ def assign_code(filename: str) -> str:
 
 
 def lookup_code(code: str) -> Optional[str]:
-    """LINE Bot 用：與網頁取件相同的格式白名單（只多擋掉不可能存在的輸入，查得到的結果不變）。
-
-    LINE 會把使用者輸入原樣放進取件網址，所以這裡只接受本身就是標準格式的輸入（不做容錯正規化）。
-    """
-    stripped = code.strip().upper()
-    if _normalize_pickup_code(stripped) != stripped:
-        return None
-    return code_to_file.get(stripped)
+    """LINE Bot 用：code 必須是 normalize_pickup_code() 整理過的取件碼。"""
+    return code_to_file.get(code)
 
 
 def forget_code(filename: str) -> None:

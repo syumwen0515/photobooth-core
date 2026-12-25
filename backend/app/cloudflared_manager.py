@@ -24,11 +24,13 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 from collections import deque
 from pathlib import Path
 from typing import Any, Deque, Dict, List, Optional
 
+from app import config
 from app.errors import public_error
 
 logger = logging.getLogger(__name__)
@@ -55,6 +57,7 @@ DOWNLOAD_MAX_BYTES = 200 * 1024 * 1024
 
 _QUICK_URL_RE = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
 _CONNECTED_RE = re.compile(r"Registered tunnel connection")
+_METRICS_RE = re.compile(r"Starting metrics server on (127\.0\.0\.1:\d+)/metrics")
 # 「Updated to new configuration config="{\"ingress\":[{\"hostname\":\"photo.example.com\", ...」
 _INGRESS_HOSTNAME_RE = re.compile(r'\\?"hostname\\?"\s*:\s*\\?"([A-Za-z0-9.*-]+)\\?"')
 _INGRESS_SERVICE_RE = re.compile(r'\\?"service\\?"\s*:\s*\\?"([^"\\]+)\\?"')
@@ -75,6 +78,9 @@ _ingress_hostnames: List[str] = []
 _ingress_services: List[str] = []
 _output: Deque[str] = deque(maxlen=OUTPUT_LINES_KEPT)
 _connected = threading.Event()
+_was_connected = False              # 這次執行曾經連上過：之後沒有連線就是中斷，不是還在啟動
+_metrics_address: Optional[str] = None
+_stop_requested = threading.Event()   # 讓等待重試中的 start() 立刻放棄
 _last_error: Optional[str] = None
 _stopping = False
 _launching: Optional[subprocess.Popen] = None   # 啟動中、由 start() 自己回報失敗的子程序
@@ -240,7 +246,7 @@ def _popen_platform_kwargs() -> Dict[str, Any]:
 
 
 def _handle_line(line: str) -> None:
-    global _public_url
+    global _public_url, _was_connected, _metrics_address
     _output.append(line)
     if _mode == "quick" and _public_url is None:
         match = _QUICK_URL_RE.search(line)
@@ -249,7 +255,10 @@ def _handle_line(line: str) -> None:
     if "configuration" in line and "ingress" in line:
         _ingress_hostnames[:] = [h for h in _INGRESS_HOSTNAME_RE.findall(line) if "*" not in h]
         _ingress_services[:] = _INGRESS_SERVICE_RE.findall(line)
+    if match := _METRICS_RE.search(line):
+        _metrics_address = match.group(1)
     if _CONNECTED_RE.search(line):
+        _was_connected = True
         _connected.set()
     level = _LEVEL_RE.match(line)
     # 沒有時間與等級的裸行是 cloudflared 結束前印出的錯誤（例如「failed to request quick Tunnel」），
@@ -281,15 +290,17 @@ def _failure_detail() -> Optional[str]:
     for line in reversed(_output):
         if " ERR " in line or " FTL " in line or "not valid" in line or "failed" in line.lower():
             return re.sub(r"^\S+\s+(ERR|FTL|INF|WRN)\s+", "", line)[:300]
-    return _output[-1][:300] if _output else None
+    # 只剩一般訊息時不當成原因（例如程序被強制結束，最後一行是「已連線」）
+    return _output[-1][:300] if _output and " INF " not in _output[-1] else None
 
 
 def _launch_and_wait(binary: str, port: int, mode: str, token: Optional[str]) -> None:
     """啟動一次 cloudflared 並等到第一條連線註冊成功；失敗時子程序已結束並拋出 CloudflaredError。"""
-    global _proc, _mode, _public_url, _stopping, _launching
+    global _proc, _mode, _public_url, _stopping, _launching, _was_connected, _metrics_address
     env = dict(os.environ)
     env.pop("TUNNEL_TOKEN", None)
-    args = [binary, "tunnel", "--no-autoupdate"]
+    # 指定 metrics 位址：之後從它的 /ready 得知是否還連著 Cloudflare（只聽本機）
+    args = [binary, "tunnel", "--no-autoupdate", "--metrics", "127.0.0.1:0"]
     if mode == "quick":
         args += ["--url", f"http://127.0.0.1:{int(port)}"]
     else:
@@ -298,6 +309,7 @@ def _launch_and_wait(binary: str, port: int, mode: str, token: Optional[str]) ->
 
     with _lock:
         _connected.clear()
+        _was_connected, _metrics_address = False, None
         _ingress_hostnames.clear()
         _ingress_services.clear()
         _mode, _public_url, _stopping = mode, None, False
@@ -350,13 +362,15 @@ def start(port: int, mode: str = "quick", token: Optional[str] = None,
             raise CloudflaredError("具名通道需要 Tunnel Token")
         _output.clear()
         _last_error = None
+        _stop_requested.clear()
 
     attempts = 1 + (len(QUICK_RETRY_DELAYS_SECONDS) if mode == "quick" else 0)
     for attempt in range(attempts):
         if attempt:
             delay = QUICK_RETRY_DELAYS_SECONDS[attempt - 1]
             logger.warning(f"⚠ Cloudflare 暫時拒絕建立快速通道，{delay} 秒後重試（第 {attempt + 1} 次）")
-            time.sleep(delay)
+            if _stop_requested.wait(delay):
+                raise CloudflaredError("啟動已取消")
         try:
             _launch_and_wait(binary, port, mode, token)
             break
@@ -396,6 +410,7 @@ def _clear_process(proc: subprocess.Popen) -> None:
 
 def stop() -> None:
     global _proc, _public_url, _stopping, _last_error
+    _stop_requested.set()
     with _lock:
         proc, _proc = _proc, None
         _stopping = True
@@ -429,13 +444,37 @@ def is_running() -> bool:
     return proc is not None and proc.poll() is None
 
 
+def refresh_connection() -> None:
+    """向 cloudflared 的 /ready 詢問目前有幾條連線；斷線時程序還在（它會自己重連），只看程序會一直顯示已連線。"""
+    address = _metrics_address
+    if address is None or not is_running():
+        return
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(f"http://{address}/ready", timeout=config.CLOUDFLARE_READY_TIMEOUT_SECONDS):
+            ready = True
+    except urllib.error.HTTPError as exc:
+        if exc.code != 503:
+            return
+        ready = False
+    except OSError:
+        return  # 問不到就維持原本的判斷
+    if ready and not _connected.is_set():
+        logger.info("✓ cloudflared 已重新連上 Cloudflare")
+        _connected.set()
+    elif not ready and _was_connected and _connected.is_set():
+        logger.warning("⚠ cloudflared 與 Cloudflare 的連線中斷，正在自動重新連線")
+        _connected.clear()
+
+
 def is_active() -> bool:
     """通道已連上 Cloudflare 且子程序仍在執行。"""
     return is_running() and _connected.is_set()
 
 
 def get_tunnel_url() -> Optional[str]:
-    return _public_url if is_active() else None
+    """連線暫時中斷時仍回傳：cloudflared 會以同一個網址重新連上。"""
+    return _public_url if is_running() and (_connected.is_set() or _was_connected) else None
 
 
 def ingress_port_mismatch(port: int) -> Optional[str]:
@@ -454,7 +493,8 @@ def status() -> Dict[str, Any]:
     running = is_running()
     return {
         "active": running and _connected.is_set(),
-        "starting": running and not _connected.is_set(),
+        "starting": running and not _connected.is_set() and not _was_connected,
+        "reconnecting": running and not _connected.is_set() and _was_connected,
         "mode": _mode if running else None,
         "public_url": get_tunnel_url(),
         "ingress_hostnames": list(_ingress_hostnames) if running else [],

@@ -86,6 +86,7 @@
         if (typeof updateLogsPolling === 'function') updateLogsPolling();
         if (pageId === 'audit' && _logsIsSuperAdmin) loadAudit();
         if (pageId === 'logs' && _logsIsSuperAdmin) loadLogs();
+        if (['overview', 'ngrok', 'cloudflare'].includes(pageId) && _tunnelCheckedAt) loadTunnelStatus();
         if (pageId === 'overview') { refreshOverview(); loadStorageStatus(); }
         if (pageId === 'stats') loadStats();
         if (pageId === 'cloudflare') loadCloudflareStatus();

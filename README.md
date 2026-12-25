@@ -81,6 +81,7 @@ photobooth-core/
 │       ├── selfie_config.json     # 自拍活動開關、隱私告知、平板閒置秒數（按需生成）
 │       ├── line_config.json
 │       ├── ngrok_config.json
+│       ├── tunnel_state.json      # 外網通道是否執行中，重開後用來恢復（按需生成）
 │       ├── photo_codes.json
 │       └── index_text.json        # 首頁文字設定（按需生成）
 ├── .github/workflows/tests.yml
@@ -474,6 +475,7 @@ HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/�
 | POST | `/api/admin/ngrok/domain` | 儲存自訂網域（空字串＝清除，改用免費網域）|
 | GET/PUT | `/api/admin/ngrok/traffic-policy` | 取得 / 儲存防護規則 YAML（僅 `admin`；儲存需密碼）|
 | POST | `/api/admin/ngrok/traffic-policy/validate` | 檢查規則但不儲存（僅 `admin`）|
+| DELETE | `/api/admin/ngrok/config` | 清除後台儲存的 Token 與網域（僅 admin；執行中回 409）|
 | POST | `/api/admin/ngrok/start` | 啟動隧道 |
 | POST | `/api/admin/ngrok/stop` | 停止隧道 |
 | GET | `/api/ngrok-url` | 取得公開網址（公開；Cloudflare Tunnel 執行中時回傳它的網址）|
@@ -483,15 +485,23 @@ HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/�
 |------|------|------|
 | GET | `/api/admin/cloudflare/status` | 狀態、cloudflared 版本、公開網址、設定 |
 | POST | `/api/admin/cloudflare/config` | 儲存模式、Token（空字串＝沿用）、公開網域（僅 admin）|
+| DELETE | `/api/admin/cloudflare/config` | 清除後台儲存的設定（僅 admin；執行中回 409）|
 | POST | `/api/admin/cloudflare/install` | 從官方 GitHub 下載 cloudflared 並驗證 SHA-256（僅 admin）|
 | POST | `/api/admin/cloudflare/start` | 啟動（ngrok 執行中回 409）|
 | POST | `/api/admin/cloudflare/stop` | 停止 |
 
+### 外網通道狀態
+| 方法 | 端點 | 說明 |
+|------|------|------|
+| GET | `/api/admin/tunnel/status` | ngrok 與 Cloudflare 共用的狀態：執行中、重試中、已中斷、網址、確認時間（後台每 30 秒查詢，不延長登入時間）|
+
 ### LINE BOT
 | 方法 | 端點 | 說明 |
 |------|------|------|
-| GET | `/api/admin/line/config` | 取得設定 + Webhook URL |
-| POST | `/api/admin/line/config` | 儲存設定 |
+| GET | `/api/admin/line/config` | 取得設定、驗證結果 + Webhook URL |
+| POST | `/api/admin/line/config` | 向 LINE 驗證後儲存；憑證無效不儲存，連不到 LINE 仍儲存並標示尚未驗證（僅 admin）|
+| DELETE | `/api/admin/line/config` | 清除後台儲存的憑證（僅 admin）|
+| POST | `/api/admin/line/verify` | 重新測試目前的憑證（僅 admin）|
 | POST | `/api/line/webhook` | LINE Webhook 接收端 |
 
 ### 公開照片集（Gallery）
@@ -670,9 +680,17 @@ cd /path/to/photobooth-core/backend
 3. 調高日誌等級（後台「系統 → 維運參數」或 `LOG_LEVEL=DEBUG`），再到「系統 → 系統日誌」查看
 
 ### LINE BOT 無法收到訊息
-1. 確認 ngrok 隧道已啟動
-2. 在 LINE Developers Console 設定 Webhook URL 為管理後台顯示的網址
-3. 啟用 Use webhook 選項
+1. 到後台「連線 → LINE BOT」按「重新測試」，確認顯示官方帳號名稱
+2. 確認外網通道（ngrok 或 Cloudflare Tunnel）已啟動
+3. 在 LINE Developers Console 設定 Webhook URL 為管理後台顯示的網址
+4. 啟用 Use webhook 選項
+5. 後台提醒 Channel Secret 不符時，請重新填入（Secret 要等 LINE 送來第一則訊息才能確認）
+6. 群組裡只回覆取件碼，不回其他訊息
+
+### 外網通道中斷
+- 意外中斷會自動重試 10 次，間隔逐漸拉長，全部約 30 分鐘；都失敗時總覽會顯示警告，請檢查網路後手動啟動
+- 服務停止時通道還在執行，重新啟動後會自動恢復；手動停止的不會恢復
+- 沒有固定網域的通道（ngrok 免費隨機網址、Cloudflare 快速通道）恢復後網址可能改變，已印出或已分享的 QR code 會失效；正式活動請用固定網域
 
 ### ngrok HTTPS 環境下 Cookie 失效
 設定環境變數 `SECURE_COOKIES=true` 再重啟伺服器。

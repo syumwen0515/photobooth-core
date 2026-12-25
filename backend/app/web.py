@@ -37,8 +37,9 @@ async def read_upload_limited(file: UploadFile, max_bytes: int, detail: str) -> 
     return content
 
 
-def require_auth(pb_session: Optional[str]) -> str:
-    username = auth.validate_session(pb_session)
+def require_auth(pb_session: Optional[str], *, touch: bool = True) -> str:
+    """touch=False：頁面在背景定時查詢用，不延長閒置期限。"""
+    username = auth.validate_session(pb_session, touch=touch)
     if not username:
         raise HTTPException(status_code=401, detail="請先登入")
     return username

@@ -3,7 +3,8 @@
     // ═══════════════════════════════════════════════
     const _ov = {
         photos: null, selfie: null, templates: null, ngrok: null, ngrokUrl: '', cloudflare: null, cloudflareUrl: '',
-        line: null, lineWebhook: '',
+        tunnel: null, tunnelStale: false,
+        line: null, lineWebhook: '', lineState: 'off', lineName: '', lineWarnings: [],
         gallery: null, announcement: null, snow: null, proxyWarning: false, recent: null, storage: null, unsupported: null,
     };
     let _ovRenderQueued = false;
@@ -73,6 +74,9 @@
     function renderOverview() {
         const loading = t('ov.loading');
         const onOff = v => v === null ? loading : t(v ? 'ov.on' : 'ov.off');
+        const tunnelDot = _ov.tunnel?.state === 'stopped' ? 'off'
+            : _ov.tunnel?.state === 'running' && !_ov.tunnelStale ? 'ok' : 'warn';
+        const lineDot = !_ov.line ? 'off' : _ov.lineState === 'verified' && !_ov.lineWarnings.length ? 'ok' : 'warn';
         const tiles = [
             _ovTile('photos', t('nav.photos'), undefined,
                 _ov.photos === null ? loading : t('ov.photoCount', _ov.photos), t('ov.photosSub')),
@@ -80,15 +84,14 @@
                 _ov.selfie === null ? loading : t(_ov.selfie ? 'ov.open' : 'ov.closed'),
                 _ov.templates === null ? '' : t('ov.templateCount', _ov.templates)),
             // 外網發布：ngrok 與 Cloudflare Tunnel 同時只會有一個執行
-            _ovTile(_ov.cloudflare && !_ov.ngrok ? 'cloudflare' : 'ngrok', t('ov.tunnel'),
-                _ov.ngrok === null ? null : ((_ov.ngrok || _ov.cloudflare) ? 'ok' : 'off'),
-                _ov.ngrok === null ? loading
-                    : _ov.ngrok ? `ngrok · ${t('status.running')}`
-                    : _ov.cloudflare ? `Cloudflare · ${t('status.running')}` : t('status.stopped'),
-                _ov.ngrok ? _ov.ngrokUrl : (_ov.cloudflare ? _ov.cloudflareUrl : '')),
-            _ovTile('line', t('nav.line'), _ov.line === null ? null : (_ov.line ? 'ok' : 'off'),
+            _ovTile(_ov.tunnel?.provider || 'ngrok', t('ov.tunnel'), _ov.tunnel ? tunnelDot : null,
+                !_ov.tunnel ? loading
+                    : _ov.tunnel.state === 'stopped' ? t('status.stopped')
+                    : `${_ov.tunnel.provider === 'ngrok' ? 'ngrok' : 'Cloudflare'} · ${t(`tunnel.state.${_ov.tunnel.state}`)}`,
+                [tunnelCheckedText(), _ov.tunnel?.public_url].filter(Boolean).join(' · ')),
+            _ovTile('line', t('nav.line'), _ov.line === null ? null : lineDot,
                 _ov.line === null ? loading : t(_ov.line ? 'status.configured' : 'status.notset'),
-                ''),
+                _ov.line ? (_ov.lineName || t(`line.state.${_ov.lineState}`)) : ''),
         ];
         document.getElementById('ovTiles').replaceChildren(...tiles);
 
@@ -110,6 +113,12 @@
             row.classList.add('ov-row-warn');
             attention.push(row);
         }
+        tunnelWarnings().forEach(text => {
+            const row = _ovRow(text, t('ov.check'), _ov.tunnel?.provider || 'ngrok');
+            if (_ov.tunnelStale || !['running', 'stopped'].includes(_ov.tunnel?.state)) row.classList.add('ov-row-warn');
+            attention.push(row);
+        });
+        _ov.lineWarnings.forEach(text => attention.push(_ovRow(text, t('ov.check'), 'line')));
         if (_ov.selfie && _ov.templates === 0) attention.push(_ovRow(t('ov.warn.noTemplates'), t('ov.fix'), 'selfie'));
         if (_ov.line && !_ov.lineWebhook) attention.push(_ovRow(t('ov.warn.lineNoUrl'), t('ov.fix'), 'ngrok'));
         if (_ov.cloudflare && !_ov.cloudflareUrl) attention.push(_ovRow(t('cf.warnNoUrl'), t('ov.fix'), 'cloudflare'));
@@ -148,9 +157,12 @@
         }
 
         if (_ov.selfie !== null) _setNavDot('selfie', _ov.selfie ? 'ok' : 'off');
-        if (_ov.ngrok !== null) _setNavDot('ngrok', _ov.ngrok ? 'ok' : 'off');
-        if (_ov.cloudflare !== null) _setNavDot('cloudflare', _ov.cloudflare ? (_ov.cloudflareUrl ? 'ok' : 'warn') : 'off');
-        if (_ov.line !== null) _setNavDot('line', _ov.line ? (_ov.lineWebhook ? 'ok' : 'warn') : 'off');
+        if (_ov.tunnel) {
+            _setNavDot('ngrok', _ov.tunnel.provider === 'ngrok' ? tunnelDot : 'off');
+            _setNavDot('cloudflare', _ov.tunnel.provider !== 'cloudflare' ? 'off'
+                : tunnelDot === 'ok' && !_ov.cloudflareUrl ? 'warn' : tunnelDot);
+        }
+        if (_ov.line !== null) _setNavDot('line', lineDot === 'ok' && !_ov.lineWebhook ? 'warn' : lineDot);
     }
 
     async function refreshOverview() {

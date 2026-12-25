@@ -198,6 +198,15 @@ CLOUDFLARE_TUNNEL_MODES = ("quick", "token")
 CLOUDFLARE_TOKEN_INPUT_MAX_LENGTH = 8192   # 可貼整段 cloudflared 安裝指令，只取最後的 Token
 CLOUDFLARE_HOSTNAME_INPUT_MAX_LENGTH = 300
 
+# 外網通道自動恢復（tunnels.py）：記住通道是否應該執行，重開或意外中斷後自動啟動
+TUNNEL_STATE_FILE = STORAGE_DIR / "tunnel_state.json"
+TUNNEL_CHECK_INTERVAL_SECONDS = 5  # 多久檢查一次通道是否還在
+# 第幾次重試前等幾秒；全部失敗後停止並在總覽警告（合計約 30 分鐘）
+TUNNEL_RETRY_DELAYS_SECONDS = (5, 15, 30, 60, 120, 300, 300, 300, 300, 300)
+TUNNEL_STABLE_SECONDS = 60  # 恢復後連續正常這麼久，才把重試次數歸零（避免一啟動就斷的通道無止盡重試）
+CLOUDFLARE_READY_TIMEOUT_SECONDS = 2  # 向本機 cloudflared 查詢連線狀態的等待時間
+API_ADMIN_TUNNEL_STATUS_ROUTE = f"{API_ADMIN_PREFIX}/tunnel/status"
+
 INCOMING_PAGE_SIZE_DEFAULT = 24  # 後台照片列表每頁張數
 INCOMING_PAGE_SIZE_MAX = 200
 THUMB_DIR = STORAGE_DIR / "thumbs"
@@ -345,6 +354,7 @@ PUBLIC_RATE_WINDOW = 60  # 秒
 LINE_CODE_RATE_LIMIT = 10
 LINE_CODE_RATE_WINDOW = 60  # 秒
 LINE_RATE_TRACKED_USERS_MAX = 10_000
+LINE_API_TIMEOUT_SECONDS = 10  # 呼叫 LINE API 最多等幾秒
 
 # 網頁取件：在 /pickup 輸入取件碼領取照片（不經 LINE）
 PICKUP_PAGE_ROUTE = "/pickup"
@@ -670,13 +680,17 @@ AUDIT_ACTION_LABELS = {
     ("POST", f"{API_ADMIN_PREFIX}/ngrok/domain"): "修改 ngrok 網域",
     ("POST", f"{API_ADMIN_PREFIX}/ngrok/token"): "修改 ngrok Token",
     ("PUT", f"{API_ADMIN_PREFIX}/ngrok/traffic-policy"): "修改 ngrok 防護規則",
+    ("DELETE", f"{API_ADMIN_PREFIX}/ngrok/config"): "清除 ngrok 憑證",
     ("POST", f"{API_ADMIN_PREFIX}/ngrok/start"): "啟動 ngrok",
     ("POST", f"{API_ADMIN_PREFIX}/ngrok/stop"): "停止 ngrok",
     ("POST", f"{API_ADMIN_PREFIX}/cloudflare/config"): "修改 Cloudflare Tunnel 設定",
+    ("DELETE", f"{API_ADMIN_PREFIX}/cloudflare/config"): "清除 Cloudflare Tunnel 憑證",
     ("POST", f"{API_ADMIN_PREFIX}/cloudflare/install"): "下載 cloudflared",
     ("POST", f"{API_ADMIN_PREFIX}/cloudflare/start"): "啟動 Cloudflare Tunnel",
     ("POST", f"{API_ADMIN_PREFIX}/cloudflare/stop"): "停止 Cloudflare Tunnel",
     ("POST", f"{API_ADMIN_PREFIX}/line/config"): "修改 LINE 設定",
+    ("DELETE", f"{API_ADMIN_PREFIX}/line/config"): "清除 LINE 憑證",
+    ("POST", f"{API_ADMIN_PREFIX}/line/verify"): "重新測試 LINE 憑證",
     ("POST", f"{API_ADMIN_PREFIX}/selfie-settings"): "修改自拍活動設定",
     ("POST", f"{API_ADMIN_PREFIX}/templates"): "上傳模板",
     ("POST", f"{API_ADMIN_PREFIX}/templates/{{template_id}}/slots"): "修改模板槽位",

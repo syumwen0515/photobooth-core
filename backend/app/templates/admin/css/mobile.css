@@ -36,8 +36,8 @@
             .field-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.35rem 0.5rem; align-items: center; }
             .field-row > span:first-child { grid-column: 1 / -1; }
             .field-row > .wa-input { width: 100%; }
-            .field-row > #ngrokTokenSaved, .field-row > #cfTokenSaved { grid-column: 1 / -1; grid-row: 3; }
-            #cfModeRow > select, #cfHostnameRow > input { grid-column: 1 / -1; }
+            .field-row > #ngrokTokenSaved, .field-row > #cfTokenSaved, .field-row > #ngrokDomainEnv { grid-column: 1 / -1; grid-row: 3; }
+            #cfModeRow > select, #cfHostnameRow > input, #ngrokDomainRow > input { grid-column: 1 / -1; }
             .field-row > a { max-width: none; }
             .field-row > button { margin-left: 0; }
 

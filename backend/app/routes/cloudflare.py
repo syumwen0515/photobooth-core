@@ -1,13 +1,12 @@
 """Cloudflare Tunnel。"""
 
 import asyncio
-import functools
 import logging
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Cookie, HTTPException, Request
 
-from app import cloudflared_manager, config, connection_settings, ngrok_manager, schemas, web
+from app import cloudflared_manager, config, connection_settings, ngrok_manager, schemas, tunnels, web
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -22,6 +21,7 @@ def _cloudflare_status_payload(port: int) -> Dict[str, Any]:
         "configured_mode": mode,
         "has_token": token is not None,
         "token_from_env": connection_settings.cloudflare_env_token() is not None,
+        "has_stored": connection_settings.cloudflare_has_stored(),
         "hostname": hostname,
         "hostname_from_env": connection_settings.cloudflare_env_hostname() is not None,
         "binary_found": binary is not None,
@@ -69,6 +69,20 @@ async def save_cloudflare_config(request: schemas.CloudflareConfigRequest, pb_se
             "message": "Cloudflare Tunnel 設定已儲存"}
 
 
+@router.delete(f"{config.API_ADMIN_PREFIX}/cloudflare/config", tags=["Cloudflare"])
+async def clear_cloudflare_config(pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, Any]:
+    """清除後台儲存的 Token 與網域，通道類型恢復預設；環境變數不受影響。"""
+    web.require_super_admin(pb_session, "僅 admin 可修改 Cloudflare Tunnel 設定")
+    if tunnels.in_use(tunnels.CLOUDFLARE):
+        raise HTTPException(status_code=409, detail="請先停止 Cloudflare Tunnel 再清除憑證")
+    try:
+        connection_settings.clear_cloudflare_config()
+    except OSError as e:
+        logger.error(f"Cloudflare Tunnel 憑證清除失敗: {e}")
+        raise HTTPException(status_code=500, detail="Cloudflare Tunnel 憑證清除失敗")
+    return {"message": "Cloudflare Tunnel 憑證已清除"}
+
+
 @router.post(f"{config.API_ADMIN_PREFIX}/cloudflare/install", tags=["Cloudflare"])
 async def install_cloudflared(pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, Any]:
     username = web.require_super_admin(pb_session, "僅 admin 可下載 cloudflared")
@@ -85,19 +99,12 @@ async def install_cloudflared(pb_session: Optional[str] = Cookie(default=None)) 
 @router.post(f"{config.API_ADMIN_PREFIX}/cloudflare/start", tags=["Cloudflare"])
 async def start_cloudflare(http_request: Request, pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, Any]:
     web.require_auth(pb_session)
-    if ngrok_manager.is_active():
-        raise HTTPException(status_code=409, detail="ngrok 執行中，請先停止 ngrok 再啟動 Cloudflare Tunnel")
     port = connection_settings.server_port(http_request)
-    mode, token, hostname = connection_settings.cloudflare_settings()
-    if mode == "token" and token is None:
-        raise HTTPException(status_code=400, detail="請先設定 Tunnel Token，或透過環境變數 CLOUDFLARE_TUNNEL_TOKEN 注入")
     loop = asyncio.get_running_loop()
     try:
-        await loop.run_in_executor(None, functools.partial(
-            cloudflared_manager.start, port, mode, token, hostname, config.CLOUDFLARED_BIN_DIR,
-        ))
-    except cloudflared_manager.CloudflaredError as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        await loop.run_in_executor(None, tunnels.start, tunnels.CLOUDFLARE, port)
+    except tunnels.TunnelError as e:
+        raise HTTPException(status_code=e.status, detail=str(e))
     payload = await loop.run_in_executor(None, _cloudflare_status_payload, port)
     payload["message"] = "Cloudflare Tunnel 啟動成功" if payload["public_url"] else \
         "Cloudflare Tunnel 已連線，但沒有取得公開網域：請在設定填入 Cloudflare 後台設定的網域"
@@ -108,5 +115,8 @@ async def start_cloudflare(http_request: Request, pb_session: Optional[str] = Co
 async def stop_cloudflare(pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, Any]:
     web.require_auth(pb_session)
     loop = asyncio.get_running_loop()
-    await loop.run_in_executor(None, cloudflared_manager.stop)
+    try:
+        await loop.run_in_executor(None, tunnels.stop, tunnels.CLOUDFLARE)
+    except tunnels.TunnelError as e:
+        raise HTTPException(status_code=e.status, detail=str(e))
     return {"active": False, "public_url": None, "message": "Cloudflare Tunnel 已關閉"}

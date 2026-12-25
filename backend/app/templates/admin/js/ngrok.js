@@ -1,113 +1,94 @@
     // ═══════════════════════════════════════════════
     // ngrok
     // ═══════════════════════════════════════════════
-    function applyNgrokUI(active, url, hasToken) {
-        _ngrokUiState = { active, url, hasToken: hasToken ?? _ngrokUiState.hasToken };
-        setOverview({ ngrok: Boolean(active && url), ngrokUrl: url || '' });
-        const dot       = document.getElementById('ngrokDot');
-        const label     = document.getElementById('ngrokStatus');
-        const badge     = document.getElementById('ngrokBadge');
-        const startBtn  = document.getElementById('ngrokStartBtn');
-        const stopBtn   = document.getElementById('ngrokStopBtn');
-        const tokenRow  = document.getElementById('ngrokTokenRow');
-        const domainRow = document.getElementById('ngrokDomainRow');
-        const urlRow    = document.getElementById('ngrokUrlRow');
-        const urlLink   = document.getElementById('ngrokUrlLink');
-        const savedBadge = document.getElementById('ngrokTokenSaved');
+    let _ngrok = null;   // 最近一次 /ngrok/status 的結果
 
-        if (active && url) {
-            dot.style.background = '#4ade80';
-            label.textContent    = t('status.running');
-            badge.textContent    = t('status.connected');
-            startBtn.classList.add('hidden');
-            stopBtn.classList.remove('hidden');
-            tokenRow.classList.add('hidden');
-            domainRow.classList.add('hidden');
-            urlRow.classList.remove('hidden');
-            urlLink.href        = url;
-            urlLink.textContent = url;
-        } else {
-            dot.style.background = 'var(--wa-light)';
-            label.textContent    = t('status.stopped');
-            badge.textContent    = '';
-            startBtn.classList.remove('hidden');
-            stopBtn.classList.add('hidden');
-            // Token 與網域只有 admin 能修改，子帳號以既有設定啟動
-            tokenRow.classList.toggle('hidden', !_logsIsSuperAdmin);
-            domainRow.classList.toggle('hidden', !_logsIsSuperAdmin);
-            urlRow.classList.add('hidden');
-            if (savedBadge) {
-                savedBadge.textContent = t('ngrok.tokenSaved');
-                savedBadge.classList.toggle('hidden', !_ngrokUiState.hasToken);
-            }
-        }
+    function applyNgrokUI() {
+        const ngrok = _ngrok || {};
+        const state = tunnelState('ngrok');
+        const url = tunnelIsUp(state) ? _tunnel.public_url || '' : '';
+        renderTunnelCard('ngrok', 'ngrok', t('status.running'));
+
+        // Token 與網域只有 admin 能修改，子帳號以既有設定啟動
+        const editable = _logsIsSuperAdmin && !tunnelIsUp(state) && !tunnelIsBusy(state);
+        ['ngrokTokenRow', 'ngrokDomainRow', 'ngrokActions'].forEach(id => {
+            document.getElementById(id).classList.toggle('hidden', !editable);
+        });
+        const tokenInput = document.getElementById('ngrokTokenInput');
+        tokenInput.disabled = Boolean(ngrok.token_from_env);
+        tokenInput.placeholder = t(ngrok.token_from_env ? 'ngrok.tokenEnv' : ngrok.has_token ? 'ngrok.tokenKeep' : 'ngrok.tokenPlaceholder');
+        document.getElementById('ngrokTokenSaved').classList.toggle('hidden', !ngrok.has_token || Boolean(ngrok.token_from_env));
+        document.getElementById('ngrokTokenToggle').classList.toggle('hidden', Boolean(ngrok.token_from_env));
+        const domainInput = document.getElementById('ngrokDomainInput');
+        domainInput.disabled = Boolean(ngrok.domain_from_env);
+        document.getElementById('ngrokDomainEnv').classList.toggle('hidden', !ngrok.domain_from_env);
+        document.getElementById('ngrokSaveBtn').classList.toggle('hidden', Boolean(ngrok.token_from_env && ngrok.domain_from_env));
+        document.getElementById('ngrokClearBtn').classList.toggle('hidden', !ngrok.has_stored);
+
+        document.getElementById('ngrokUrlRow').classList.toggle('hidden', !url);
+        const link = document.getElementById('ngrokUrlLink');
+        link.href = url || '#';
+        link.textContent = url;
     }
 
     async function loadNgrokStatus() {
         try {
             const res = await axios.get(`${API_URL}/api/admin/ngrok/status`);
-            applyNgrokUI(res.data.active, res.data.public_url, res.data.has_token);
-            const domainInput = document.getElementById('ngrokDomainInput');
-            if (!res.data.active && document.activeElement !== domainInput) {
-                domainInput.value = res.data.domain || '';
+            _ngrok = res.data;
+            if (!isFormDirty('ngrok')) {
+                document.getElementById('ngrokDomainInput').value = res.data.domain || '';
+                saveFormSnapshot('ngrok');
             }
-            saveFormSnapshot('ngrok');
+            applyNgrokUI();
         } catch (_) {}
     }
 
-    let _ngrokUiState = { active: false, url: null, hasToken: false };
-    let _lineUiState = { configured: false, webhookUrl: null };
-
     function renderServiceStates() {
-        applyNgrokUI(_ngrokUiState.active, _ngrokUiState.url, _ngrokUiState.hasToken);
-        applyLineUI(_lineUiState.configured, _lineUiState.webhookUrl);
+        renderTunnel();
+        applyLineUI();
         toggleTokenVisibility(false);
-        if (_cf) applyCloudflareUI();
         toggleCfTokenVisibility(false);
     }
 
-    async function startNgrok() {
-        const btn   = document.getElementById('ngrokStartBtn');
-        const token = document.getElementById('ngrokTokenInput').value.trim();
-        btn.disabled    = true;
-        btn.textContent = t('loading');
+    // 只送出有修改的欄位；沒有修改時回傳 false
+    async function storeNgrokSettings() {
+        const tokenInput = document.getElementById('ngrokTokenInput');
+        const domainInput = document.getElementById('ngrokDomainInput');
+        const token = tokenInput.value.trim();
+        const domainChanged = domainInput.dataset.dirty === 'true';
+        if (!token && !domainChanged) return false;
+        if (domainChanged) await axios.post(`${API_URL}/api/admin/ngrok/domain`, { domain: domainInput.value.trim() });
+        if (token) await axios.post(`${API_URL}/api/admin/ngrok/token`, { auth_token: token });
+        tokenInput.value = '';
+        saveFormSnapshot('ngrok');
+        return true;
+    }
+
+    async function saveNgrokSettings() {
         try {
-            const domainInput = document.getElementById('ngrokDomainInput');
-            if (_logsIsSuperAdmin && token) {
-                await axios.post(`${API_URL}/api/admin/ngrok/token`, { auth_token: token });
-            }
-            if (_logsIsSuperAdmin && domainInput.dataset.dirty === 'true') {
-                await axios.post(`${API_URL}/api/admin/ngrok/domain`, { domain: domainInput.value.trim() });
-            }
-            const res = await axios.post(`${API_URL}/api/admin/ngrok/start`, {});
-            applyNgrokUI(res.data.active, res.data.public_url);
-            saveFormSnapshot('ngrok');
-            if (res.data.message) showToast(res.data.message);
-            loadLineConfig();
-            loadCloudflareStatus();
+            showToast(t(await storeNgrokSettings() ? 'msg.saved' : 'msg.noChange'));
+            await loadNgrokStatus();
         } catch (err) {
-            showToast(t('err.ngrokStartFail') + (err.response?.data?.detail || ''), 'error');
-        } finally {
-            btn.disabled    = false;
-            btn.textContent = t('ngrok.start');
+            showToast(t('err.saveFail') + (err.response?.data?.detail || ''), 'error');
         }
     }
 
-    async function stopNgrok() {
-        const btn = document.getElementById('ngrokStopBtn');
-        btn.disabled = true;
-        btn.textContent = t('loading');
-        try {
-            await axios.post(`${API_URL}/api/admin/ngrok/stop`);
-            applyNgrokUI(false, null);
-            loadLineConfig();
-            loadCloudflareStatus();
-        } catch (err) {
-            showToast(t('err.ngrokStopFail') + (err.response?.data?.detail || ''), 'error');
-        } finally {
-            btn.disabled = false;
-            btn.textContent = t('ngrok.stop');
-        }
+    function startNgrok() {
+        return runTunnelAction('ngrok', 'StartBtn', 'err.ngrokStartFail', async () => {
+            if (_logsIsSuperAdmin) await storeNgrokSettings();
+            const res = await axios.post(`${API_URL}/api/admin/ngrok/start`, {});
+            if (res.data.message) showToast(res.data.message);
+        });
+    }
+
+    function stopNgrok() {
+        return runTunnelAction('ngrok', 'StopBtn', 'err.ngrokStopFail',
+            () => axios.post(`${API_URL}/api/admin/ngrok/stop`));
+    }
+
+    function clearNgrokCredentials() {
+        return clearCredentials('ngrok.clearConfirm', `${API_URL}/api/admin/ngrok/config`, 'ngrok',
+            ['ngrokTokenInput', 'ngrokDomainInput'], loadNgrokStatus);
     }
 
     function toggleTokenVisibility(shouldToggle = true) {

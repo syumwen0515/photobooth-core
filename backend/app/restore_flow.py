@@ -11,7 +11,7 @@ from fastapi import Request
 from app import (
     app_state, auth, backup, cloudflared_manager, config, connection_settings, errors, lifecycle,
     ngrok_manager, ngrok_policy, photo_library, photo_stats, pickup_codes, realtime, request_security, site_settings,
-    template_store, thumbnails,
+    template_store, thumbnails, tunnels,
 )
 from app.runtime_settings import SettingsValidationError
 
@@ -60,6 +60,7 @@ def _reload_state_after_restore() -> List[str]:
     auth._sessions.clear()
     auth._failed_logins.clear()
     connection_settings.reload_line_bot()
+    tunnels.save()  # 備份當時的通道狀態不適用於現在：維持還原前正在執行（或沒有執行）的通道
     return warnings
 
 
@@ -148,6 +149,7 @@ async def run_restore(pending, encryption_key: bytes, username: str, request: Op
         result["warnings"] += await _reapply_ngrok_after_restore(previous_ngrok)
         if cloudflared_manager.is_running() and connection_settings.cloudflare_settings() != previous_cloudflare:
             result["warnings"].append("Cloudflare Tunnel 設定已換成備份中的版本，請停止後重新啟動 Cloudflare Tunnel 才會生效")
+        lifecycle.verify_line_in_background()
         result["previous"] = previous.name if previous else None
         result["state"] = "done"
         logger.warning(f"✓ 備份還原完成，原資料保留於 {result['previous']}")

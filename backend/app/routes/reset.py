@@ -8,8 +8,8 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from fastapi import APIRouter, Cookie
 
 from app import (
-    app_state, backup, cloudflared_manager, config, connection_settings, errors, ngrok_manager, ngrok_policy,
-    photo_library, photo_stats, realtime, schemas, site_settings, template_store, thumbnails, web,
+    app_state, backup, config, connection_settings, errors, ngrok_policy,
+    photo_library, photo_stats, realtime, schemas, site_settings, template_store, thumbnails, tunnels, web,
 )
 
 logger = logging.getLogger(__name__)
@@ -37,30 +37,21 @@ def _raise_if_failed(deleted: int, failures: List[str]) -> None:
 
 
 def _reset_ngrok() -> str:
-    if ngrok_manager.is_active():
-        ngrok_manager.stop_tunnel()
-    config.NGROK_CONFIG_FILE.unlink(missing_ok=True)
+    tunnels.forget(tunnels.NGROK)
+    connection_settings.clear_ngrok_config()
     ngrok_policy.clear_policy(config.NGROK_TRAFFIC_POLICY_FILE)
-    try:
-        from pyngrok import conf as ngrok_conf
-        ngrok_conf.get_default().auth_token = None
-    except Exception:
-        pass
     return "已清除"
 
 
 def _reset_cloudflare() -> str:
     # 下載的 cloudflared 執行檔在 storage 外，保留
-    if cloudflared_manager.is_running():
-        cloudflared_manager.stop()
-    config.CLOUDFLARE_CONFIG_FILE.unlink(missing_ok=True)
-    app_state.log_redactor.invalidate_secrets()
+    tunnels.forget(tunnels.CLOUDFLARE)
+    connection_settings.clear_cloudflare_config()
     return "已清除"
 
 
 def _reset_line() -> str:
-    config.LINE_CONFIG_FILE.unlink(missing_ok=True)
-    app_state.log_redactor.invalidate_secrets()
+    connection_settings.clear_line_config()
     # 憑證由環境變數提供時不受重置影響，要接回去，否則 LINE BOT 會停到下次重啟
     return "已清除（繼續使用環境變數的憑證）" if connection_settings.reload_line_bot() else "已清除"
 
