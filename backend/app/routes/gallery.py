@@ -5,17 +5,27 @@ import logging
 import time
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, Cookie, HTTPException, Request
+from fastapi import APIRouter, Cookie, HTTPException, Query, Request
 from fastapi.responses import Response
 
-from app import config, photo_library, schemas, site_settings, thumbnails, web
+from app import config, photo_library, rate_limits, request_security, schemas, site_settings, thumbnails, web
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
 @router.get("/api/gallery", tags=["Public"], summary="公開照片集列表")
-async def get_gallery_list() -> Dict[str, Any]:
+async def get_gallery_list(
+    request: Request,
+    offset: int = Query(0, ge=0),
+    limit: int = Query(config.GALLERY_PAGE_SIZE, ge=1, le=config.GALLERY_PAGE_MAX),
+) -> Dict[str, Any]:
+    """新的在前，一次一批；count 是全部公開照片的張數。"""
+    if not rate_limits.check_gallery_rate_limit(request_security.get_client_ip(request)):
+        raise HTTPException(
+            status_code=429, detail="請求過於頻繁，請稍後再試",
+            headers={"Retry-After": str(config.PUBLIC_RATE_WINDOW)},
+        )
     gallery_cfg = site_settings.load_gallery_config()
     enabled = gallery_cfg.get("enabled", False)
     wm_text = gallery_cfg.get("watermark_text") or config.GALLERY_CONFIG_DEFAULTS["watermark_text"]
@@ -32,7 +42,7 @@ async def get_gallery_list() -> Dict[str, Any]:
             photo_library.gallery_list_cache[:] = [now, names]
         hidden = site_settings.load_gallery_hidden()
         names = [name for name in names if name not in hidden]
-        return {"enabled": True, "photos": names, "count": len(names), "wm_version": wm_version}
+        return {"enabled": True, "photos": names[offset:offset + limit], "count": len(names), "wm_version": wm_version}
     except Exception:
         logger.exception("公開 Gallery 列表讀取失敗")
         raise HTTPException(status_code=503, detail="目前無法取得照片列表")

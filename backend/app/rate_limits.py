@@ -11,6 +11,7 @@ from app import app_state, config
 # ── IP 速率限制（取件查詢與照片；自拍頁版型）：分開計數，互不佔用 ─────
 code_request_log: Dict[str, List[float]] = defaultdict(list)
 template_request_log: Dict[str, List[float]] = defaultdict(list)
+gallery_request_log: Dict[str, List[float]] = defaultdict(list)
 # ── IP 速率限制（防止分散式暴力破解登入）────────────────────────
 login_request_log: Dict[str, List[float]] = defaultdict(list)
 # ── IP 速率限制（客戶自拍合成屬 CPU 密集操作）───────────────────
@@ -56,3 +57,7 @@ def check_code_rate_limit(ip: str) -> bool:
 
 def check_template_rate_limit(ip: str) -> bool:
     return _allow_request(template_request_log, ip, app_state.setting("public_rate_limit"), config.PUBLIC_RATE_WINDOW)
+
+
+def check_gallery_rate_limit(ip: str) -> bool:
+    return _allow_request(gallery_request_log, ip, app_state.setting("public_rate_limit"), config.PUBLIC_RATE_WINDOW)

@@ -4,7 +4,7 @@
     let _currentUser = null;
     axios.interceptors.response.use(r => r, err => {
         if (err.response?.status === 401 && !err.config?.url?.includes('/api/auth/')) {
-            window.location.href = '/login';
+            goToLogin('expired');
         }
         return Promise.reject(err);
     });
@@ -177,7 +177,7 @@
             await axios.put(`${API_URL}/api/admin/accounts/${encodeURIComponent(target)}/password`, { new_password: pw, current_password: current });
             closePwModal();
             if (target === _currentUser) {
-                window.location.href = '/login';
+                goToLogin('password');
                 return;
             }
         } catch (err) {

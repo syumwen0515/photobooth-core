@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="robots" content="noindex, nofollow, noarchive, noimageindex">
     <title>風嶺拍貼機 — 照片取件</title>
+    <!-- __PB_INCLUDE__ partials/storage.html -->
     <!-- __PB_INCLUDE__ partials/web_font.html -->
     <!-- __PB_PUBLIC_THEME__ -->
     <style nonce="__CSP_NONCE__">
@@ -71,9 +72,9 @@
             display: none;
             align-items: center;
             justify-content: center;
-            font-size: 0.58rem;
-            letter-spacing: 0.18em;
-            color: rgba(184, 197, 214, 0.65);
+            font-size: 0.875rem;
+            letter-spacing: 0.06em;
+            color: var(--pb-muted);
             font-weight: 300;
             z-index: 3;
         }
@@ -82,14 +83,14 @@
             display: block;
             width: 100%;
             padding: 12px 0;
-            font-size: 0.72rem;
+            font-size: 1rem;
             font-weight: 300;
-            letter-spacing: 0.22em;
-            text-indent: 0.22em;
+            letter-spacing: 0.14em;
+            text-indent: 0.14em;
             text-align: center;
             text-decoration: none;
             border: 1px solid rgba(var(--pb-ink), 0.18);
-            color: rgba(var(--pb-ink), 0.6);
+            color: rgba(var(--pb-ink), 0.85);
             border-radius: 2px;
             transition: all 0.3s ease;
             font-family: 'Noto Sans JP', sans-serif;
@@ -145,9 +146,9 @@
             animation: dlSweep 1.4s ease infinite;
         }
         .dl-progress-text {
-            font-size: 0.5rem;
-            letter-spacing: 0.22em;
-            color: rgba(184, 197, 214, 0.75);
+            font-size: 0.8125rem;
+            letter-spacing: 0.1em;
+            color: var(--pb-muted);
             text-align: center;
             display: block;
             margin-top: 5px;
@@ -186,14 +187,14 @@
         .deco-diamond { width: 5px; height: 5px; border: 1px solid rgba(184,197,214,0.6); transform: rotate(45deg); }
         .dl-actions   { display: flex; flex-direction: column; gap: 12px; }
         .code-row     { display: flex; align-items: center; justify-content: center; gap: 10px; }
-        .code-label   { font-size: 0.6rem; letter-spacing: 0.2em; color: var(--pb-muted); font-weight: 300; }
-        .code-value   { font-family: monospace; font-size: 1.1rem; font-weight: 400; letter-spacing: 0.25em; color: rgba(var(--pb-ink), 0.75); user-select: all; }
+        .code-label   { font-size: 0.875rem; letter-spacing: 0.14em; color: var(--pb-muted); font-weight: 300; }
+        .code-value   { font-family: monospace; font-size: 1.1rem; font-weight: 400; letter-spacing: 0.25em; color: rgba(var(--pb-ink), 0.85); user-select: all; }
 
         /* ── Footer ── */
         .bottom-label { position: fixed; bottom: 20px; left: 0; right: 0; text-align: center; pointer-events: none; z-index: 10; }
         .bottom-text  { font-size: 0.52rem; letter-spacing: 0.28em; color: rgba(184,197,214,0.5); font-weight: 300; }
 
-        .dl-error { display: none; font-size: 0.7rem; letter-spacing: 0.12em; color: var(--pb-error); text-align: center; font-weight: 300; }
+        .dl-error { display: none; font-size: 0.875rem; letter-spacing: 0.04em; color: var(--pb-error); text-align: center; font-weight: 400; }
         @media (max-width: 480px) { .side-left, .side-right { display: none; } }
     </style>
 </head>
@@ -297,13 +298,13 @@
         }
     };
     const _browserLang = (navigator.language || '').toLowerCase().startsWith('zh') ? 'zh-TW' : 'en';
-    let _lang = localStorage.getItem('pb-lang') || _browserLang;
+    let _lang = pbStore.get('pb-lang') || _browserLang;
     function t(key) {
         return (TRANSLATIONS[_lang] || TRANSLATIONS['zh-TW'])[key] || key;
     }
     function applyLang(lang) {
         _lang = lang;
-        localStorage.setItem('pb-lang', lang);
+        pbStore.set('pb-lang', lang);
         document.documentElement.lang = lang;
         document.querySelectorAll('[data-i18n]').forEach(function (el) {
             el.textContent = t(el.dataset.i18n);

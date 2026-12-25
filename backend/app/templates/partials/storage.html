@@ -1,0 +1,20 @@
+<script nonce="__CSP_NONCE__">
+    /* 瀏覽器禁止儲存資料時，直接讀寫 localStorage 會出錯並中斷整頁；改用 pbStore，存不了就只在這一頁有效 */
+    (function () {
+        var memory = {};   /* 只放存不進瀏覽器的值 */
+        window.pbStore = {
+            get: function (key) {
+                if (key in memory) return memory[key];
+                try { return localStorage.getItem(key); } catch (e) { return null; }
+            },
+            set: function (key, value) {
+                delete memory[key];
+                try { localStorage.setItem(key, value); } catch (e) { memory[key] = String(value); }
+            },
+            remove: function (key) {
+                delete memory[key];
+                try { localStorage.removeItem(key); } catch (e) { /* 本來就沒有存 */ }
+            },
+        };
+    })();
+</script>

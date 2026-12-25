@@ -1,10 +1,15 @@
 
-    let _lang = localStorage.getItem('pb-lang') || 'zh-TW';
+    let _lang = pbStore.get('pb-lang') || 'zh-TW';
 
     function t(key, ...args) {
         let s = (TRANSLATIONS[_lang] || TRANSLATIONS['zh-TW'])[key] || key;
         args.forEach((a, i) => { s = s.replace('{' + i + '}', a); });
         return s;
+    }
+
+    // 登入頁依 reason 說明原因；# 保留目前頁面，重新登入後回到這裡
+    function goToLogin(reason) {
+        window.location.href = `/login?reason=${reason}#${currentPage() || ''}`;
     }
 
     let _toastTimer = null;
@@ -188,7 +193,7 @@
 
     function applyLang(lang) {
         _lang = lang;
-        localStorage.setItem('pb-lang', lang);
+        pbStore.set('pb-lang', lang);
         document.documentElement.lang = lang;
 
         document.querySelectorAll('[data-i18n]').forEach(el => {

@@ -9,6 +9,7 @@
 /* __PB_INCLUDE__ vendor/axios-1.22.0.min.js */
     </script>
     <!-- 字型由腳本加入：外部字型站連不上或很慢時，不會擋住頁面與登入 -->
+    <!-- __PB_INCLUDE__ partials/storage.html -->
     <!-- __PB_INCLUDE__ partials/web_font.html -->
     <style nonce="__CSP_NONCE__">
         /* __PB_INCLUDE__ admin/css/base.css */
@@ -82,21 +83,21 @@
 <div id="pwModal" class="fixed inset-0 z-50 hidden items-center justify-center">
     <form id="pwForm" class="rounded-2xl border shadow-lg w-80 mx-4 p-6 space-y-4 modal-panel">
         <h3 class="text-base font-light text-wa-gray modal-title-ls" data-i18n="pw.title">變更密碼</h3>
-        <p id="pwModalUser" class="text-xs text-wa-blue font-light"></p>
+        <p id="pwModalUser" class="text-xs text-sub font-light"></p>
         <div class="space-y-3">
             <div>
-                <label class="block text-xs text-wa-blue font-light mb-1" data-i18n="pw.current">你自己目前的密碼</label>
+                <label class="block text-xs text-sub font-light mb-1" data-i18n="pw.current">你自己目前的密碼</label>
                 <input type="password" id="pwCurrentInput" class="wa-input" autocomplete="current-password">
             </div>
             <div>
-                <label class="block text-xs text-wa-blue font-light mb-1" data-i18n="pw.new">新密碼</label>
+                <label class="block text-xs text-sub font-light mb-1" data-i18n="pw.new">新密碼</label>
                 <input type="password" id="pwInput" class="wa-input" data-i18n-placeholder="pw.newPlaceholder">
             </div>
             <div>
-                <label class="block text-xs text-wa-blue font-light mb-1" data-i18n="pw.confirm">確認新密碼</label>
+                <label class="block text-xs text-sub font-light mb-1" data-i18n="pw.confirm">確認新密碼</label>
                 <input type="password" id="pwConfirmInput" class="wa-input" data-i18n-placeholder="pw.confirmPlaceholder">
             </div>
-            <p id="pwModalErr" class="hidden text-xs text-red-400 font-light"></p>
+            <p id="pwModalErr" class="hidden text-xs text-danger font-light"></p>
         </div>
         <div class="flex justify-end gap-2 pt-1">
             <button id="pwCancelBtn" type="button" class="btn-secondary" data-i18n="btn.cancel">取消</button>
@@ -144,7 +145,7 @@
         <p id="confirmMessage" class="text-sm text-wa-gray mb-5"></p>
         <div id="confirmExtra"></div>
         <div id="confirmPasswordWrap" class="hidden mb-5">
-            <label for="confirmPassword" class="block text-xs text-wa-blue font-light mb-1" data-i18n="confirm.passwordLabel">請輸入你的密碼以確認</label>
+            <label for="confirmPassword" class="block text-xs text-sub font-light mb-1" data-i18n="confirm.passwordLabel">請輸入你的密碼以確認</label>
             <input type="password" id="confirmPassword" class="wa-input w-full" autocomplete="current-password">
         </div>
         <div class="flex justify-end gap-2">
@@ -159,7 +160,7 @@
 <div id="uploadFloatPanel">
     <div class="wa-card upload-panel-inner">
         <div class="flex items-center justify-between px-4 py-2.5 upload-panel-hdr">
-            <span class="text-xs font-light text-wa-blue" data-i18n="photos.uploadPanel">上傳進度</span>
+            <span class="text-xs font-light text-sub" data-i18n="photos.uploadPanel">上傳進度</span>
             <button id="uploadPanelCloseBtn" class="btn-secondary btn-icon" type="button">✕</button>
         </div>
         <div id="uploadFloatList" class="space-y-2.5"></div>

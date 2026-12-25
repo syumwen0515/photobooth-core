@@ -8,7 +8,7 @@
             </div>
             <div>
                 <div class="px-5 pb-5 space-y-3">
-                    <p class="text-xs text-wa-blue font-light pt-4" data-i18n="audit.intro">記錄登入、登出與所有會改變設定或資料的後台操作，以及下載備份、金鑰與日誌；一般瀏覽不記錄。已登入帳號被權限、CSRF 或 IP 白名單擋下也會記錄。不記錄送出的內容（密碼不會出現在這裡）。</p>
+                    <p class="text-xs text-sub font-light pt-4" data-i18n="audit.intro">記錄登入、登出與所有會改變設定或資料的後台操作，以及下載備份、金鑰與日誌；一般瀏覽不記錄。已登入帳號被權限、CSRF 或 IP 白名單擋下也會記錄。不記錄送出的內容（密碼不會出現在這裡）。</p>
                     <div class="logs-toolbar">
                         <select id="auditActor" class="wa-select" aria-label="actor">
                             <option value="" data-i18n="audit.allActors">全部帳號</option>
@@ -24,7 +24,7 @@
                     <div class="flex flex-wrap items-center gap-3 btn-row">
                         <button id="auditRefreshBtn" class="btn-secondary" data-i18n="logs.refresh">重新整理</button>
                         <button id="auditDownloadBtn" class="btn-secondary" data-i18n="audit.download">下載 CSV</button>
-                        <span id="auditInfo" class="text-xs text-wa-blue font-light"></span>
+                        <span id="auditInfo" class="text-xs text-sub font-light"></span>
                     </div>
                     <div id="auditViewer" class="audit-viewer" role="table">
                         <div class="audit-row audit-head" role="row">
@@ -38,7 +38,7 @@
                         <p id="auditEmpty" class="logs-empty hidden" data-i18n="logs.empty">沒有符合條件的紀錄</p>
                         <button id="auditMoreBtn" class="logs-more hidden" data-i18n="logs.more">載入更早的紀錄</button>
                     </div>
-                    <p class="text-xs text-wa-blue font-light" data-i18n="audit.hint">操作紀錄存在伺服器的日誌目錄（storage 以外），不會被備份、還原或系統重置清除；超過上限會自動刪除最舊的部分。</p>
+                    <p class="text-xs text-sub font-light" data-i18n="audit.hint">操作紀錄存在伺服器的日誌目錄（storage 以外），不會被備份、還原或系統重置清除；超過上限會自動刪除最舊的部分。</p>
                 </div>
             </div>
         </div>

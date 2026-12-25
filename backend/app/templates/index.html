@@ -5,11 +5,13 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="robots" content="noindex, nofollow, noarchive, noimageindex">
     <title>風嶺拍貼機</title>
+    <!-- __PB_INCLUDE__ partials/storage.html -->
     <!-- __PB_INCLUDE__ partials/web_font.html -->
     <!-- Placeholder for dynamically loaded custom font @font-face rules -->
     <style id="custom-font-style" nonce="__CSP_NONCE__"></style>
     <style nonce="__CSP_NONCE__">
         * { box-sizing: border-box; margin: 0; padding: 0; }
+        [hidden] { display: none !important; }
         body { font-family: 'Noto Sans JP', sans-serif; background: #0c0c16; margin: 0; padding: 0; overflow: hidden; }
 
         /* Background image layer */
@@ -66,31 +68,35 @@
         .btn-ghost {
             display: inline-block;
             padding: 11px 38px;
-            font-size: 0.72rem;
+            font-size: 1rem;
             font-weight: 300;
-            letter-spacing: 0.22em;
+            letter-spacing: 0.18em;
+            text-indent: 0.18em;
             border: 1px solid rgba(184, 197, 214, 0.3);
-            color: rgba(245, 245, 240, 0.65);
+            color: rgba(245, 245, 240, 0.92);
             border-radius: 2px;
             transition: all 0.3s ease;
             text-align: center;
             text-decoration: none;
+            background: transparent;
+            font-family: inherit;
+            cursor: pointer;
         }
         .hero-actions { display: flex; flex-direction: column; align-items: center; gap: 1.1rem; }
         .hero-pickup-link {
-            font-size: 0.62rem;
+            font-size: 0.875rem;
             font-weight: 300;
-            letter-spacing: 0.2em;
-            color: rgba(245, 245, 240, 0.5);
+            letter-spacing: 0.12em;
+            color: rgba(245, 245, 240, 0.85);
             text-decoration: none;
             border-bottom: 1px solid rgba(184, 197, 214, 0.25);
             padding-bottom: 2px;
             transition: color 0.3s ease, border-color 0.3s ease;
         }
-        .hero-pickup-link:hover { color: rgba(245, 245, 240, 0.88); border-color: rgba(184, 197, 214, 0.6); }
+        .hero-pickup-link:hover { color: #f5f5f0; border-color: rgba(184, 197, 214, 0.6); }
         .btn-ghost:hover {
             border-color: rgba(184, 197, 214, 0.65);
-            color: rgba(245, 245, 240, 0.92);
+            color: #f5f5f0;
             background: rgba(184, 197, 214, 0.06);
             transform: translateY(-2px);
         }
@@ -108,8 +114,8 @@
 
         /* Scroll indicator */
         @keyframes bounceDown {
-            0%, 100% { transform: translateX(-50%) translateY(0);   opacity: 0.45; }
-            50%       { transform: translateX(-50%) translateY(7px); opacity: 0.9; }
+            0%, 100% { transform: translateX(-50%) translateY(0);   opacity: 0.8; }
+            50%       { transform: translateX(-50%) translateY(7px); opacity: 1; }
         }
         #scroll-hint {
             position: absolute;
@@ -130,16 +136,16 @@
             animation-delay: 1.8s;
         }
         #scroll-hint span {
-            font-size: 0.48rem;
-            letter-spacing: 0.35em;
-            color: rgba(184, 197, 214, 0.32);
+            font-size: 0.8125rem;
+            letter-spacing: 0.2em;
+            text-indent: 0.2em;
+            color: rgba(184, 197, 214, 0.9);
             font-weight: 300;
         }
 
         /* Outer scroll container */
         #scroll-root {
             height: 100vh;
-            height: 100dvh;
             height: 100dvh; /* iOS/Android：扣掉網址列與工具列後的實際可視高度 */
             overflow-y: scroll;
             scroll-snap-type: y mandatory;
@@ -185,6 +191,7 @@
         #gallery-body {
             flex: 1;
             overflow-y: auto;
+            overflow-anchor: none;   /* 新照片加在上面時由程式調整捲動位置 */
             padding: 20px 32px 36px;
             scrollbar-width: thin;
             scrollbar-color: rgba(184,197,214,0.15) transparent;
@@ -203,6 +210,12 @@
         /* Photo item */
         .gallery-item {
             position: relative;
+            display: block;
+            width: 100%;
+            padding: 0;
+            color: rgba(184, 197, 214, 0.9);
+            font: 300 0.875rem 'Noto Sans JP', sans-serif;
+            cursor: pointer;
             overflow: hidden;
             border: 1px solid rgba(184, 197, 214, 0.1);
             background: rgba(184, 197, 214, 0.03);
@@ -241,6 +254,20 @@
             z-index: 1;
         }
 
+        .gallery-item:focus-visible { outline: 2px solid #b8c5d6; outline-offset: 2px; }
+        .gallery-item.failed::before { content: attr(data-failed); position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; }
+        #gallery-more { height: 1px; }
+
+        /* 放大檢視：用的是同一張有浮水印的縮圖 */
+        .lightbox { position: fixed; inset: 0; z-index: 40; display: flex; align-items: center; justify-content: center; background: rgba(6, 6, 12, 0.94); }
+        .lightbox-photo { max-width: 100%; max-height: 100%; object-fit: contain; width: 100%; height: 100%; padding: 60px 12px; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+        .lightbox-btn { position: absolute; width: 48px; height: 48px; border: 1px solid rgba(184, 197, 214, 0.4); border-radius: 50%; background: rgba(12, 12, 22, 0.75); color: #f5f5f0; font-size: 1.6rem; font-weight: 200; line-height: 1; cursor: pointer; }
+        .lightbox-btn:hover { border-color: rgba(184, 197, 214, 0.9); }
+        .lightbox-btn:disabled { visibility: hidden; }
+        .lightbox-close { top: 8px; right: 8px; }
+        .lightbox-prev { left: 8px; top: calc(50% - 24px); }
+        .lightbox-next { right: 8px; top: calc(50% - 24px); }
+
         /* Skeleton loader */
         .gallery-item.loading {
             opacity: 1;
@@ -270,18 +297,18 @@
             align-items: center;
             justify-content: center;
             height: 55vh;
-            color: rgba(184, 197, 214, 0.22);
+            color: rgba(184, 197, 214, 0.8);
             gap: 14px;
         }
         #gallery-empty span {
-            font-size: 0.6rem;
-            letter-spacing: 0.35em;
+            font-size: 0.875rem;
+            letter-spacing: 0.12em;
             font-weight: 300;
         }
 
         /* Prevent print of gallery */
         @media print {
-            #gallery-section { display: none !important; }
+            #gallery-section, .lightbox { display: none !important; }
         }
 
         /* ── Christmas snowfall (see initSnow) ── */
@@ -321,7 +348,7 @@
         /* ── Text elements ── */
         .idx-title   { font-size: clamp(3.2rem, 9vw, 6.5rem); font-weight: 100; letter-spacing: 0.38em; text-indent: 0.38em; line-height: 1; color: #f5f5f0; }
         .idx-subtitle { font-size: clamp(1rem, 2.5vw, 1.6rem); font-weight: 200; letter-spacing: 0.6em; text-indent: 0.6em; margin-top: 0.55rem; color: rgba(245,245,240,0.52); }
-        .idx-middle  { font-size: 0.58rem; letter-spacing: 0.38em; color: rgba(184,197,214,0.38); font-weight: 300; margin: 10px 0; }
+        .idx-middle  { font-size: 0.8125rem; letter-spacing: 0.24em; text-indent: 0.24em; text-align: center; color: rgba(184,197,214,0.8); font-weight: 300; margin: 10px 0; }
         .hero-footer-text { font-size: 0.58rem; letter-spacing: 0.28em; color: rgba(184,197,214,0.22); font-weight: 300; }
 
         /* ── Gallery header text ── */
@@ -340,7 +367,7 @@
             width: min(420px, calc(100vw - 32px));
             max-height: min(72vh, 560px);
             overflow-y: auto;
-            padding: 20px 46px 20px 22px;
+            padding: 20px 62px 20px 22px;
             color: rgba(245,245,240,0.88);
             background: rgba(12,12,22,0.92);
             border: 1px solid rgba(184,197,214,0.3);
@@ -349,7 +376,6 @@
             scrollbar-width: thin;
             scrollbar-color: rgba(184,197,214,0.3) transparent;
         }
-        .announcement-popup[hidden] { display: none; }
         .announcement-popup::before,
         .announcement-popup::after {
             position: absolute;
@@ -363,17 +389,17 @@
         .announcement-popup::after { bottom: 0; }
         .announcement-label {
             margin-bottom: 12px;
-            color: rgba(184,197,214,0.58);
-            font-size: 0.55rem;
+            color: rgba(184,197,214,0.85);
+            font-size: 0.8125rem;
             font-weight: 300;
-            letter-spacing: 0.32em;
+            letter-spacing: 0.2em;
         }
         .announcement-close {
             position: absolute;
             top: 8px;
             right: 9px;
-            width: 30px;
-            height: 30px;
+            width: 44px;
+            height: 44px;
             border: 1px solid rgba(184,197,214,0.22);
             color: rgba(245,245,240,0.7);
             background: transparent;
@@ -389,8 +415,8 @@
             background: rgba(184,197,214,0.08);
         }
         .announcement-content {
-            color: rgba(245,245,240,0.78);
-            font-size: 0.78rem;
+            color: rgba(245,245,240,0.9);
+            font-size: 1rem;
             font-weight: 300;
             line-height: 1.7;
             overflow-wrap: anywhere;
@@ -408,7 +434,7 @@
         .announcement-content blockquote {
             padding-left: 0.8em;
             border-left: 1px solid rgba(184,197,214,0.42);
-            color: rgba(245,245,240,0.58);
+            color: rgba(245,245,240,0.75);
         }
         .announcement-content h1,
         .announcement-content h2,
@@ -452,6 +478,20 @@
         .announcement-content th { color: #f5f5f0; font-weight: 400; }
         .announcement-content hr { border: 0; border-top: 1px solid rgba(184,197,214,0.2); }
 
+        /* 手機直放：相簿兩欄，點一下可以放大 */
+        @media (max-width: 480px) {
+            #gallery-header { padding: 24px 16px 16px; }
+            #gallery-body { padding: 16px 16px 32px; }
+            #gallery-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        }
+        /* 手機橫放：高度不夠，收起裝飾，按鈕與 GALLERY 才不會疊在一起 */
+        @media (max-height: 560px) {
+            .hero-deco-row, .hero-divider, .hero-bottom { display: none; }
+            .idx-title { font-size: 2.8rem; }
+            .hero-actions { margin-top: 1.4rem; }
+            .hero-content { padding-bottom: 3rem; }
+            #scroll-hint { bottom: 12px; }
+        }
         @media (max-width: 600px) {
             .announcement-popup { top: 14px; right: 14px; width: calc(100vw - 28px); }
         }
@@ -526,7 +566,7 @@
         <button id="scroll-hint" aria-label="查看照片集">
             <span data-i18n="idx.gallery">GALLERY</span>
             <svg width="14" height="9" viewBox="0 0 14 9" fill="none">
-                <path d="M1 1L7 8L13 1" stroke="rgba(184,197,214,0.38)" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+                <path d="M1 1L7 8L13 1" stroke="rgba(184,197,214,0.8)" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
             </svg>
         </button>
 
@@ -555,17 +595,26 @@
                     <circle cx="8.5" cy="8.5" r="1.5"/>
                     <polyline points="21 15 16 10 5 21"/>
                 </svg>
-                <span data-i18n="idx.galleryEmpty">目前尚無照片</span>
+                <span id="gallery-empty-text">目前尚無照片</span>
+                <button id="gallery-retry" class="btn-ghost" type="button" data-i18n="idx.galleryRetry" hidden>重新載入</button>
             </div>
             <div id="gallery-grid"></div>
+            <div id="gallery-more" aria-hidden="true"></div>
         </div>
 
     </section>
 
 </div><!-- /scroll-root -->
 
+<div id="lightbox" class="lightbox" role="dialog" aria-modal="true" data-i18n-aria="idx.photoOpen" aria-label="放大照片" hidden>
+    <canvas id="lightbox-photo" class="lightbox-photo"></canvas>
+    <button id="lightbox-close" class="lightbox-btn lightbox-close" type="button" data-i18n-aria="idx.photoClose" aria-label="關閉">×</button>
+    <button id="lightbox-prev" class="lightbox-btn lightbox-prev" type="button" data-i18n-aria="idx.photoPrev" aria-label="上一張">‹</button>
+    <button id="lightbox-next" class="lightbox-btn lightbox-next" type="button" data-i18n-aria="idx.photoNext" aria-label="下一張">›</button>
+</div>
+
 <aside id="announcementPopup" class="announcement-popup" aria-labelledby="announcementLabel" role="status" aria-live="polite" hidden>
-    <button id="announcementClose" class="announcement-close" type="button" aria-label="關閉公告">×</button>
+    <button id="announcementClose" class="announcement-close" type="button" data-i18n-aria="idx.announcementClose" aria-label="關閉公告">×</button>
     <div id="announcementLabel" class="announcement-label" data-i18n="idx.announcementLabel">系統公告</div>
     <div id="announcementContent" class="announcement-content"></div>
 </aside>
@@ -579,6 +628,13 @@ const TRANSLATIONS = {
         'idx.gallery':      'GALLERY',
         'idx.galleryTitle': '照片集',
         'idx.galleryEmpty': '目前尚無照片',
+        'idx.galleryFailed': '照片載入失敗',
+        'idx.galleryRetry': '重新載入',
+        'idx.photoFailed': '點一下重試',
+        'idx.photoOpen':   '放大照片',
+        'idx.photoClose':  '關閉',
+        'idx.photoPrev':   '上一張',
+        'idx.photoNext':   '下一張',
         'idx.announcementLabel': '系統公告',
         'idx.announcementClose': '關閉公告',
     },
@@ -588,32 +644,46 @@ const TRANSLATIONS = {
         'idx.gallery':      'GALLERY',
         'idx.galleryTitle': 'Gallery',
         'idx.galleryEmpty': 'No photos yet',
+        'idx.galleryFailed': 'Photos could not be loaded',
+        'idx.galleryRetry': 'Try again',
+        'idx.photoFailed': 'Tap to retry',
+        'idx.photoOpen':   'Enlarge photo',
+        'idx.photoClose':  'Close',
+        'idx.photoPrev':   'Previous photo',
+        'idx.photoNext':   'Next photo',
         'idx.announcementLabel': 'SYSTEM NOTICE',
         'idx.announcementClose': 'Close announcement',
     }
 };
 const _browserLang = (navigator.language || '').toLowerCase().startsWith('zh') ? 'zh-TW' : 'en';
-let _lang = localStorage.getItem('pb-lang') || _browserLang;
+let _lang = pbStore.get('pb-lang') || _browserLang;
 function t(key) {
     return (TRANSLATIONS[_lang] || TRANSLATIONS['zh-TW'])[key] || key;
 }
 function applyLang(lang) {
     _lang = lang;
-    localStorage.setItem('pb-lang', lang);
+    pbStore.set('pb-lang', lang);
     document.documentElement.lang = lang;
     document.querySelectorAll('[data-i18n]').forEach(el => {
         el.textContent = t(el.dataset.i18n);
     });
-    document.getElementById('announcementClose').setAttribute('aria-label', t('idx.announcementClose'));
+    document.querySelectorAll('[data-i18n-aria]').forEach(el => {
+        el.setAttribute('aria-label', t(el.dataset.i18nAria));
+    });
 }
 applyLang(_lang);
 
+/* 關閉後記住這則公告的版本；後台改了內容，版本就不同，會再顯示一次 */
+const ANNOUNCEMENT_KEY = 'pb-announcement-closed';
+let _announcementVersion = '';
 async function loadAnnouncement() {
     try {
         const response = await fetch('/api/announcement');
         if (!response.ok) throw new Error(`Announcement request failed: ${response.status}`);
         const data = await response.json();
-        if (data.enabled === true && typeof data.content_html === 'string' && data.content_html.trim()) {
+        _announcementVersion = data.version || '';
+        if (data.enabled === true && typeof data.content_html === 'string' && data.content_html.trim()
+            && pbStore.get(ANNOUNCEMENT_KEY) !== _announcementVersion) {
             document.getElementById('announcementContent').innerHTML = data.content_html;
             document.getElementById('announcementPopup').hidden = false;
         }
@@ -624,6 +694,7 @@ async function loadAnnouncement() {
 
 document.getElementById('announcementClose').addEventListener('click', () => {
     document.getElementById('announcementPopup').hidden = true;
+    pbStore.set(ANNOUNCEMENT_KEY, _announcementVersion);
 });
 loadAnnouncement();
 
@@ -1642,144 +1713,282 @@ function initSnow(mode) {
 }
 
 /* ── Gallery ── */
-let galleryLoaded = false;
-
-function drawToCanvas(canvas, item, url, idx) {
-    const img = new Image();
-    img.onload = function () {
-        canvas.width  = img.naturalWidth;
-        canvas.height = img.naturalHeight;
-        canvas.getContext('2d').drawImage(img, 0, 0);
-        URL.revokeObjectURL(url);
-        item.classList.remove('loading');
-        item.style.animationDelay = Math.min((idx || 0) * 0.055, 0.44) + 's';
-        item.classList.add('revealed');
-    };
-    img.onerror = function () {
-        URL.revokeObjectURL(url);
-        item.classList.remove('loading');
-        item.classList.add('revealed');
-    };
-    img.src = url;
-}
+const GALLERY_REFRESH_MS = 60000;
+const scrollRoot  = document.getElementById('scroll-root');
+const galleryBody = document.getElementById('gallery-body');
+const galleryGrid = document.getElementById('gallery-grid');
+const galleryTiles = new Map();   /* 檔名 → 縮圖按鈕，順序與畫面相同 */
+let galleryTotal = 0;
+let galleryWm = '';
+let galleryBusy = false;
+let galleryShown = false;   /* 客人捲到相簿後才開始載入縮圖 */
 
 /* 同時最多 4 個縮圖請求，且僅在接近視窗時才載入，避免一次塞滿 ngrok 隧道 */
-var GALLERY_MAX_PARALLEL = 4;
-var galleryQueue = [];
-var galleryActive = 0;
+const GALLERY_MAX_PARALLEL = 4;
+const galleryQueue = [];
+let galleryActive = 0;
 
 function pumpGalleryQueue() {
     while (galleryActive < GALLERY_MAX_PARALLEL && galleryQueue.length) {
         galleryActive++;
-        galleryQueue.shift()(function () { galleryActive--; pumpGalleryQueue(); });
+        galleryQueue.shift()().finally(() => { galleryActive--; pumpGalleryQueue(); });
     }
 }
 
-var galleryObserver = ('IntersectionObserver' in window)
-    ? new IntersectionObserver(function (entries) {
-        entries.forEach(function (en) {
-            if (en.isIntersecting) {
-                galleryObserver.unobserve(en.target);
-                en.target._startLoad();
+async function drawThumb(item) {
+    const url = `/api/gallery/thumb/${encodeURIComponent(item.dataset.name)}?v=${galleryWm}`;
+    let objectUrl = '';
+    try {
+        const response = await fetch(url, { headers: { Accept: galleryAccept } });
+        if (!response.ok) throw new Error(`Thumbnail request failed: ${response.status}`);
+        objectUrl = URL.createObjectURL(await response.blob());
+        const img = new Image();
+        await new Promise((resolve, reject) => { img.onload = resolve; img.onerror = reject; img.src = objectUrl; });
+        const canvas = item.firstChild;
+        canvas.width  = img.naturalWidth;
+        canvas.height = img.naturalHeight;
+        canvas.getContext('2d').drawImage(img, 0, 0);
+        item.dataset.state = 'ready';
+    } catch (error) {
+        item.dataset.state = 'failed';
+        item.dataset.failed = t('idx.photoFailed');
+    } finally {
+        if (objectUrl) URL.revokeObjectURL(objectUrl);
+        item.classList.toggle('failed', item.dataset.state === 'failed');
+        item.classList.remove('loading');
+        item.classList.add('revealed');
+    }
+}
+
+/* 回傳這張縮圖載入完成（或失敗）的 Promise；載入中或已完成時不重複要求 */
+function loadThumb(item) {
+    if (!item._loading || item.dataset.state === 'failed') {
+        item.dataset.state = 'loading';
+        item.classList.remove('failed', 'revealed');
+        item.classList.add('loading');
+        item._loading = new Promise(resolve => {
+            galleryQueue.push(() => drawThumb(item).then(resolve));
+            pumpGalleryQueue();
+        });
+    }
+    return item._loading;
+}
+
+const galleryObserver = new IntersectionObserver(entries => {
+    entries.forEach(entry => {
+        if (!entry.isIntersecting) return;
+        galleryObserver.unobserve(entry.target);
+        loadThumb(entry.target);
+    });
+}, { root: galleryBody, rootMargin: '300px 0px' });
+
+function makeTile(name) {
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.className = 'gallery-item loading';
+    item.dataset.name = name;
+    item.setAttribute('aria-label', t('idx.photoOpen'));
+    item.appendChild(document.createElement('canvas'));
+    item.addEventListener('click', () => {
+        if (item.dataset.state === 'failed') loadThumb(item);
+        else openLightbox(item);
+    });
+    return item;
+}
+
+function renderTiles(names, where) {
+    const fresh = names.filter(name => !galleryTiles.has(name)).map(name => {
+        const item = makeTile(name);
+        galleryTiles.set(name, item);
+        return item;
+    });
+    galleryGrid[where](...fresh);
+    if (galleryShown) fresh.forEach(item => galleryObserver.observe(item));
+}
+
+function renderGalleryState(failed) {
+    const empty = galleryTiles.size === 0;
+    document.getElementById('gallery-empty').style.display = empty ? 'flex' : 'none';
+    document.getElementById('gallery-empty-text').textContent = t(failed ? 'idx.galleryFailed' : 'idx.galleryEmpty');
+    document.getElementById('gallery-retry').hidden = !failed;
+}
+
+function setGalleryEnabled(enabled) {
+    document.getElementById('gallery-section').style.display = enabled ? '' : 'none';
+    document.getElementById('scroll-hint').style.display = enabled ? '' : 'none';
+    if (!enabled) closeLightbox();
+}
+
+async function fetchGallery(offset) {
+    const response = await fetch(`/api/gallery?offset=${offset}`);
+    if (!response.ok) throw new Error(`Gallery request failed: ${response.status}`);
+    const data = await response.json();
+    galleryTotal = data.count;
+    galleryWm = data.wm_version || '';
+    setGalleryEnabled(data.enabled);
+    return data.photos;
+}
+
+/* 讀最新的一批：新照片加到最前面，已刪除或不公開的移除 */
+async function refreshGallery() {
+    if (galleryBusy) return;
+    galleryBusy = true;
+    try {
+        const names = await fetchGallery(0);
+        const latest = new Set(names);
+        const complete = names.length >= galleryTotal;
+        const shown = Array.from(galleryTiles.keys());
+        const lastKnown = Math.max(...names.map(name => shown.indexOf(name)), -1);
+        shown.forEach((name, index) => {
+            if (!latest.has(name) && (complete || index < lastKnown)) {
+                galleryTiles.get(name).remove();
+                galleryTiles.delete(name);
             }
         });
-    }, { root: document.getElementById('scroll-root'), rootMargin: '300px 0px' })
-    : null;
-
-function loadPhotoToCanvas(filename, canvas, item, idx, wmVersion) {
-    var url = '/api/gallery/thumb/' + encodeURIComponent(filename);
-    if (wmVersion) url += '?v=' + wmVersion;
-    function start() {
-        galleryQueue.push(function (done) {
-            fetch(url, { headers: { Accept: galleryAccept } })
-                .then(function (r) { return r.ok ? r.blob() : Promise.reject(); })
-                .then(function (blob) {
-                    drawToCanvas(canvas, item, URL.createObjectURL(blob), idx);
-                })
-                .catch(function () {
-                    item.classList.remove('loading');
-                    item.classList.add('revealed');
-                })
-                .then(done);
-        });
-        pumpGalleryQueue();
+        const older = Array.from(galleryTiles.entries());
+        galleryTiles.clear();
+        const known = new Set(older.map(([name]) => name));
+        const added = names.filter(name => !known.has(name));
+        if (known.size && added.length === names.length) {
+            /* 沒有任何一張接得上（一次進來太多張）：重新開始，避免中間漏掉 */
+            galleryGrid.replaceChildren();
+            renderTiles(names, 'append');
+        } else {
+            /* 正在往下看時，新照片加在上面也不讓畫面跳動 */
+            const scrolled = galleryBody.scrollTop, height = galleryBody.scrollHeight;
+            renderTiles(added, 'prepend');
+            if (scrolled > 0) galleryBody.scrollTop = scrolled + galleryBody.scrollHeight - height;
+            older.forEach(([name, item]) => galleryTiles.set(name, item));
+        }
+        renderGalleryState(false);
+    } catch (error) {
+        renderGalleryState(true);   /* 已有照片時維持原本畫面，下一次再試 */
+    } finally {
+        galleryBusy = false;
     }
-    if (galleryObserver) {
-        item._startLoad = start;
-        galleryObserver.observe(item);
-    } else {
-        start();
-    }
+    loadMoreIfNeeded();
 }
 
-function loadGallery() {
-    fetch('/api/gallery').then(r => r.ok ? r.json() : null).then(data => {
-        if (!data || data.enabled === false) {
-            document.getElementById('gallery-section').style.display = 'none';
-            document.getElementById('scroll-hint').style.display = 'none';
-            return;
-        }
-        const emptyEl = document.getElementById('gallery-empty');
-        const grid    = document.getElementById('gallery-grid');
-        if (!data.photos || data.photos.length === 0) {
-            emptyEl.style.display = 'flex';
-            return;
-        }
-        emptyEl.style.display = 'none';
-        grid.innerHTML = '';
-        const wmVersion = data.wm_version || '';
-        data.photos.forEach(function (filename, idx) {
-            const item   = document.createElement('div');
-            item.className = 'gallery-item loading';
-            const canvas = document.createElement('canvas');
-            item.appendChild(canvas);
-            grid.appendChild(item);
-            loadPhotoToCanvas(filename, canvas, item, idx, wmVersion);
-        });
-    }).catch(function () {
-        document.getElementById('gallery-empty').style.display = 'flex';
-    });
+/* 捲到底再讀下一批 */
+let galleryNearEnd = false;
+async function loadMoreIfNeeded() {
+    if (!galleryShown || !galleryNearEnd || galleryBusy || galleryTiles.size === 0 || galleryTiles.size >= galleryTotal) return;
+    galleryBusy = true;
+    const before = galleryTiles.size;
+    try {
+        renderTiles(await fetchGallery(before), 'append');
+    } catch (error) {
+        return;   /* 定時更新時會再試 */
+    } finally {
+        galleryBusy = false;
+    }
+    if (galleryTiles.size === before) return;
+    /* 重新觀察：新的一批仍沒填滿畫面時，還會再觸發一次 */
+    galleryMoreObserver.unobserve(galleryMore);
+    galleryMoreObserver.observe(galleryMore);
 }
 
-/* Early check: hide scroll-hint if gallery is disabled */
-fetch('/api/gallery').then(r => r.ok ? r.json() : null).then(function (data) {
-    if (!data || data.enabled === false) {
-        var hint = document.getElementById('scroll-hint');
-        if (hint) hint.style.display = 'none';
-        document.getElementById('gallery-section').style.display = 'none';
-        galleryLoaded = true; /* prevent lazy-load from overriding */
-    }
-}).catch(function () {});
+const galleryMore = document.getElementById('gallery-more');
+const galleryMoreObserver = new IntersectionObserver(entries => {
+    galleryNearEnd = entries[entries.length - 1].isIntersecting;
+    loadMoreIfNeeded();
+}, { root: galleryBody, rootMargin: '600px 0px' });
+
+document.getElementById('gallery-retry').addEventListener('click', refreshGallery);
+refreshGallery();
+setInterval(() => { if (!document.hidden) refreshGallery(); }, GALLERY_REFRESH_MS);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshGallery(); });
 
 /* Lazy-load gallery on first scroll toward it */
-const scrollRoot = document.getElementById('scroll-root');
 scrollRoot.addEventListener('scroll', function () {
-    if (!galleryLoaded && scrollRoot.scrollTop > scrollRoot.clientHeight * 0.25) {
-        galleryLoaded = true;
-        loadGallery();
-        const hdr = document.getElementById('gallery-header');
-        if (hdr) setTimeout(function () { hdr.classList.add('visible'); }, 80);
+    if (!galleryShown && scrollRoot.scrollTop > scrollRoot.clientHeight * 0.25) {
+        galleryShown = true;
+        galleryTiles.forEach(item => galleryObserver.observe(item));
+        galleryMoreObserver.observe(galleryMore);
+        setTimeout(function () { document.getElementById('gallery-header').classList.add('visible'); }, 80);
     }
     /* Fade scroll-hint once user starts scrolling */
     const hint = document.getElementById('scroll-hint');
-    if (hint && hint.style.display !== 'none') {
-        const gone = scrollRoot.scrollTop > 40;
-        hint.style.opacity = gone ? '0' : '';
-        hint.style.pointerEvents = gone ? 'none' : '';
-    }
+    const gone = scrollRoot.scrollTop > 40;
+    hint.style.opacity = gone ? '0' : '';
+    hint.style.pointerEvents = gone ? 'none' : '';
 }, { passive: true });
 
 function scrollToGallery() {
     scrollRoot.scrollTo({ top: scrollRoot.clientHeight, behavior: 'smooth' });
 }
 
+/* ── 放大檢視 ── */
+const lightbox = document.getElementById('lightbox');
+let lightboxItem = null;
+
+async function openLightbox(item) {
+    if (!lightboxItem) history.pushState({ lightbox: true }, '');   /* 手機按上一頁＝關閉放大檢視 */
+    lightboxItem = item;
+    lightbox.hidden = false;
+    document.getElementById('lightbox-prev').disabled = !item.previousElementSibling;
+    document.getElementById('lightbox-next').disabled = !item.nextElementSibling;
+    if (!lightbox.contains(document.activeElement)) document.getElementById('lightbox-close').focus();
+    await loadThumb(item);
+    if (lightboxItem !== item || item.dataset.state !== 'ready') return;
+    const source = item.firstChild;
+    const target = document.getElementById('lightbox-photo');
+    target.width  = source.width;
+    target.height = source.height;
+    target.getContext('2d').drawImage(source, 0, 0);
+}
+
+function hideLightbox() {
+    if (!lightboxItem) return;
+    const item = lightboxItem;
+    lightboxItem = null;
+    lightbox.hidden = true;
+    if (item.isConnected) item.focus({ preventScroll: true });
+}
+
+function closeLightbox() {
+    if (!lightboxItem) return;
+    hideLightbox();
+    history.back();   /* 收回開啟時加的那一筆紀錄 */
+}
+
+function stepLightbox(direction) {
+    const next = lightboxItem && (direction < 0 ? lightboxItem.previousElementSibling : lightboxItem.nextElementSibling);
+    if (next) openLightbox(next);
+}
+
+window.addEventListener('popstate', hideLightbox);
+lightbox.addEventListener('click', event => { if (!event.target.closest('button')) closeLightbox(); });
+let swipeStart = null;
+lightbox.addEventListener('touchstart', event => { swipeStart = event.touches.length === 1 ? event.touches[0].clientX : null; }, { passive: true });
+lightbox.addEventListener('touchend', event => {
+    const moved = swipeStart === null ? 0 : event.changedTouches[0].clientX - swipeStart;
+    swipeStart = null;
+    if (Math.abs(moved) > 50) stepLightbox(moved > 0 ? -1 : 1);
+}, { passive: true });
+document.getElementById('lightbox-close').addEventListener('click', closeLightbox);
+document.getElementById('lightbox-prev').addEventListener('click', () => stepLightbox(-1));
+document.getElementById('lightbox-next').addEventListener('click', () => stepLightbox(1));
+document.addEventListener('keydown', event => {
+    if (!lightboxItem) return;
+    if (event.key === 'Escape') closeLightbox();
+    else if (event.key === 'ArrowLeft') stepLightbox(-1);
+    else if (event.key === 'ArrowRight') stepLightbox(1);
+    else if (event.key === 'Tab') {
+        const buttons = Array.from(lightbox.querySelectorAll('button:not(:disabled)'));
+        const index = buttons.indexOf(document.activeElement) + (event.shiftKey ? -1 : 1);
+        buttons[(index + buttons.length) % buttons.length].focus();
+    } else return;
+    event.preventDefault();
+});
+
 /* ── Anti-save protections ── */
 document.addEventListener('contextmenu', function (e) {
-    if (e.target.closest && e.target.closest('#gallery-section')) e.preventDefault();
+    if (e.target.closest && e.target.closest('#gallery-section, #lightbox')) e.preventDefault();
 });
 
 document.addEventListener('dragstart', function (e) {
-    if (e.target.closest && e.target.closest('#gallery-section')) e.preventDefault();
+    if (e.target.closest && e.target.closest('#gallery-section, #lightbox')) e.preventDefault();
 });
 
 document.addEventListener('keydown', function (e) {

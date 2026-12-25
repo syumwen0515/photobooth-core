@@ -11,7 +11,7 @@
                     <div class="flex items-center justify-between pt-4">
                         <div>
                             <span class="text-sm font-light text-wa-gray" data-i18n="selfie.enable">開放客戶自拍</span>
-                            <span class="block text-xs text-wa-blue font-light mt-0.5" data-i18n="selfie.enableHint">開啟後客戶可透過 /app 自拍並合成（需 HTTPS）</span>
+                            <span class="block text-xs text-sub font-light mt-0.5" data-i18n="selfie.enableHint">開啟後客戶可透過 /app 自拍並合成（需 HTTPS）</span>
                         </div>
                         <label class="toggle-switch">
                             <input type="checkbox" id="selfieEnabled">
@@ -19,11 +19,11 @@
                         </label>
                     </div>
                     <div class="space-y-1.5">
-                        <label for="selfiePrivacy" class="block text-xs text-wa-blue font-light" data-i18n="selfie.privacy">照片使用說明（顯示在自拍頁，最多 500 字）</label>
+                        <label for="selfiePrivacy" class="block text-xs text-sub font-light" data-i18n="selfie.privacy">照片使用說明（顯示在自拍頁，最多 500 字）</label>
                         <textarea id="selfiePrivacy" class="wa-input w-full" rows="3" maxlength="500" data-i18n-placeholder="selfie.privacyPlaceholder"></textarea>
                     </div>
                     <div class="space-y-1.5">
-                        <span class="block text-xs text-wa-blue font-light" data-i18n="selfie.kiosk">現場共用平板請開啟這個網址，閒置後會自動回到開始畫面</span>
+                        <span class="block text-xs text-sub font-light" data-i18n="selfie.kiosk">現場共用平板請開啟這個網址，閒置後會自動回到開始畫面</span>
                         <div class="flex items-center flex-wrap gap-2 btn-row">
                             <span id="kioskLink" class="text-sm font-light text-wa-gray select-all kiosk-link"></span>
                             <button type="button" id="copyKioskBtn" class="btn-secondary" data-i18n="btn.copy">複製</button>
@@ -31,7 +31,7 @@
                         <p id="kioskWarning" class="access-warning text-xs font-light hidden"></p>
                     </div>
                     <div class="space-y-1.5">
-                        <label for="selfieKioskIdle" class="block text-xs text-wa-blue font-light" data-i18n="selfie.kioskIdle">共用平板閒置幾秒後回到開始畫面（20～600）</label>
+                        <label for="selfieKioskIdle" class="block text-xs text-sub font-light" data-i18n="selfie.kioskIdle">共用平板閒置幾秒後回到開始畫面（20～600）</label>
                         <input type="number" id="selfieKioskIdle" class="wa-input selfie-idle-input" min="20" max="600" step="1" required>
                     </div>
                     <div class="flex items-center gap-3 card-actions">

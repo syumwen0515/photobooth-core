@@ -272,7 +272,7 @@
             const entries = res.data.entries || [];
             if (!entries.length) {
                 const empty = document.createElement('p');
-                empty.className = 'text-xs text-wa-blue font-light';
+                empty.className = 'text-xs text-sub font-light';
                 empty.textContent = t('restore.previousEmpty');
                 list.replaceChildren(empty);
                 return;
@@ -285,7 +285,7 @@
                 name.className = 'block text-xs text-wa-gray font-light';
                 name.textContent = entry.name;
                 const meta = document.createElement('span');
-                meta.className = 'block text-xs text-wa-blue font-light';
+                meta.className = 'block text-xs text-sub font-light';
                 meta.textContent = _fill('restore.previousItem', {
                     time: _fmtTime(entry.modified_at), count: entry.file_count, size: _formatBytes(entry.total_bytes),
                 });

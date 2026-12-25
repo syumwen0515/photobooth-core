@@ -1,6 +1,7 @@
 """網站外觀與內容：圖示、底圖、首頁文字、公告與字型。"""
 
 import asyncio
+import hashlib
 import io
 import logging
 import re
@@ -179,7 +180,9 @@ async def save_index_text(request: schemas.IndexTextRequest, pb_session: Optiona
 async def get_announcement() -> Dict[str, Any]:
     config = site_settings.load_announcement_config()
     content_html = site_settings.render_announcement_markdown(config["content"]) if config["enabled"] else ""
-    return {"enabled": config["enabled"], "content_html": content_html}
+    # version 隨內容改變：客人關閉後，只有內容更新才會再出現
+    version = hashlib.sha256(content_html.encode("utf-8")).hexdigest()[:12]
+    return {"enabled": config["enabled"], "content_html": content_html, "version": version}
 
 
 @router.get(f"{config.API_ADMIN_PREFIX}/announcement-settings", tags=["System"])

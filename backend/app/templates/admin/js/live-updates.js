@@ -33,14 +33,14 @@
         socket.onclose = async (event) => {
             if (ws !== socket) return;
             if (event.code === 1008) {
-                window.location.href = '/login';
+                goToLogin('expired');
                 return;
             }
             _wsMissedPhotos = true;
             setLiveUpdates(false);
             // 連線在建立前就被拒絕時瀏覽器只給 1006，看不出是登入失效（例如伺服器重啟）還是網路不通
             if (!opened && await isLoggedOut()) {
-                window.location.href = '/login';
+                goToLogin('expired');
                 return;
             }
             if (ws === socket) _wsRetryTimer = setTimeout(connectWebSocket, WS_RETRY_MS);

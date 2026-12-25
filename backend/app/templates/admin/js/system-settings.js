@@ -79,7 +79,7 @@
                     info.appendChild(badge);
                 }
                 const hint = document.createElement('span');
-                hint.className = 'block text-xs text-wa-blue font-light mt-0.5';
+                hint.className = 'block text-xs text-sub font-light mt-0.5';
                 let hintText = t(`sys.${key}.hint`);
                 if (item.env_locked) hintText += ' ' + t('sys.envHint', item.env);
                 else if (item.kind === 'int') hintText += ' ' + t('sys.defaultHint',
@@ -194,7 +194,7 @@
                     row.appendChild(reset);
                 }
                 const hint = document.createElement('span');
-                hint.className = 'block text-xs text-wa-blue font-light mt-0.5';
+                hint.className = 'block text-xs text-sub font-light mt-0.5';
                 hint.textContent = t(`access.${key}.hint`) + (item.env_locked ? ' ' + t('sys.envHint', item.env) : '');
                 row.appendChild(hint);
                 const area = document.createElement('textarea');

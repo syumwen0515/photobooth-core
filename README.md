@@ -50,7 +50,7 @@ photobooth-core/
 │   │       ├── app.html           # 客戶自拍頁面（/app）
 │   │       ├── index.html  login.html
 │   │       ├── pickup.html  download.html  # 輸入取件碼／照片取件頁面
-│   │       ├── partials/          # 共用片段（深淺色模式、網頁字型）
+│   │       ├── partials/          # 共用片段（深淺色模式、網頁字型、瀏覽器儲存）
 │   │       └── vendor/            # 本地第三方 JS（axios、QR code）
 │   ├── requirements.txt           # 直接依賴範圍
 │   ├── requirements.lock.txt      # 生產依賴鎖版
@@ -314,6 +314,8 @@ HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/�
 - [x] 管理後台為左側選單 + 總覽頁，功能分 5 組（活動現場 / 網站 / 連線 / 安全 / 系統）
 - [x] 活動統計頁：每日拍攝張數、取件率、自拍與版型使用次數（從更新後開始累計；`admin` 可歸零）
 - [x] 總覽在儲存空間不足前先提醒（預設剩 2 GiB，可在「維運參數」調整）
+- [x] 首頁公開相簿可點照片放大（仍是有浮水印的縮圖）、每 60 秒更新、分批載入
+- [x] 登入頁：顯示密碼、深色模式、說明登入失敗與被登出的原因，登入後回到原本的後台頁面
 - [x] 公開相簿可逐張設為不公開（照片與取件不受影響）
 - [x] 自拍頁可只重拍其中一張、顯示隱私告知；共用平板用 `/app?kiosk=1` 開啟時，閒置會自動回到開始畫面
 - [x] 管理後台深/淺色模式切換（CSS variables + `data-theme`，偏好存 `localStorage`）
@@ -445,7 +447,7 @@ HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/�
 
 | 方法 | 端點 | 說明 |
 |------|------|------|
-| GET | `/api/announcement` | 取得啟用狀態及清理後的 Markdown HTML（公開）|
+| GET | `/api/announcement` | 取得啟用狀態、清理後的 Markdown HTML 與 `version`（公開；內容改變時 `version` 才會變，客人關閉後同一則不再顯示）|
 | GET | `/api/admin/announcement-settings` | 取得公告設定（需管理員 Session）|
 | POST | `/api/admin/announcement-settings` | 儲存公告開關與 Markdown 文字（最多 800 字；需管理員 Session、CSRF token 及 Origin 驗證）|
 
@@ -507,7 +509,7 @@ HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/�
 ### 公開照片集（Gallery）
 | 方法 | 端點 | 說明 |
 |------|------|------|
-| GET | `/api/gallery` | 照片列表（公開，按拍攝時間排序；含 `enabled` / `wm_version` 欄位）|
+| GET | `/api/gallery` | 照片列表（公開，新的在前；`offset`、`limit` 分批，一批預設 60 張、最多 200 張；含 `enabled`、總張數 `count`、`wm_version`；每個 IP 的次數上限同 `PUBLIC_RATE_LIMIT`，另外計數）|
 | GET | `/api/gallery/thumb/{filename}` | 公開縮圖（480px；依 `Accept` 回傳含浮水印的 WebP 或 JPEG，MD5 hash 快取；接受 `?v=` query 用於瀏覽器快取失效）|
 
 ### Gallery 設定
@@ -603,7 +605,7 @@ LINE 交付沿用現有流程：客戶在 LINE 輸入取件碼取得 `/download/
 | `RELOAD_ADMIN_HTML` | `false` | 設為 `true` 停用 HTML 快取，並送出未壓縮混淆的原始頁面（開發用，正式環境不要開）|
 | `LOGIN_RATE_LIMIT` | `10` | 每個 IP 每分鐘最多幾次登入嘗試（可調高，建議不低於 5）（後台可調） |
 | `SELFIE_RATE_LIMIT` | `20` | 客戶自拍合成端點每個 IP 每分鐘最多幾次（後台可調） |
-| `PUBLIC_RATE_LIMIT` | `300` | 每個 IP 每分鐘最多幾次取件查詢與照片下載；自拍頁讀取版型另外計數、上限相同。同一場地 Wi-Fi 的客人通常共用一個 IP，一位客人完整取件約 5 次請求（後台可調，30–5000） |
+| `PUBLIC_RATE_LIMIT` | `300` | 每個 IP 每分鐘最多幾次取件查詢與照片下載；自拍頁讀取版型、首頁讀取照片列表各自另外計數，上限相同。同一場地 Wi-Fi 的客人通常共用一個 IP，一位客人完整取件約 5 次請求（後台可調，30–5000） |
 | `PICKUP_FAIL_LIMIT` | `30` | 同一 IP 在時間窗內輸入錯誤取件碼幾次後暫停取件查詢（後台可調） |
 | `PICKUP_FAIL_WINDOW_SECONDS` | `600` | 上述錯誤次數的計算時間窗（後台可調） |
 | `PICKUP_BLOCK_DURATION_SECONDS` | `900` | 暫停取件查詢多久（後台可調） |

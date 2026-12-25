@@ -77,7 +77,7 @@
 
         const percentage = document.createElement('span');
         percentage.id = `upload-pct-${uid}`;
-        percentage.className = 'text-xs font-light flex-shrink-0 text-wa-blue';
+        percentage.className = 'text-xs font-light flex-shrink-0 text-sub';
         percentage.textContent = '0%';
 
         const retry = document.createElement('button');
@@ -138,7 +138,7 @@
         const bar   = document.getElementById(`upload-bar-${uid}`);
         const pctEl = document.getElementById(`upload-pct-${uid}`);
         if (bar)   { bar.style.background = 'var(--wa-light)'; bar.classList.remove('upload-bar-active'); }
-        if (pctEl) { pctEl.textContent = '—'; pctEl.style.color = 'var(--accent)'; }
+        if (pctEl) { pctEl.textContent = '—'; pctEl.style.color = 'var(--text-sub)'; }
     }
 
     function _setUploadError(uid, errMsg) {
@@ -173,7 +173,7 @@
 
         // 重置進度條
         if (bar) { bar.style.width = '0%'; bar.style.background = 'var(--accent)'; bar.classList.add('upload-bar-active'); }
-        if (pctEl) { pctEl.textContent = '0%'; pctEl.style.color = 'var(--accent)'; }
+        if (pctEl) { pctEl.textContent = '0%'; pctEl.style.color = 'var(--text-sub)'; }
         if (retry) retry.style.display = 'none';
 
         // 確保不在取消名單中
