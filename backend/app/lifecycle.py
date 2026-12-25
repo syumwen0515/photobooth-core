@@ -13,8 +13,8 @@ from urllib.parse import urlsplit
 from fastapi import FastAPI
 
 from app import (
-    app_state, auth, backup, cloudflared_manager, config, connection_settings, ngrok_manager,
-    photo_library, photo_stats, pickup_codes, rate_limits, realtime, scan_guard, thumbnails,
+    app_state, auth, backup, config, connection_settings, line_bot,
+    photo_library, photo_stats, pickup_codes, rate_limits, realtime, scan_guard, thumbnails, tunnels,
 )
 from app.watcher import start_watcher
 
@@ -67,6 +67,25 @@ async def _system_settings_watch_task() -> None:
                 logger.warning("系統參數設定檔已在伺服器上被修改，已重新載入")
         except Exception:  # noqa: BLE001 — 讀取失敗不可讓背景工作停止
             logger.exception("✗ 系統參數設定檔重新載入失敗")
+
+
+async def _tunnel_watch_task() -> None:
+    """外網通道意外中斷或服務重開後自動恢復。"""
+    loop = asyncio.get_running_loop()
+    while True:
+        await asyncio.sleep(config.TUNNEL_CHECK_INTERVAL_SECONDS)
+        if app_state.maintenance_active:
+            continue
+        try:
+            await loop.run_in_executor(None, tunnels.check)
+        except Exception:  # noqa: BLE001 — 檢查失敗不可讓背景工作停止
+            logger.exception("✗ 外網通道檢查失敗")
+
+
+def verify_line_in_background() -> None:
+    """服務啟動與還原後確認 LINE 憑證是否有效；不等結果，連不到 LINE 也不影響服務。"""
+    if line_bot.is_configured():
+        asyncio.get_running_loop().run_in_executor(None, connection_settings.verify_line_bot)
 
 
 def _process_rss_mb() -> Optional[float]:
@@ -176,6 +195,8 @@ async def lifespan(app: FastAPI):
     pickup_codes.load_photo_codes()
     photo_library.take_in_existing()
     connection_settings.reload_line_bot()
+    verify_line_in_background()
+    tunnels.load()
     loop = asyncio.get_running_loop()
     start_incoming_watcher(loop)
     cleanup_task = loop.create_task(_session_cleanup_task())
@@ -183,6 +204,7 @@ async def lifespan(app: FastAPI):
     tasks = [
         cleanup_task, perf_task,
         loop.create_task(_backup_housekeeping_task()), loop.create_task(_system_settings_watch_task()),
+        loop.create_task(_tunnel_watch_task()),
     ]
     logger.info("✓ 拍貼機服務啟動完成")
     yield
@@ -191,7 +213,4 @@ async def lifespan(app: FastAPI):
     if incoming_observer:
         stop_incoming_watcher()
         logger.info("🛑 資料夾監聽服務已安全關閉")
-    if ngrok_manager.is_active():
-        ngrok_manager.stop_tunnel()
-    if cloudflared_manager.is_running():
-        cloudflared_manager.stop()
+    tunnels.shutdown()

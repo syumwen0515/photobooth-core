@@ -41,7 +41,7 @@ log_redactor = Redactor(config.LOG_REDACT_CODE_PATH_PREFIXES, _log_secret_values
 log_store = LogStore(
     config.LOG_DIR, config.LOG_FILE_NAME, config.LOG_FILE_MAX_BYTES, config.LOG_FILE_BACKUP_COUNT,
     config.LOG_FORMAT, log_redactor,
-    skip_access_paths=(config.API_ADMIN_LOGS_ROUTE,),
+    skip_access_paths=(config.API_ADMIN_LOGS_ROUTE, config.API_ADMIN_TUNNEL_STATUS_ROUTE),
 )
 _log_sources = [logging.getLogger()] + [logging.getLogger(name) for name in config.LOG_FILE_EXTRA_LOGGERS]
 # uvicorn 的存取紀錄含完整取件網址：輸出到終端機／journald 前同樣要遮蔽

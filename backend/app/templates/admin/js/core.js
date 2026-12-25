@@ -141,6 +141,10 @@
         return false;
     }
 
+    function isFormDirty(key) {
+        return _formGroups.get(key).controls.some(control => control.dataset.dirty === 'true' || control === document.activeElement);
+    }
+
     function hasUnsavedChanges() {
         return document.querySelector('#templateEditorCard[data-dirty="true"]') !== null
             || Array.from(_formGroups.values()).some(group =>

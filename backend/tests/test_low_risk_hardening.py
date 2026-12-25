@@ -51,7 +51,7 @@ def test_line_reply_log_has_no_user_id_or_pickup_url(monkeypatch, caplog):
 
     class Api:
         def __init__(self, _client): pass
-        def reply_message(self, request): sent.append(request)
+        def reply_message(self, request, **_kwargs): sent.append(request)
 
     class Client:
         def __init__(self, _config): pass
@@ -66,7 +66,7 @@ def test_line_reply_log_has_no_user_id_or_pickup_url(monkeypatch, caplog):
         source=SimpleNamespace(user_id=LINE_USER), message=SimpleNamespace(text="abc234"), reply_token="r",
     )
     with caplog.at_level(logging.INFO):
-        line_bot._handle_text(event)
+        line_bot._on_message(event)
     assert "/download/ABC234" in sent[0].messages[0].text  # 客人仍收到連結
     assert "a.jpg" in caplog.text
     assert LINE_USER not in caplog.text and "ABC234" not in caplog.text

@@ -64,6 +64,7 @@
         .nav-dot.status-dot { display: inline-block; }
         .status-ok { background: #4ade80; }
         .status-warn { background: #e0b25a; }
+        .status-error { background: #f87171; }
         .status-off { background: #c9cfd8; }
         [data-theme="dark"] .status-off { background: #4a4a5a; }
         .sidebar-select-wrap { display: none; }

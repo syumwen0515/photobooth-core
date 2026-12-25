@@ -12,14 +12,16 @@
                     <div class="pt-4 space-y-3">
                         <div class="flex items-center justify-between flex-wrap gap-3">
                             <div class="flex items-center gap-2">
-                                <span id="ngrokDot" class="inline-block w-2 h-2 rounded-full"></span>
+                                <span id="ngrokDot" class="status-dot"></span>
                                 <span id="ngrokStatus" class="text-sm font-light text-wa-blue">未啟動</span>
+                                <span id="ngrokChecked" class="text-xs text-wa-blue font-light"></span>
                             </div>
                             <div class="flex items-center gap-2">
                                 <button id="ngrokStartBtn" class="btn-primary" data-i18n="ngrok.start">啟動 ngrok</button>
                                 <button id="ngrokStopBtn" class="hidden btn-danger" data-i18n="ngrok.stop">停止</button>
                             </div>
                         </div>
+                        <p id="ngrokNotice" class="access-warning text-xs font-light hidden"></p>
                         <div id="ngrokTokenRow" class="flex items-center gap-2 field-row">
                             <span class="text-xs text-wa-blue font-light whitespace-nowrap">Auth Token</span>
                             <input id="ngrokTokenInput" type="password" class="wa-input flex-1" data-i18n-placeholder="ngrok.tokenPlaceholder">
@@ -30,6 +32,7 @@
                         <div id="ngrokDomainRow" class="flex items-center gap-2 field-row">
                             <span class="text-xs text-wa-blue font-light whitespace-nowrap" data-i18n="ngrok.domain">自訂網域</span>
                             <input id="ngrokDomainInput" type="text" class="wa-input flex-1" data-i18n-placeholder="ngrok.domainPlaceholder">
+                            <span id="ngrokDomainEnv" class="text-xs text-wa-blue/70 font-light hidden" data-i18n="ngrok.domainEnv">由環境變數 NGROK_DOMAIN 設定</span>
                         </div>
                         <div id="ngrokUrlRow" class="hidden flex items-center gap-2 field-row">
                             <span class="text-xs text-wa-blue font-light whitespace-nowrap" data-i18n="ngrok.publicUrl">公開網址</span>
@@ -40,6 +43,10 @@
                         <p class="text-xs text-wa-blue/70 font-light" data-i18n="ngrok.hint">
                             啟動後 LINE BOT Webhook URL 將自動改用 ngrok 公開網址。
                         </p>
+                        <div id="ngrokActions" class="hidden flex items-center gap-2 card-actions">
+                            <button id="ngrokClearBtn" class="hidden btn-danger" data-i18n="btn.clearCredentials">清除憑證</button>
+                            <button id="ngrokSaveBtn" class="btn-primary" data-i18n="btn.save">儲存</button>
+                        </div>
                     </div>
                 </div>
             </div>

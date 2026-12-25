@@ -1,0 +1,139 @@
+    // ═══════════════════════════════════════════════
+    // 外網通道共用狀態：ngrok 與 Cloudflare 卡片、總覽、平板網址都看這份
+    // ═══════════════════════════════════════════════
+    const TUNNEL_LABELS = { ngrok: 'ngrok', cloudflare: 'Cloudflare Tunnel' };
+    const TUNNEL_POLL_MS = 30000;
+    const TUNNEL_POLL_BUSY_MS = 5000;  // 啟動中、重試中等會自己變化的狀態
+    let _tunnel = null;                // 最近一次 /tunnel/status 的結果
+    let _tunnelCheckedAt = null;       // 最後一次確認成功的時間（這台裝置的時間）
+    let _tunnelStale = false;          // 最近一次查詢失敗，畫面上是舊狀態
+    let _tunnelTimer = null;
+    let _tunnelLocalAction = false;    // 這個頁面正在執行啟動或停止，按鈕由它控制
+
+    function tunnelState(provider) {
+        return _tunnel?.provider === provider ? _tunnel.state : 'stopped';
+    }
+
+    function tunnelIsUp(state) { return state === 'running' || state === 'reconnecting'; }
+    function tunnelIsBusy(state) { return state === 'starting' || state === 'stopping'; }
+
+    function tunnelCheckedText() {
+        if (!_tunnelCheckedAt) return '';
+        return t('tunnel.checked', _tunnelCheckedAt.toLocaleTimeString(_lang, { hour12: false }));
+    }
+
+    // 需要讓管理員知道的事；沒有就是空陣列
+    function tunnelWarnings() {
+        const tunnel = _tunnel || {};
+        const label = TUNNEL_LABELS[tunnel.provider];
+        const reason = tunnel.last_error ? t('tunnel.reason', tunnel.last_error) : '';
+        const warnings = [];
+        if (_tunnelStale) warnings.push(t('tunnel.stale'));
+        if (tunnel.state === 'reconnecting') warnings.push(t('tunnel.reconnecting', label));
+        if (tunnel.state === 'retrying') {
+            warnings.push(t('tunnel.retrying', label, Math.min(tunnel.attempt + 1, tunnel.max_attempts), tunnel.max_attempts, tunnel.retry_in ?? 0) + reason);
+        }
+        if (tunnel.state === 'failed') warnings.push(t('tunnel.failed', label, tunnel.max_attempts) + reason);
+        if (tunnel.url_changed) warnings.push(t('tunnel.urlChanged'));
+        if (tunnel.temporary) warnings.push(t(tunnel.provider === 'ngrok' ? 'tunnel.temporaryNgrok' : 'tunnel.temporary'));
+        return warnings;
+    }
+
+    // 兩張卡片相同的部分：燈號、狀態文字、確認時間、提醒與啟動／停止按鈕
+    function renderTunnelCard(provider, prefix, runningText) {
+        const el = suffix => document.getElementById(prefix + suffix);
+        const state = tunnelState(provider);
+        const up = tunnelIsUp(state);
+        const color = state === 'running' ? 'ok' : state === 'failed' ? 'error' : state === 'stopped' ? 'off' : 'warn';
+        el('Dot').className = `status-dot status-${color}`;
+        el('Status').textContent = state === 'running' ? runningText : t(`tunnel.state.${state}`);
+        el('Badge').textContent = state === 'running' ? t('status.connected') : '';
+        el('Checked').textContent = tunnelCheckedText();
+        const warnings = _tunnel?.provider === provider ? tunnelWarnings() : [];
+        el('Notice').textContent = warnings.map(text => `⚠ ${text}`).join('\n');
+        el('Notice').classList.toggle('hidden', !warnings.length);
+        const waiting = state === 'retrying' || state === 'failed';
+        const startBtn = el('StartBtn'), stopBtn = el('StopBtn');
+        startBtn.classList.toggle('hidden', up || state === 'stopping');
+        stopBtn.classList.toggle('hidden', !(up || waiting || state === 'stopping'));
+        if (_tunnelLocalAction) return;
+        const busy = tunnelIsBusy(_tunnel?.state);
+        startBtn.disabled = stopBtn.disabled = busy;
+        startBtn.textContent = state === 'starting' ? t('loading') : t(waiting ? 'tunnel.retryNow' : `${prefix}.start`);
+        stopBtn.textContent = state === 'stopping' ? t('loading') : t(state === 'retrying' ? 'tunnel.stopRetry' : `${prefix}.stop`);
+    }
+
+    function renderTunnel() {
+        const provider = _tunnel?.provider;
+        const up = tunnelIsUp(_tunnel?.state);
+        const url = _tunnel?.public_url || '';
+        setOverview({
+            tunnel: _tunnel, tunnelStale: _tunnelStale,
+            ngrok: _tunnel && provider === 'ngrok' && up, ngrokUrl: provider === 'ngrok' ? url : '',
+            cloudflare: _tunnel && provider === 'cloudflare' && up, cloudflareUrl: provider === 'cloudflare' ? url : '',
+        });
+        applyNgrokUI();
+        applyCloudflareUI();
+        renderKioskUrl();
+    }
+
+    async function loadTunnelStatus() {
+        clearTimeout(_tunnelTimer);
+        const before = _tunnel;
+        try {
+            const res = await axios.get(`${API_URL}/api/admin/tunnel/status`);
+            _tunnel = res.data;
+            _tunnelCheckedAt = new Date();
+            _tunnelStale = false;
+        } catch (_) {
+            _tunnelStale = true;
+        }
+        renderTunnel();
+        const changed = ['provider', 'state', 'public_base_url'].some(key => before?.[key] !== _tunnel?.[key]);
+        if (before && changed) {
+            loadNgrokStatus();
+            loadCloudflareStatus();
+            loadLineConfig();
+        }
+        clearTimeout(_tunnelTimer);
+        const settled = ['running', 'stopped', 'failed'].includes(_tunnel?.state);
+        _tunnelTimer = setTimeout(pollTunnelStatus, settled ? TUNNEL_POLL_MS : TUNNEL_POLL_BUSY_MS);
+    }
+
+    // 頁面在背景時不查詢，切回來立刻更新
+    function pollTunnelStatus() {
+        if (!document.hidden) loadTunnelStatus();
+    }
+    document.addEventListener('visibilitychange', () => { if (!document.hidden && _tunnelCheckedAt) loadTunnelStatus(); });
+
+    // 啟動或停止：進行中鎖住兩個按鈕，完成後重新讀取狀態
+    async function runTunnelAction(prefix, button, failKey, action) {
+        if (_tunnelLocalAction) return;
+        _tunnelLocalAction = true;
+        const buttons = ['ngrokStartBtn', 'ngrokStopBtn', 'cfStartBtn', 'cfStopBtn'].map(id => document.getElementById(id));
+        buttons.forEach(item => { item.disabled = true; });
+        document.getElementById(prefix + button).textContent = t('loading');
+        try {
+            await action();
+        } catch (err) {
+            showToast(t(failKey) + (err.response?.data?.detail || ''), 'error');
+        } finally {
+            _tunnelLocalAction = false;
+            await loadTunnelStatus();
+        }
+    }
+
+    // 清除憑證：確認後刪除，並清空畫面上的欄位
+    async function clearCredentials(confirmKey, url, formKey, inputIds, reload) {
+        if (!(await confirmAction(t(confirmKey)))) return;
+        try {
+            const res = await axios.delete(url);
+            inputIds.forEach(id => { document.getElementById(id).value = ''; });
+            saveFormSnapshot(formKey);
+            showToast(res.data.message);
+            await reload();
+        } catch (err) {
+            showToast(t('err.clearFail') + (err.response?.data?.detail || ''), 'error');
+        }
+    }
+

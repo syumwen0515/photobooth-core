@@ -1,13 +1,12 @@
 """ngrok 隧道與 Traffic Policy。"""
 
 import asyncio
-import functools
 import logging
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Cookie, HTTPException, Request
 
-from app import cloudflared_manager, config, connection_settings, ngrok_manager, ngrok_policy, schemas, web
+from app import config, connection_settings, ngrok_manager, ngrok_policy, schemas, tunnels, web
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -16,12 +15,22 @@ router = APIRouter()
 @router.get(f"{config.API_ADMIN_PREFIX}/ngrok/status", tags=["Ngrok"])
 async def get_ngrok_status(pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, Any]:
     web.require_auth(pb_session)
-    return {"active": ngrok_manager.is_active(), "public_url": ngrok_manager.get_tunnel_url(), "has_token": connection_settings.load_ngrok_token() is not None, "domain": connection_settings.load_ngrok_domain()}
+    return {
+        "active": ngrok_manager.is_active(),
+        "public_url": ngrok_manager.get_tunnel_url(),
+        "has_token": connection_settings.load_ngrok_token() is not None,
+        "token_from_env": connection_settings.ngrok_env_token() is not None,
+        "domain": connection_settings.load_ngrok_domain(),
+        "domain_from_env": connection_settings.ngrok_env_domain() is not None,
+        "has_stored": connection_settings.ngrok_has_stored(),
+    }
 
 
 @router.post(f"{config.API_ADMIN_PREFIX}/ngrok/domain", tags=["Ngrok"])
 async def save_ngrok_domain(request: schemas.NgrokDomainRequest, pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, Any]:
     web.require_super_admin(pb_session, "僅 admin 可修改 ngrok 設定")
+    if connection_settings.ngrok_env_domain() is not None:
+        raise HTTPException(status_code=409, detail="自訂網域由環境變數 NGROK_DOMAIN 設定，不能在後台修改")
     try:
         domain = ngrok_manager.normalize_domain(request.domain)
     except ValueError as e:
@@ -37,6 +46,8 @@ async def save_ngrok_domain(request: schemas.NgrokDomainRequest, pb_session: Opt
 @router.post(f"{config.API_ADMIN_PREFIX}/ngrok/token", tags=["Ngrok"])
 async def save_ngrok_token(request: schemas.NgrokTokenRequest, pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, str]:
     web.require_super_admin(pb_session, "僅 admin 可修改 ngrok 設定")
+    if connection_settings.ngrok_env_token() is not None:
+        raise HTTPException(status_code=409, detail="Auth Token 由環境變數 NGROK_AUTHTOKEN 設定，不能在後台修改")
     if not request.auth_token.strip():
         raise HTTPException(status_code=400, detail="Auth Token 不得為空")
     try:
@@ -45,6 +56,20 @@ async def save_ngrok_token(request: schemas.NgrokTokenRequest, pb_session: Optio
     except Exception as e:
         logger.error(f"ngrok token 儲存失敗: {e}")
         raise HTTPException(status_code=500, detail="Token 儲存失敗")
+
+
+@router.delete(f"{config.API_ADMIN_PREFIX}/ngrok/config", tags=["Ngrok"])
+async def clear_ngrok_config(pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, Any]:
+    """清除後台儲存的 Token 與網域；防護規則與環境變數不受影響。"""
+    web.require_super_admin(pb_session, "僅 admin 可修改 ngrok 設定")
+    if tunnels.in_use(tunnels.NGROK):
+        raise HTTPException(status_code=409, detail="請先停止 ngrok 再清除憑證")
+    try:
+        connection_settings.clear_ngrok_config()
+    except OSError as e:
+        logger.error(f"ngrok 憑證清除失敗: {e}")
+        raise HTTPException(status_code=500, detail="ngrok 憑證清除失敗")
+    return {"message": "ngrok 憑證已清除"}
 
 
 def _traffic_policy_summary(policy: Optional[Dict[str, Any]]) -> Dict[str, Any]:
@@ -129,34 +154,26 @@ async def start_ngrok(request: schemas.NgrokStartRequest, http_request: Request,
     # 優先使用 uvicorn 實際監聽的 port，避免與 PORT 設定不一致
     server = http_request.scope.get("server")
     port = server[1] if server and server[1] else (request.port or config.NGROK_DEFAULT_PORT)
-    if cloudflared_manager.is_running():
-        raise HTTPException(status_code=409, detail="Cloudflare Tunnel 執行中，請先停止再啟動 ngrok")
-    token = connection_settings.load_ngrok_token()
-    if token is None:
-        raise HTTPException(status_code=400, detail="請先設定 ngrok Auth Token，或透過環境變數 NGROK_AUTHTOKEN 注入")
+    loop = asyncio.get_running_loop()
     try:
-        traffic_policy = ngrok_policy.load_policy(config.NGROK_TRAFFIC_POLICY_FILE)
-    except ngrok_policy.PolicyValidationError as e:
-        # 不在防護規則壞掉時默默以「沒有防護」啟動
-        raise HTTPException(status_code=400, detail=f"ngrok Traffic Policy 有誤，請先修正：{e}")
-    try:
-        loop = asyncio.get_running_loop()
-        public_url = await loop.run_in_executor(
-            None, functools.partial(ngrok_manager.start_tunnel, port, token, connection_settings.load_ngrok_domain(), traffic_policy)
-        )
-        return {
-            "active": True,
-            "public_url": public_url,
-            "traffic_policy": traffic_policy is not None,
-            "message": "ngrok 隧道啟動成功" + ("（已套用 Traffic Policy）" if traffic_policy else ""),
-        }
-    except RuntimeError as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        public_url = await loop.run_in_executor(None, tunnels.start, tunnels.NGROK, port)
+    except tunnels.TunnelError as e:
+        raise HTTPException(status_code=e.status, detail=str(e))
+    has_policy = bool(ngrok_policy.load_policy_text(config.NGROK_TRAFFIC_POLICY_FILE).strip())
+    return {
+        "active": True,
+        "public_url": public_url,
+        "traffic_policy": has_policy,
+        "message": "ngrok 隧道啟動成功" + ("（已套用 Traffic Policy）" if has_policy else ""),
+    }
 
 
 @router.post(f"{config.API_ADMIN_PREFIX}/ngrok/stop", tags=["Ngrok"])
 async def stop_ngrok(pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, Any]:
     web.require_auth(pb_session)
     loop = asyncio.get_running_loop()
-    await loop.run_in_executor(None, ngrok_manager.stop_tunnel)
+    try:
+        await loop.run_in_executor(None, tunnels.stop, tunnels.NGROK)
+    except tunnels.TunnelError as e:
+        raise HTTPException(status_code=e.status, detail=str(e))
     return {"active": False, "public_url": None, "message": "ngrok 隧道已關閉"}

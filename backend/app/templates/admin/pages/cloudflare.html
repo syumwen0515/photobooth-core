@@ -12,14 +12,16 @@
                     <div class="pt-4 space-y-3">
                         <div class="flex items-center justify-between flex-wrap gap-3">
                             <div class="flex items-center gap-2">
-                                <span id="cfDot" class="inline-block w-2 h-2 rounded-full"></span>
+                                <span id="cfDot" class="status-dot"></span>
                                 <span id="cfStatus" class="text-sm font-light text-wa-blue">未啟動</span>
+                                <span id="cfChecked" class="text-xs text-wa-blue font-light"></span>
                             </div>
                             <div class="flex items-center gap-2">
                                 <button id="cfStartBtn" class="btn-primary" data-i18n="cf.start">啟動 Cloudflare</button>
                                 <button id="cfStopBtn" class="hidden btn-danger" data-i18n="cf.stop">停止</button>
                             </div>
                         </div>
+                        <p id="cfNotice" class="access-warning text-xs font-light hidden"></p>
                         <div id="cfBinaryRow" class="flex items-center gap-2 field-row">
                             <span class="text-xs text-wa-blue font-light whitespace-nowrap">cloudflared</span>
                             <span id="cfBinaryStatus" class="text-xs text-wa-gray font-light flex-1"></span>
@@ -55,6 +57,10 @@
                             <pre id="cfOutput" class="cf-output"></pre>
                         </details>
                         <p id="cfHint" class="text-xs text-wa-blue/70 font-light"></p>
+                        <div id="cfActions" class="hidden cf-admin-row flex items-center gap-2 card-actions">
+                            <button id="cfClearBtn" class="hidden btn-danger" data-i18n="btn.clearCredentials">清除憑證</button>
+                            <button id="cfSaveBtn" class="btn-primary" data-i18n="btn.save">儲存</button>
+                        </div>
                     </div>
                 </div>
             </div>

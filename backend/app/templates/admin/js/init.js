@@ -17,6 +17,7 @@
         loadGallerySettings();
         loadSelfieSettings();
         loadTemplates();
+        loadTunnelStatus();
         loadNgrokStatus();
         loadCloudflareStatus();
         loadLineConfig();
@@ -40,6 +41,12 @@
         document.getElementById('announcementContent').addEventListener('input', updateAnnouncementCharCount);
         document.getElementById('copyWebhookBtn').addEventListener('click', copyWebhookUrl);
         bindLoadingAction('saveLineConfigBtn', 'btn.saveApply', saveLineConfig);
+        bindLoadingAction('lineVerifyBtn', 'line.verify', verifyLine);
+        document.getElementById('lineClearBtn').addEventListener('click', clearLineCredentials);
+        bindLoadingAction('ngrokSaveBtn', 'btn.save', saveNgrokSettings);
+        document.getElementById('ngrokClearBtn').addEventListener('click', clearNgrokCredentials);
+        bindLoadingAction('cfSaveBtn', 'btn.save', saveCloudflareSettings);
+        document.getElementById('cfClearBtn').addEventListener('click', clearCloudflareCredentials);
         document.getElementById('ngrokStartBtn').addEventListener('click', startNgrok);
         document.getElementById('ngrokPolicyTemplate').addEventListener('change', _showPolicyTemplateHint);
         document.getElementById('ngrokPolicyInsertBtn').addEventListener('click', insertNgrokPolicyTemplate);
@@ -58,7 +65,7 @@
         document.getElementById('cfModeSelect').addEventListener('change', updateCloudflareFormRows);
         document.getElementById('cfTokenToggle').addEventListener('click', toggleCfTokenVisibility);
         document.getElementById('copyCfUrlBtn').addEventListener('click', () => {
-            const url = _cf?.public_url;
+            const url = tunnelIsUp(tunnelState('cloudflare')) && _tunnel.public_url;
             if (url) navigator.clipboard.writeText(url);
         });
         bindLoadingAction('saveGalleryBtn', 'btn.saveApply', saveGallerySettings);
@@ -76,7 +83,6 @@
         document.getElementById('templateUploadFile').addEventListener('change', e => uploadTemplate(e.target));
         initTemplateEditor();
         document.getElementById('statsResetBtn').addEventListener('click', resetStats);
-        document.getElementById('kioskLink').textContent = kioskUrl();
         document.getElementById('copyKioskBtn').addEventListener('click', copyKioskUrl);
         document.getElementById('openFolderBtn').addEventListener('click', openIncomingFolder);
         document.getElementById('incomingUploadFile').addEventListener('change', e => uploadIncomingPhotos(e.target));

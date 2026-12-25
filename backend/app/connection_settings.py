@@ -26,17 +26,12 @@ def active_tunnel_url() -> Optional[str]:
 
 
 # ── ngrok Token 儲存（優先序低於環境變數 NGROK_AUTHTOKEN）────
+def ngrok_env_token() -> Optional[str]:
+    return os.getenv("NGROK_AUTHTOKEN") or os.getenv("NGROK_AUTH_TOKEN") or None
+
+
 def load_ngrok_token() -> Optional[str]:
-    env_token = os.getenv("NGROK_AUTHTOKEN") or os.getenv("NGROK_AUTH_TOKEN")
-    if env_token:
-        return env_token
-    if config.NGROK_CONFIG_FILE.exists():
-        try:
-            cfg = json.loads(config.NGROK_CONFIG_FILE.read_text(encoding="utf-8"))
-            return cfg.get("auth_token") or None
-        except Exception:
-            pass
-    return None
+    return ngrok_env_token() or _read_ngrok_config().get("auth_token") or None
 
 
 def _read_ngrok_config() -> Dict[str, Any]:
@@ -55,6 +50,18 @@ def _write_ngrok_config(cfg: Dict[str, Any]) -> None:
     app_state.log_redactor.invalidate_secrets()
 
 
+def ngrok_has_stored() -> bool:
+    """後台是否存有可以清除的 Token 或網域（不含環境變數）。"""
+    cfg = _read_ngrok_config()
+    return bool(cfg.get("auth_token") or cfg.get("domain"))
+
+
+def clear_ngrok_config() -> None:
+    config.NGROK_CONFIG_FILE.unlink(missing_ok=True)
+    ngrok_manager.forget_token()
+    app_state.log_redactor.invalidate_secrets()
+
+
 def save_ngrok_token(auth_token: str) -> None:
     cfg = _read_ngrok_config()
     cfg["auth_token"] = auth_token
@@ -62,13 +69,17 @@ def save_ngrok_token(auth_token: str) -> None:
 
 
 # ── ngrok 自訂網域（優先序低於環境變數 NGROK_DOMAIN）────
+def ngrok_env_domain() -> Optional[str]:
+    try:
+        return ngrok_manager.normalize_domain(os.getenv("NGROK_DOMAIN"))
+    except ValueError:
+        logger.warning("⚠️ NGROK_DOMAIN 格式不正確，已忽略")
+        return None
+
+
 def load_ngrok_domain() -> Optional[str]:
-    env_domain = os.getenv("NGROK_DOMAIN", "").strip()
-    if env_domain:
-        try:
-            return ngrok_manager.normalize_domain(env_domain)
-        except ValueError:
-            logger.warning("⚠️ NGROK_DOMAIN 格式不正確，已忽略")
+    if env_domain := ngrok_env_domain():
+        return env_domain
     try:
         return ngrok_manager.normalize_domain(_read_ngrok_config().get("domain"))
     except ValueError:
@@ -95,6 +106,17 @@ def read_cloudflare_config() -> Dict[str, Any]:
 
 def write_cloudflare_config(cfg: Dict[str, Any]) -> None:
     atomic_write_json(config.CLOUDFLARE_CONFIG_FILE, cfg, indent=None)
+    app_state.log_redactor.invalidate_secrets()
+
+
+def cloudflare_has_stored() -> bool:
+    """後台是否存有可以清除的 Token 或網域（不含環境變數）。"""
+    cfg = read_cloudflare_config()
+    return bool(cfg.get("token") or cfg.get("hostname"))
+
+
+def clear_cloudflare_config() -> None:
+    config.CLOUDFLARE_CONFIG_FILE.unlink(missing_ok=True)
     app_state.log_redactor.invalidate_secrets()
 
 
@@ -137,12 +159,18 @@ def cloudflare_settings() -> Tuple[str, Optional[str], Optional[str]]:
 
 
 # ── LINE BOT 設定儲存 ────────────────────────────────────────
-def load_line_config() -> Optional[Dict[str, str]]:
-    # 環境變數優先序高於 JSON 檔案（適合生產部署，避免 token 明文落盤）
+def line_env_config() -> Optional[Dict[str, str]]:
     env_secret = os.getenv("LINE_CHANNEL_SECRET", "").strip()
     env_token = os.getenv("LINE_CHANNEL_ACCESS_TOKEN", "").strip()
     if env_secret and env_token:
         return {"channel_secret": env_secret, "channel_access_token": env_token}
+    return None
+
+
+def load_line_config() -> Optional[Dict[str, str]]:
+    # 環境變數優先序高於 JSON 檔案（適合生產部署，避免 token 明文落盤）
+    if env_config := line_env_config():
+        return env_config
     if config.LINE_CONFIG_FILE.exists():
         try:
             cfg = json.loads(config.LINE_CONFIG_FILE.read_text(encoding="utf-8"))
@@ -160,6 +188,19 @@ def save_line_config(channel_secret: str, channel_access_token: str) -> None:
         indent=None,
     )
     app_state.log_redactor.invalidate_secrets()
+
+
+def clear_line_config() -> None:
+    config.LINE_CONFIG_FILE.unlink(missing_ok=True)
+    app_state.log_redactor.invalidate_secrets()
+
+
+def verify_line_bot() -> Dict[str, Any]:
+    """向 LINE 確認目前使用的 Access Token，並記住結果（同步，會連網）。"""
+    cfg = load_line_config()
+    if cfg is None or not line_bot.is_configured():
+        return line_bot.verification()
+    return line_bot.set_verification(line_bot.check_access_token(cfg["channel_access_token"]))
 
 
 def get_public_base_url() -> str:

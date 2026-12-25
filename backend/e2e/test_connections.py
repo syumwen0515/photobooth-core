@@ -1,0 +1,125 @@
+"""後台連線頁：通道狀態更新、中斷提醒、憑證的儲存與清除、平板網址。外網通道與 LINE 以假回應代替。"""
+
+import re
+
+import pytest
+from playwright.sync_api import expect
+
+from conftest import log_in
+
+STATUS = "**/api/admin/tunnel/status"
+URL = "https://photo.example.com"
+STOPPED = {
+    "provider": None, "state": "stopped", "public_url": None, "public_base_url": "", "temporary": False,
+    "url_changed": False, "attempt": 0, "max_attempts": 10, "retry_in": None, "last_error": None, "checked_at": 1,
+}
+RUNNING = {**STOPPED, "provider": "ngrok", "state": "running", "public_url": URL, "public_base_url": URL}
+
+
+@pytest.fixture(scope="module")
+def session(browser, server):
+    """整個檔案共用一次登入，避免碰到登入次數限制。"""
+    context = browser.new_context(base_url=server, locale="zh-TW")
+    context.route(re.compile(r"^https?://(?!127\.0\.0\.1[:/])"), lambda route: route.abort())
+    log_in(context.new_page())
+    state = context.storage_state()
+    context.close()
+    return state
+
+
+@pytest.fixture
+def admin(new_page, session):
+    """通道狀態由 show() 與 refresh() 指定；refresh() 會立刻重新查詢，不必等 30 秒。"""
+    page = new_page(viewport={"width": 390, "height": 844}, storage_state=session)
+    status = dict(STOPPED)
+    page.route(STATUS, lambda route: route.fulfill(json=status) if status else route.abort())
+
+    def show(page_id, **changes):
+        status.clear()
+        status.update(changes)
+        page.goto("about:blank")
+        page.goto(f"/admin#{page_id}", wait_until="domcontentloaded")
+        page.wait_for_selector(f"#page-{page_id}:visible .wa-card:visible")
+
+    def refresh(**changes):
+        status.clear()
+        status.update(changes)
+        page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+
+    page.show, page.refresh = show, refresh
+    return page
+
+
+def test_overview_follows_the_tunnel_while_the_page_stays_open(admin):
+    admin.show("overview", **RUNNING)
+    tile, attention = admin.locator("#ovTiles"), admin.locator("#ovAttention")
+    expect(tile).to_contain_text("ngrok · 已啟動")
+    expect(tile).to_contain_text(re.compile(r"\d\d:\d\d:\d\d 確認"))
+    admin.refresh(**{**RUNNING, "state": "retrying", "public_url": None, "attempt": 1, "retry_in": 15, "last_error": "no network"})
+    expect(attention).to_contain_text("第 2／10 次自動重試在 15 秒後（原因：no network）")
+    expect(tile).not_to_contain_text("已啟動")
+    admin.refresh(**{**RUNNING, "url_changed": True})
+    expect(attention).to_contain_text("QR code 已失效")
+    admin.refresh()  # 查詢失敗：不能繼續顯示一切正常
+    expect(attention).to_contain_text("無法更新外網通道狀態")
+
+
+def test_tunnel_buttons_follow_the_state(admin):
+    admin.show("ngrok", **RUNNING)
+    start, stop = admin.locator("#ngrokStartBtn"), admin.locator("#ngrokStopBtn")
+    expect(stop).to_have_text("停止")
+    expect(start).to_be_hidden()
+    expect(admin.locator("#ngrokActions")).to_be_hidden()
+    admin.refresh(**{**RUNNING, "state": "retrying", "retry_in": 5})
+    expect(start).to_have_text("立即重試")
+    expect(stop).to_have_text("停止重試")
+    admin.refresh(**{**RUNNING, "state": "stopping"})
+    expect(stop).to_be_disabled()
+    admin.refresh(**{**STOPPED, "provider": "cloudflare", "state": "starting"})
+    expect(start).to_be_disabled()  # 另一個通道正在啟動
+    admin.refresh(**STOPPED)
+    expect(start).to_be_enabled()
+    expect(start).to_have_text("啟動 ngrok")
+
+
+def test_ngrok_settings_are_saved_and_cleared_without_starting(admin):
+    admin.show("ngrok", **STOPPED)
+    admin.fill("#ngrokTokenInput", "e2e-token-value")
+    admin.fill("#ngrokDomainInput", "e2e.example.com")
+    admin.refresh(**RUNNING)  # 狀態改變會重新讀取設定，不能蓋掉還沒儲存的內容
+    admin.refresh(**STOPPED)
+    expect(admin.locator("#ngrokActions")).to_have_attribute("data-unsaved", re.compile("2"))
+    admin.click("#ngrokSaveBtn")
+    expect(admin.locator("#ngrokTokenSaved")).to_be_visible()
+    expect(admin.locator("#ngrokTokenInput")).to_have_value("")
+    expect(admin.locator("#ngrokDomainInput")).to_have_value("e2e.example.com")
+    admin.click("#ngrokClearBtn")
+    admin.click("#confirmAcceptBtn")
+    expect(admin.locator("#ngrokClearBtn")).to_be_hidden()
+    expect(admin.locator("#ngrokTokenSaved")).to_be_hidden()
+    expect(admin.locator("#ngrokDomainInput")).to_have_value("")
+
+
+def test_line_shows_whether_the_credentials_work(admin):
+    line = {"configured": True, "webhook_url": "", "from_env": False, "has_stored": True, "signature_rejected": False,
+            "verification": {"state": "verified", "name": "風嶺拍貼機", "detail": None, "checked_at": 1}}
+    admin.route("**/api/admin/line/config", lambda route: route.fulfill(json=line))
+    admin.show("line", **STOPPED)
+    expect(admin.locator("#lineStatus")).to_have_text("驗證成功：風嶺拍貼機")
+    line["verification"] = {"state": "invalid", "name": None, "detail": "x", "checked_at": 2}
+    admin.route("**/api/admin/line/verify", lambda route: route.fulfill(json={"verification": line["verification"]}))
+    admin.click("#lineVerifyBtn")
+    expect(admin.locator("#lineStatus")).to_have_text("憑證無效")
+    expect(admin.locator("#lineNotice")).to_contain_text("請重新填入")
+    line.update(from_env=True, has_stored=False)
+    admin.show("line", **STOPPED)
+    expect(admin.locator("#lineChannelSecret")).to_be_disabled()
+    expect(admin.locator("#saveLineConfigBtn")).to_be_hidden()
+
+
+def test_kiosk_address_prefers_the_public_one(admin):
+    admin.show("selfie", **STOPPED)
+    expect(admin.locator("#kioskWarning")).to_contain_text("平板不能用")
+    admin.refresh(**RUNNING)
+    expect(admin.locator("#kioskLink")).to_have_text(f"{URL}/app?kiosk=1")
+    expect(admin.locator("#kioskWarning")).to_be_hidden()

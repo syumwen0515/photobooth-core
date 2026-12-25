@@ -14,7 +14,12 @@ logger = logging.getLogger(__name__)
 
 _tunnel = None
 _start_lock = threading.Lock()  # 避免兩個人同時按啟動而建立兩條隧道
+_session_lost = False  # agent 與 ngrok 的連線中斷（程序還在，agent 會自己重連）
 _tunnel_options: dict = {}  # 建立隧道時送給 agent 的選項（即時更新 policy 時沿用）
+
+# agent 日誌裡代表連線中斷與恢復的訊息
+_SESSION_LOST_MESSAGES = ("starting reconnect loop", "failed to reconnect session", "heartbeat timeout")
+_SESSION_RESTORED_MESSAGES = ("client session established", "tunnel session started")
 
 _DOMAIN_RE = re.compile(r"^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
 
@@ -48,6 +53,20 @@ def domain_option_candidates(domain: str, pyngrok_config) -> list:
     return [domain_opts, hostname_opts, url_opts]
 
 
+def _on_agent_log(log) -> None:
+    """pyngrok 每收到一行 agent 日誌就呼叫；斷線時程序還在，只能從日誌得知。"""
+    global _session_lost
+    message = str(getattr(log, "msg", None) or "")
+    if any(text in message for text in _SESSION_RESTORED_MESSAGES):
+        if _session_lost:
+            logger.info("✓ ngrok 已重新連線")
+        _session_lost = False
+    elif any(text in message for text in _SESSION_LOST_MESSAGES):
+        if not _session_lost:
+            logger.warning("⚠ ngrok 連線中斷，正在自動重新連線")
+        _session_lost = True
+
+
 def start_tunnel(
     port: int = 8000,
     auth_token: Optional[str] = None,
@@ -65,7 +84,7 @@ def start_tunnel(
 def _start_tunnel_locked(
     port: int, auth_token: Optional[str], domain: Optional[str], traffic_policy: Optional[dict],
 ) -> str:
-    global _tunnel, _tunnel_options
+    global _tunnel, _tunnel_options, _session_lost
 
     try:
         from pyngrok import ngrok, conf, exception as ngrok_exc
@@ -78,6 +97,8 @@ def _start_tunnel_locked(
     resolved_token = auth_token or os.getenv("NGROK_AUTHTOKEN") or os.getenv("NGROK_AUTH_TOKEN")
     if resolved_token:
         conf.get_default().auth_token = resolved_token
+    conf.get_default().log_event_callback = _on_agent_log
+    _session_lost = False
 
     extra = {"traffic_policy": traffic_policy} if traffic_policy else {}
     try:
@@ -101,8 +122,12 @@ def _start_tunnel_locked(
         if traffic_policy:
             logger.info("✓ ngrok Traffic Policy 已套用")
         return _tunnel.public_url
-    except ngrok_exc.PyngrokNgrokError as e:
+    except ngrok_exc.PyngrokError as e:
         _tunnel = None
+        try:
+            ngrok.kill()  # 不留下沒有隧道的 agent：下次啟動才會用新的 Token 與設定
+        except Exception:
+            pass
         raise RuntimeError(f"ngrok 啟動失敗: {_agent_error_detail(e)}") from e
 
 
@@ -171,7 +196,7 @@ def _live_tunnel():
     from pyngrok import process
     if process.is_process_running(ngrok_path):
         return tunnel
-    logger.warning("ngrok 程序已結束，隧道不再可用；請到後台重新啟動")
+    logger.warning("ngrok 程序已結束，隧道不再可用")
     _tunnel = None
     _tunnel_options = {}
     return None
@@ -211,6 +236,20 @@ def get_tunnel_url() -> Optional[str]:
     if url.startswith("http://"):
         url = "https://" + url[7:]
     return url
+
+
+def is_connected() -> bool:
+    """隧道存在，且 agent 目前連得上 ngrok。"""
+    return _live_tunnel() is not None and not _session_lost
+
+
+def forget_token() -> None:
+    """清除已載入記憶體的 Token（後台清除憑證與系統重置）。"""
+    try:
+        from pyngrok import conf
+        conf.get_default().auth_token = None
+    except Exception:
+        pass
 
 
 def is_active() -> bool:

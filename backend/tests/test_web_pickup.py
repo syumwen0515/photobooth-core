@@ -15,11 +15,11 @@ from app import app_state, config, main, middleware, pickup_codes, rate_limits, 
 
 class NormalizePickupCodeTests(unittest.TestCase):
     def test_accepts_standard_and_tolerant_input(self):
-        self.assertEqual(pickup_codes._normalize_pickup_code("ABCDEF"), "ABCDEF")
-        self.assertEqual(pickup_codes._normalize_pickup_code(" abc def "), "ABCDEF")
-        self.assertEqual(pickup_codes._normalize_pickup_code("abc-def"), "ABCDEF")
-        self.assertEqual(pickup_codes._normalize_pickup_code("ＡＢＣ２３４"), "ABC234")   # 全形
-        self.assertEqual(pickup_codes._normalize_pickup_code("abcd2345"), "ABCD2345")     # 8 碼
+        self.assertEqual(pickup_codes.normalize_pickup_code("ABCDEF"), "ABCDEF")
+        self.assertEqual(pickup_codes.normalize_pickup_code(" abc def "), "ABCDEF")
+        self.assertEqual(pickup_codes.normalize_pickup_code("abc-def"), "ABCDEF")
+        self.assertEqual(pickup_codes.normalize_pickup_code("ＡＢＣ２３４"), "ABC234")   # 全形
+        self.assertEqual(pickup_codes.normalize_pickup_code("abcd2345"), "ABCD2345")     # 8 碼
 
     def test_rejects_everything_outside_allowlist(self):
         for value in (
@@ -29,14 +29,12 @@ class NormalizePickupCodeTests(unittest.TestCase):
             "ABCDEＩ",           # 全形 I 轉半形後是易混淆字元
             "A" * 33, None, 123, ["ABCDEF"],
         ):
-            self.assertIsNone(pickup_codes._normalize_pickup_code(value), repr(value))
+            self.assertIsNone(pickup_codes.normalize_pickup_code(value), repr(value))
 
-    def test_line_lookup_stays_strict(self):
+    def test_line_lookup_takes_normalized_codes_only(self):
         with patch.dict(pickup_codes.code_to_file, {"ABCDEF": "photo.jpg"}, clear=True):
-            self.assertEqual(pickup_codes.lookup_code(" abcdef "), "photo.jpg")
-            # LINE 會把輸入原樣放進網址，所以不接受需要正規化的寫法
+            self.assertEqual(pickup_codes.lookup_code("ABCDEF"), "photo.jpg")
             self.assertIsNone(pickup_codes.lookup_code("abc def"))
-            self.assertIsNone(pickup_codes.lookup_code("<b>ABCDEF"))
 
 
 class WebPickupTests(unittest.TestCase):

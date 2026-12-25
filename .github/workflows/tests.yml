@@ -85,7 +85,7 @@ jobs:
           foreach ($dir in 'incoming', 'thumbs', 'fonts', 'templates', 'bg') { New-Item -ItemType Directory -Force "$storage\$dir" | Out-Null }
           $files = @('line_config.json', 'ngrok_config.json', 'accounts.json', 'gallery_config.json', 'index_text.json',
             'fonts_meta.json', 'announcement_config.json', 'selfie_config.json', 'templates.json', 'system_settings.json',
-            'cloudflare_tunnel.json', 'gallery_hidden.json', 'photo_stats.json', 'ngrok_traffic_policy.yml', 'favicon.ico',
+            'cloudflare_tunnel.json', 'tunnel_state.json', 'gallery_hidden.json', 'photo_stats.json', 'ngrok_traffic_policy.yml', 'favicon.ico',
             'bg\bg.jpg', 'bg\bg.webp', 'incoming\a.jpg', 'incoming\b.jpeg', 'incoming\c.png', 'incoming\d.webp', 'incoming\e.heic',
             'thumbs\t.webp', 'fonts\f.ttf', 'templates\t.png')
           foreach ($name in $files) { Set-Content "$storage\$name" 'old data' }

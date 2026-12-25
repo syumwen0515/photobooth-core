@@ -127,6 +127,7 @@ backend/app/
 ├── connection_settings.py ← ngrok、Cloudflare、LINE 的設定讀寫與公開網址
 ├── runtime_settings.py ← 後台可即時調整的設定（環境變數優先、驗證上下限）
 ├── settings_cli.py  ← 伺服器上查看／重設系統參數（被擋在後台外時 reset-access）
+├── tunnels.py       ← ngrok 與 Cloudflare 共用的啟動／停止、重開後恢復、中斷重試與狀態（只從這裡操作通道）
 ├── ngrok_manager.py ← pyngrok 隧道生命週期（含 Traffic Policy 即時更新、程序存活檢查）
 ├── ngrok_policy.py  ← 後台編輯的 ngrok Traffic Policy YAML：驗證、儲存、範本
 ├── cloudflared_manager.py ← Cloudflare Tunnel：cloudflared 子程序、輸出解析（網址／ingress）、下載驗證
@@ -171,6 +172,8 @@ backend/app/
 - 浮水印文字變更時，呼叫 `invalidate_public_thumbs()` 刪除所有 `pub_*.webp`；啟動時 `sync_wm_font_cache()` 比對 `THUMB_DIR/wm_font.marker`，浮水印字型改變也會清快取；`/api/gallery` 回應帶 `wm_version`（`md5(浮水印文字|字型路徑)` 前 8 碼），前端縮圖 URL 帶 `?v={wm_version}` 使瀏覽器快取同步失效
 
 - `storage/gallery_hidden.json` — 不公開的照片檔名；刪除照片時一併移除
+
+- `storage/tunnel_state.json` — 外網通道是否執行中與上次的網址，由 `tunnels.py` 寫入；還原備份時保留目前這台的狀態
 
 **活動統計：**
 - `storage/photo_stats.json` — 各日張數、取件數與版型使用次數；系統重置會清除，刪除照片不會減少已累計的張數
@@ -238,6 +241,12 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 
 | 日期 | 決策 | 原因 |
 |------|------|------|
+| 2026-12-25 | 通道操作集中到 `tunnels.py`：停止服務時還在執行就於重開後恢復，手動停止不恢復；意外中斷重試 10 次（約 30 分鐘）後改為總覽警告；進行中的操作未完成前，另一個操作回 409 | 使用者同意。原本斷線或重開後沒人發現，客人就打不開網址；一直重試則會掩蓋真正的問題 |
+| 2026-12-25 | Cloudflare 是否已連線改看 cloudflared 的 `/ready`；後台每 30 秒查 `/api/admin/tunnel/status`，此查詢不延長登入時間 | 使用者同意。程序還在不代表連得上；定時查詢若延長登入，後台就永遠不會自動登出 |
+| 2026-12-25 | LINE 憑證儲存時向 LINE 驗證：無效不儲存，連不到仍儲存並標示尚未驗證。Channel Secret 只能在收到第一則訊息時確認 | 使用者同意。原本填錯也顯示已設定，要等客人反應才知道 |
+| 2026-12-25 | LINE、ngrok、Cloudflare 可在後台清除憑證；由環境變數提供的欄位鎖定並註明來源 | 使用者同意。原本改了後台的值卻不生效，也無法移除已存的憑證 |
+| 2026-12-25 | LINE BOT 只查像取件碼的文字（可含空格、連字號、全形）；一對一的其他訊息回說明，群組不回；沒有外網網址時請客人到現場取件頁；出錯只記錄 | 使用者同意。聊天內容原本也會算成查詢失敗，群組會被洗版 |
+| 2026-12-25 | ngrok 範本的每分鐘上限由 300 提高到 3000 | 使用者同意。同一場地 Wi-Fi 的客人共用一個 IP，原本的額度幾個人就會用完 |
 | 2026-12-25 | 自拍結果頁在平板與電腦顯示成品，手機不顯示；自己的手機先看到下載頁按鈕，共用平板先看到 QR code。手機以 `pb-last-pickup` 記住最近一次取件碼，共用平板不記錄 | 使用者同意。原本重新整理後取件碼就消失；手機放成品會讓這一頁太長，使用者要求不放 |
 | 2026-12-25 | 相簿照片可拖曳調整裁切位置：前端送原圖與 `positions`（每張 [x, y]，0～1），仍由 `composite_service.compose` 裁切 | 使用者同意。規則不變（填滿、不留白），只是讓客人事先看到並選擇裁掉哪一邊 |
 | 2026-12-25 | 張數與版型不符時 `/composite` 回 409、版型已刪除回 404；自拍頁保留已拍的照片並說明要補拍、拿掉或重選 | 使用者同意。後台中途改版型時，客人原本只看到「合成失敗」，重試也不會成功 |

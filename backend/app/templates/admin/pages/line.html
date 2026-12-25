@@ -11,9 +11,10 @@
                 <div class="px-5 pb-5 space-y-4">
                     <div class="pt-4 space-y-3">
                         <div class="flex items-center gap-2">
-                            <span id="lineDot" class="inline-block w-2 h-2 rounded-full"></span>
+                            <span id="lineDot" class="status-dot"></span>
                             <span id="lineStatus" class="text-sm font-light text-wa-blue">未設定</span>
                         </div>
+                        <p id="lineNotice" class="access-warning text-xs font-light hidden"></p>
                         <div id="lineWebhookRow" class="hidden">
                             <p class="text-xs text-wa-blue font-light mb-1" data-i18n="line.webhookLabel">Webhook URL（貼入 LINE Developers Console）</p>
                             <div class="flex items-center gap-2">
@@ -30,10 +31,12 @@
                             <input id="lineAccessToken" type="password" class="wa-input" data-i18n-placeholder="line.tokenPlaceholder">
                         </div>
                         <div class="flex items-center gap-2 card-actions">
+                            <button id="lineClearBtn" class="hidden btn-danger" data-i18n="btn.clearCredentials">清除憑證</button>
+                            <button id="lineVerifyBtn" class="hidden btn-secondary" data-i18n="line.verify">重新測試</button>
                             <button id="saveLineConfigBtn" class="btn-primary" data-i18n="btn.saveApply">儲存並套用</button>
                         </div>
                         <p class="text-xs text-wa-blue/70 font-light" data-i18n="line.hint">
-                            訪客傳送 6 碼取件碼給 LINE BOT，即可收到照片。<br>
+                            訪客傳送取件碼給 LINE BOT，即可收到照片。<br>
                             需搭配 ngrok 或公開網址，LINE 才能連入 Webhook。
                         </p>
                     </div>

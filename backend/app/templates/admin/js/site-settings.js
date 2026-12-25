@@ -43,7 +43,17 @@
     // 自拍活動與模板
     // ═══════════════════════════════════════════════
     function kioskUrl() {
-        return `${window.location.origin}/app?kiosk=1`;
+        return `${_tunnel?.public_base_url || window.location.origin}/app?kiosk=1`;
+    }
+
+    // 優先用外網網址；只有本機或沒有 HTTPS 的位址時，說明平板會遇到什麼問題
+    function renderKioskUrl() {
+        const url = new URL(kioskUrl());
+        document.getElementById('kioskLink').textContent = url.href;
+        const local = /^(localhost|127\.|\[::1\])/.test(url.hostname);
+        const warning = document.getElementById('kioskWarning');
+        warning.textContent = _tunnel && (local || url.protocol !== 'https:') ? `⚠ ${t(local ? 'selfie.kioskLocal' : 'selfie.kioskHttp')}` : '';
+        warning.classList.toggle('hidden', !warning.textContent);
     }
 
     async function copyKioskUrl() {
