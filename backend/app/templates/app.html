@@ -129,12 +129,11 @@
         .btn-primary { background: rgba(var(--pb-ink), 0.82); color: var(--pb-on-ink); border-color: transparent; }
         .actions { display: flex; flex-direction: column; gap: 10px; }
         .result-layout, .result-pickup, .result-code-group { display: flex; flex-direction: column; gap: 14px; }
-        .result-photo { display: block; max-width: 100%; max-height: 58svh; margin: 0 auto; border-radius: 4px; box-shadow: 0 4px 24px var(--pb-shadow); }
+        .result-photo { display: block; max-width: 100%; max-height: 42svh; margin: 0 auto; border-radius: 4px; box-shadow: 0 4px 24px var(--pb-shadow); }
         /* 自己的手機先看到取件按鈕；共用平板先看到 QR code */
         .kiosk .result-qr-group { order: -1; }
         /* 固定在畫面上的裝飾會疊在 QR code 上，影響掃描 */
         .showing-result .bottom-label, .showing-result .frame-wrapper { display: none; }
-        .kiosk .result-photo { max-height: 42svh; }
         .result-code { text-align: center; font-size: 1.4rem; letter-spacing: 0.2em; font-weight: 400; }
         .result-qr { display: block; width: min(100%, 240px); height: auto; margin: 0 auto; image-rendering: pixelated; }
         .result-qr-group { display: flex; flex-direction: column; gap: 10px; }
@@ -143,8 +142,11 @@
         @media (orientation: landscape) and (min-width: 700px) {
             .showing-result .bottom-label, .showing-result .frame-wrapper { display: block; }
             .app-card.result-active { max-width: 760px; }
-            .result-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 280px); gap: 32px; align-items: center; }
-            .result-photo, .kiosk .result-photo { max-height: 74svh; }
+            .with-photo, .result-layout:not(.with-photo) .result-pickup { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 280px); column-gap: 32px; align-items: center; }
+            .result-photo { max-height: 74svh; }
+            /* 手機橫放：沒有成品，QR code 在左、其餘在右 */
+            .result-layout:not(.with-photo) .result-qr-group { grid-column: 1; grid-row: 1 / span 3; }
+            .result-layout:not(.with-photo) .result-pickup > :not(.result-qr-group) { grid-column: 2; }
         }
 
         @keyframes fadeUp {
@@ -229,10 +231,10 @@
 
     <section id="view-result" hidden>
         <p class="hint" data-i18n="app.result">拍貼完成</p>
-        <div class="result-layout">
+        <div id="result-layout" class="result-layout">
             <img id="result-photo" class="result-photo" data-i18n-alt="app.photoAlt" alt="你的拍貼" hidden>
             <div class="result-pickup">
-                <a id="result-link" class="btn btn-primary result-link" data-i18n="app.openPickup">前往下載頁</a>
+                <a id="result-link" class="btn btn-primary result-link" data-i18n="app.openPickup">查看並下載照片</a>
                 <div class="result-code-group">
                     <p class="hint" data-i18n="app.pickupCode">取件碼</p>
                     <p id="result-code" class="result-code"></p>
@@ -338,7 +340,7 @@
             'app.qrFail': 'QR code 產生失敗，請使用取件碼或連結。',
             'app.qrHint': '掃描 QR code 取件；掃描裝置需能連線至此網站。',
             'app.localHint': 'localhost 無法供其他裝置掃描取件，請改用可連線的 HTTPS 網址。',
-            'app.openPickup': '前往下載頁',
+            'app.openPickup': '查看並下載照片',
             'app.again': '再次拍攝',
         },
         'en': {
@@ -408,7 +410,7 @@
             'app.qrFail': 'QR code unavailable. Use the pickup code or link instead.',
             'app.qrHint': 'Scan the QR code to retrieve your photo. The scanning device must be able to reach this website.',
             'app.localHint': 'Other devices cannot scan a localhost link. Use a reachable HTTPS address instead.',
-            'app.openPickup': 'Go to download page',
+            'app.openPickup': 'View and download photo',
             'app.again': 'Take another',
         }
     };
@@ -1083,18 +1085,24 @@
         _resultUrl = null;
     }
 
-    /* 顯示成品；載入失敗時仍可用取件碼與 QR code 取件 */
+    /* 只在平板與電腦顯示成品：手機放成品會讓這一頁太長，客人到下載頁看。載入失敗時仍可用取件碼與 QR code 取件 */
+    var RESULT_PHOTO_SCREEN = window.matchMedia('(min-width: 700px) and (min-height: 600px)');
     var _resultUrl = null;
     async function showResultPhoto(code) {
+        var wanted = RESULT_PHOTO_SCREEN.matches;
+        $('result-layout').classList.toggle('with-photo', wanted);
+        if (!wanted) return;
         try {
             var r = await fetch('/api/photo/' + code + '/thumb', { headers: IMAGE_HEADERS });
-            if (!r.ok) return;
+            if (!r.ok) throw new Error('photo');
             var blob = await r.blob();
             if ($('result-code').textContent !== code) return;   /* 已經回到開始畫面 */
             _resultUrl = URL.createObjectURL(blob);
             $('result-photo').src = _resultUrl;
             $('result-photo').hidden = false;
-        } catch (e) {}
+        } catch (e) {
+            if ($('result-code').textContent === code) $('result-layout').classList.remove('with-photo');
+        }
     }
 
     function renderQr(url) {

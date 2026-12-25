@@ -82,12 +82,15 @@ def _photo(colours, size=(600, 300), name="p.png"):
     return {"name": name, "mimeType": "image/png", "buffer": buffer.getvalue()}
 
 
-def test_result_shows_the_photo_and_the_phone_remembers_it(event, new_page):
+def test_phone_result_fits_one_screen_and_the_code_is_remembered(event, new_page):
     page = new_page(viewport=PHONE, permissions=["camera"])
     _open_app(page, event)
     _shoot(page, 2)
     page.click("#btn-submit")
-    expect(page.locator("#result-photo")).not_to_have_js_property("naturalWidth", 0)
+    # 使用者要求：手機的結果頁不放成品，避免太長
+    page.wait_for_selector("#view-result:visible")
+    expect(page.locator("#result-photo")).to_be_hidden()
+    assert page.evaluate("document.documentElement.scrollHeight <= innerHeight")
     code = page.text_content("#result-code")
     link, qr = page.locator("#result-link").bounding_box(), page.locator("#result-qr").bounding_box()
     assert link["y"] < qr["y"]
@@ -110,6 +113,7 @@ def test_shared_tablet_keeps_no_code_and_resets_the_language(event, new_page):
     page.click("#btn-submit")
     page.wait_for_selector("#view-result:visible")
     expect(page.locator("#result-link")).to_be_hidden()
+    expect(page.locator("#result-photo")).not_to_have_js_property("naturalWidth", 0)
     assert page.evaluate("localStorage.getItem('pb-last-pickup')") is None
     page.clock.run_for(65_000)
     page.wait_for_selector("#view-select:visible")
