@@ -107,7 +107,7 @@ async def gate_customer_composite(request: Request, call_next):
         storage = storage_space.status()
         if storage["blocked"]:
             logger.warning("儲存空間不足，暫停受理自拍合成（剩餘 %s bytes）", storage["free_bytes"])
-            return JSONResponse({"detail": "系統儲存空間不足，請通知現場人員"}, status_code=503)
+            return JSONResponse({"detail": "系統儲存空間不足，請通知現場人員", "storage": True}, status_code=503)
     return await call_next(request)
 
 

@@ -238,6 +238,13 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 
 | 日期 | 決策 | 原因 |
 |------|------|------|
+| 2026-12-25 | 自拍結果頁先顯示成品；自己的手機先看到下載頁按鈕，共用平板先看到 QR code。手機以 `pb-last-pickup` 記住最近一次取件碼，共用平板不記錄 | 使用者同意。原本重新整理後取件碼就消失，也看不到成品 |
+| 2026-12-25 | 相簿照片可拖曳調整裁切位置：前端送原圖與 `positions`（每張 [x, y]，0～1），仍由 `composite_service.compose` 裁切 | 使用者同意。規則不變（填滿、不留白），只是讓客人事先看到並選擇裁掉哪一邊 |
+| 2026-12-25 | 張數與版型不符時 `/composite` 回 409、版型已刪除回 404；自拍頁保留已拍的照片並說明要補拍、拿掉或重選 | 使用者同意。後台中途改版型時，客人原本只看到「合成失敗」，重試也不會成功 |
+| 2026-12-25 | 沒有相機功能時仍可從相簿選照片；相機被拒絕時顯示說明與重新開啟，中斷後自動重開；多鏡頭可切換，後鏡頭不翻轉 | 使用者同意。App 內建瀏覽器原本連相簿都不能用 |
+| 2026-12-25 | 下載頁開放長按、右鍵與 Ctrl+S 存照片，並以原圖取代縮圖顯示；首頁相簿的縮圖保護不變 | 使用者同意。這頁的目的就是讓客人拿照片；縮圖只有 480px，長按不能存到縮圖 |
+| 2026-12-25 | 下載頁預先抓的原圖帶 `prefetch=1`，不計入取件；客人按下載後由 `POST /api/photo/{code}/picked` 計入 | 使用者同意。只打開頁面也被算成已取件，統計偏高 |
+| 2026-12-25 | 共用平板的自拍頁有「中 / EN」按鈕，不寫入 `pb-lang`，閒置後恢復預設語言；其他訪客頁面仍無按鈕 | 使用者同意。平板設成中文時，外國客人無法改成英文 |
 | 2026-12-25 | 相機放入的照片立刻改成不重複的檔名；同名舊照片若已被蓋掉，舊取件碼失效 | 使用者同意。相機編號重來時，舊取件碼會領到新客人的照片 |
 | 2026-12-25 | 後台照片與相機照片接受 WebP（下載時同樣移除 EXIF／XMP）；HEIC、RAW、影片只在總覽提示檔名與原因，不轉檔 | 使用者同意。不支援的檔案原本完全沒有提示；轉 HEIC 需要新套件 |
 | 2026-12-25 | 掃描封鎖分成敏感路徑（5 次）與不存在的網址（`SCAN_NOT_FOUND_THRESHOLD`，30 次）；自動索取的圖示不計數；已登入者不受影響；封鎖時顯示說明頁 | 實測兩支 iPhone 自動索取圖示就會讓同一個 Wi-Fi 的所有人被擋 5 分鐘 |
@@ -427,8 +434,7 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 - **不得**將 `download.html` 下載按鈕改回 `<a href="/api/photo/{code}?dl=1">` — 需透過 JS handler（Web Share API 優先，fallback 為 blob URL）才能在支援 Web Share 的行動瀏覽器（iOS Safari 15+ / Android Chrome 86+）觸發分享選單，讓用戶直接存入相簿；改回 `<a>` 會導致行動端只能下載至檔案管理員
 - **不得**將 `/api/photo/{code}/thumb` 端點改為回傳公開縮圖（`generate_public_thumbnail`）— 取件頁用戶持有合法取件碼，預覽不應有浮水印；公開縮圖（含浮水印）僅供 Gallery 展示頁；兩個端點的快取路徑分別為 `{filename}.thumb.webp`（無浮水印）和 `pub_{md5}.webp`（含浮水印）
 - **不得**移除 `window.matchMedia('(pointer: coarse)').matches` 的 Web Share 前置判斷 — Chrome on Windows 11 支援 `navigator.canShare`，若只判斷 `canShare` 桌機用戶點下載會跳出分享選單而非直接下載；`pointer: coarse` 才是可靠的觸控設備判斷
-- **不得**在 `download.html` 的照片顯示改回 `<canvas>` + blob URL 方案 — `.anim` class 的靜態 `opacity: 0` 與 `.photo-wrap.loading` 的 animation 覆蓋造成元素永久不可見；iOS Safari blob URL → drawImage 亦不穩定；`<img>` + `-webkit-touch-callout: none` + overlay 方案在所有行動瀏覽器均可靠運作
-- **不得**在 `download.html` 的 `<img class="photo-img">` 移除 `-webkit-touch-callout: none` CSS 規則 — 這是阻止 iOS Safari 長按「儲存影像」選單的關鍵；移除後 iOS 用戶可長按直接儲存圖片
+- **不得**在 `download.html` 的照片顯示改回 `<canvas>`，或加回遮罩、`-webkit-touch-callout: none`、右鍵攔截 — 客人必須能長按或按右鍵儲存照片；原圖載入後要取代縮圖（480px），否則長按會存到縮圖
 - **不得**將 `serve_photo_thumb` 改回固定回傳 WebP — iOS 13 及以下的 Safari 不支援 WebP，`Accept` header 中不含 `image/webp`；移除判斷後舊版 iOS 完全無法顯示取件頁照片；必須保留 `if "image/webp" in accept` 邏輯以自動降格為 JPEG
 - **不得**在 `download.html` 的預覽圖載入改回直接 `<img src="/api/photo/{code}/thumb">` — ngrok free tier 對 `<img>` 子資源請求可能回傳 HTML 警告頁，觸發 `onerror`；必須改用 `fetch()` 並帶 `ngrok-skip-browser-warning: 1` header，收到回應後確認 content-type 以 `image/` 開頭才建立 blob URL 並設為 img.src
 - **不得**在 `delete_incoming` / `clear_incoming` 只清除 `.thumb.webp` — 現在 `serve_photo_thumb` 也會產生 `.thumb.jpg`；兩種縮圖快取必須一起清除，否則舊縮圖殘留 `storage/thumbs/`
@@ -436,7 +442,8 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 - **不得**為合成結果新增公開靜態目錄（`/static/exports`、`/static/qr` 等）— 結果必須寫入 `incoming/` 並以取件碼交付，否則繞過取件碼機制
 - **不得**讓客戶端傳入 LINE userId 觸發 push — 任何人可填他人 ID 濫用 bot；LINE 交付維持「客戶輸入取件碼」流程
 - **不得**繞過 `template_service.photo_groups()` 自行以槽位數計算所需照片數 — 槽位的 `photo` 欄位（或舊資料的 `mirror_rows`）決定幾個框共用一張照片；前後端與 `customer_composite` 必須一致
-- **不得**在 `/app` 相簿上傳於瀏覽器端依槽位比例裁切 — 裁切（`ImageOps.fit`）只在 `composite_service.compose` 進行
+- **不得**在 `/app` 相簿上傳於瀏覽器端依槽位比例裁切 — 裁切（`ImageOps.fit`）只在 `composite_service.compose` 進行；客人調整的位置以 `positions` 送出，預覽用 `object-fit: cover` 與 `object-position`，兩者算法相同
+- **不得**在共用平板模式（`?kiosk=1`）保存取件碼或顯示離開自拍頁的連結 — 下一位客人會看到前一位的照片
 - **不得**將 `Permissions-Policy: camera=(self)` 擴展到 `/app` 以外的路徑；目前 middleware 只對 `/app` 放行同源相機，其餘路徑（包括 `/admin`）為 `camera=()`
 - **不得**把列印改回由伺服器直接驅動印表機（子程序 / `os.startfile`）— 目前列印為管理員瀏覽器端 `window.print()`，經 ngrok 遠端也能用，且無伺服器端攻擊面；列印圖片僅透過受 `protect_static_incoming` 保護的 `/static/incoming/` 載入
 - **不得**在模板槽位偵測移除邊緣透明區過濾（與影像邊緣相連、且存在內部透明區時捨棄），否則模板外圍透明區會被誤判為槽位
@@ -653,7 +660,7 @@ html = apply_nonce(get_html("download.html"), request.state.csp_nonce).replace("
 - 純 JS 方案：在 HTML `<script>` 中定義 `const TRANSLATIONS = { 'zh-TW': {...}, 'en': {...} }`
 - 以 `data-i18n="key"` 屬性標記需翻譯的靜態元素；`t(key)` 函數取值，`applyLang(lang)` 統一刷新
 - 支援語言：**正體中文（zh-TW）** 和 **英文（en）**
-- 語言切換按鈕（`.btn-icon`）僅在 **admin.html** header 右上角，供管理員手動切換
+- 語言切換按鈕在 **admin.html** header 右上角（`.btn-icon`，供管理員切換），以及共用平板的自拍頁左上角（`#btn-lang`）
 
 ##### 語言偵測優先序（login / index / download）
 ```
@@ -668,8 +675,8 @@ navigator.language               ← zh 開頭 → 'zh-TW'；其餘 → 'en'
 - 動態產生的 DOM（renderIncomingCard、renderAccounts 等）需在產生時呼叫 `t(key)` 取當前語系字串
 - `config.py` 不需改動（後端 message 字串語言由前端決定是否顯示）
 - login / index / download 的 `applyLang` 為簡化版（純 `textContent` 賦值），無需處理 placeholder / optgroup
-- download.html 額外支援 `data-i18n-alt` 屬性（用於 `<img alt>`）
-- login / index / download **不得**加回手動切換按鈕（設計決策：這三頁是訪客頁面，語言應自動符合裝置設定）
+- app.html / download.html 額外支援 `data-i18n-alt` 屬性（用於 `<img alt>`）
+- login / index / pickup / download 與客人手機上的 `/app` **不得**加回手動切換按鈕；只有共用平板（`/app?kiosk=1`）有（設計決策：訪客頁面的語言應自動符合裝置設定，共用平板無法代表每位客人）
 
 ---
 

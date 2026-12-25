@@ -7,6 +7,7 @@ from typing import Dict, List, Optional, Tuple
 from PIL import Image, ImageOps
 
 from app.config import (
+    COMPOSITE_DEFAULT_POSITION,
     COMPOSITE_IMAGE_FORMATS,
     COMPOSITE_JPEG_QUALITY,
     COMPOSITE_MAX_FULL_DECODE_PIXELS,
@@ -61,8 +62,12 @@ def compose(
     template: Image.Image,
     slots: List[Dict[str, int]],
     photos: Dict[int, Image.Image],
+    positions: Optional[Dict[int, Tuple[float, float]]] = None,
 ) -> Image.Image:
-    """將 photos（slot_id → RGB）等比例放大至完整填滿槽位（不變形、不留白，超出部分置中裁切）後貼入。
+    """將 photos（slot_id → RGB）等比例放大至完整填滿槽位（不變形、不留白，超出部分裁切）後貼入。
+
+    positions（slot_id → (x, y)，0～1）決定超出部分裁掉哪一邊，與 CSS object-position 的百分比相同；
+    沒有指定時置中裁切。
 
     一般槽位（layer 未設或 "under"）貼在模板下方，由模板 Alpha 覆蓋；layer 為 "over" 的槽位
     在模板疊上後才貼，照片蓋在模板上（給畫在模板不透明處的相片框用）。未提供照片的槽位保持空白。
@@ -74,7 +79,10 @@ def compose(
         photo = photos.get(slot["slot_id"])
         if photo is None:
             return
-        fitted = ImageOps.fit(photo, (slot["width"], slot["height"]), Image.LANCZOS)
+        fitted = ImageOps.fit(
+            photo, (slot["width"], slot["height"]), Image.LANCZOS,
+            centering=(positions or {}).get(slot["slot_id"], COMPOSITE_DEFAULT_POSITION),
+        )
         canvas.paste(fitted.convert("RGBA"), (slot["x"], slot["y"]))
 
     for slot in slots:

@@ -82,8 +82,10 @@ async def photo_download_page(code: str, request: Request) -> HTMLResponse:
 
 
 @router.get("/api/photo/{code}", tags=["Photo Pickup"])
-async def serve_photo(code: str, request: Request, dl: int = 0) -> StreamingResponse:
+async def serve_photo(code: str, request: Request, dl: int = 0, prefetch: int = 0) -> StreamingResponse:
     """取件原圖：移除 EXIF／GPS／XMP 等中繼資料後提供（影像資料不重新編碼）。
+
+    prefetch=1 是取件頁一開啟就先抓的原圖，不算取件；客人按下載時由頁面呼叫 /picked。
 
     管理端 /static/incoming/ 仍是相機原檔；這裡是公開取件出口，不得改回直接回傳原檔。
     """
@@ -99,7 +101,8 @@ async def serve_photo(code: str, request: Request, dl: int = 0) -> StreamingResp
         logger.error(f"取件照片中繼資料移除失敗 {file_path.name}: {e}")
         raise HTTPException(status_code=422, detail="照片檔案已損壞，請洽現場人員")
     filename = file_path.name
-    photo_stats.record_pickup(filename)
+    if not prefetch:
+        photo_stats.record_pickup(filename)
     ext = file_path.suffix.lower()
     media_type = {"png": "image/png", "gif": "image/gif", "webp": "image/webp"}.get(ext.lstrip("."), "image/jpeg")
     disposition = f"attachment; filename*=UTF-8''{quote(filename)}" if dl else "inline"
@@ -108,6 +111,19 @@ async def serve_photo(code: str, request: Request, dl: int = 0) -> StreamingResp
         media_type=media_type,
         headers={"Content-Disposition": disposition, "Content-Length": str(cleaned.size)},
     )
+
+
+@router.post("/api/photo/{code}/picked", status_code=204, tags=["Photo Pickup"])
+async def mark_photo_picked(code: str, request: Request) -> Response:
+    """客人按下載後計入取件統計；每張照片只算第一次。"""
+    if not request_security.origin_allowed(request):
+        raise HTTPException(status_code=403, detail="不允許的來源")
+    try:
+        _, file_path = pickup_codes.resolve_pickup_code(request, code)
+    except pickup_codes.PickupNotFound:
+        raise HTTPException(status_code=404, detail=config.PICKUP_NOT_FOUND_DETAIL)
+    photo_stats.record_pickup(file_path.name)
+    return Response(status_code=204)
 
 
 @router.get("/api/photo/{code}/thumb", tags=["Photo Pickup"])
