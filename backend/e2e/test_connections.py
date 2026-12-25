@@ -61,7 +61,7 @@ def test_overview_follows_the_tunnel_while_the_page_stays_open(admin):
     admin.refresh(**{**RUNNING, "url_changed": True})
     expect(attention).to_contain_text("QR code 已失效")
     admin.refresh()  # 查詢失敗：不能繼續顯示一切正常
-    expect(attention).to_contain_text("無法更新外網通道狀態")
+    expect(attention).to_contain_text("無法更新外網連線狀態")
 
 
 def test_tunnel_buttons_follow_the_state(admin):

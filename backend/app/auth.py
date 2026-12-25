@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Optional
 
 from app.config import (
+    ACCOUNT_NAME_PATTERN,
     ACCOUNT_PASSWORD_MIN_LENGTH,
     INITIAL_ADMIN_PASSWORD,
     INITIAL_ADMIN_PASSWORD_FILE,
@@ -359,8 +360,8 @@ def get_accounts() -> list[str]:
 
 
 def add_account(username: str, password: str) -> tuple[bool, str]:
-    if len(username) < 2:
-        return False, "帳號至少需要 2 個字元"
+    if not ACCOUNT_NAME_PATTERN.fullmatch(username):
+        return False, "帳號名稱需要 2 到 32 個字，只能使用中文、英文、數字、底線（_）、連字號（-）與點（.）"
     if len(password) < ACCOUNT_PASSWORD_MIN_LENGTH:
         return False, f"密碼至少需要 {ACCOUNT_PASSWORD_MIN_LENGTH} 個字元"
     accounts = _load_accounts()

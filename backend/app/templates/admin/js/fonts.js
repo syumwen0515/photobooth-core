@@ -50,7 +50,10 @@
                 select.selectedIndex = 0;
                 select.dispatchEvent(new Event('change'));
             }
-        } catch (_) {}
+            setLoadState('fonts', 'ready');
+        } catch (_) {
+            setLoadState('fonts', 'failed');
+        }
     }
 
     async function uploadFont(input) {
@@ -62,20 +65,19 @@
         label.style.pointerEvents = 'none';
         label.style.opacity = '0.6';
         try {
-            const res = await axios.post(`${API_URL}/api/admin/fonts`, formData, {
+            const res = await trackTransfer(axios.post(`${API_URL}/api/admin/fonts`, formData, {
                 headers: { 'Content-Type': 'multipart/form-data' }
-            });
+            }));
             await loadCustomFonts();
             const n = res.data.uploaded?.length ?? 0;
-            const isEn = (pbStore.get('pb-lang') || 'zh-TW') === 'en';
             if (res.data.errors?.length) {
                 const errList = res.data.errors.map(e => `${e.filename}: ${e.error}`).join('\n');
-                showToast((isEn ? 'Some fonts failed:\n' : '部分字型上傳失敗：\n') + errList, 'error');
+                showToast(t('fonts.partial') + errList, 'error');
             } else {
-                showToast(isEn ? `✓ ${n} font${n !== 1 ? 's' : ''} uploaded` : `✓ 已上傳 ${n} 個字型`);
+                showToast(t('fonts.uploaded', n));
             }
         } catch (err) {
-            showToast(t('err.uploadFail') + (err.response?.data?.detail || ''), 'error');
+            showToast(t('err.uploadFail') + errorText(err), 'error');
         } finally {
             label.style.pointerEvents = '';
             label.style.opacity = '';
@@ -84,12 +86,13 @@
     }
 
     async function deleteCustomFont(filename, family) {
-        if (!await confirmAction(t('confirm.deleteFont', family))) return;
+        if (!await confirmAction(t('confirm.deleteFont', family), { accept: t('fonts.deleteAccept'), danger: true })) return;
         try {
             await axios.delete(`${API_URL}/api/admin/fonts/${encodeURIComponent(filename)}`);
+            showToast(t('fonts.deleted', family));
             await loadCustomFonts();
         } catch (err) {
-            showToast(t('err.delFail') + (err.response?.data?.detail || ''), 'error');
+            showToast(t('err.delFail') + errorText(err), 'error');
         }
     }
 

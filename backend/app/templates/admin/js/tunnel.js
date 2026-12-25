@@ -47,7 +47,6 @@
         const color = state === 'running' ? 'ok' : state === 'failed' ? 'error' : state === 'stopped' ? 'off' : 'warn';
         el('Dot').className = `status-dot status-${color}`;
         el('Status').textContent = state === 'running' ? runningText : t(`tunnel.state.${state}`);
-        el('Badge').textContent = state === 'running' ? t('status.connected') : '';
         el('Checked').textContent = tunnelCheckedText();
         const warnings = _tunnel?.provider === provider ? tunnelWarnings() : [];
         el('Notice').textContent = warnings.map(text => `⚠ ${text}`).join('\n');
@@ -116,7 +115,7 @@
         try {
             await action();
         } catch (err) {
-            showToast(t(failKey) + (err.response?.data?.detail || ''), 'error');
+            showToast(t(failKey) + errorText(err), 'error');
         } finally {
             _tunnelLocalAction = false;
             await loadTunnelStatus();
@@ -125,7 +124,7 @@
 
     // 清除憑證：確認後刪除，並清空畫面上的欄位
     async function clearCredentials(confirmKey, url, formKey, inputIds, reload) {
-        if (!(await confirmAction(t(confirmKey)))) return;
+        if (!(await confirmAction(t(confirmKey), { accept: t('btn.clearCredentials'), danger: true }))) return;
         try {
             const res = await axios.delete(url);
             inputIds.forEach(id => { document.getElementById(id).value = ''; });
@@ -133,7 +132,7 @@
             showToast(res.data.message);
             await reload();
         } catch (err) {
-            showToast(t('err.clearFail') + (err.response?.data?.detail || ''), 'error');
+            showToast(t('err.clearFail') + errorText(err), 'error');
         }
     }
 

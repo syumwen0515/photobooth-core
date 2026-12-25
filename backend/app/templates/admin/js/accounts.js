@@ -21,7 +21,7 @@
         if (!data?.backup_running) return Promise.reject(err);
         // 同時有多個請求（例如並行上傳）時只詢問一次
         if (!_backupInterruptPrompt) {
-            _backupInterruptPrompt = confirmAction(t('backup.interruptConfirm'))
+            _backupInterruptPrompt = confirmAction(t('backup.interruptConfirm'), { accept: t('backup.interruptAccept'), danger: true })
                 .finally(() => setTimeout(() => { _backupInterruptPrompt = null; }, 0));
         }
         if (!await _backupInterruptPrompt) return Promise.reject(err);
@@ -56,6 +56,7 @@
             renderServiceStates();
             document.getElementById('sidebarUser').textContent =
                 t(isSuperAdmin ? 'nav.roleAdmin' : 'nav.roleSub', res.data.current);
+            setLoadState('accounts', 'ready');
             updateNavVisibility();
             if (isSuperAdmin) {
                 loadSystemSettings();
@@ -70,7 +71,9 @@
             updateLogsPolling();
             renderAccounts(res.data.accounts, res.data.current, res.data.super_admin);
             updatePerfPolling();
-        } catch (_) {}
+        } catch (_) {
+            setLoadState('accounts', 'failed');
+        }
     }
 
     function renderAccounts(accounts, current, superAdmin) {
@@ -113,27 +116,33 @@
         });
     }
 
+    const ACCOUNT_NAME_PATTERN = /^[A-Za-z0-9_.\-\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]{2,32}$/;  // 與 config.py 相同
+
     async function addAccount() {
         const username = document.getElementById('newUsername').value.trim();
         const password = document.getElementById('newPassword').value;
         if (!username || !password) { showToast(t('err.fillFields'), 'error'); return; }
+        if (!ACCOUNT_NAME_PATTERN.test(username)) { showToast(t('accounts.nameRule'), 'error'); return; }
+        if (password.length < 12) { showToast(t('err.pwShort'), 'error'); return; }
         try {
             await axios.post(`${API_URL}/api/admin/accounts`, { username, password });
             document.getElementById('newUsername').value = '';
             document.getElementById('newPassword').value = '';
+            showToast(t('accounts.added', username));
             loadAccounts();
         } catch (err) {
-            showToast(t('err.saveFail') + (err.response?.data?.detail || ''), 'error');
+            showToast(t('err.saveFail') + errorText(err), 'error');
         }
     }
 
     async function deleteAccount(username) {
-        if (!await confirmAction(t('confirm.deleteAccount', username))) return;
+        if (!await confirmAction(t('confirm.deleteAccount', username), { accept: t('accounts.deleteAccept'), danger: true })) return;
         try {
-            await axios.delete(`${API_URL}/api/admin/accounts/${encodeURIComponent(username)}`);
+            await axios.delete(`${API_URL}/api/admin/accounts`, { params: { username } });
+            showToast(t('accounts.deleted', username));
             loadAccounts();
         } catch (err) {
-            showToast(t('err.delFail') + (err.response?.data?.detail || ''), 'error');
+            showToast(t('err.delFail') + errorText(err), 'error');
         }
     }
 
@@ -174,14 +183,15 @@
         if (pw !== confirm) { errEl.textContent = t('err.pwMismatch'); errEl.classList.remove('hidden'); return; }
 
         try {
-            await axios.put(`${API_URL}/api/admin/accounts/${encodeURIComponent(target)}/password`, { new_password: pw, current_password: current });
+            await axios.put(`${API_URL}/api/admin/accounts/password`, { username: target, new_password: pw, current_password: current });
             closePwModal();
             if (target === _currentUser) {
                 goToLogin('password');
                 return;
             }
+            showToast(t('pw.changed', target));
         } catch (err) {
-            errEl.textContent = t('err.pwFail') + (err.response?.data?.detail || '');
+            errEl.textContent = t('err.pwFail') + errorText(err);
             errEl.classList.remove('hidden');
         }
     }

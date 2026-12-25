@@ -12,24 +12,80 @@
         window.location.href = `/login?reason=${reason}#${currentPage() || ''}`;
     }
 
+    // 失敗原因：伺服器的說明、欄位格式錯誤或網路中斷，一定會有內容
+    function errorText(err) {
+        if (!err.response) return err.request ? t('err.network') : err.message || '';
+        const detail = err.response.data?.detail;
+        if (typeof detail === 'string' && detail) return detail;
+        return t(err.response.status === 422 ? 'err.badInput' : 'err.server', err.response.status);
+    }
+
+    // 成功訊息幾秒後消失；錯誤訊息留到手動關閉，或重做同一個操作時
     let _toastTimer = null;
-    function showToast(message, type = 'success') {
+    let _lastAction = null;  // 最近按下的按鈕：錯誤訊息記住是哪個操作造成的
+
+    function showToast(message, type = 'success', action = _lastAction) {
+        if (type === 'error') { showErrorToast(message, action); return; }
         const toast = document.getElementById('toast');
         toast.textContent = message;
-        toast.classList.toggle('toast-error', type === 'error');
-        toast.setAttribute('role', type === 'error' ? 'alert' : 'status');
-        toast.setAttribute('aria-live', type === 'error' ? 'assertive' : 'polite');
         toast.classList.remove('hidden');
         clearTimeout(_toastTimer);
         _toastTimer = setTimeout(() => toast.classList.add('hidden'), 4200);
+    }
+
+    function showErrorToast(message, action) {
+        const list = document.getElementById('toastErrors');
+        Array.from(list.children).find(item => item.firstChild.textContent === message)?.remove();
+        const toast = document.createElement('div');
+        toast.className = 'toast toast-error';
+        toast.setAttribute('role', 'alert');
+        const text = document.createElement('span');
+        text.textContent = message;
+        const close = document.createElement('button');
+        close.type = 'button';
+        close.className = 'toast-close';
+        close.setAttribute('aria-label', t('btn.close'));
+        close.addEventListener('click', () => toast.remove());
+        toast.append(text, close);
+        toast._action = action;
+        list.appendChild(toast);
+    }
+
+    document.addEventListener('click', event => {
+        const button = event.target.closest?.('button, input');
+        if (!button || button.closest('#confirmModal, .toast')) return;
+        _lastAction = button;
+        document.querySelectorAll('#toastErrors .toast').forEach(toast => {
+            if (toast._action === button) toast.remove();
+        });
+    }, true);
+
+    // 區域網路的 http:// 網址不提供 clipboard，改用選取文字後複製；都不行時留下選取的文字讓使用者自己複製
+    async function copyText(text, element) {
+        try {
+            await navigator.clipboard.writeText(text);
+        } catch (_) {
+            if (element.select) {
+                element.focus();
+                element.select();
+            } else {
+                getSelection().selectAllChildren(element);
+            }
+            if (!document.execCommand('copy')) {
+                showToast(t('copy.manual'), 'error');
+                return;
+            }
+        }
+        showToast(t('copy.done'));
     }
 
     let _confirmResolver = null;
     let _confirmReturnFocus = null;
     let _confirmNeedsPassword = false;
 
+    // accept、cancel 是兩個按鈕的文字，accept 要寫明動作；danger: true 用在刪除或放棄內容，視窗會停在「取消」。
     // requirePassword: true 時多顯示密碼欄，確認後回傳輸入的密碼（取消回傳 false）；extra 是顯示在訊息下方的元素
-    function confirmAction(message, { requirePassword = false, extra = null } = {}) {
+    function confirmAction(message, { accept, cancel = t('btn.cancel'), danger = false, requirePassword = false, extra = null }) {
         if (_confirmResolver) return Promise.resolve(false);
         return new Promise(resolve => {
             const modal = document.getElementById('confirmModal');
@@ -41,8 +97,13 @@
             document.getElementById('confirmPasswordWrap').classList.toggle('hidden', !requirePassword);
             document.getElementById('confirmMessage').textContent = message;
             document.getElementById('confirmExtra').replaceChildren(...(extra ? [extra] : []));
+            const acceptBtn = document.getElementById('confirmAcceptBtn');
+            const cancelBtn = document.getElementById('confirmCancelBtn');
+            acceptBtn.textContent = accept;
+            acceptBtn.className = danger ? 'btn-danger' : 'btn-primary';
+            cancelBtn.textContent = cancel;
             modal.classList.remove('hidden');
-            (requirePassword ? pwWrap : document.getElementById('confirmAcceptBtn')).focus();
+            (requirePassword ? pwWrap : danger ? cancelBtn : acceptBtn).focus();
         });
     }
 
@@ -128,22 +189,58 @@
             control.dataset.savedValue = controlValue(control);
             delete control.dataset.dirty;
         });
+        updateLimits();
         updateUnsavedHints();
     }
 
-    // 設定讀取失敗時畫面上是空白預設值：先擋下儲存並重新讀取，避免用預設值蓋掉真正的設定
-    const _settingsLoaded = new Set();
+    // 讀取完成前畫面上是空白預設值：先停用這些區塊，避免用預設值蓋掉真正的設定；讀取失敗時顯示重試。
+    // key → [重新讀取的函式, 要停用的區塊]；重試列放在第一個區塊前面
+    const LOAD_BLOCKS = {
+        gallery: [() => loadGallerySettings(), '#galleryCard > :last-child'],
+        selfie: [() => loadSelfieSettings(), '#selfieCard > :last-child'],
+        homeText: [() => loadIndexText(), '#indexTextCard > :last-child'],
+        announcement: [() => loadAnnouncementSettings(), '#announcementCard > :last-child'],
+        templates: [() => loadTemplates(), '#templateList'],
+        background: [() => loadBgStatus(), '#backgroundCard > :last-child'],
+        favicon: [() => loadFaviconStatus(), '#faviconCard > :last-child'],
+        fonts: [() => loadCustomFonts(), '#customFontsCard > :last-child'],
+        ngrok: [() => loadNgrokStatus(), '#ngrokTokenRow, #ngrokDomainRow, #ngrokActions'],
+        ngrokPolicy: [() => loadNgrokPolicy(), '#ngrokPolicyCard > :last-child'],
+        cloudflare: [() => loadCloudflareStatus(), '#cloudflareCard .cf-admin-row'],
+        line: [() => loadLineConfig(), '#lineCard > :last-child'],
+        systemSettings: [() => loadSystemSettings(), '#systemSettingsCard > :last-child, #opsSettingsCard > :last-child, #accessSettingsCard > :last-child'],
+        accounts: [() => loadAccounts(), '.admin-page'],
+    };
 
-    function settingsLoadFailed(key) {
-        _settingsLoaded.delete(key);
-        showToast(t('err.loadFail'), 'error');
-    }
-
-    async function ensureSettingsLoaded(key, load) {
-        if (_settingsLoaded.has(key)) return true;
-        await load();
-        if (_settingsLoaded.has(key)) showToast(t('err.reloaded'), 'error');
-        return false;
+    function setLoadState(key, state) {
+        const [load, selector] = LOAD_BLOCKS[key];
+        document.querySelectorAll(`.load-error[data-load="${key}"]`).forEach(row => row.remove());
+        const blocks = Array.from(document.querySelectorAll(selector));
+        if (key !== 'accounts') blocks.forEach(block => {
+            block.inert = state !== 'ready';
+            block.classList.toggle('load-failed', state === 'failed');
+        });
+        if (state !== 'failed') return;
+        const parents = new Set();
+        blocks.forEach(block => {
+            if (parents.has(block.parentElement)) return;  // 同一張卡片只放一列
+            parents.add(block.parentElement);
+            const row = document.createElement('div');
+            row.className = 'load-error';
+            row.dataset.load = key;
+            row.setAttribute('role', 'alert');
+            const text = document.createElement('span');
+            text.dataset.i18n = key === 'accounts' ? 'load.accountsFailed' : 'load.failed';
+            text.textContent = t(text.dataset.i18n);
+            const retry = document.createElement('button');
+            retry.type = 'button';
+            retry.className = 'btn-secondary';
+            retry.dataset.i18n = 'load.retry';
+            retry.textContent = t('load.retry');
+            retry.addEventListener('click', () => withButtonLoading(retry, 'load.retry', load));
+            row.append(text, retry);
+            block.before(row);
+        });
     }
 
     function isFormDirty(key) {
@@ -161,15 +258,22 @@
         _formGroups.forEach(group => group.controls.forEach(control => {
             if (control.type === 'checkbox') control.checked = control.dataset.savedValue === 'true';
             else control.value = control.dataset.savedValue || '';
+            // 依內容變化的部分（字數、儲存按鈕、顯示哪些欄位）跟著恢復
+            control.dispatchEvent(new Event('input'));
+            control.dispatchEvent(new Event('change'));
             delete control.dataset.dirty;
         }));
         updateUnsavedHints();
         if (_ed.tpl) closeTemplateEditor(); else await loadTemplates();
     }
 
+    function confirmDiscard() {
+        return confirmAction(t('unsaved.confirm'), { accept: t('unsaved.discard'), cancel: t('unsaved.keep'), danger: true });
+    }
+
     async function confirmSectionChange() {
         if (!hasUnsavedChanges()) return true;
-        const discard = await confirmAction(t('unsaved.confirm'));
+        const discard = await confirmDiscard();
         if (discard) await discardUnsavedChanges();
         return discard;
     }
@@ -183,7 +287,48 @@
         } finally {
             button.disabled = false;
             button.textContent = t(labelKey);
+            updateLimits();
         }
+    }
+
+    // ── 字數上限：data-limit 的欄位顯示「目前/上限」，超過時說明並停用同一張卡片的儲存按鈕 ──
+    function textLength(control) {
+        const value = control.dataset.limitTrim === undefined ? control.value : control.value.trim();
+        return Array.from(value).length;
+    }
+
+    function updateLimits() {
+        const blocked = new Map();
+        document.querySelectorAll('[data-limit]').forEach(control => {
+            const limit = Number(control.dataset.limit);
+            const length = textLength(control);
+            const over = length > limit;
+            const counter = document.getElementById(`${control.id}Count`);
+            counter.textContent = over ? t('limit.over', length, limit, length - limit) : `${length}/${limit}`;
+            counter.classList.toggle('text-danger', over);
+            control.setAttribute('aria-invalid', String(over));
+            const save = document.getElementById(control.dataset.limitSave);
+            blocked.set(save, blocked.get(save) || over);
+        });
+        blocked.forEach((over, save) => {
+            if (over) save.dataset.overLimit = '';
+            // 儲存進行中的按鈕由 withButtonLoading 控制
+            if (over || save.dataset.overLimit !== undefined) save.disabled = over;
+            if (!over) delete save.dataset.overLimit;
+        });
+    }
+
+    function initLimits() {
+        document.querySelectorAll('[data-limit]').forEach(control => {
+            const counter = document.createElement('span');
+            counter.id = `${control.id}Count`;
+            counter.className = 'limit-count';
+            counter.setAttribute('aria-live', 'polite');
+            control.after(counter);
+            control.setAttribute('aria-describedby', counter.id);
+            control.addEventListener('input', updateLimits);
+        });
+        updateLimits();
     }
 
     function bindLoadingAction(id, labelKey, action) {
@@ -237,6 +382,7 @@
         renderOverview();
         renderStats();
         updateUnsavedHints();
+        updateLimits();
 
         document.getElementById('langLabel').textContent = lang === 'zh-TW' ? 'EN' : '中';
         _renderPolicyTemplates();

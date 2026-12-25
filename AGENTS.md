@@ -33,7 +33,7 @@
 | 即時通訊 | WebSocket（FastAPI 原生）|
 | 檔案監聽 | Watchdog |
 | 圖片處理 | Pillow + numpy（Pillow 操作必須用 `run_in_executor` 非同步化；numpy 僅用於模板透明槽位偵測）|
-| 外網穿透 | pyngrok；Cloudflare Tunnel（cloudflared 子程序）|
+| 外網連線 | pyngrok；Cloudflare Tunnel（cloudflared 子程序）|
 | LINE 整合 | line-bot-sdk v3 |
 | 前端 | 純 HTML + Axios（本地檔案，無建置工具）；各頁樣式以頁面內 CSS 維護 |
 
@@ -93,7 +93,7 @@ backend/app/
 ├── routes/          ← API 與頁面路由，一個功能一個檔案（每個檔案提供 router）
 │   ├── pages.py  live.py  system.py        ← 頁面／WebSocket／狀態與健康檢查
 │   ├── accounts.py  settings.py  logs.py  reset.py  backups.py  ← 後台帳號、參數、日誌、重置、備份還原
-│   ├── site.py  gallery.py  incoming.py    ← 網站外觀與內容／照片集／拍攝照片
+│   ├── site.py  gallery.py  incoming.py    ← 網站外觀與內容／公開相簿／拍攝照片
 │   ├── stats.py                            ← 活動統計／儲存空間狀態
 │   ├── ngrok.py  cloudflare.py  line.py    ← 對外連線
 │   └── pickup.py  selfie.py  templates.py  ← 取件／客人自拍／模板管理
@@ -123,7 +123,7 @@ backend/app/
 │   ├── template_service.py   ← 模板 Alpha 透明槽位偵測
 │   └── composite_service.py  ← 照片裁切、貼槽位、模板疊合、JPEG 輸出
 │
-├── site_settings.py ← 照片集、公告、自拍開關、首頁文字、字型的設定讀寫（含快取）
+├── site_settings.py ← 公開相簿、公告、自拍開關、首頁文字、字型的設定讀寫（含快取）
 ├── connection_settings.py ← ngrok、Cloudflare、LINE 的設定讀寫與公開網址
 ├── runtime_settings.py ← 後台可即時調整的設定（環境變數優先、驗證上下限）
 ├── settings_cli.py  ← 伺服器上查看／重設系統參數（被擋在後台外時 reset-access）
@@ -168,13 +168,13 @@ backend/app/
 - 公開縮圖（含浮水印）：`storage/thumbs/pub_{md5(filename)}.webp`（hash 命名，避免中文/特殊字元相容問題）
 - 新照片寫入完成後由 `lifecycle._handle_watched_photo()` 觸發 `_prewarm_thumbs()`（一次一張）；縮圖一律經 `_write_thumb()` 原子寫入。首頁底圖用 `Cache-Control: no-cache` + ETag，網址不加時間戳
 
-**Gallery 設定：**
+**公開相簿設定：**
 - `storage/gallery_config.json` — `{"enabled": false, "watermark_text": "..."}` （預設值定義在 `config.py` 的 `GALLERY_CONFIG_DEFAULTS`）
 - 浮水印文字變更時，呼叫 `invalidate_public_thumbs()` 刪除所有 `pub_*.webp`；啟動時 `sync_wm_font_cache()` 比對 `THUMB_DIR/wm_font.marker`，浮水印字型改變也會清快取；`/api/gallery` 回應帶 `wm_version`（`md5(浮水印文字|字型路徑)` 前 8 碼），前端縮圖 URL 帶 `?v={wm_version}` 使瀏覽器快取同步失效
 
 - `storage/gallery_hidden.json` — 不公開的照片檔名；刪除照片時一併移除
 
-- `storage/tunnel_state.json` — 外網通道是否執行中與上次的網址，由 `tunnels.py` 寫入；還原備份時保留目前這台的狀態
+- `storage/tunnel_state.json` — 外網連線是否執行中與上次的網址，由 `tunnels.py` 寫入；還原備份時保留目前這台的狀態
 
 **活動統計：**
 - `storage/photo_stats.json` — 各日張數、取件數與版型使用次數；系統重置會清除，刪除照片不會減少已累計的張數
@@ -207,7 +207,7 @@ backend/app/
 ### 照片的新增與刪除
 - 相機放入的檔案由 `photo_library.take_in()` 先改成 `new_photo_path()` 的不重複檔名；程式自己寫入 `incoming/` 的檔案也必須用這種「毫秒時間戳_」開頭的檔名，否則會被當成相機照片改名
 - 新增：檔案寫進 `incoming/` 後呼叫 `photo_library.publish(filename)`，由它指派取件碼並通知後台（相機、後台上傳、自拍共用）
-- 刪除：呼叫 `photo_library.delete_photos(paths)`（包含系統重置），縮圖、取件碼與快取一起清；刪不掉的照片保留取件碼並回報檔名
+- 刪除：呼叫 `photo_library.delete_photos(paths)`（包含系統重置），縮圖、取件碼與快取一起清；刪不掉的照片保留取件碼並回報檔名。後台的刪除端點之後要呼叫 `realtime.announce_deleted(張數)`，其他管理員的畫面才會更新
 
 ### 圖片處理（Pillow）
 必須用 `run_in_executor` 包裝，避免阻塞 asyncio 事件迴圈：
@@ -242,6 +242,13 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 
 | 日期 | 決策 | 原因 |
 |------|------|------|
+| 2026-12-25 | 後台每次切換頁面都留下瀏覽紀錄，上一頁回到剛才的頁面；有未儲存的變更先詢問，視窗開著時只關閉視窗 | 使用者同意。原本按上一頁會直接離開後台 |
+| 2026-12-25 | 後台資料讀到之前停用該區塊，失敗時顯示「重試」（`setLoadState()`）；所有按鈕先綁好事件才開始讀取 | 使用者同意。原本讀取失敗時畫面是空白預設值，按儲存會蓋掉真正的設定；字型清單讀得慢時按鈕按了沒反應 |
+| 2026-12-25 | 刪除類視窗預設停在「取消」，按鈕寫明動作與張數；錯誤訊息保留到手動關閉或重做同一個操作，成功訊息幾秒後消失 | 使用者同意。原本預設停在「確定」，誤按 Enter 就會刪除；錯誤訊息來不及看就消失 |
+| 2026-12-25 | 文字、浮水印與模板格數超過上限時拒絕並說明原因（`web.check_length()`、`data-limit`） | 使用者同意。原本默默切掉，使用者不知道內容變了 |
+| 2026-12-25 | 新帳號限 2 到 32 個字，只接受中英文、數字與 `_`、`-`、`.`；改密碼與刪除的帳號不放在網址路徑 | 使用者同意。名稱含 `/` 的舊帳號無法從網址刪除 |
+| 2026-12-25 | 系統設定的名稱與單位寫在 `SYSTEM_SETTING_SPECS`，錯誤訊息直接使用；測試會檢查名稱和畫面一致 | 使用者同意。原本顯示程式內部的欄位名稱與秒數、位元組 |
+| 2026-12-25 | 統一名稱：公開相簿、外網連線（ngrok）／外網連線（Cloudflare）、字型；兩個磁碟門檻改稱「暫停自拍的剩餘空間」與「磁碟空間提醒值」 | 使用者同意。同一件事有好幾個名稱，兩個門檻都叫警戒值 |
 | 2026-12-25 | 一般文字至少 13px、對比至少 4.5:1，客人頁面的按鈕與所有手機輸入框 16px；`#b8c5d6` 只當底色與線條，文字改用 `--text-sub`／`--pb-muted`，主要按鈕改深色字。由 `e2e/test_readability.py` 自動測量 | 使用者同意。原本多處只有 8～12px、對比不到 2:1，手機上看不清楚 |
 | 2026-12-25 | `/api/gallery` 分批回傳並限制次數；首頁每 60 秒更新，點照片放大仍用有浮水印的縮圖；手機直放改成兩欄 | 使用者同意。一次送出所有檔名會隨照片變多而變慢；放大不能繞過浮水印 |
 | 2026-12-25 | 公告帶 `version`，關閉後同一則不再顯示 | 使用者同意。原本每次打開首頁都要再關一次 |
@@ -719,6 +726,11 @@ navigator.language               ← zh 開頭 → 'zh-TW'；其餘 → 'en'
 - **卡片結構**：`.wa-card` > `.card-head`（`.card-title-group` 內含 `.card-title`；`.card-desc` 只放動態狀態或數量，例如連線狀態、照片張數，**頁面標題與卡片標題下不放說明文字**，必要提醒寫在卡片內容裡；右側可放狀態或按鈕）> 內容 `px-5 pb-5`。儲存按鈕所在的列加 `.card-actions`：會靠右、主要按鈕排最後，並自動顯示「有 N 項變更尚未儲存」（來自 `trackFormGroup` 追蹤的欄位）。
 - **權限**：只有 admin 能用的卡片預設加 `hidden`，在 `loadAccounts()` 依權限切換；整頁卡片都隱藏時，選單項目會自動隱藏（`updateNavVisibility()`）。
 - **需要密碼的操作**一律在按下後用 `confirmAction(message, { requirePassword: true })` 跳視窗，不要在卡片裡放密碼欄位。
+- **確認視窗**：`confirmAction(message, { accept, danger, cancel, extra })`；`accept` 寫明動作（「刪除 6 張照片」，不寫「確定」），刪除類加 `danger: true`，會預設停在「取消」。
+- **訊息**：成功操作都用 `showToast(文字)`；失敗用 `showToast(t('err.…') + errorText(err), 'error')`，不要自己讀 `err.response`。複製一律用 `copyText(文字, 元素)`，瀏覽器不支援時會選取該元素。
+- **讀取設定**：在 `LOAD_BLOCKS` 登記重新讀取的函式與要停用的區塊，讀完呼叫 `setLoadState(key, 'ready')`，失敗呼叫 `'failed'`。`init.js` 先綁事件、最後才讀取，新增的事件不要放在讀取之後。
+- **字數上限**：欄位加 `data-limit="N"`（儲存時會去掉前後空白的再加 `data-limit-trim`）與 `data-limit-save="<按鈕 id>"`，會顯示字數並在超過時停用按鈕；不要用 `maxlength` 默默切掉。後端同時用 `web.check_length()`。
+- **上傳**：照片與圖片用 `enqueueUploads(files, url, onDone)` 顯示進度；其他上傳用 `trackTransfer(request)` 包起來，關閉分頁前才會提醒。
 - **輪詢**（效能、日誌）只在該頁顯示時進行：用 `isPageActive('<id>')` 判斷，切頁時由 `onPageShown()` 觸發。
 - **總覽**從各頁已載入的資料彙整（`setOverview({...})`），不要為總覽另外打 API；唯一例外是 `/api/admin/storage-status`（沒有其他頁面載入這項資料）。
 - **手機版（≤760px）**：按鈕文字一律不換行；按鈕至少 44px 高、輸入框 16px 字（iPhone 點進去才不會放大畫面）；確認與改密碼視窗維持畫面置中（使用者不要底部彈出）。新增按鈕列時加上對應 class：標題列右側按鈕群 `.card-head-actions`（換到標題下方一排等寬）、一排按鈕 `.btn-row`（等寬平分）、單獨一顆 `.m-full`（撐滿）、文字＋按鈕並排 `.m-stack`（改上下排）、標籤＋欄位 `.field-row`（標籤在上）、兩欄表單 `.m-one-col`。`.card-actions` 在手機上會自動平分。改完用 375／390 寬截圖確認。

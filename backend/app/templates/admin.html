@@ -149,21 +149,23 @@
             <input type="password" id="confirmPassword" class="wa-input w-full" autocomplete="current-password">
         </div>
         <div class="flex justify-end gap-2">
-            <button id="confirmCancelBtn" type="button" class="btn-secondary" data-i18n="btn.cancel">取消</button>
-            <button id="confirmAcceptBtn" type="button" class="btn-primary" data-i18n="btn.continue">繼續</button>
+            <button id="confirmCancelBtn" type="button" class="btn-secondary"></button>
+            <button id="confirmAcceptBtn" type="button" class="btn-primary"></button>
         </div>
     </div>
 </div>
-<div id="toast" class="toast hidden" role="status" aria-live="polite" aria-atomic="true"></div>
-
-<!-- ── 上傳進度懸浮視窗 ──────────────────────── -->
-<div id="uploadFloatPanel">
-    <div class="wa-card upload-panel-inner">
-        <div class="flex items-center justify-between px-4 py-2.5 upload-panel-hdr">
-            <span class="text-xs font-light text-sub" data-i18n="photos.uploadPanel">上傳進度</span>
-            <button id="uploadPanelCloseBtn" class="btn-secondary btn-icon" type="button">✕</button>
+<div class="toast-stack">
+    <div id="toastErrors"></div>
+    <div id="toast" class="toast hidden" role="status" aria-live="polite" aria-atomic="true"></div>
+    <!-- 上傳進度放在最下面，訊息疊在它上方，不會互相蓋住 -->
+    <div id="uploadFloatPanel">
+        <div class="wa-card upload-panel-inner">
+            <div class="flex items-center justify-between px-4 py-2.5 upload-panel-hdr">
+                <span class="text-xs font-light text-sub" data-i18n="photos.uploadPanel">上傳進度</span>
+                <button id="uploadPanelCloseBtn" class="btn-secondary btn-icon" type="button" data-i18n-aria="btn.close" aria-label="關閉">✕</button>
+            </div>
+            <div id="uploadFloatList" class="space-y-2.5"></div>
         </div>
-        <div id="uploadFloatList" class="space-y-2.5"></div>
     </div>
 </div>
 </body>

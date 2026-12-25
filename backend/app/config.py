@@ -4,6 +4,7 @@
 """
 
 import os
+import re
 import ipaddress
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -57,6 +58,7 @@ THUMB_JPEG_QUALITY = 82
 WS_PHOTO_ROUTE = "/ws/photos"
 WS_MESSAGE_TYPE_NEW_INCOMING = "new_incoming"
 WS_MESSAGE_TYPE_UNSUPPORTED_INCOMING = "unsupported_incoming"
+WS_MESSAGE_TYPE_PHOTOS_DELETED = "photos_deleted"
 
 # 檔案上傳設定
 MAX_FILE_SIZE_BYTES = 50 * 1024 * 1024  # 50 MB
@@ -163,6 +165,8 @@ STATIC_BG_ROUTE = "/static/bg"
 
 # 底圖與帳號設定
 BG_DIR = STORAGE_DIR / "bg"
+# 新帳號的名稱規則；舊帳號不受影響，仍可登入、改密碼與刪除
+ACCOUNT_NAME_PATTERN = re.compile(r"[A-Za-z0-9_.\-\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]{2,32}")
 ACCOUNTS_FILE = STORAGE_DIR / "accounts.json"
 SESSION_COOKIE_NAME = "pb_session"
 SESSION_IDLE_TTL_HOURS = 8
@@ -213,15 +217,16 @@ THUMB_DIR = STORAGE_DIR / "thumbs"
 FONTS_DIR  = STORAGE_DIR / "fonts"
 FONTS_META_FILE = STORAGE_DIR / "fonts_meta.json"
 
-# Gallery 設定
+# 公開相簿設定
 GALLERY_CONFIG_FILE = STORAGE_DIR / "gallery_config.json"
-# 公開照片集預設關閉：開啟後所有照片（含客人自拍）都會出現在首頁，需由管理員確認告知後再開
+# 公開相簿預設關閉：開啟後所有照片（含客人自拍）都會出現在首頁，需由管理員確認告知後再開
 GALLERY_CONFIG_DEFAULTS: dict = {
     "enabled": False,
     "watermark_text": "風嶺拍貼機",
 }
+GALLERY_WATERMARK_MAX_LENGTH = 40
 
-# 不放進公開照片集的照片（檔名清單）
+# 不放進公開相簿的照片（檔名清單）
 GALLERY_HIDDEN_FILE = STORAGE_DIR / "gallery_hidden.json"
 
 # 活動統計（拍攝數、取件數、模板使用次數）
@@ -271,6 +276,8 @@ INDEX_TEXT_DEFAULTS = {
     # 首頁雪花特效：auto = 只在 12/1～1/6（訪客裝置的日期）顯示；on = 一律顯示；off = 關閉
     "snow_effect": "auto",
 }
+# 首頁文字的字數上限：欄位 → (畫面上的名稱, 上限)
+INDEX_TEXT_LIMITS = {"main_title": ("主標題", 30), "subtitle": ("副標題", 30), "middle_text": ("中段文字", 60)}
 SNOW_EFFECT_MODES = ("auto", "on", "off")
 
 # 靜態字型路由
@@ -563,45 +570,46 @@ SYSTEM_SETTINGS_FILE = STORAGE_DIR / "system_settings.json"
 API_ADMIN_SYSTEM_SETTINGS_ROUTE = f"{API_ADMIN_PREFIX}/system-settings"
 API_ADMIN_LOGS_ROUTE = f"{API_ADMIN_PREFIX}/logs"
 API_ADMIN_LOGS_DOWNLOAD_ROUTE = f"{API_ADMIN_PREFIX}/logs/download"
+# label、unit 與後台畫面相同，錯誤訊息用它們說明是哪一欄（tests 會比對畫面文字）
 SYSTEM_SETTING_SPECS = (
-    {"key": "login_rate_limit", "env": "LOGIN_RATE_LIMIT", "kind": "int",
+    {"key": "login_rate_limit", "label": "登入速率限制", "unit": "次／分鐘", "env": "LOGIN_RATE_LIMIT", "kind": "int",
      "default": LOGIN_RATE_LIMIT, "min": 5, "max": 100, "ui_scale": 1},
-    {"key": "selfie_rate_limit", "env": "SELFIE_RATE_LIMIT", "kind": "int",
+    {"key": "selfie_rate_limit", "label": "自拍合成速率限制", "unit": "次／分鐘", "env": "SELFIE_RATE_LIMIT", "kind": "int",
      "default": SELFIE_RATE_LIMIT, "min": 1, "max": 120, "ui_scale": 1},
-    {"key": "public_rate_limit", "env": "PUBLIC_RATE_LIMIT", "kind": "int",
+    {"key": "public_rate_limit", "label": "取件與自拍頁瀏覽上限", "unit": "次／分鐘", "env": "PUBLIC_RATE_LIMIT", "kind": "int",
      "default": PUBLIC_RATE_LIMIT, "min": 30, "max": 5000, "ui_scale": 1},
-    {"key": "pickup_fail_limit", "env": "PICKUP_FAIL_LIMIT", "kind": "int",
+    {"key": "pickup_fail_limit", "label": "取件碼錯誤上限", "unit": "次", "env": "PICKUP_FAIL_LIMIT", "kind": "int",
      "default": PICKUP_FAIL_LIMIT, "min": 3, "max": 100, "ui_scale": 1},
-    {"key": "pickup_fail_window_seconds", "env": "PICKUP_FAIL_WINDOW_SECONDS", "kind": "int",
+    {"key": "pickup_fail_window_seconds", "label": "取件碼錯誤計算時間", "unit": "分鐘", "env": "PICKUP_FAIL_WINDOW_SECONDS", "kind": "int",
      "default": PICKUP_FAIL_WINDOW_SECONDS, "min": 60, "max": 24 * 60 * 60, "ui_scale": 60},
-    {"key": "pickup_block_duration_seconds", "env": "PICKUP_BLOCK_DURATION_SECONDS", "kind": "int",
+    {"key": "pickup_block_duration_seconds", "label": "取件暫停時間", "unit": "分鐘", "env": "PICKUP_BLOCK_DURATION_SECONDS", "kind": "int",
      "default": PICKUP_BLOCK_DURATION_SECONDS, "min": 60, "max": 24 * 60 * 60, "ui_scale": 60},
-    {"key": "scan_detect_window_seconds", "env": "SCAN_DETECT_WINDOW_SECONDS", "kind": "int",
+    {"key": "scan_detect_window_seconds", "label": "掃描偵測時間", "unit": "秒", "env": "SCAN_DETECT_WINDOW_SECONDS", "kind": "int",
      "default": SCAN_DETECT_WINDOW_SECONDS, "min": 10, "max": 3600, "ui_scale": 1},
-    {"key": "scan_block_threshold", "env": "SCAN_BLOCK_THRESHOLD", "kind": "int",
+    {"key": "scan_block_threshold", "label": "掃描封鎖門檻", "unit": "次", "env": "SCAN_BLOCK_THRESHOLD", "kind": "int",
      "default": SCAN_BLOCK_THRESHOLD, "min": 2, "max": 100, "ui_scale": 1},
-    {"key": "scan_not_found_threshold", "env": "SCAN_NOT_FOUND_THRESHOLD", "kind": "int",
+    {"key": "scan_not_found_threshold", "label": "不存在網址的上限", "unit": "次", "env": "SCAN_NOT_FOUND_THRESHOLD", "kind": "int",
      "default": SCAN_NOT_FOUND_THRESHOLD, "min": 5, "max": 1000, "ui_scale": 1},
-    {"key": "scan_block_duration_seconds", "env": "SCAN_BLOCK_DURATION_SECONDS", "kind": "int",
+    {"key": "scan_block_duration_seconds", "label": "掃描封鎖時間", "unit": "秒", "env": "SCAN_BLOCK_DURATION_SECONDS", "kind": "int",
      "default": SCAN_BLOCK_DURATION_SECONDS, "min": 30, "max": 24 * 60 * 60, "ui_scale": 1},
-    {"key": "min_free_storage_bytes", "env": "MIN_FREE_STORAGE_BYTES", "kind": "int",
+    {"key": "min_free_storage_bytes", "label": "暫停自拍的剩餘空間", "unit": "MB", "env": "MIN_FREE_STORAGE_BYTES", "kind": "int",
      "default": MIN_FREE_STORAGE_BYTES, "min": 0, "max": 1024 ** 4, "ui_scale": 1024 * 1024},
-    {"key": "low_storage_warning_bytes", "env": "LOW_STORAGE_WARNING_BYTES", "kind": "int",
+    {"key": "low_storage_warning_bytes", "label": "磁碟空間提醒值", "unit": "MB", "env": "LOW_STORAGE_WARNING_BYTES", "kind": "int",
      "default": LOW_STORAGE_WARNING_BYTES, "min": 0, "max": 1024 ** 4, "ui_scale": 1024 * 1024},
-    {"key": "backup_restore_window_seconds", "env": "BACKUP_RESTORE_WINDOW_SECONDS", "kind": "int",
+    {"key": "backup_restore_window_seconds", "label": "還原上傳時限", "unit": "分鐘", "env": "BACKUP_RESTORE_WINDOW_SECONDS", "kind": "int",
      "default": BACKUP_RESTORE_WINDOW_SECONDS, "min": 5 * 60, "max": 24 * 60 * 60, "ui_scale": 60},
-    {"key": "log_level", "env": "LOG_LEVEL", "kind": "choice",
+    {"key": "log_level", "label": "日誌等級", "env": "LOG_LEVEL", "kind": "choice",
      "default": LOG_LEVEL, "choices": LOG_LEVEL_CHOICES},
     # 清單型設定：password=True 表示儲存時須重新輸入密碼（會影響誰能進入後台或讀取 API）
-    {"key": "admin_allowed_networks", "env": "ADMIN_ALLOWED_NETWORKS", "kind": "list", "item": "network",
+    {"key": "admin_allowed_networks", "label": "管理員 IP 白名單", "env": "ADMIN_ALLOWED_NETWORKS", "kind": "list", "item": "network",
      "default": tuple(str(network) for network in ADMIN_ALLOWED_NETWORKS), "max_items": 64, "password": True},
-    {"key": "csrf_trusted_origins", "env": "CSRF_TRUSTED_ORIGINS", "kind": "list", "item": "origin",
+    {"key": "csrf_trusted_origins", "label": "額外信任的後台網址", "env": "CSRF_TRUSTED_ORIGINS", "kind": "list", "item": "origin",
      "default": CSRF_TRUSTED_ORIGINS, "max_items": 32, "password": True},
-    {"key": "cors_origins", "env": "CORS_ORIGINS", "kind": "list", "item": "origin",
+    {"key": "cors_origins", "label": "允許跨來源讀取的網址（CORS）", "env": "CORS_ORIGINS", "kind": "list", "item": "origin",
      "default": tuple(CORS_ORIGINS), "max_items": 32, "password": True},
-    {"key": "scan_sensitive_paths", "env": "SCAN_SENSITIVE_PATHS", "kind": "list", "item": "scan_path",
+    {"key": "scan_sensitive_paths", "label": "敏感路徑", "env": "SCAN_SENSITIVE_PATHS", "kind": "list", "item": "scan_path",
      "default": SCAN_SENSITIVE_PATHS, "max_items": 200},
-    {"key": "scan_nested_sensitive_suffixes", "env": "SCAN_NESTED_SENSITIVE_SUFFIXES", "kind": "list",
+    {"key": "scan_nested_sensitive_suffixes", "label": "巢狀敏感路徑結尾", "env": "SCAN_NESTED_SENSITIVE_SUFFIXES", "kind": "list",
      "item": "scan_suffix", "default": SCAN_NESTED_SENSITIVE_SUFFIXES, "max_items": 50},
 )
 SYSTEM_SETTINGS_RELOAD_INTERVAL_SECONDS = 5   # 偵測設定檔被外部修改（settings_cli）的間隔
@@ -653,8 +661,8 @@ AUDIT_ACTION_LABELS = {
     ("POST", f"{API_AUTH_PREFIX}/login"): "登入",
     ("POST", f"{API_AUTH_PREFIX}/logout"): "登出",
     ("POST", f"{API_ADMIN_PREFIX}/accounts"): "新增帳號",
-    ("PUT", f"{API_ADMIN_PREFIX}/accounts/{{username}}/password"): "修改密碼",
-    ("DELETE", f"{API_ADMIN_PREFIX}/accounts/{{username}}"): "刪除帳號",
+    ("PUT", f"{API_ADMIN_PREFIX}/accounts/password"): "修改密碼",
+    ("DELETE", f"{API_ADMIN_PREFIX}/accounts"): "刪除帳號",
     ("POST", ADMIN_FAVICON_ROUTE): "上傳網站圖示",
     ("DELETE", ADMIN_FAVICON_ROUTE): "移除網站圖示",
     ("POST", f"{API_ADMIN_PREFIX}/upload-bg"): "上傳首頁底圖",
@@ -669,13 +677,13 @@ AUDIT_ACTION_LABELS = {
     ("DELETE", API_ADMIN_RESTORE_UPLOAD_ROUTE): "取消待還原備份",
     ("POST", f"{API_ADMIN_RESTORE_ROUTE}/{{pending_id}}/confirm"): "確認還原備份",
     ("POST", f"{API_ADMIN_RESTORE_ROUTE}/previous/{{name}}/delete"): "刪除還原前資料",
-    ("POST", f"{API_ADMIN_PREFIX}/gallery-settings"): "修改照片集設定",
+    ("POST", f"{API_ADMIN_PREFIX}/gallery-settings"): "修改公開相簿設定",
     ("POST", f"{API_ADMIN_PREFIX}/announcement-settings"): "修改系統公告",
     ("POST", f"{API_ADMIN_PREFIX}/fonts"): "上傳字型",
     ("DELETE", f"{API_ADMIN_PREFIX}/fonts/{{filename}}"): "刪除字型",
     ("DELETE", f"{API_ADMIN_PREFIX}/incoming/{{filename}}"): "刪除照片",
     ("DELETE", f"{API_ADMIN_PREFIX}/incoming"): "清空所有照片",
-    ("PUT", f"{API_ADMIN_PREFIX}/incoming/{{filename}}/gallery"): "切換照片集顯示",
+    ("PUT", f"{API_ADMIN_PREFIX}/incoming/{{filename}}/gallery"): "切換公開相簿顯示",
     ("POST", f"{API_ADMIN_PREFIX}/upload-incoming"): "上傳照片",
     ("POST", f"{API_ADMIN_STATS_ROUTE}/reset"): "活動統計歸零",
     ("POST", f"{API_ADMIN_PREFIX}/open-incoming-folder"): "開啟照片資料夾",

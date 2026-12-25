@@ -50,7 +50,43 @@
         jump.classList.toggle('hidden', jump.childElementCount === 0);
     }
 
-    function _activatePage(pageId) {
+    // 每次切換頁面都留下瀏覽紀錄，上一頁才會回到剛才的頁面。
+    // 紀錄裡存第幾筆，使用者選擇不離開時才知道要走回幾步
+    let _historyIndex = 0;
+
+    function _recordPage(pageId, replace) {
+        if (!replace) _historyIndex += 1;
+        history[replace ? 'replaceState' : 'pushState']({ pbIndex: _historyIndex }, '', `#${pageId}`);
+    }
+
+    let _askingToLeave = false;
+
+    async function _onHistoryMove() {
+        // 從網址列輸入 #頁面 時是新的一筆，還沒有編號
+        if (history.state?.pbIndex === undefined) history.replaceState({ pbIndex: _historyIndex + 1 }, '');
+        if (history.state.pbIndex === _historyIndex) return;
+        const back = () => history.go(_historyIndex - history.state.pbIndex);
+        // 正在問要不要放棄變更時又按一次上一頁：當成不離開
+        if (_askingToLeave) { settleConfirmation(false); return; }
+        // 視窗開著時按上一頁只關閉視窗
+        if (closeOpenDialog()) { back(); return; }
+        _askingToLeave = true;
+        const leave = pageFromHash() === _currentPage || await confirmSectionChange();
+        _askingToLeave = false;
+        if (!leave) { back(); return; }
+        _historyIndex = history.state.pbIndex;
+        const target = pageFromHash();
+        _activatePage(isPageAvailable(target) ? target : DEFAULT_PAGE, { replace: true });
+        window.scrollTo(0, 0);
+    }
+
+    function closeOpenDialog() {
+        if (_confirmResolver) { settleConfirmation(false); return true; }
+        if (_pwTarget) { closePwModal(); return true; }
+        return false;
+    }
+
+    function _activatePage(pageId, { replace = false } = {}) {
         _currentPage = pageId;
         document.querySelectorAll('.admin-page').forEach(p => p.classList.toggle('active', p.dataset.page === pageId));
         document.querySelectorAll('.nav-item').forEach(item => {
@@ -59,20 +95,16 @@
             if (on) item.setAttribute('aria-current', 'page'); else item.removeAttribute('aria-current');
         });
         document.getElementById('navSelect').value = pageId;
-        history.replaceState(null, '', `#${pageId}`);
+        _recordPage(pageId, replace);
         renderPageHeader();
         onPageShown(pageId);
     }
 
     async function showPage(pageId, { focus = false } = {}) {
         if (!PAGE_IDS.includes(pageId) || !isPageAvailable(pageId)) pageId = DEFAULT_PAGE;
-        if (pageId === _currentPage) {
-            if (location.hash !== `#${pageId}`) history.replaceState(null, '', `#${pageId}`);
-            return;
-        }
+        if (pageId === _currentPage) return;
         if (_currentPage && hasUnsavedChanges() && !(await confirmSectionChange())) {
             document.getElementById('navSelect').value = _currentPage;
-            history.replaceState(null, '', `#${_currentPage}`);
             return;
         }
         _activatePage(pageId);
@@ -112,7 +144,7 @@
         document.querySelectorAll('#navSelect optgroup').forEach(group => {
             group.hidden = Array.from(group.children).every(option => option.hidden);
         });
-        if (redirect && _currentPage && !isPageAvailable(_currentPage)) _activatePage(DEFAULT_PAGE);
+        if (redirect && _currentPage && !isPageAvailable(_currentPage)) _activatePage(DEFAULT_PAGE, { replace: true });
         else if (_currentPage) renderPageHeader();
     }
 
@@ -134,8 +166,10 @@
             const target = event.target.closest('[data-goto]');
             if (target) showPage(target.dataset.goto, { focus: true });
         });
-        window.addEventListener('hashchange', () => showPage(pageFromHash()));
-        _activatePage(pageFromHash());
+        history.scrollRestoration = 'manual';
+        _historyIndex = history.state?.pbIndex ?? 0;
+        window.addEventListener('popstate', _onHistoryMove);
+        _activatePage(pageFromHash(), { replace: true });
         // 帳號權限載入前先隱藏只有 admin 才有內容的頁面，避免閃現；確定權限後（loadAccounts）才決定要不要導回總覽
         updateNavVisibility({ redirect: false });
     }

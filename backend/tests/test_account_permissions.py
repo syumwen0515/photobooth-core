@@ -31,18 +31,18 @@ class AccountPermissionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("history", info)
 
     async def test_user_cannot_change_others_password(self):
-        req = schemas.ChangePasswordRequest(new_password="newpassword1", current_password="password1234")
+        req = schemas.ChangePasswordRequest(username="bob", new_password="newpassword1", current_password="password1234")
         with self.assertRaises(HTTPException) as ctx:
-            await accounts_routes.change_password("bob", req, self.tokens["alice"])
+            await accounts_routes.change_password(req, self.tokens["alice"])
         self.assertEqual(ctx.exception.status_code, 403)
 
     async def test_user_can_change_own_password(self):
-        req = schemas.ChangePasswordRequest(new_password="newpassword1", current_password="password1234")
-        await accounts_routes.change_password("alice", req, self.tokens["alice"])
+        req = schemas.ChangePasswordRequest(username="alice", new_password="newpassword1", current_password="password1234")
+        await accounts_routes.change_password(req, self.tokens["alice"])
 
     async def test_admin_can_change_anyone(self):
-        req = schemas.ChangePasswordRequest(new_password="newpassword1", current_password="password1234")
-        await accounts_routes.change_password("bob", req, self.tokens["admin"])
+        req = schemas.ChangePasswordRequest(username="bob", new_password="newpassword1", current_password="password1234")
+        await accounts_routes.change_password(req, self.tokens["admin"])
 
     async def test_non_admin_cannot_delete(self):
         with self.assertRaises(HTTPException) as ctx:
@@ -73,13 +73,13 @@ class AccountPermissionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("mallory", auth.get_accounts())
 
     async def test_change_password_requires_operators_current_password(self):
-        wrong = schemas.ChangePasswordRequest(new_password="newpassword1", current_password="not-my-password")
+        wrong = schemas.ChangePasswordRequest(username="alice", new_password="newpassword1", current_password="not-my-password")
         with self.assertRaises(HTTPException) as ctx:
-            await accounts_routes.change_password("alice", wrong, self.tokens["alice"])
+            await accounts_routes.change_password(wrong, self.tokens["alice"])
         self.assertEqual(ctx.exception.status_code, 403)
         # admin 重設別人的密碼時，要輸入的是 admin 自己的密碼
         with self.assertRaises(HTTPException):
-            await accounts_routes.change_password("bob", wrong, self.tokens["admin"])
+            await accounts_routes.change_password(wrong.model_copy(update={"username": "bob"}), self.tokens["admin"])
         self.assertTrue(auth.verify_credentials("alice", "password1234"))
 
     async def test_non_admin_cannot_change_external_credentials(self):

@@ -1,4 +1,4 @@
-"""公開照片集與其設定。"""
+"""公開相簿與其設定。"""
 
 import asyncio
 import logging
@@ -14,7 +14,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
-@router.get("/api/gallery", tags=["Public"], summary="公開照片集列表")
+@router.get("/api/gallery", tags=["Public"], summary="公開相簿列表")
 async def get_gallery_list(
     request: Request,
     offset: int = Query(0, ge=0),
@@ -51,14 +51,14 @@ async def get_gallery_list(
 @router.get("/api/gallery/thumb/{filename}", tags=["Public"], summary="公開照片縮圖（含浮水印）")
 async def get_gallery_thumb_public(filename: str, request: Request = None) -> Response:
     if not site_settings.load_gallery_config().get("enabled", False):
-        raise HTTPException(status_code=404, detail="公開照片集未啟用")
+        raise HTTPException(status_code=404, detail="公開相簿未啟用")
     if not web.validate_filename_safety(filename):
         raise HTTPException(status_code=400, detail="無效的檔案名稱")
     src_path = config.INCOMING_DIR / filename
     try:
         hidden = filename in site_settings.load_gallery_hidden()
     except (OSError, ValueError, RuntimeError):
-        logger.exception("照片集隱藏清單無法讀取")
+        logger.exception("公開相簿隱藏清單無法讀取")
         raise HTTPException(status_code=503, detail="目前無法取得照片")
     # 隱藏的照片與不存在的照片回應相同
     if hidden or not src_path.exists():
@@ -101,11 +101,12 @@ async def update_gallery_settings(
     pb_session: Optional[str] = Cookie(default=None),
 ) -> Dict[str, str]:
     web.require_auth(pb_session)
-    wm_text = request.watermark_text.strip()[:40] or config.GALLERY_CONFIG_DEFAULTS["watermark_text"]
+    wm_text = web.check_length("浮水印文字", request.watermark_text.strip(), config.GALLERY_WATERMARK_MAX_LENGTH) \
+        or config.GALLERY_CONFIG_DEFAULTS["watermark_text"]
     current = site_settings.load_gallery_config()
     watermark_changed = current.get("watermark_text") != wm_text
     data = {"enabled": request.enabled, "watermark_text": wm_text}
     site_settings.save_gallery_config(data)
     if watermark_changed:
         thumbnails.invalidate_public_thumbs()
-    return {"message": "Gallery 設定已儲存"}
+    return {"message": "公開相簿設定已儲存"}

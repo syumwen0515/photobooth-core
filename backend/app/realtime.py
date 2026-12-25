@@ -77,3 +77,9 @@ class ConnectionManager:
 
 manager = ConnectionManager()
 photo_announcer = PhotoAnnouncer(manager.broadcast)
+
+
+async def announce_deleted(count: int) -> None:
+    """照片被刪除：其他開著的後台頁面重新載入照片列表。"""
+    if count:
+        await manager.broadcast({"type": config.WS_MESSAGE_TYPE_PHOTOS_DELETED, "count": count})

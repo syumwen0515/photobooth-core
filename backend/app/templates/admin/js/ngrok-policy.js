@@ -55,9 +55,9 @@
             _applyPolicyBadge(res.data.summary);
             if (res.data.error) _setPolicyStatus(t('policy.fileError', res.data.error), true);
             else _setPolicyStatus(_policySummaryText(res.data.summary));
-            _settingsLoaded.add('ngrokPolicy');
+            setLoadState('ngrokPolicy', 'ready');
         } catch (_) {
-            settingsLoadFailed('ngrokPolicy');
+            setLoadState('ngrokPolicy', 'failed');
         }
     }
 
@@ -65,7 +65,7 @@
         const tpl = _ngrokPolicyTemplates.find(item => item.id === document.getElementById('ngrokPolicyTemplate').value);
         if (!tpl) return;
         const editor = document.getElementById('ngrokPolicyEditor');
-        if (editor.value.trim() && editor.value !== tpl.yaml && !(await confirmAction(t('policy.replaceConfirm')))) return;
+        if (editor.value.trim() && editor.value !== tpl.yaml && !(await confirmAction(t('policy.replaceConfirm'), { accept: t('policy.replaceAccept'), danger: true }))) return;
         editor.value = tpl.yaml;
         editor.dispatchEvent(new Event('input', { bubbles: true }));
         editor.focus();
@@ -80,17 +80,17 @@
             _setPolicyStatus(summary.enabled ? t('policy.valid', summary.rules, summary.actions.join(', ')) : t('policy.validEmpty'));
             return true;
         } catch (err) {
-            _setPolicyStatus(err.response?.data?.detail || t('err.saveFail'), true);
+            _setPolicyStatus(errorText(err), true);
             return false;
         }
     }
 
     async function saveNgrokPolicy() {
-        if (!(await ensureSettingsLoaded('ngrokPolicy', loadNgrokPolicy))) return;
         const btn = document.getElementById('ngrokPolicySaveBtn');
         const yaml = document.getElementById('ngrokPolicyEditor').value;
         if (!(await validateNgrokPolicy())) return;
-        const password = await confirmAction(t(yaml.trim() ? 'policy.saveConfirm' : 'policy.clearConfirm'), { requirePassword: true });
+        const password = await confirmAction(t(yaml.trim() ? 'policy.saveConfirm' : 'policy.clearConfirm'),
+            { accept: t(yaml.trim() ? 'btn.saveApply' : 'policy.clearAccept'), requirePassword: true });
         if (!password) return;
         btn.disabled = true;
         try {
@@ -101,8 +101,8 @@
             _setPolicyStatus(`${res.data.message}${detail}\n${_policySummaryText(res.data.summary)}`, res.data.applied === false);
             showToast(res.data.message, res.data.applied === false ? 'error' : 'success');
         } catch (err) {
-            _setPolicyStatus(err.response?.data?.detail || t('err.saveFail'), true);
-            showToast(t('err.saveFail') + (err.response?.data?.detail || ''), 'error');
+            _setPolicyStatus(errorText(err), true);
+            showToast(t('err.saveFail') + errorText(err), 'error');
         } finally {
             btn.disabled = false;
         }

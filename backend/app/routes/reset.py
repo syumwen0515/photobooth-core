@@ -180,6 +180,7 @@ async def reset_system(
             logger.exception("系統重置步驟失敗: %s", name)
             results[name] = f"失敗: {errors.public_error(exc)}"
 
+    await realtime.announce_deleted(1)  # 數量在 results 的說明裡；這裡只是讓其他後台頁面重新載入
     loop = asyncio.get_running_loop()
     if body and body.delete_previous:
         try:

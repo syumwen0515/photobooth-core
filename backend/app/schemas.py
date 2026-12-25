@@ -22,6 +22,7 @@ class AddAccountRequest(BaseModel):
 
 
 class ChangePasswordRequest(BaseModel):
+    username: str
     new_password: str
     # 操作者自己目前的密碼（改自己或 admin 重設他人密碼都需要），防止被盜用的 session 直接換掉密碼
     current_password: str = Field(min_length=1, max_length=config.BACKUP_PASSWORD_MAX_LENGTH)

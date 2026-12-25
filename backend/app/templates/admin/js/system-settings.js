@@ -136,7 +136,10 @@
             const res = await axios.get(SYSTEM_SETTINGS_API);
             renderSystemSettings(res.data.settings);
             renderAccessSettings(res.data);
-        } catch (_) {}
+            setLoadState('systemSettings', 'ready');
+        } catch (_) {
+            setLoadState('systemSettings', 'failed');
+        }
     }
 
     async function _putSystemSettings(values, password) {
@@ -224,13 +227,13 @@
         // 伺服器端仍會再次驗證密碼。
         let password = null;
         if (_accessNeedsPassword(Object.keys(values))) {
-            password = await confirmAction(t('access.saveConfirm'), { requirePassword: true });
+            password = await confirmAction(t('access.saveConfirm'), { accept: t('btn.saveApply'), requirePassword: true });
             if (!password) return;
         }
         try {
             await _putSystemSettings(values, password);
         } catch (err) {
-            showToast(t('err.saveFail') + (err.response?.data?.detail || ''), 'error');
+            showToast(t('err.saveFail') + errorText(err), 'error');
         }
     }
 
@@ -258,9 +261,10 @@
                 continue;
             }
             const scaled = Number(input.value);
+            const [, unit] = section.keys.find(([key]) => key === item.key);
             const raw = Math.round(scaled * (item.ui_scale || 1));
             if (input.value.trim() === '' || !Number.isInteger(scaled) || raw < item.min || raw > item.max) {
-                showToast(t('sys.invalid', t(`sys.${item.key}`), _sysScaled(item, item.min), _sysScaled(item, item.max)), 'error');
+                showToast(t('sys.invalid', t(`sys.${item.key}`), _sysScaled(item, item.min), _sysScaled(item, item.max), t(`sys.unit.${unit}`)), 'error');
                 input.focus();
                 return;
             }
@@ -273,7 +277,7 @@
         try {
             await _putSystemSettings(values);
         } catch (err) {
-            showToast(t('err.saveFail') + (err.response?.data?.detail || ''), 'error');
+            showToast(t('err.saveFail') + errorText(err), 'error');
         }
     }
 
@@ -284,11 +288,12 @@
             if (item?.customized && !item.env_locked) values[key] = null;
         });
         if (!Object.keys(values).length) return;
-        if (!(await confirmAction(t('sys.resetConfirm')))) return;
+        if (!(await confirmAction(t('sys.resetConfirm', t(`nav.${group === 'security' ? 'limits' : 'settings'}`), Object.keys(values).map(key => t(`sys.${key}`)).join(t('list.separator'))),
+            { accept: t('sys.resetAccept'), danger: true }))) return;
         try {
             await _putSystemSettings(values);
         } catch (err) {
-            showToast(t('err.saveFail') + (err.response?.data?.detail || ''), 'error');
+            showToast(t('err.saveFail') + errorText(err), 'error');
         }
     }
 
@@ -306,7 +311,7 @@
         if (data instanceof Blob) {
             try { return JSON.parse(await data.text()).detail || ''; } catch (_) { return ''; }
         }
-        return data?.detail || err.message || '';
+        return errorText(err);
     }
 
     function _saveBlob(res, fallbackName) {
@@ -337,7 +342,7 @@
     async function createBackup() {
         const includeSensitive = document.getElementById('backupIncludeSensitive').checked;
         const password = await confirmAction(
-            t(includeSensitive ? 'backup.confirmSensitive' : 'backup.confirm'), { requirePassword: true });
+            t(includeSensitive ? 'backup.confirmSensitive' : 'backup.confirm'), { accept: t('backup.create'), requirePassword: true });
         if (!password) return;
         const btn = document.getElementById('backupCreateBtn');
         btn.disabled = true;
@@ -349,7 +354,7 @@
             renderBackupJob(res.data.job);
         } catch (err) {
             btn.disabled = false;
-            showToast(t('backup.failed') + (err.response?.data?.detail || ''), 'error');
+            showToast(t('backup.failed') + errorText(err), 'error');
         }
     }
 

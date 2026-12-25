@@ -147,15 +147,15 @@ def test_admin_change_is_recorded_with_actor_ip_and_label(audit):
     [entry] = _entries(audit)
     assert entry["actor"] == "admin"
     assert entry["ip"] == "198.51.100.7"
-    assert entry["action"] == "修改照片集設定"
+    assert entry["action"] == "修改公開相簿設定"
     assert entry["result"] == "ok"
     assert entry["time"]
 
 
-def test_path_params_are_kept_and_body_is_not(audit):
+def test_account_name_is_kept_and_passwords_are_not(audit):
     client, headers = _client(user="admin")
-    response = client.put(f"{API_ADMIN_PREFIX}/accounts/staff/password",
-                          json={"current_password": PASSWORD, "new_password": "brand-new-secret-9"},
+    response = client.put(f"{API_ADMIN_PREFIX}/accounts/password",
+                          json={"username": "staff", "current_password": PASSWORD, "new_password": "brand-new-secret-9"},
                           headers=headers)
     assert response.status_code == 200, response.text
     [entry] = _entries(audit)
@@ -167,11 +167,10 @@ def test_path_params_are_kept_and_body_is_not(audit):
 
 def test_logged_in_user_blocked_by_csrf_is_recorded_as_denied(audit):
     client, _ = _client(user="staff")
-    assert client.delete(f"{API_ADMIN_PREFIX}/accounts/admin").status_code == 403
+    assert client.delete(f"{API_ADMIN_PREFIX}/accounts?username=admin").status_code == 403
     [entry] = _entries(audit)
     assert entry["actor"] == "staff"
     assert entry["action"] == "刪除帳號"  # 被 middleware 擋下仍能對應到路由名稱
-    assert entry["detail"] == {"username": "admin"}
     assert entry["result"] == "denied"
 
 

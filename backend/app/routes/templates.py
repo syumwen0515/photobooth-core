@@ -30,7 +30,7 @@ _TEMPLATE_NAME_FORBIDDEN = re.compile(r"[\x00-\x1f\x7f<>\"'`\\/]")
 
 def _clean_template_name(raw: str) -> str:
     """模板名稱可用中文、空白與一般標點；去掉控制字元與 HTML/路徑相關符號。"""
-    return re.sub(r"\s+", " ", _TEMPLATE_NAME_FORBIDDEN.sub("", raw or "")).strip()[:config.TEMPLATE_NAME_MAX_LENGTH]
+    return re.sub(r"\s+", " ", _TEMPLATE_NAME_FORBIDDEN.sub("", raw or "")).strip()
 
 
 def _validated_slots(slots: List[schemas.SlotItem], width: int, height: int) -> List[Dict[str, Any]]:
@@ -67,7 +67,16 @@ async def _read_template_upload(file: UploadFile) -> Tuple[bytes, int, int, List
         width, height, slots = await loop.run_in_executor(None, template_service.analyze_template, content)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    return content, width, height, slots[:config.TEMPLATE_MAX_SLOTS]
+    return content, width, height, slots
+
+
+def _check_detected_slots(slots: List[Dict[str, int]]) -> List[Dict[str, int]]:
+    if len(slots) > config.TEMPLATE_MAX_SLOTS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"這張圖有 {len(slots)} 個透明區域，一個模板最多 {config.TEMPLATE_MAX_SLOTS} 個相片框；請把多餘的區域補滿後再上傳",
+        )
+    return slots
 
 
 @router.post(f"{config.API_ADMIN_PREFIX}/templates", tags=["Templates"], summary="上傳模板並自動偵測透明槽位")
@@ -79,9 +88,11 @@ async def upload_template(
     """沒有透明區域的 PNG 也接受（相片框數為 0），之後在編輯器自己畫框；0 個框的模板不會出現在客戶端。"""
     web.require_auth(pb_session)
     content, width, height, slots = await _read_template_upload(file)
+    _check_detected_slots(slots)
     templates = template_store.load_templates()
     template_id = f"{config.TEMPLATE_ID_PREFIX}{secrets.token_hex(6)}"
-    safe_name = _clean_template_name(name or Path(file.filename or "").stem) or "template"
+    # 名稱預設取自檔名，太長時只留前面；之後可以在後台改名
+    safe_name = _clean_template_name(name or Path(file.filename or "").stem)[:config.TEMPLATE_NAME_MAX_LENGTH] or "template"
     try:
         template_store.template_path(template_id).write_bytes(content)
     except Exception as e:
@@ -109,6 +120,7 @@ async def update_template(
         name = _clean_template_name(request.name)
         if not name:
             raise HTTPException(status_code=400, detail="模板名稱不可空白")
+        web.check_length("模板名稱", name, config.TEMPLATE_NAME_MAX_LENGTH)
         updated["name"] = name
     if request.slots is not None:
         updated["slots"] = _validated_slots(request.slots, tpl["width"], tpl["height"])
@@ -146,7 +158,7 @@ async def replace_template_image(
     if tpl["slots"]:
         slots = template_service.scale_slots(tpl["slots"], (tpl["width"], tpl["height"]), (width, height))
     else:
-        slots = detected
+        slots = _check_detected_slots(detected)
     try:
         template_store.template_path(template_id).write_bytes(content)
     except Exception as e:

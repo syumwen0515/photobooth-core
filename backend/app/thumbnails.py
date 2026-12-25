@@ -240,7 +240,7 @@ def generate_public_thumbnail(
     watermark_text: str = "",
     fmt: str = config.WEBP_FORMAT,
 ) -> None:
-    """縮圖 + 浮水印，供公開照片集使用（與管理端縮圖分開快取）。"""
+    """縮圖 + 浮水印，供公開相簿使用（與管理端縮圖分開快取）。"""
     img = _open_for_thumb(src_path, "RGBA")
     img.thumbnail((config.THUMB_SIZE, config.THUMB_SIZE), Image.LANCZOS)
     w, h = img.size
