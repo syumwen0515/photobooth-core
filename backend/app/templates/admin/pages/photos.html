@@ -31,6 +31,7 @@
                             <option value="96">96</option>
                         </select>
                     </label>
+                    <button id="incomingSelectBtn" type="button" class="btn-secondary" aria-pressed="false" data-i18n="photos.select">選取</button>
                 </div>
                 <p id="liveOffline" class="inc-live-offline hidden" role="status" data-i18n="photos.liveOffline">即時更新已中斷，正在重新連線。恢復後會自動補上這段期間的照片。</p>
                 <button id="incomingNewHint" type="button" class="btn-secondary inc-new-hint hidden"></button>
@@ -38,6 +39,12 @@
                     <div class="col-span-full text-center py-12 text-sub font-light text-sm" data-i18n="photos.empty">尚無照片</div>
                 </div>
                 <nav id="incomingPager" class="inc-pager hidden"></nav>
+                <div id="incomingSelectBar" class="inc-select-bar hidden">
+                    <span id="incomingPickedCount" class="inc-picked-count" role="status"></span>
+                    <button id="incomingPickPageBtn" type="button" class="btn-secondary">全選本頁</button>
+                    <button id="incomingPickDoneBtn" type="button" class="btn-secondary" data-i18n="btn.cancel">取消</button>
+                    <button id="incomingDeletePickedBtn" type="button" class="btn-danger">刪除</button>
+                </div>
             </div>
         </div>
     </section>

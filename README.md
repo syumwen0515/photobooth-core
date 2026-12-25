@@ -314,7 +314,9 @@ HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/�
 - [x] 管理後台為左側選單 + 總覽頁，功能分 5 組（活動現場 / 網站 / 連線 / 安全 / 系統）
 - [x] 活動統計頁：每日拍攝張數、取件率、自拍與版型使用次數（從更新後開始累計；`admin` 可歸零）
 - [x] 總覽在儲存空間不足前先提醒（預設剩 2 GiB，可在「維運參數」調整）
-- [x] 首頁公開相簿可點照片放大（仍是有浮水印的縮圖）、每 60 秒更新、分批載入
+- [x] 首頁公開相簿可點照片放大（仍是有浮水印的縮圖），照片從縮圖的位置連續放大、關閉時縮回去；每 60 秒更新、分批載入
+- [x] 後台照片可看大圖（取件碼、拍攝時間、下載原檔）、多選刪除；電腦可把照片拖進頁面上傳
+- [x] 模板可設定是否顯示給客人並調整順序；編輯器支援觸控多選、復原與重做（電腦可用 Ctrl／⌘+Z）
 - [x] 登入頁：顯示密碼、深色模式、說明登入失敗與被登出的原因，登入後回到原本的後台頁面
 - [x] 公開相簿可逐張設為不公開（照片與取件不受影響）
 - [x] 自拍頁可只重拍其中一張、顯示隱私告知；共用平板用 `/app?kiosk=1` 開啟時，閒置會自動回到開始畫面
@@ -468,7 +470,9 @@ HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/�
 | POST | `/api/admin/upload-incoming` | 單一請求上傳一張照片（JPG / PNG / WebP，最大 50 MB，內容不是照片時回 400）；管理介面支援多選並逐檔送出 |
 | GET | `/api/admin/incoming/thumb/{filename}` | 取得縮圖（480px；依 `Accept` 回傳 WebP 或 JPEG，有快取）|
 | PUT | `/api/admin/incoming/{filename}/gallery` | 設定單張照片是否在首頁相簿公開（`{"hidden": true}`）；不影響取件 |
+| GET | `/api/admin/incoming/{filename}/info` | 看大圖時的資料：轉正後的寬高、相機記錄的拍攝時間 `taken_at`（沒有則為 `null`）、檔案大小、收到時間 |
 | DELETE | `/api/admin/incoming/{filename}` | 刪除單張 |
+| POST | `/api/admin/incoming/delete` | 刪除選取的照片（`{"filenames": [...]}`，一次最多 500 張）；已經不在的照片會略過，回傳 `deleted`、`errors`、`count` |
 | DELETE | `/api/admin/incoming` | 清除全部（需要密碼）|
 | POST | `/api/admin/open-incoming-folder` | 以系統檔案總管開啟 incoming 資料夾（僅限本機，遠端回傳 403）|
 
@@ -540,6 +544,7 @@ HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/�
 - **相機**：被拒絕時顯示 iPhone／Android 的開啟方式；不支援相機的瀏覽器仍可從相簿選照片。有多個鏡頭時可切換，後鏡頭的照片不左右翻轉。
 - **找回照片**：客人自己的手機會記住最近一次取件碼，重新打開 `/app` 可查看上一張或清除紀錄；共用平板不記錄。拍到一半按返回會先提醒。
 - **中途改版型**：客人已拍的照片會保留，並提示需要補拍或拿掉幾張；版型被刪除時可改選其他版型。
+- **模板顯示與順序**：後台可關閉「顯示給客人」並用 ↑↓ 調整順序；關閉時正在用該模板拍照的客人仍可完成。舊模板與舊備份沒有這項設定時視為顯示。
 - **尚未開放**：頁面每 30 秒確認一次，開放後自動進入。
 
 | 方法 | 端點 | 說明 |
@@ -547,7 +552,8 @@ HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/�
 | GET/POST | `/api/admin/selfie-settings` | 取得 / 儲存自拍活動開關、隱私告知（`privacy_notice`）與平板閒置秒數（`kiosk_idle_seconds`）（需登入）|
 | GET | `/api/admin/templates` | 模板列表（需登入）|
 | POST | `/api/admin/templates` | 上傳模板 PNG 並自動偵測透明槽位（`file`、選填 `name`；需登入）|
-| PUT | `/api/admin/templates/{id}` | 編輯模板名稱與相片框（需登入）|
+| PUT | `/api/admin/templates/{id}` | 編輯模板名稱、相片框與是否顯示給客人 `visible`（需登入）|
+| PUT | `/api/admin/templates/order` | 調整模板順序（`{"template_ids": [...]}`，需列出全部模板；清單已改變時回 409；需登入）|
 | POST | `/api/admin/templates/{id}/slots` | 微調槽位座標（需登入）|
 | POST | `/api/admin/templates/replace-image` | 更換模板底圖、保留相片框（需登入）|
 | DELETE | `/api/admin/templates/{id}` | 刪除模板（需登入）|

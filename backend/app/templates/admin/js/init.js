@@ -72,6 +72,9 @@
         document.getElementById('copyKioskBtn').addEventListener('click', copyKioskUrl);
         document.getElementById('openFolderBtn').addEventListener('click', openIncomingFolder);
         document.getElementById('incomingUploadFile').addEventListener('change', e => uploadIncomingPhotos(e.target));
+        initPhotoViewer();
+        initPhotoSelect();
+        initPhotoDrop();
         document.getElementById('clearIncomingBtn').addEventListener('click', clearIncoming);
         bindLoadingAction('addAccountBtn', 'accounts.add', addAccount);
         document.getElementById('resetBtn').addEventListener('click', resetSystem);

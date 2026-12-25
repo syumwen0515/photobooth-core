@@ -49,6 +49,13 @@ def _clean_stem(stem: str) -> str:
     return re.sub(r"[^\w\-]", "", stem)[:config.INCOMING_STEM_MAX_LENGTH] or "photo"
 
 
+def received_at(path: Path) -> float:
+    """系統收到照片的時間（epoch 秒）：檔名開頭的毫秒時間戳；沒有改名成功的相機檔案用修改時間。"""
+    if re.match(config.INCOMING_NAME_PATTERN, path.name):
+        return int(path.name[:13]) / 1000
+    return path.stat().st_mtime
+
+
 def new_photo_path(original_name: str) -> Path:
     """incoming/ 裡不重複的新檔名：毫秒時間戳 + 原檔名（去掉特殊字元）。"""
     original = Path(original_name)

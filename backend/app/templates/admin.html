@@ -79,6 +79,24 @@
     </main>
 </div>
 
+<!-- ── 看大圖 ────────────────────────── -->
+<dialog id="photoViewer" class="viewer" data-i18n-aria="viewer.title" aria-label="照片">
+    <div class="viewer-stage">
+        <img id="viewerImage" class="viewer-image" alt="">
+        <button id="viewerPrev" type="button" class="viewer-step viewer-prev" data-i18n-aria="viewer.prev" aria-label="上一張">‹</button>
+        <button id="viewerNext" type="button" class="viewer-step viewer-next" data-i18n-aria="viewer.next" aria-label="下一張">›</button>
+        <button id="viewerClose" type="button" class="viewer-close" data-i18n-aria="btn.close" aria-label="關閉">✕</button>
+        <p id="viewerStatus" class="viewer-status" role="status"></p>
+    </div>
+    <div class="viewer-foot">
+        <div class="viewer-text">
+            <p><span class="viewer-label" data-i18n="photos.code">取件碼</span> <strong id="viewerCode" class="viewer-code"></strong></p>
+            <p id="viewerInfo" class="viewer-info"></p>
+        </div>
+        <a id="viewerDownload" class="btn-primary" data-i18n="viewer.download">下載原檔</a>
+    </div>
+</dialog>
+
 <!-- ── 改密碼 Modal ────────────────────────── -->
 <div id="pwModal" class="fixed inset-0 z-50 hidden items-center justify-center">
     <form id="pwForm" class="rounded-2xl border shadow-lg w-80 mx-4 p-6 space-y-4 modal-panel">
@@ -121,6 +139,8 @@
     /* __PB_INCLUDE__ admin/js/template-list.js */
     /* __PB_INCLUDE__ admin/js/template-editor.js */
     /* __PB_INCLUDE__ admin/js/photos.js */
+    /* __PB_INCLUDE__ admin/js/photo-viewer.js */
+    /* __PB_INCLUDE__ admin/js/photo-select.js */
     /* __PB_INCLUDE__ admin/js/upload.js */
     /* __PB_INCLUDE__ admin/js/tunnel.js */
     /* __PB_INCLUDE__ admin/js/ngrok.js */

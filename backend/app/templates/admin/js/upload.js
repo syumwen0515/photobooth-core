@@ -251,6 +251,10 @@
     function uploadIncomingPhotos(input) {
         const files = Array.from(input.files);
         input.value = '';
+        uploadPhotoFiles(files);
+    }
+
+    function uploadPhotoFiles(files) {
         enqueueUploads(files, '/api/admin/upload-incoming', photo => prependIncomingCard(photo.filename, photo.code));
     }
 

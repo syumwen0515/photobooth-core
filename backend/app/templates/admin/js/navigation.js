@@ -82,6 +82,7 @@
 
     function closeOpenDialog() {
         if (_confirmResolver) { settleConfirmation(false); return true; }
+        if (closePhotoViewer()) return true;
         if (_pwTarget) { closePwModal(); return true; }
         return false;
     }

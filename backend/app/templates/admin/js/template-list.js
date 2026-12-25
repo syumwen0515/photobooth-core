@@ -1,7 +1,7 @@
     // ═══════════════════════════════════════════════
     // 模板列表：卡片（縮圖、改名、編輯、刪除）＋拖放上傳
     // ═══════════════════════════════════════════════
-    const _tplList = { items: [], generation: 0, urls: new Set() };
+    const _tplList = { items: [], generation: 0, urls: new Set(), moving: false };
 
     function _templateImageUrl(tpl) {
         return `${API_URL}/api/admin/templates/${tpl.id}/image?v=${tpl.image_version || 0}`;
@@ -16,7 +16,6 @@
         try {
             const res = await axios.get(`${API_URL}/api/admin/templates`);
             _tplList.items = res.data.templates;
-            setOverview({ templates: _tplList.items.length });
             renderTemplateList();
             setLoadState('templates', 'ready');
         } catch (_) {
@@ -26,16 +25,108 @@
 
     function renderTemplateList() {
         const generation = ++_tplList.generation;
+        _updateTemplateOverview();
         _tplList.urls.forEach(url => URL.revokeObjectURL(url));
         _tplList.urls.clear();
         const list = document.getElementById('templateList');
         document.getElementById('templateCount').textContent = _tplList.items.length ? t('tpl.count', _tplList.items.length) : '';
         list.replaceChildren(..._tplList.items.map(tpl => _buildTemplateItem(tpl, generation)), _buildTemplateDrop());
+        _updateMoveButtons();
+    }
+
+    function _updateTemplateOverview() {
+        setOverview({
+            templates: _tplList.items.length,
+            templatesShown: _tplList.items.filter(tpl => tpl.visible && tpl.slots.length).length,
+        });
+    }
+
+    // 「顯示給客人」開關與順序；沒有相片框的模板客人本來就看不到，不顯示開關
+    function _buildShowRow(tpl, item) {
+        const row = document.createElement('div');
+        row.className = 'tpl-show-row';
+        const show = document.createElement('label');
+        show.className = 'tpl-show';
+        if (tpl.slots.length) {
+            const toggle = document.createElement('span');
+            toggle.className = 'toggle-switch';
+            const input = document.createElement('input');
+            input.type = 'checkbox';
+            input.checked = tpl.visible;
+            input.addEventListener('change', () => _setTemplateVisible(tpl, item, input));
+            const slider = document.createElement('span');
+            slider.className = 'toggle-slider';
+            const text = document.createElement('span');
+            text.textContent = t('tpl.visible');
+            toggle.append(input, slider);
+            show.append(toggle, text);
+        }
+        row.appendChild(show);
+        [[-1, '↑', 'tpl.moveUp'], [1, '↓', 'tpl.moveDown']].forEach(([delta, arrow, key]) => {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'tpl-move';
+            button.dataset.move = delta;
+            button.textContent = arrow;
+            button.title = t(key);
+            button.setAttribute('aria-label', `${t(key)} ${tpl.name}`);
+            button.addEventListener('click', () => _moveTemplate(tpl, delta, button));
+            row.appendChild(button);
+        });
+        return row;
+    }
+
+    async function _setTemplateVisible(tpl, item, input) {
+        const visible = input.checked;
+        input.disabled = true;
+        try {
+            const res = await axios.put(`${API_URL}/api/admin/templates/${tpl.id}`, { visible });
+            tpl.visible = res.data.visible;
+            showToast(t(tpl.visible ? 'tpl.shownDone' : 'tpl.hiddenDone', tpl.name));
+        } catch (err) {
+            input.checked = tpl.visible;
+            showToast(t('err.saveFail') + errorText(err), 'error');
+        } finally {
+            input.disabled = false;
+        }
+        item.classList.toggle('not-shown', !tpl.visible);
+        _updateTemplateOverview();
+    }
+
+    function _updateMoveButtons() {
+        const items = Array.from(document.querySelectorAll('#templateList .tpl-item'));
+        items.forEach((item, i) => item.querySelectorAll('[data-move]').forEach(button => {
+            button.disabled = _tplList.moving || !items[i + Number(button.dataset.move)];
+        }));
+    }
+
+    // 只搬動卡片，不重新產生整個列表，縮圖才不會閃爍
+    async function _moveTemplate(tpl, delta, button) {
+        const order = _tplList.items.map(item => item.id);
+        const from = order.indexOf(tpl.id);
+        [order[from], order[from + delta]] = [order[from + delta], order[from]];
+        _tplList.moving = true;
+        _updateMoveButtons();
+        try {
+            await axios.put(`${API_URL}/api/admin/templates/order`, { template_ids: order });
+            _tplList.items.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
+            const item = button.closest('.tpl-item');
+            if (delta < 0) item.previousElementSibling.before(item); else item.nextElementSibling.after(item);
+            showToast(t('tpl.orderSaved'));
+        } catch (err) {
+            showToast(t('tpl.orderFail') + errorText(err), 'error');
+            if (err.response?.status === 409) await loadTemplates();
+        }
+        _tplList.moving = false;
+        _updateMoveButtons();
+        if (button.disabled) button.parentElement.querySelector('[data-move]:not(:disabled)')?.focus();
+        else button.focus();
     }
 
     function _buildTemplateItem(tpl, generation) {
         const item = document.createElement('div');
         item.className = 'tpl-item';
+        item.classList.toggle('not-shown', !tpl.visible);
         item.dataset.id = tpl.id;
 
         const thumb = document.createElement('button');
@@ -89,7 +180,7 @@
             }
         });
         btns.append(editBtn, delBtn);
-        body.append(nameRow, meta, btns);
+        body.append(nameRow, meta, _buildShowRow(tpl, item), btns);
         item.append(thumb, body);
         return item;
     }

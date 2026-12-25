@@ -83,6 +83,59 @@ def test_gallery_photo_can_be_enlarged_and_closed_with_back(gallery):
     expect(box).to_be_hidden()
 
 
+LIGHTBOX_STATE = """() => {
+    const photo = document.getElementById('lightbox-photo');
+    const style = getComputedStyle(photo);
+    const [top, right, bottom, left] = style.clipPath === 'none' ? [0, 0, 0, 0]
+        : (v => [v[0], v[1] ?? v[0], v[2] ?? v[0], v[3] ?? v[1] ?? v[0]])(style.clipPath.match(/[\\d.]+/g).map(Number));
+    const box = photo.getBoundingClientRect(), scale = box.width / photo.offsetWidth;
+    return [box.left + left * scale, box.top + top * scale, box.right - right * scale, box.bottom - bottom * scale];
+}"""
+
+
+def _seek_lightbox(page, progress: float) -> list[float]:
+    """把放大動畫停在某個進度，回傳看得到的照片範圍。"""
+    page.evaluate("""progress => document.getElementById('lightbox').getAnimations({ subtree: true }).forEach(motion => {
+        motion.pause();
+        motion.currentTime = motion.effect.getTiming().duration * progress;
+    })""", progress)
+    return page.evaluate(LIGHTBOX_STATE)
+
+
+def test_gallery_photo_grows_out_of_its_tile_and_shrinks_back(gallery):
+    # 動畫放慢，才能在過程中停下來量位置
+    gallery.add_init_script("""const animate = Element.prototype.animate;
+        Element.prototype.animate = function (frames, options) { return animate.call(this, frames, { ...options, duration: 60000 }); };""")
+    _open_gallery(gallery)
+    tile = gallery.locator(".gallery-item").nth(1)
+    expect(tile).to_have_attribute("data-state", "ready")
+    tile.click()
+    expect(tile).to_have_class(re.compile("lifted"))
+    box = tile.bounding_box()
+    edges = [box["x"], box["y"], box["x"] + box["width"], box["y"] + box["height"]]
+    assert _seek_lightbox(gallery, 0) == pytest.approx(edges, abs=1.5)
+    widths = [(lambda r: r[2] - r[0])(_seek_lightbox(gallery, step)) for step in (0, 0.2, 0.4, 0.7, 0.999)]
+    assert widths == sorted(widths) and widths[-1] > 2 * widths[0]
+
+    gallery.keyboard.press("Escape")
+    start = _seek_lightbox(gallery, 0)
+    assert start[2] - start[0] == pytest.approx(widths[-1], abs=2)  # 從目前的位置縮回去，不會跳一下
+    assert _seek_lightbox(gallery, 0.9999) == pytest.approx(edges, abs=1.5)
+    gallery.evaluate("document.getElementById('lightbox').getAnimations({ subtree: true }).forEach(motion => motion.finish())")
+    expect(gallery.locator("#lightbox")).to_be_hidden()
+    expect(gallery.locator(".lifted")).to_have_count(0)
+
+
+def test_gallery_skips_the_animation_when_motion_is_reduced(gallery):
+    gallery.emulate_media(reduced_motion="reduce")
+    _open_gallery(gallery)
+    gallery.locator(".gallery-item").first.click()
+    expect(gallery.locator("#lightbox-photo")).to_have_attribute("width", "60")
+    assert gallery.evaluate("document.getElementById('lightbox').getAnimations({ subtree: true }).length") == 0
+    gallery.keyboard.press("Escape")
+    expect(gallery.locator("#lightbox")).to_be_hidden()
+
+
 def test_gallery_failures_offer_a_retry(gallery):
     names, gallery.names = gallery.names[:3], None
     gallery.broken = {"p001.jpg"}

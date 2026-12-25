@@ -213,6 +213,7 @@ API_ADMIN_TUNNEL_STATUS_ROUTE = f"{API_ADMIN_PREFIX}/tunnel/status"
 
 INCOMING_PAGE_SIZE_DEFAULT = 24  # 後台照片列表每頁張數
 INCOMING_PAGE_SIZE_MAX = 200
+INCOMING_DELETE_MAX = 500           # 後台一次最多刪除幾張選取的照片
 THUMB_DIR = STORAGE_DIR / "thumbs"
 FONTS_DIR  = STORAGE_DIR / "fonts"
 FONTS_META_FILE = STORAGE_DIR / "fonts_meta.json"
@@ -682,6 +683,7 @@ AUDIT_ACTION_LABELS = {
     ("POST", f"{API_ADMIN_PREFIX}/fonts"): "上傳字型",
     ("DELETE", f"{API_ADMIN_PREFIX}/fonts/{{filename}}"): "刪除字型",
     ("DELETE", f"{API_ADMIN_PREFIX}/incoming/{{filename}}"): "刪除照片",
+    ("POST", f"{API_ADMIN_PREFIX}/incoming/delete"): "刪除選取的照片",
     ("DELETE", f"{API_ADMIN_PREFIX}/incoming"): "清空所有照片",
     ("PUT", f"{API_ADMIN_PREFIX}/incoming/{{filename}}/gallery"): "切換公開相簿顯示",
     ("POST", f"{API_ADMIN_PREFIX}/upload-incoming"): "上傳照片",
@@ -705,6 +707,7 @@ AUDIT_ACTION_LABELS = {
     ("POST", f"{API_ADMIN_PREFIX}/templates"): "上傳模板",
     ("POST", f"{API_ADMIN_PREFIX}/templates/{{template_id}}/slots"): "修改模板槽位",
     ("PUT", f"{API_ADMIN_PREFIX}/templates/{{template_id}}"): "編輯模板",
+    ("PUT", f"{API_ADMIN_PREFIX}/templates/order"): "調整模板順序",
     ("POST", f"{API_ADMIN_PREFIX}/templates/replace-image"): "更換模板底圖",
     ("DELETE", f"{API_ADMIN_PREFIX}/templates/{{template_id}}"): "刪除模板",
     ("PUT", API_ADMIN_SYSTEM_SETTINGS_ROUTE): "修改系統參數",

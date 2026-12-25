@@ -1,46 +1,16 @@
 """後台操作防呆：確認視窗、載入失敗、複製、訊息、上傳進度、字數上限、上一頁與同步刪除。"""
 
-import io
 import re
 
 import pytest
-from PIL import Image
 from playwright.sync_api import expect
 
-from conftest import ADMIN_PASSWORD, log_in
-
-
-@pytest.fixture(scope="module")
-def session(browser, server):
-    """整個檔案共用一次登入，避免碰到登入次數限制。"""
-    context = browser.new_context(base_url=server, locale="zh-TW")
-    context.route(re.compile(r"^https?://(?!127\.0\.0\.1[:/])"), lambda route: route.abort())
-    log_in(context.new_page())
-    state = context.storage_state()
-    context.close()
-    return state
-
-
-@pytest.fixture
-def open_admin(new_page, session):
-    def open_page(page_id, prepare=lambda page: None, **options):
-        page = new_page(**{"viewport": {"width": 390, "height": 844}, "storage_state": session, **options})
-        prepare(page)
-        page.goto(f"/admin#{page_id}", wait_until="domcontentloaded")
-        page.wait_for_selector(f"#page-{page_id}:visible .wa-card:visible")
-        return page
-    return open_page
-
-
-def _photo(color="teal") -> dict:
-    buffer = io.BytesIO()
-    Image.new("RGB", (300, 200), color).save(buffer, "JPEG")
-    return {"name": f"{color}.jpg", "mimeType": "image/jpeg", "buffer": buffer.getvalue()}
+from conftest import ADMIN_PASSWORD, photo_file
 
 
 def _upload(page, *colors) -> None:
     before = page.locator(".inc-card").count()
-    page.set_input_files("#incomingUploadFile", [_photo(color) for color in colors])
+    page.set_input_files("#incomingUploadFile", [photo_file(color) for color in colors])
     expect(page.locator(".inc-card")).to_have_count(before + len(colors))
 
 
@@ -79,7 +49,7 @@ def test_photo_arriving_while_the_list_loads_stays_visible(open_admin):
             break
         page.wait_for_timeout(100)
     before = held[0][1].json()["total"]
-    page.set_input_files("#incomingUploadFile", [_photo("olive")])
+    page.set_input_files("#incomingUploadFile", [photo_file("olive")])
     expect(page.locator(".inc-card")).to_have_count(1)
     held[0][0].fulfill(response=held[0][1])
     expect(page.locator(".inc-card")).to_have_count(before + 1)
@@ -181,7 +151,7 @@ def test_network_failure_is_explained(open_admin):
 def test_background_upload_shows_progress_and_warns_before_leaving(open_admin):
     waiting = []
     page = open_admin("look", lambda page: page.route("**/api/admin/upload-bg", waiting.append))
-    page.set_input_files("#bgFile", _photo())
+    page.set_input_files("#bgFile", photo_file())
     expect(page.locator("#uploadFloatPanel")).to_contain_text("teal.jpg")
     for _ in range(50):
         if waiting:

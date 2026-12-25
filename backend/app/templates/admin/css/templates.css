@@ -15,6 +15,11 @@
         .tpl-name-row .btn-primary, .tpl-name-row .btn-secondary { padding: 4px 10px; }
         .tpl-meta { font-size: 0.8125rem; font-weight: 300; color: var(--text-sub); }
         .tpl-meta.tpl-warn { color: var(--warn-text); }
+        .tpl-item.not-shown .tpl-thumb img { opacity: 0.4; }
+        .tpl-show-row { display: flex; align-items: center; gap: 6px; min-height: 30px; }
+        .tpl-show { flex: 1 1 auto; display: flex; align-items: center; gap: 8px; font-size: 0.8125rem; font-weight: 300; color: var(--text-main); cursor: pointer; }
+        .tpl-move { flex: none; width: 30px; height: 28px; border: 1px solid var(--border); border-radius: 4px; background: none; color: var(--text-main); cursor: pointer; }
+        .tpl-move:disabled { opacity: 0.3; cursor: default; }
         .tpl-btns { display: flex; gap: 6px; margin-top: 2px; }
         .tpl-btns > button { flex: 1 1 0; padding: 5px 8px; }
         .tpl-drop { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; min-height: 300px; padding: 16px; border: 1.5px dashed #c9d3e0; border-radius: 10px; background: none; color: var(--text-sub); font: 300 0.8125rem/1.6 'Noto Sans JP', sans-serif; text-align: center; cursor: pointer; }
@@ -39,18 +44,19 @@
         .tpl-zoom span { min-width: 3.2em; text-align: center; }
         .tpl-ed-body { display: grid; grid-template-columns: minmax(0, 1fr) 280px; }
         .tpl-ed-stage { position: relative; overflow: auto; max-height: 76vh; min-height: 420px; padding: 24px; }
-        .tpl-ed-canvas { position: relative; margin: 0 auto; box-shadow: 0 4px 18px rgba(0,0,0,0.15); touch-action: none; user-select: none; -webkit-user-select: none; }
+        .tpl-ed-canvas { position: relative; margin: 0 auto; box-shadow: 0 4px 18px rgba(0,0,0,0.15); touch-action: manipulation; user-select: none; -webkit-user-select: none; }
         .tpl-ed-img { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 2; pointer-events: none; }
         .tpl-ed-photo { position: absolute; z-index: 1; object-fit: cover; pointer-events: none; }
         .tpl-ed-photo.over { z-index: 3; }
-        .tpl-ed-slot { position: absolute; z-index: 4; border: 1.5px dashed rgba(70,110,170,0.85); background: rgba(120,160,220,0.12); cursor: move; touch-action: none; }
+        /* 觸控：沒選取的地方滑動是捲動頁面，選取後才能拖曳相片框 */
+        .tpl-ed-slot { position: absolute; z-index: 4; border: 1.5px dashed rgba(70,110,170,0.85); background: rgba(120,160,220,0.12); cursor: move; touch-action: manipulation; }
         .tpl-ed-slot.over { border-color: rgba(194,120,30,0.9); }
-        .tpl-ed-slot.sel { border: 2px solid #3b82f6; background: rgba(59,130,246,0.14); }
+        .tpl-ed-slot.sel { touch-action: none; border: 2px solid #3b82f6; background: rgba(59,130,246,0.14); }
         .tpl-ed-canvas.previewing .tpl-ed-slot { background: none; border-color: transparent; }
         .tpl-ed-canvas.previewing .tpl-ed-slot.sel { border-color: #3b82f6; }
         .tpl-ed-num { position: absolute; left: 5px; top: 5px; min-width: 22px; height: 22px; padding: 0 6px; border-radius: 11px; background: rgba(43,43,43,0.75); color: #fff; font-size: 13px; line-height: 22px; text-align: center; pointer-events: none; }
         .tpl-ed-slot.sel .tpl-ed-num { background: #3b82f6; }
-        .tpl-ed-tag { position: absolute; right: 4px; bottom: 4px; padding: 0 5px; border-radius: 3px; background: #fff4e5; color: var(--warn-text); font-size: 10.5px; line-height: 16px; pointer-events: none; }
+        .tpl-ed-tag { position: absolute; right: 4px; bottom: 4px; padding: 0 5px; border-radius: 3px; background: #fff4e5; color: var(--warn-text); font-size: 13px; line-height: 18px; pointer-events: none; }
         .tpl-ed-handle { position: absolute; width: 12px; height: 12px; margin: -6px 0 0 -6px; border: 2px solid #3b82f6; border-radius: 2px; background: #fff; z-index: 5; touch-action: none; }
         .tpl-ed-handle::after { content: ''; position: absolute; inset: -10px; }
         .tpl-ed-handle[data-h="nw"], .tpl-ed-handle[data-h="se"] { cursor: nwse-resize; }

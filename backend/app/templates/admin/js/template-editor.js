@@ -6,10 +6,14 @@
     const TPL_ZOOMS = [0.5, 0.75, 1, 1.5, 2, 3];
     const TPL_MIN_SIZE = 20;
     const TPL_SNAP_PX = 7;  // 螢幕像素
+    const TPL_TAP_PX = 8;   // 手指移動小於這個距離算點一下
+    const TPL_UNDO_MAX = 100;
+    const TPL_NUDGE_MS = 800;  // 連續按方向鍵算同一步
     const _ed = {
         tpl: null, slots: [], sel: [], share: 'each', order: [], ratios: new Map(),
         zoom: 1, fit: 1, snap: true, preview: false, alpha: null, imgUrl: null,
-        saved: '', drag: null, guides: [], samples: null,
+        saved: '', drag: null, tap: null, multi: false, guides: [], samples: null,
+        undo: [], redo: [], current: '', nudgedAt: 0,
     };
 
     function _edMaxSlots() { return 12; }
@@ -80,6 +84,41 @@
         };
     }
 
+    // ── 復原／重做：每一步保存整份編輯狀態（最多 12 個框，資料很小）──
+    function _edSnapshot() {
+        _edGroups();  // 先整理好拍攝順序，同樣的內容才會得到同樣的結果
+        return JSON.stringify({
+            name: document.getElementById('tplEdName').value, slots: _ed.slots, share: _ed.share,
+            order: _ed.order, ratios: [..._ed.ratios],
+        });
+    }
+
+    function _edResetHistory() {
+        Object.assign(_ed, { undo: [], redo: [], current: _edSnapshot(), nudgedAt: 0 });
+    }
+
+    function _edCommit(nudge = false) {
+        const next = _edSnapshot();
+        if (next === _ed.current) return;
+        const sameStep = nudge && Date.now() - _ed.nudgedAt < TPL_NUDGE_MS;
+        if (!sameStep) _ed.undo = _ed.undo.concat(_ed.current).slice(-TPL_UNDO_MAX);
+        _ed.nudgedAt = nudge ? Date.now() : 0;
+        _ed.redo = [];
+        _ed.current = next;
+    }
+
+    function _edStepHistory(from, to) {
+        if (_ed.drag || !_ed[from].length) return;
+        _ed[to].push(_ed.current);
+        _ed.current = _ed[from].pop();
+        const state = JSON.parse(_ed.current);
+        document.getElementById('tplEdName').value = state.name;
+        Object.assign(_ed, { slots: state.slots, share: state.share, order: state.order, ratios: new Map(state.ratios), nudgedAt: 0 });
+        _ed.sel = _ed.sel.filter(id => _edSlot(id));
+        renderEditor();
+        _edUpdateDirty();
+    }
+
     function _edChangeCount() {
         if (!_ed.tpl) return 0;
         const now = _edSerialize();
@@ -123,6 +162,9 @@
         _ed.alpha = null;
         document.getElementById('tplEdName').value = _ed.tpl.name;
         _ed.saved = JSON.stringify(_edSerialize());
+        _ed.tap = null;
+        _ed.multi = false;
+        _edResetHistory();
         document.getElementById('selfieCard').classList.add('hidden');
         document.getElementById('templatesCard').classList.add('hidden');
         document.getElementById('templateEditorCard').classList.remove('hidden');
@@ -268,7 +310,7 @@
             place(el, slot.x, slot.y, slot.width, slot.height);
             const num = document.createElement('span');
             num.className = 'tpl-ed-num';
-            num.textContent = slot.slot_id;
+            num.textContent = numberOf.get(slot.slot_id) + 1;  // 第幾張照片；共用照片的框數字相同
             el.appendChild(num);
             if (slot.layer === 'over' && !_ed.preview) {
                 const tag = document.createElement('span');
@@ -312,6 +354,9 @@
         document.getElementById('tplEdZoom').textContent = `${Math.round(_ed.zoom * 100)}%`;
         document.getElementById('tplEdSnap').setAttribute('aria-pressed', String(_ed.snap));
         document.getElementById('tplEdPreview').setAttribute('aria-pressed', String(_ed.preview));
+        document.getElementById('tplEdMultiBtn').setAttribute('aria-pressed', String(_ed.multi));
+        document.querySelector('[data-ed-action="undo"]').disabled = !_ed.undo.length;
+        document.querySelector('[data-ed-action="redo"]').disabled = !_ed.redo.length;
         document.querySelectorAll('#templateEditorCard [data-needs]').forEach(btn => {
             const need = Number(btn.dataset.needs);
             btn.disabled = _ed.sel.length < need;
@@ -328,9 +373,9 @@
         multi.textContent = _ed.sel.length > 1 ? t('tpled.multi', _ed.sel.length) : '';
         document.getElementById('tplEdProps').classList.toggle('hidden', !one);
         if (one) {
-            document.getElementById('tplEdPropsTitle').textContent = t('tpled.slotTitle', one.slot_id);
+            document.getElementById('tplEdPropsTitle').textContent = t('tpled.slotTitle', groups.findIndex(g => g.includes(one)) + 1);
             document.querySelectorAll('#tplEdProps [data-prop]').forEach(input => {
-                if (document.activeElement !== input) input.value = one[input.dataset.prop];
+                if (!input.dataset.typing) input.value = one[input.dataset.prop];
                 input.max = input.dataset.prop === 'x' || input.dataset.prop === 'width' ? _ed.tpl.width : _ed.tpl.height;
             });
             const ratio = _ed.ratios.get(one.slot_id) || 'free';
@@ -346,7 +391,7 @@
             const ids = g.map(s => s.slot_id).sort((a, b) => a - b);
             if (ids.some(id => _ed.sel.includes(id))) li.classList.add('sel');
             const label = document.createElement('span');
-            label.textContent = t('tpled.orderItem', i + 1, ids.join(_lang === 'en' ? ', ' : '、'));
+            label.textContent = ids.length > 1 ? t('tpled.orderItemShared', i + 1, ids.length) : t('tpled.orderItem', i + 1);
             const up = document.createElement('button');
             up.type = 'button'; up.textContent = '↑'; up.disabled = i === 0;
             up.setAttribute('aria-label', t('tpled.moveUp'));
@@ -368,7 +413,8 @@
         }));
     }
 
-    function _edChanged() {
+    function _edChanged({ nudge = false } = {}) {
+        _edCommit(nudge);
         renderEditor();
         _edUpdateDirty();
     }
@@ -407,23 +453,23 @@
 
     function _edPointerDown(e) {
         if (!_ed.tpl || e.button > 0) return;
+        // 正在打的數字先套用到原本的框，才換選取
+        if (document.activeElement.matches('#templateEditorCard input')) document.activeElement.blur();
         const canvas = document.getElementById('tplEdCanvas');
         const handle = e.target.closest('.tpl-ed-handle');
         const slotEl = e.target.closest('.tpl-ed-slot');
-        if (!handle && !slotEl) {
-            if (!e.shiftKey && _ed.sel.length) { _ed.sel = []; renderEditor(); }
+        const id = slotEl && !handle ? Number(slotEl.dataset.slot) : null;
+        const selected = _ed.sel.includes(id);
+        const adding = e.shiftKey || _ed.multi;
+        // 觸控按在空白處或還沒選取的框：可能是要捲動頁面，等手指放開而且沒有移動才算點選
+        if (!handle && !selected && (e.pointerType !== 'mouse' || id === null)) {
+            _ed.tap = { id, adding, x: e.clientX, y: e.clientY };
             return;
         }
         e.preventDefault();
-        if (slotEl && !handle) {
-            const id = Number(slotEl.dataset.slot);
-            if (e.shiftKey) {
-                _ed.sel = _ed.sel.includes(id) ? _ed.sel.filter(x => x !== id) : _ed.sel.concat(id);
-                renderEditor();
-                return;
-            }
-            if (!_ed.sel.includes(id)) _ed.sel = [id];
-            _ed.drag = { mode: 'move', primary: id, startX: e.clientX, startY: e.clientY,
+        if (!handle) {
+            if (!selected) _ed.sel = adding ? _ed.sel.concat(id) : [id];
+            _ed.drag = { mode: 'move', primary: id, moved: false, deselect: adding && selected, startX: e.clientX, startY: e.clientY,
                 start: new Map(_ed.sel.map(sid => [sid, { ..._edSlot(sid) }])) };
         } else {
             const slot = _edSlot(_ed.sel[0]);
@@ -438,6 +484,9 @@
         if (!drag) return;
         e.preventDefault();
         const s = _edScale();
+        // 點一下時的輕微晃動不算拖曳
+        if (!drag.moved && Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) < (e.pointerType === 'mouse' ? 1 : TPL_TAP_PX)) return;
+        drag.moved = true;
         const dx = (e.clientX - drag.startX) / s, dy = (e.clientY - drag.startY) / s;
         const W = _ed.tpl.width, H = _ed.tpl.height;
         _ed.guides = [];
@@ -497,8 +546,17 @@
         renderEditor();
     }
 
-    function _edPointerUp() {
-        if (!_ed.drag) return;
+    function _edPointerUp(e) {
+        const { drag, tap } = _ed;
+        _ed.tap = null;
+        if (tap && e.type === 'pointerup' && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) < TPL_TAP_PX) {
+            if (tap.id !== null) _ed.sel = tap.adding ? _ed.sel.concat(tap.id) : [tap.id];
+            else if (!tap.adding) _ed.sel = [];
+            renderEditor();
+            return;
+        }
+        if (!drag) return;
+        if (drag.deselect && !drag.moved) _ed.sel = _ed.sel.filter(id => id !== drag.primary);
         _ed.drag = null;
         _ed.guides = [];
         _edChanged();
@@ -622,6 +680,12 @@
     function _edKeydown(e) {
         if (!_ed.tpl || !_edVisible() || !isPageActive('selfie') || _confirmResolver) return;
         if (e.target.closest('input, textarea, select')) return;
+        const key = e.key.toLowerCase();
+        if ((e.ctrlKey || e.metaKey) && !e.altKey && (key === 'z' || key === 'y')) {
+            e.preventDefault();
+            if (key === 'y' || e.shiftKey) _edStepHistory('redo', 'undo'); else _edStepHistory('undo', 'redo');
+            return;
+        }
         if (!_ed.sel.length) return;
         const step = e.shiftKey ? 10 : 1;
         const moves = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] };
@@ -629,7 +693,7 @@
             e.preventDefault();
             const [dx, dy] = moves[e.key];
             _ed.sel.map(_edSlot).forEach(s => Object.assign(s, _clampRect({ x: s.x + dx, y: s.y + dy, width: s.width, height: s.height })));
-            _edChanged();
+            _edChanged({ nudge: true });
         } else if (e.key === 'Delete' || e.key === 'Backspace') {
             e.preventDefault();
             _edRemove();
@@ -648,6 +712,7 @@
             const res = await axios.put(`${API_URL}/api/admin/templates/${_ed.tpl.id}`, body);
             Object.assign(_ed.tpl, res.data);
             document.getElementById('tplEdName').value = res.data.name;
+            _ed.current = _edSnapshot();  // 伺服器可能整理過名稱
             _ed.saved = JSON.stringify(_edSerialize());
             _edUpdateDirty();
             const idx = _tplList.items.findIndex(item => item.id === res.data.id);
@@ -678,6 +743,7 @@
             const order = _ed.order;
             await openTemplateEditor(res.data.id);
             _ed.order = order;
+            _edResetHistory();
             renderEditor();
             showToast(t('tpled.replaced'));
         } catch (err) {
@@ -691,15 +757,18 @@
         canvas.addEventListener('pointermove', _edPointerMove);
         canvas.addEventListener('pointerup', _edPointerUp);
         canvas.addEventListener('pointercancel', _edPointerUp);
-        document.getElementById('tplEdStage').addEventListener('pointerdown', e => {
-            if (e.target.id === 'tplEdStage' && _ed.sel.length) { _ed.sel = []; renderEditor(); }
+        // 畫布外圍的空白：點一下取消選取（捲動不算，所以用 click）
+        document.getElementById('tplEdStage').addEventListener('click', e => {
+            if (e.target.id === 'tplEdStage' && _ed.sel.length && !_ed.multi) { _ed.sel = []; renderEditor(); }
         });
         document.addEventListener('keydown', _edKeydown);
         document.querySelector('#templateEditorCard .tpl-ed-tools').addEventListener('click', e => {
             const btn = e.target.closest('[data-ed-action]');
             if (!btn || btn.disabled) return;
             const action = btn.dataset.edAction;
-            if (action === 'add') _edAdd();
+            if (action === 'undo') _edStepHistory('undo', 'redo');
+            else if (action === 'redo') _edStepHistory('redo', 'undo');
+            else if (action === 'add') _edAdd();
             else if (action === 'duplicate') _edDuplicate();
             else if (action === 'remove') _edRemove();
             else if (action.startsWith('align-')) _edAlign(action);
@@ -709,6 +778,7 @@
             else if (action === 'zoom-out') _edSetZoom(-1);
         });
         document.getElementById('tplEdSnap').addEventListener('click', () => { _ed.snap = !_ed.snap; renderEditor(); });
+        document.getElementById('tplEdMultiBtn').addEventListener('click', () => { _ed.multi = !_ed.multi; renderEditor(); });
         document.getElementById('tplEdPreview').addEventListener('click', () => { _ed.preview = !_ed.preview; renderEditor(); });
         document.getElementById('tplEdRatio').addEventListener('click', e => {
             const b = e.target.closest('[data-ratio]');
@@ -728,10 +798,18 @@
             _edChanged();
         });
         document.querySelectorAll('#tplEdProps [data-prop]').forEach(input => {
-            input.addEventListener('input', () => {
+            // 打字時不動相片框，離開欄位或按 Enter 才套用並檢查範圍；空白或不是數字就恢復原值
+            input.addEventListener('input', () => { input.dataset.typing = '1'; });
+            input.addEventListener('blur', () => { delete input.dataset.typing; renderEditor(); });
+            input.addEventListener('keydown', e => {
+                if (e.key === 'Enter') input.dispatchEvent(new Event('change'));
+            });
+            input.addEventListener('change', () => {
+                delete input.dataset.typing;
                 const slot = _ed.sel.length === 1 ? _edSlot(_ed.sel[0]) : null;
                 const value = Number(input.value);
-                if (!slot || input.value === '' || !Number.isFinite(value)) return;
+                if (!slot || input.value === '' || !Number.isFinite(value)) { renderEditor(); return; }
+                if (value === slot[input.dataset.prop]) return;
                 const next = { x: slot.x, y: slot.y, width: slot.width, height: slot.height, [input.dataset.prop]: value };
                 const ratio = TPL_RATIOS[_ed.ratios.get(slot.slot_id)];
                 if (ratio && input.dataset.prop === 'width') next.height = next.width / ratio;
@@ -739,9 +817,9 @@
                 Object.assign(slot, _clampRect(next));
                 _edChanged();
             });
-            input.addEventListener('change', () => renderEditor());
         });
         document.getElementById('tplEdName').addEventListener('input', _edUpdateDirty);
+        document.getElementById('tplEdName').addEventListener('change', () => _edChanged());
         document.getElementById('tplEdBack').addEventListener('click', _edRequestClose);
         document.getElementById('tplEdCancel').addEventListener('click', _edRequestClose);
         const saveBtn = document.getElementById('tplEdSave');

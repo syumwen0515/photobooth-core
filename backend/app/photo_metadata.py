@@ -21,10 +21,11 @@ import logging
 import mmap
 import struct
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
-from typing import Iterator, List, Tuple, Union
+from typing import Any, Dict, Iterator, List, Tuple, Union
 
-from PIL import Image, ImageOps
+from PIL import ExifTags, Image, ImageOps
 
 from app.config import (
     MAX_UPLOAD_FULL_DECODE_PIXELS, MAX_UPLOAD_JPEG_PIXELS, PHOTO_IMAGE_FORMATS,
@@ -37,6 +38,7 @@ logger = logging.getLogger(__name__)
 Part = Union[bytes, Tuple[int, int]]
 
 _ORIENTATION_TAG = 0x0112
+_SIDEWAYS_ORIENTATIONS = (5, 6, 7, 8)
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 # 沒有長度欄位的 JPEG 標記：SOI、EOI、RSTn、TEM
 _JPEG_STANDALONE = {0xD8, 0xD9, 0x01, *range(0xD0, 0xD8)}
@@ -47,6 +49,21 @@ _WEBP_METADATA_FLAGS = _WEBP_EXIF_FLAG | 0x04  # EXIF、XMP
 
 class _Unparseable(Exception):
     pass
+
+
+def read_photo_info(path: Path) -> Dict[str, Any]:
+    """後台看大圖用：轉正後的尺寸與相機記錄的拍攝時間（沒有時區，沒有記錄時為 None）。"""
+    with open(path, "rb") as fh, Image.open(fh) as image:
+        width, height = image.size
+        exif = image.getexif()
+        if exif.get(_ORIENTATION_TAG) in _SIDEWAYS_ORIENTATIONS:
+            width, height = height, width
+        raw = exif.get_ifd(ExifTags.IFD.Exif).get(ExifTags.Base.DateTimeOriginal)
+    try:
+        taken_at = datetime.strptime(str(raw).strip("\x00 "), "%Y:%m:%d %H:%M:%S").isoformat()
+    except ValueError:
+        taken_at = None
+    return {"width": width, "height": height, "taken_at": taken_at}
 
 
 @dataclass
