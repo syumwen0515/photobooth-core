@@ -80,6 +80,7 @@
         document.getElementById('resetBtn').addEventListener('click', resetSystem);
         document.getElementById('backupCreateBtn').addEventListener('click', createBackup);
         document.getElementById('backupCancelBtn').addEventListener('click', cancelBackup);
+        document.getElementById('backupDeleteBtn').addEventListener('click', deleteBackup);
         document.getElementById('backupKeyDownloadBtn').addEventListener('click', downloadBackupKey);
         document.getElementById('restoreRetryKeyBtn').addEventListener('click', retryRestoreKey);
         document.getElementById('restoreRetryCancelBtn').addEventListener('click', cancelRestore);

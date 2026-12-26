@@ -521,7 +521,7 @@ BACKUP_KEY_MEDIA_TYPE = "application/json"
 BACKUP_KEY_FILE_MAX_BYTES = 4096
 BACKUP_FILE_EXTENSION = ".pbbak"
 BACKUP_FILENAME_PREFIX = "photobooth-backup"
-BACKUP_DOWNLOAD_TTL_SECONDS = 30 * 60   # 建好的備份檔保留多久等待下載
+BACKUP_DOWNLOAD_TTL_SECONDS = 30 * 60   # 建好的備份檔與金鑰保留多久；每次下載結束後重新計算
 BACKUP_FREE_SPACE_MARGIN_BYTES = 256 * 1024 * 1024
 # 高敏感資料：帳號密碼雜湊、LINE 憑證、ngrok token / 網域設定與 Traffic Policy、Cloudflare Tunnel Token
 # （Traffic Policy 可放 basic-auth 帳密、OAuth client secret 等明文憑證，與 ngrok 設定視為同一組）
@@ -533,7 +533,7 @@ BACKUP_SENSITIVE_FILES = tuple(
 API_ADMIN_BACKUP_ROUTE = f"{API_ADMIN_PREFIX}/backup"
 BACKUP_PASSWORD_MAX_LENGTH = 256
 BACKUP_MEDIA_TYPE = "application/octet-stream"
-# 備份建立中執行會改動 storage 的管理操作時：先回 409 警告，帶此標頭確認後取消備份再執行
+# 備份建立中執行會改動 storage 的管理操作時：先回 409 警告，admin 帶此標頭確認後才執行，操作成功後停止備份
 BACKUP_CANCEL_CONFIRM_HEADER = "X-Backup-Cancel-Confirm"
 # 不影響備份內容、建立中仍可直接執行的管理端狀態變更（字首比對）
 BACKUP_GUARD_EXEMPT_PREFIXES = (
@@ -556,8 +556,8 @@ API_ADMIN_RESTORE_STATUS_ROUTE = f"{API_ADMIN_RESTORE_ROUTE}/status"
 BACKUP_RESTORE_MAX_UPLOAD_BYTES = int(os.getenv("BACKUP_RESTORE_MAX_UPLOAD_BYTES", str(50 * 1024 ** 3)))
 # 從開始上傳備份檔起算，必須在此時限內上傳完備份檔並送出金鑰檔，逾時即刪除上傳檔
 BACKUP_RESTORE_WINDOW_SECONDS = int(os.getenv("BACKUP_RESTORE_WINDOW_SECONDS", str(60 * 60)))
-BACKUP_RESTORE_UPLOAD_TTL_SECONDS = 30 * 60      # 驗證完成（或失敗）後等待確認的保留時間
-BACKUP_RESTORE_DRAIN_SECONDS = 15                # 維護模式等待進行中請求結束的上限
+BACKUP_RESTORE_UPLOAD_TTL_SECONDS = 30 * 60      # 驗證完成後等待確認的時限
+BACKUP_RESTORE_DRAIN_SECONDS = 15                # 維護模式等待進行中請求結束的上限；超過就取消還原
 BACKUP_RESTORE_RETRY_AFTER_SECONDS = 60
 BACKUP_RESTORE_FILENAME_HEADER = "X-Backup-Filename"
 BACKUP_UPLOAD_WRITE_CHUNK_BYTES = 4 * 1024 * 1024
@@ -670,7 +670,7 @@ AUDIT_ACTION_LABELS = {
     ("DELETE", f"{API_ADMIN_PREFIX}/bg"): "移除首頁底圖",
     ("POST", f"{API_ADMIN_PREFIX}/index-text"): "修改首頁文字",
     ("POST", API_ADMIN_BACKUP_ROUTE): "建立加密備份",
-    ("DELETE", f"{API_ADMIN_BACKUP_ROUTE}/{{job_id}}"): "取消備份",
+    ("DELETE", f"{API_ADMIN_BACKUP_ROUTE}/{{job_id}}"): "取消或刪除備份",
     ("GET", f"{API_ADMIN_BACKUP_ROUTE}/{{job_id}}/download"): "下載備份檔",
     ("GET", f"{API_ADMIN_BACKUP_ROUTE}/{{job_id}}/key"): "下載備份金鑰檔",
     ("POST", API_ADMIN_RESTORE_UPLOAD_ROUTE): "上傳待還原備份",

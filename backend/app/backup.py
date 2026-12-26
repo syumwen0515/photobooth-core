@@ -24,7 +24,8 @@ from app.config import BACKUP_KEY_FILE_EXTENSION, BACKUP_SENSITIVE_FILES, STORAG
 _MANIFEST_PATH = ".photobooth-backup/manifest.json"
 _FORMAT_VERSION = 1
 _CHUNK_SIZE = 1024 * 1024
-_MAX_MANIFEST_BYTES = 4 * 1024 * 1024
+# 每個檔案約 150～200 bytes，足夠十幾萬個檔案；建立時先檢查，還原時用來擋下異常的清單
+_MAX_MANIFEST_BYTES = 32 * 1024 * 1024
 _RESTORE_SPACE_MARGIN_BYTES = 64 * 1024 * 1024
 _ZIP64_THRESHOLD_BYTES = 1024 * 1024 * 1024
 _SWAP_RETRIES = 5
@@ -46,6 +47,44 @@ def restore_location_problem(storage_dir: Path = STORAGE_DIR) -> str | None:
             "請把 storage 放在服務帳號可寫的目錄中（見 deploy/README.md 2.3 節）"
         )
     return None
+
+
+def format_size(size: int) -> str:
+    value = float(size)
+    for unit in ("B", "KB", "MB", "GB"):
+        if value < 1024:
+            break
+        value /= 1024
+    else:
+        unit = "TB"
+    return f"{value:.0f} {unit}" if unit == "B" else f"{value:.1f} {unit}"
+
+
+def space_problem(directory: Path, required: int, action: str) -> str | None:
+    """空間不足時回傳寫明需要與剩餘容量的說明。"""
+    free = shutil.disk_usage(directory).free
+    if free >= required:
+        return None
+    return f"磁碟空間不足，{action}：需要約 {format_size(required)}，目前剩下 {format_size(free)}"
+
+
+def restore_space_needed(archive_size: int, content_size: int) -> int:
+    """還原時還要多少空間：解密後的 ZIP 與解壓後的檔案會同時存在。
+
+    上傳的備份檔與目前的 storage（還原後只是改名保留）已經佔用空間，不需要再計算。
+    """
+    return archive_size + content_size + _RESTORE_SPACE_MARGIN_BYTES
+
+
+def upload_space_problem(archive_size: int, work_dir: Path, storage_dir: Path, margin: int) -> str | None:
+    """上傳前檢查：備份檔、驗證與還原時的解密檔、解壓後的檔案，大小都和備份檔差不多。"""
+    storage_parent = storage_dir.resolve().parent
+    if os.stat(work_dir).st_dev == os.stat(storage_parent).st_dev:
+        return space_problem(storage_parent, archive_size * 3 + margin, "無法還原這份備份")
+    return (
+        space_problem(work_dir, archive_size * 2 + margin, "無法上傳這份備份")
+        or space_problem(storage_parent, archive_size * 2 + margin, "無法還原這份備份")
+    )
 
 
 def _is_within(path: Path, parent: Path) -> bool:
@@ -102,6 +141,25 @@ def _total_size(files: list[Path]) -> int:
     return total
 
 
+def _encode_manifest(records: dict[str, Any], excluded: list[str], include_sensitive: bool) -> tuple[dict[str, Any], bytes]:
+    manifest: dict[str, Any] = {
+        "format_version": _FORMAT_VERSION,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "includes_sensitive": include_sensitive,
+        "excluded_sensitive": excluded,
+        "files": records,
+    }
+    return manifest, json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8")
+
+
+def _check_file_count(storage_dir: Path, files: list[Path], excluded: list[str], include_sensitive: bool) -> None:
+    """驗證清單太大時無法還原：開始寫入前就先用同樣長度的內容算出大小。"""
+    record = {"size": 10 ** 12, "sha256": "0" * 64}
+    records = {path.relative_to(storage_dir).as_posix(): record for path in files}
+    if len(_encode_manifest(records, excluded, include_sensitive)[1]) > _MAX_MANIFEST_BYTES:
+        raise ValueError(f"檔案太多（{len(files)} 個），超過一份備份的上限；請先把部分照片移到其他地方或刪除，再建立備份")
+
+
 def _write_archive(
     sink: BinaryIO,
     storage_dir: Path,
@@ -138,16 +196,7 @@ def _write_archive(
                         if progress:
                             progress(done, max(total, done))
             records[name] = {"size": size, "sha256": digest.hexdigest()}
-        manifest: dict[str, Any] = {
-            "format_version": _FORMAT_VERSION,
-            "created_at": datetime.now(timezone.utc).isoformat(),
-            "includes_sensitive": include_sensitive,
-            "excluded_sensitive": excluded,
-            "files": records,
-        }
-        manifest_bytes = json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8")
-        if len(manifest_bytes) > _MAX_MANIFEST_BYTES:
-            raise ValueError("備份驗證清單過大")
+        manifest, manifest_bytes = _encode_manifest(records, excluded, include_sensitive)
         archive.writestr(_MANIFEST_PATH, manifest_bytes)
     return manifest
 
@@ -168,6 +217,7 @@ def create_backup(
     if _is_within(destination, storage_dir):
         raise ValueError("備份檔必須儲存在 storage 目錄之外")
     files, excluded = collect_backup_files(storage_dir, include_sensitive)
+    _check_file_count(storage_dir, files, excluded, include_sensitive)
 
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary_path = None
@@ -261,9 +311,8 @@ def restore_backup(
 
     storage_dir.parent.mkdir(parents=True, exist_ok=True)
     encrypted_size = archive_path.stat().st_size
-    # 解密後的 ZIP 與解壓後的檔案同時存在，需要約兩倍空間
-    if shutil.disk_usage(storage_dir.parent).free < encrypted_size * 2 + _RESTORE_SPACE_MARGIN_BYTES:
-        raise ValueError("磁碟空間不足，無法安全還原")
+    if problem := space_problem(storage_dir.parent, restore_space_needed(encrypted_size, encrypted_size), "無法安全還原"):
+        raise ValueError(problem)
     decrypted = storage_dir.parent / f".{storage_dir.name}-restore-{secrets.token_hex(8)}.zip"
     try:
         decrypt_file(archive_path, decrypted, encryption_key)
@@ -316,8 +365,8 @@ def inspect_backup(archive_path: Path, encryption_key: bytes, work_dir: Path) ->
     if not is_encrypted_file(archive_path):
         raise ValueError("只接受由後台或 --encrypt 建立的加密備份（.pbbak）")
     work_dir.mkdir(parents=True, exist_ok=True)
-    if shutil.disk_usage(work_dir).free < archive_path.stat().st_size + _RESTORE_SPACE_MARGIN_BYTES:
-        raise ValueError("磁碟空間不足，無法驗證備份")
+    if problem := space_problem(work_dir, archive_path.stat().st_size + _RESTORE_SPACE_MARGIN_BYTES, "無法驗證備份"):
+        raise ValueError(problem)
     decrypted = work_dir / f".inspect-{secrets.token_hex(8)}.zip"
     try:
         decrypt_file(archive_path, decrypted, encryption_key)
@@ -438,8 +487,8 @@ def _restore_archive(archive_path: Path, storage_dir: Path) -> Path | None:
             members, manifest, archive_files = _validate_archive(archive)
             expected_files = manifest["files"]
             total_size = sum(members[name].file_size for name in archive_files)
-            if shutil.disk_usage(storage_dir.parent).free < total_size + _RESTORE_SPACE_MARGIN_BYTES:
-                raise ValueError("磁碟空間不足，無法安全還原")
+            if problem := space_problem(storage_dir.parent, total_size + _RESTORE_SPACE_MARGIN_BYTES, "無法安全還原"):
+                raise ValueError(problem)
 
             for name in sorted(archive_files):
                 record = expected_files[name]

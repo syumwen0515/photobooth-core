@@ -135,8 +135,9 @@ backend/app/
 │
 ├── backup.py        ← 備份／驗證／還原 CLI（可加密，自動辨識加密檔）
 ├── backup_crypto.py ← 備份串流認證加密（AES-256-GCM 分段 STREAM 構造）
-├── backup_jobs.py   ← 後台建立／一次性下載加密備份的工作管理
+├── backup_jobs.py   ← 後台建立加密備份的工作管理：期限內可重複下載、手動或逾時刪除
 ├── backup_keys.py   ← 每份備份專屬的 .pbkey 金鑰檔格式（伺服器不保存金鑰）
+├── storage_jobs.py  ← 備份、還原、重置一次只執行一個的檢查，以及確認後停止備份
 ├── restore_jobs.py  ← 後台上傳、驗證待還原備份的狀態管理
 ├── restore_flow.py  ← 後台還原流程：維護模式、替換 storage、重新載入狀態
 ├── persistence.py   ← JSON 原子寫入
@@ -242,6 +243,10 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 
 | 日期 | 決策 | 原因 |
 |------|------|------|
+| 2026-12-26 | 備份檔期限內可重複下載，加上「完成並刪除」；下載途中不清除，下載結束後重新計算期限 | 使用者同意。原本下載一次就刪除，手機或慢速網路中斷後要整份重做。金鑰仍只在記憶體，逾時一起清除 |
+| 2026-12-26 | 備份建立中的管理操作：執行成功後才停止備份，被拒絕（4xx）時備份繼續；`admin` 以外的帳號不能停止備份。重置、清空照片、上傳還原在驗證通過後先用 `storage_jobs` 停止備份 | 使用者同意。原本 middleware 先取消備份才檢查密碼與內容，打錯密碼也會毀掉備份，子帳號也能停止管理員的備份 |
+| 2026-12-26 | 還原只依 `PendingRestore.deadline` 判斷逾時並記錄原因；空間在進入維護模式前檢查；等進行中的操作超過 15 秒就取消還原並保留已驗證的備份；備份、還原、重置互斥（`storage_jobs.require_idle`） | 使用者同意。原本等待金鑰 30 分鐘就被刪除，與畫面的 60 分鐘不符；等太久仍硬繼續會遺失正在寫入的照片 |
+| 2026-12-26 | 備份驗證清單上限 4 MiB 改為 32 MiB，開始寫入前先檢查 | 使用者同意。照片很多時原本要等整份寫完才失敗。格式不變，舊備份仍可還原 |
 | 2026-12-25 | 模板新增 `visible`（沒有此欄位視為顯示）；順序就是 `templates.json` 的排列順序，不另存欄位。關閉顯示只影響客人的選單，不擋已經開始的合成 | 使用者同意。原本要暫停一個模板只能刪除；客人拍到一半不應該失敗 |
 | 2026-12-25 | 模板編輯器：格子編號改為拍攝順序；數字離開欄位或按 Enter 才檢查；加復原與重做；觸控要先點一下選取相片框才能拖曳，沒選取的地方可捲動頁面 | 使用者同意。原本在手機上無法多選，畫面也常被相片框卡住不能捲動 |
 | 2026-12-25 | 後台照片可看大圖、下載原檔、多選刪除與拖曳上傳；拍攝時間用相機的 EXIF，沒有時改顯示收到時間 | 使用者同意。原本只能看縮圖，要一張一張刪除 |
@@ -411,7 +416,7 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 - **不得**讓公開取件入口繞過 `resolve_pickup_code()`（猜錯暫停、速率限制、格式白名單、同一種 404）；**不得**讓不同失敗原因回傳不同訊息或狀態碼，或在查詢成功時清除錯誤計數；`/api/pickup` 須維持只收 `application/json` 與 Origin 檢查
 - **不得**在 `config.py` 以外定義新的魔法數字或字串常數 — 必須加到 `config.py`；**不得**把功能實作或路由寫回 `main.py`
 - **不得**讓後台備份端點略過 `SUPER_ADMIN_USERNAME` 檢查、密碼再確認或既有 Session／CSRF／Origin 保護；**不得**在後台流程將備份金鑰寫入 `storage/`、備份檔、伺服器磁碟或日誌（伺服器只在記憶體保留，逾時清除；只有 CLI `--encrypt` 會依使用者指定把 `.pbkey` 寫到 storage 外，且拒絕覆蓋）、讓多份備份共用同一把金鑰、在伺服器保留明文備份、或在工作目錄位於 storage 內時建立備份；後台下載的備份必須經 `EncryptingWriter` 加密；新增會改動 storage 的管理端狀態變更路由時，不得加入 `BACKUP_GUARD_EXEMPT_PREFIXES`（建立中的備份必須先警告並取消）
-- **不得**讓後台還原接受未加密 ZIP、在未提供同一組金鑰檔前驗證或還原、略過完整解密驗證或密碼再確認、在維護模式外替換 storage、或在還原後保留舊 Session；**不得**移除還原上傳時限（`BACKUP_RESTORE_WINDOW_SECONDS`）或其背景清除；**不得**自動刪除 `.storage-pre-restore-*`；新增任何記憶體快取或從 storage 載入的狀態時，必須同步加入 `_reload_state_after_restore()`
+- **不得**讓後台還原接受未加密 ZIP、在未提供同一組金鑰檔前驗證或還原、略過完整解密驗證或密碼再確認、在維護模式外替換 storage、或在還原後保留舊 Session；**不得**移除還原上傳時限（`BACKUP_RESTORE_WINDOW_SECONDS`）或其背景清除；**不得**自動刪除 `.storage-pre-restore-*`；**不得**讓備份、還原、重置同時執行：會替換或大量改動 storage 的新流程，登記工作前須呼叫 `storage_jobs.require_idle()`，檢查與登記之間不可有 await；新增任何記憶體快取或從 storage 載入的狀態時，必須同步加入 `_reload_state_after_restore()`
 - **不得**移除後台存取設定的防鎖死檢查（`_system_settings_guard()`）或密碼再確認；**不得**放寬 `is_direct_local_request()` 為「TCP 來源是 loopback 即可」——ngrok 與本機反向代理的連線也來自 loopback，必須同時確認沒有轉送標頭；`origin_allowed()` 對本機連線放行自身 Origin 時，不得移除 `LOOPBACK_HOSTNAMES` 主機名稱限制；後台 CORS 不得接受 `*`；網址主機必須是 `LOOPBACK_HOSTNAMES` 的限制也不得移除
 - **不得**在 `get_client_ip()` 讓 `Cf-Connecting-Ip` 優先於 `X-Forwarded-For`，或在連線不是來自可信代理（含執行中的後台通道之 loopback）時採用它；**不得**把 Cloudflare Tunnel Token 放進 cloudflared 的命令列參數（用 `TUNNEL_TOKEN` 環境變數）；後台下載 cloudflared 必須維持官方 GitHub 來源與 SHA-256 驗證，且只有 admin 可執行
 - **不得**讓 ngrok Traffic Policy 端點略過 `SUPER_ADMIN_USERNAME` 檢查或儲存時的密碼再確認；**不得**改用 `yaml.load`／`unsafe_load` 或允許 YAML 錨點別名；已儲存的 policy 無法解析時**不得**略過它直接啟動 ngrok

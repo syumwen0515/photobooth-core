@@ -315,3 +315,102 @@ def test_upload_is_refused_up_front_when_restore_cannot_swap_storage(env):
     assert response.status_code == 409
     assert "上一層目錄" in response.json()["detail"]
     assert client.get(STATUS).json()["pending"] is None
+
+
+def _verified(client, headers, backup_file):
+    _upload_and_key(client, headers, backup_file.read_bytes())
+    return _wait_pending(client, {"verified"})
+
+
+def _confirm(client, headers, pending):
+    with patch.object(auth, "verify_credentials", return_value=True):
+        return client.post(f"{ROUTE}/{pending['id']}/confirm", json={"password": "pw"}, headers=headers)
+
+
+def test_waiting_for_key_only_follows_the_shown_deadline(env):
+    backup_file, manager, _ = env
+    client, headers = _client()
+    _upload(client, headers, backup_file.read_bytes())
+    manager._pending.finished_at = time.time() - 10 * manager.ttl_seconds  # 早就超過「等待確認」的時限
+    assert manager.expire() is False
+    manager._pending.deadline = time.time() - 1
+    assert manager.expire() is True
+    assert client.get(STATUS).json()["last_expired"]["reason"] == "key"
+
+
+def test_unconfirmed_restore_expires_with_reason_until_next_upload(env):
+    backup_file, manager, _ = env
+    client, headers = _client()
+    pending = _verified(client, headers, backup_file)
+    assert time.time() < pending["deadline"] <= time.time() + manager.ttl_seconds
+    manager._pending.deadline = time.time() - 1
+    expired = client.get(STATUS).json()["last_expired"]
+    assert (expired["filename"], expired["reason"]) == ("b.pbbak", "confirm")
+    _upload(client, headers, backup_file.read_bytes())
+    assert client.get(STATUS).json()["last_expired"] is None
+
+
+def test_not_enough_space_is_reported_before_maintenance(env):
+    backup_file, manager, calls = env
+    client, headers = _client()
+    pending = _verified(client, headers, backup_file)
+    space = client.get(STATUS).json()["space"]
+    assert space["problem"] is None and space["required_bytes"] > 0 and space["free_bytes"] > 0
+    with patch.object(backup.shutil, "disk_usage") as usage:
+        usage.return_value.free = 1024
+        assert "目前剩下 1.0 KB" in client.get(STATUS).json()["space"]["problem"]
+        response = _confirm(client, headers, pending)
+    assert response.status_code == 409 and "磁碟空間不足" in response.json()["detail"]
+    assert calls["restore"] == [] and app_state.maintenance_active is False
+    assert client.get(STATUS).json()["pending"]["state"] == "verified"  # 清出空間後可以再試
+
+
+def test_upload_reports_space_needed_for_the_whole_restore(env):
+    backup_file, manager, _ = env
+    client, headers = _client()
+    data = backup_file.read_bytes()
+    with patch.object(backup.shutil, "disk_usage") as usage, \
+         patch.object(config, "BACKUP_FREE_SPACE_MARGIN_BYTES", 0):
+        usage.return_value.free = len(data) * 2 - 1
+        response = _upload(client, headers, data)
+    assert response.status_code == 400
+    assert "磁碟空間不足" in response.json()["detail"] and "目前剩下" in response.json()["detail"]
+
+
+def test_restore_is_cancelled_when_an_operation_does_not_finish(env):
+    backup_file, manager, calls = env
+    client, headers = _client()
+    pending = _verified(client, headers, backup_file)
+    with patch.object(config, "BACKUP_RESTORE_DRAIN_SECONDS", 0.2), \
+         patch.object(restore_flow.app_state, "inflight_requests", 5):
+        assert _confirm(client, headers, pending).status_code == 200
+        for _ in range(200):
+            if manager.last_result:
+                break
+            time.sleep(0.02)
+    assert manager.last_result["state"] == "failed" and "操作沒有完成" in manager.last_result["error"]
+    assert calls["restore"] == [] and calls["watcher"] == 0
+    assert app_state.maintenance_active is False
+    # 不必重新上傳，直接再確認一次就能還原
+    manager.last_result = None
+    assert client.get(STATUS).json()["pending"]["state"] == "verified"
+    assert _confirm(client, headers, pending).status_code == 200
+    for _ in range(200):
+        if manager.last_result:
+            break
+        time.sleep(0.02)
+    assert manager.last_result["state"] == "done"
+
+
+def test_restore_waits_for_reset_and_invalid_request_keeps_backup(env):
+    backup_file, _, _ = env
+    client, headers = _client()
+    pending = _verified(client, headers, backup_file)
+    with patch.object(app_state, "reset_active", True):
+        assert _confirm(client, headers, pending).status_code == 409
+        assert _upload(client, headers, backup_file.read_bytes()).status_code == 409
+    job = app_state.backup_jobs.prepare("admin", False)
+    confirmed = {**headers, config.BACKUP_CANCEL_CONFIRM_HEADER: "1"}
+    assert _confirm(client, confirmed, {"id": "unknown"}).status_code == 404
+    assert _send_key(client, confirmed, "unknown").status_code == 404
+    assert job.state == "running"

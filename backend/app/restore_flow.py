@@ -18,6 +18,29 @@ from app.runtime_settings import SettingsValidationError
 logger = logging.getLogger(__name__)
 
 
+class RestoreNotStartedError(RuntimeError):
+    """還沒動到 storage 就取消還原；已驗證的備份保留，可以直接再試一次。"""
+
+
+async def _wait_for_requests() -> None:
+    """等進行中的請求結束。逾時就取消還原：硬繼續的話，那些操作寫入的照片或設定會遺失。"""
+    deadline = time.monotonic() + config.BACKUP_RESTORE_DRAIN_SECONDS
+    while app_state.inflight_requests > 0 and time.monotonic() < deadline:
+        await asyncio.sleep(0.1)
+    if app_state.inflight_requests > 0:
+        raise RestoreNotStartedError(
+            f"等了 {config.BACKUP_RESTORE_DRAIN_SECONDS} 秒，還有 {app_state.inflight_requests} 個操作沒有完成"
+            "（例如照片上傳或自拍合成），已取消還原。請稍後再按一次「確認還原」"
+        )
+
+
+async def _wait_for_thumbnails() -> None:
+    """停止資料夾監聽後，等背景縮圖結束（監聽停止前可能還有新照片）。"""
+    running = [future for future in thumbnails.thumb_inflight.values() if not future.done()]
+    if running and (await asyncio.wait(running, timeout=config.BACKUP_RESTORE_DRAIN_SECONDS))[1]:
+        raise RestoreNotStartedError("縮圖還沒有處理完，已取消還原。請稍後再按一次「確認還原」")
+
+
 def _ensure_storage_dirs() -> None:
     for directory in (config.INCOMING_DIR, config.BG_DIR, config.THUMB_DIR, config.FONTS_DIR, config.TEMPLATES_DIR):
         directory.mkdir(parents=True, exist_ok=True)
@@ -126,17 +149,16 @@ async def run_restore(pending, encryption_key: bytes, username: str, request: Op
         "warnings": [],
         "error": None,
     }
+    watcher_stopped = False
+    settle = app_state.restore_jobs.finish
     app_state.maintenance_active = True
     logger.warning(f"⚠ {username} 開始還原備份，進入維護模式")
     try:
         await realtime.manager.disconnect_all()
-        deadline = time.monotonic() + config.BACKUP_RESTORE_DRAIN_SECONDS
-        while app_state.inflight_requests > 0 and time.monotonic() < deadline:
-            await asyncio.sleep(0.1)
+        await _wait_for_requests()
+        watcher_stopped = True
         await loop.run_in_executor(None, lifecycle.stop_incoming_watcher)
-        pending_thumbs = [future for future in thumbnails.thumb_inflight.values() if not future.done()]
-        if pending_thumbs:
-            await asyncio.wait(pending_thumbs, timeout=config.BACKUP_RESTORE_DRAIN_SECONDS)
+        await _wait_for_thumbnails()
         previous_access = _current_access_settings()
         previous_ngrok = (connection_settings.load_ngrok_domain(), connection_settings.load_ngrok_token())
         previous_cloudflare = connection_settings.cloudflare_settings()
@@ -156,17 +178,22 @@ async def run_restore(pending, encryption_key: bytes, username: str, request: Op
     except asyncio.CancelledError:
         result["error"] = "還原被中斷（服務正在關閉）"
         raise
+    except RestoreNotStartedError as exc:
+        settle = app_state.restore_jobs.release
+        result["error"] = str(exc)
+        logger.warning("⚠ %s", exc)
     except Exception as exc:  # noqa: BLE001 — 失敗時 storage 維持原狀，錯誤回報後台
         result["error"] = errors.public_error(exc) if isinstance(exc, (ValueError, OSError)) else "還原失敗"
         logger.exception("✗ 備份還原失敗，storage 維持原狀")
     finally:
         result["finished_at"] = time.time()
         try:
-            _ensure_storage_dirs()
-            lifecycle.start_incoming_watcher(loop)
+            if watcher_stopped:
+                _ensure_storage_dirs()
+                lifecycle.start_incoming_watcher(loop)
         except Exception:  # noqa: BLE001
             logger.exception("✗ 還原後無法重新啟動資料夾監聽")
             result["warnings"].append("資料夾監聽無法重新啟動，請重新啟動服務")
         # 先解除維護模式再公布結果：後台看到「完成」後立即重新整理時不會再碰到維護頁
         app_state.maintenance_active = False
-        app_state.restore_jobs.finish(pending, result)
+        settle(pending, result)
