@@ -234,6 +234,23 @@ def test_sign_out_stays_visible_on_a_short_laptop_window(open_admin):
     expect(page.locator("#logoutBtn")).to_be_in_viewport(ratio=0.95)
 
 
+def test_sub_account_does_not_see_an_empty_system_category(open_admin):
+    def as_sub_account(page):
+        def answer(route):
+            data = route.fetch().json()
+            route.fulfill(json={**data, "current": "staff"})
+        page.route("**/api/admin/accounts", answer)
+
+    desktop = {"width": 1440, "height": 900}
+    page = open_admin("overview", viewport=desktop)
+    expect(page.locator("#sidebarUser")).to_contain_text("admin")
+    expect(page.locator(".nav-section:visible")).to_have_count(5)
+    page = open_admin("overview", prepare=as_sub_account, viewport=desktop)
+    expect(page.locator("#sidebarUser")).to_contain_text("staff")
+    expect(page.locator(".nav-section:visible")).to_have_count(4)
+    expect(page.locator("#navGroup-system")).to_be_hidden()
+
+
 def test_reset_lists_the_result_in_plain_words(open_admin):
     page = open_admin("reset")
     result = {"ok": True, "message": "", "failed": [], "remaining_previous": [],

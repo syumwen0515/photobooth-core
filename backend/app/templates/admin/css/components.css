@@ -6,6 +6,8 @@
             --bg-card:   #ffffff;
             --bg-input:  #ffffff;
             --border:    #e8e8e3;
+            --nav-group-bg: #5d6b80;
+            --nav-frame:    #b8c5d6;
             /* 小字與狀態文字：在白底與米色底上的對比都至少 4.5:1 */
             --text-sub:     #5d6b80;
             --warn-text:    #8a5a0c;
@@ -21,6 +23,8 @@
             --bg-card:   #1a1a26;
             --bg-input:  #14141e;
             --border:    #2a2a36;
+            --nav-group-bg: #4f6080;
+            --nav-frame:    #4a566c;
             --text-sub:     #a3b1c4;
             --warn-text:    #e0b25a;
             --danger-text:  #f87171;
