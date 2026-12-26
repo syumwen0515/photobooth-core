@@ -4,6 +4,7 @@
 管理員確認 → 由 restore_flow.py 進入維護模式執行還原。同一時間只保留一份待還原的備份。
 金鑰只保存在記憶體，配錯金鑰時保留已上傳的備份，可改用正確的金鑰檔重試。
 從開始上傳起有時限（window_seconds）：時限內必須上傳完備份檔並送出金鑰檔，否則上傳檔會被刪除。
+驗證完成後改為 ttl_seconds 內要確認還原。畫面上顯示的期限就是 PendingRestore.deadline，只依它判斷是否過期。
 """
 from __future__ import annotations
 
@@ -27,6 +28,10 @@ STATE_VERIFYING = "verifying"
 STATE_VERIFIED = "verified"
 STATE_INVALID = "invalid"
 STATE_RESTORING = "restoring"
+
+# 過期的原因（後台依此顯示說明）
+EXPIRED_KEY = "key"          # 沒有在時限內送出同一組的金鑰檔
+EXPIRED_CONFIRM = "confirm"  # 驗證完成後沒有確認還原
 
 _BUSY_STATES = (STATE_UPLOADING, STATE_VERIFYING, STATE_RESTORING)
 
@@ -84,6 +89,7 @@ class RestoreManager:
             if self._pending and self._pending.state in _BUSY_STATES:
                 raise RestoreBusyError("已有備份正在上傳、驗證或還原中")
             self._discard_locked()
+            self.last_expired = None
             self.upload_dir.mkdir(parents=True, exist_ok=True)
             pending_id = secrets.token_urlsafe(16)
             now = time.time()
@@ -106,7 +112,7 @@ class RestoreManager:
     def check_window(self, pending: PendingRestore) -> None:
         """上傳中定期呼叫；超過時限時拋出 RestoreWindowExpiredError。"""
         if time.time() > pending.deadline:
-            raise RestoreWindowExpiredError("超過上傳時限，請重新上傳備份檔與金鑰檔")
+            raise RestoreWindowExpiredError(f"「{pending.filename}」超過上傳時限，已停止上傳；請重新上傳，或到「系統 → 維運參數」調高還原上傳時限")
 
     def mark_uploaded(self, pending: PendingRestore, size: int) -> None:
         self.check_window(pending)
@@ -156,6 +162,7 @@ class RestoreManager:
             pending.key = encryption_key
             pending.state = STATE_VERIFIED
             pending.finished_at = time.time()
+            pending.deadline = pending.finished_at + self.ttl_seconds
         logger.info("✓ 上傳的備份已驗證（%d 個檔案）", info["file_count"])
 
     # ── 查詢、取消、確認 ─────────────────────────────────────
@@ -196,6 +203,13 @@ class RestoreManager:
             pending.state = STATE_RESTORING
             return pending
 
+    def release(self, pending: PendingRestore, result: Dict[str, Any]) -> None:
+        """還原還沒開始就取消：保留已驗證的備份，不必重新上傳就能再試一次。"""
+        with self._lock:
+            self.last_result = result
+            pending.state = STATE_VERIFIED
+            pending.deadline = time.time() + self.ttl_seconds
+
     def finish(self, pending: PendingRestore, result: Dict[str, Any]) -> None:
         with self._lock:
             self.last_result = result
@@ -207,8 +221,8 @@ class RestoreManager:
     def expire(self) -> bool:
         """刪除逾時的待還原備份；回傳是否刪除。
 
-        - 等待金鑰：超過上傳時限（deadline）即刪除。
-        - 驗證完成或失敗：超過 ttl_seconds 未確認即刪除。
+        - 等待金鑰或等待確認：超過 deadline 即刪除，並記下檔名與原因供後台顯示。
+        - 驗證失敗：檔案已經刪除，超過 ttl_seconds 後清掉紀錄。
         - 上傳中：由串流上傳自行檢查時限並中止（避免刪除仍開啟中的檔案）。
         """
         now = time.time()
@@ -216,16 +230,13 @@ class RestoreManager:
             pending = self._pending
             if pending is None:
                 return False
-            window_expired = pending.state == STATE_AWAITING_KEY and now > pending.deadline
-            ttl_expired = (
-                pending.state in (STATE_AWAITING_KEY, STATE_VERIFIED, STATE_INVALID)
-                and pending.finished_at
-                and now - pending.finished_at > self.ttl_seconds
-            )
-            if window_expired or ttl_expired:
-                if window_expired:
-                    self.last_expired = {"filename": pending.filename, "at": now}
-                    logger.info("✓ 待還原備份 %s 超過上傳時限，已刪除", pending.filename)
+            expired = pending.state in (STATE_AWAITING_KEY, STATE_VERIFIED) and now > pending.deadline
+            stale = pending.state == STATE_INVALID and pending.finished_at and now - pending.finished_at > self.ttl_seconds
+            if expired or stale:
+                if expired:
+                    reason = EXPIRED_KEY if pending.state == STATE_AWAITING_KEY else EXPIRED_CONFIRM
+                    self.last_expired = {"filename": pending.filename, "at": pending.deadline, "reason": reason}
+                    logger.info("✓ 待還原備份 %s 已過期刪除（%s）", pending.filename, reason)
                 self._discard_locked()
                 return True
         return False

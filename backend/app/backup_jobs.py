@@ -3,8 +3,8 @@
 - 同一時間只允許一個備份在建立中；開始新的備份會刪除先前尚未下載的檔案。
 - 建立中的備份可以取消（管理員按取消，或確認要執行會影響備份的其他操作時）；取消後檔案與金鑰立即清除。
 - 每份備份產生專屬的隨機金鑰（只存在記憶體），與備份一起下載成 .pbkey 金鑰檔；伺服器不保存。
-- 備份檔建立在 storage 之外的工作目錄，下載一次後即刪除；金鑰檔在工作逾時前可重複下載，
-  逾時後備份檔與金鑰一併清除。
+- 備份檔建立在 storage 之外的工作目錄；期限（expires_at）內備份檔與金鑰檔都可以重複下載，下載中斷不必重做。
+  管理員按「完成並刪除」或到期時一併清除。正在下載時不清除，下載結束後重新計算期限，慢的連線才來得及重試。
 - 明文不落盤：ZIP 直接串流進 AES-256-GCM 加密器。
 """
 from __future__ import annotations
@@ -51,6 +51,8 @@ class BackupJob:
     state: str = STATE_RUNNING
     created_at: float = field(default_factory=time.time)
     finished_at: Optional[float] = None
+    expires_at: Optional[float] = None
+    downloads: int = 0  # 正在進行的下載數
     bytes_done: int = 0
     bytes_total: int = 0
     size: int = 0
@@ -67,6 +69,7 @@ class BackupJob:
             "backup_downloaded": self.backup_downloaded,
             "created_at": self.created_at,
             "finished_at": self.finished_at,
+            "expires_at": self.expires_at,
             "bytes_done": self.bytes_done,
             "bytes_total": self.bytes_total,
             "size": self.size,
@@ -152,8 +155,8 @@ class BackupJobManager:
             needed = sum(_size(path) for path in files)
             job.bytes_total = needed
             job.path.parent.mkdir(parents=True, exist_ok=True)
-            if shutil.disk_usage(job.path.parent).free < needed + self.free_space_margin:
-                raise ValueError("磁碟空間不足，無法建立備份")
+            if problem := backup.space_problem(job.path.parent, needed + self.free_space_margin, "無法建立備份"):
+                raise ValueError(problem)
             backup.create_backup(
                 job.path,
                 self.storage_dir,
@@ -169,7 +172,7 @@ class BackupJobManager:
                     return
                 job.size = job.path.stat().st_size
                 job.state = STATE_READY
-                job.finished_at = time.time()
+                self._set_expiry(job)
             logger.info("✓ 已建立加密備份 %s（%d bytes）", job.filename, job.size)
         except Exception as exc:  # noqa: BLE001 — 錯誤需回報給後台
             shutil.rmtree(job.path.parent, ignore_errors=True)
@@ -179,7 +182,7 @@ class BackupJobManager:
                 return
             job.error = public_error(exc) if isinstance(exc, (ValueError, OSError)) else "建立備份失敗"
             job.state = STATE_FAILED
-            job.finished_at = time.time()
+            self._set_expiry(job)
             logger.exception("✗ 建立備份失敗")
 
     def cancel_running(self, job_id: Optional[str] = None) -> Optional[BackupJob]:
@@ -190,16 +193,37 @@ class BackupJobManager:
         with self._lock:
             for job in self._jobs.values():
                 if job.state == STATE_RUNNING and (job_id is None or job.id == job_id):
-                    job.state = STATE_CANCELLED
-                    job.error = "備份已取消"
-                    job.finished_at = time.time()
-                    job.key = b""
+                    self._cancel_locked(job)
                     return job
         return None
 
-    def is_running(self) -> bool:
+    def discard_changed(self, job: BackupJob) -> bool:
+        """備份建立期間資料被改動：停止並刪除這份備份（剛好在改動時完成的也一樣）。"""
         with self._lock:
-            return any(job.state == STATE_RUNNING for job in self._jobs.values())
+            if self._jobs.get(job.id) is not job or job.state not in (STATE_RUNNING, STATE_READY):
+                return False
+            finished = job.state == STATE_READY
+            self._cancel_locked(job)
+            if finished:
+                shutil.rmtree(job.path.parent, ignore_errors=True)
+            return True
+
+    def _cancel_locked(self, job: BackupJob) -> None:
+        job.state = STATE_CANCELLED
+        job.error = "備份已取消"
+        job.key = b""
+        self._set_expiry(job)
+
+    def _set_expiry(self, job: BackupJob) -> None:
+        job.finished_at = time.time()
+        job.expires_at = job.finished_at + self.ttl_seconds
+
+    def running(self) -> Optional[BackupJob]:
+        with self._lock:
+            return next((job for job in self._jobs.values() if job.state == STATE_RUNNING), None)
+
+    def is_running(self) -> bool:
+        return self.running() is not None
 
     # ── 查詢與下載 ───────────────────────────────────────────
     def latest_for(self, owner: str) -> Optional[BackupJob]:
@@ -216,18 +240,37 @@ class BackupJobManager:
             return None
         return job
 
-    def claim_download(self, job_id: str, owner: str) -> Optional[BackupJob]:
-        """取得可下載的備份檔並標記為已下載（一次性下載連結）；金鑰檔仍可在逾時前下載。"""
+    def ready_for(self, job_id: str, owner: str) -> Optional[BackupJob]:
+        """取得可下載的備份；期限內可以重複下載。"""
         self.expire()
         with self._lock:
             job = self._jobs.get(job_id)
-            if (
-                job is None or job.owner != owner or job.state != STATE_READY
-                or job.backup_downloaded or not job.path.is_file()
-            ):
+            if job is None or job.owner != owner or job.state != STATE_READY or not job.path.is_file():
                 return None
-            job.backup_downloaded = True
             return job
+
+    def begin_download(self, job: BackupJob) -> None:
+        with self._lock:
+            job.downloads += 1
+            job.backup_downloaded = True
+
+    def end_download(self, job: BackupJob) -> None:
+        """下載完成或中斷都會呼叫：重新計算期限；下載途中已被刪除的，這時才真的清得掉（Windows 不能刪開啟中的檔案）。"""
+        with self._lock:
+            job.downloads -= 1
+            if self._jobs.get(job.id) is job and job.state == STATE_READY:
+                job.expires_at = time.time() + self.ttl_seconds
+            else:
+                shutil.rmtree(job.path.parent, ignore_errors=True)
+
+    def delete(self, job_id: str, owner: str) -> bool:
+        """刪除已建好的備份與金鑰。"""
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None or job.owner != owner or job.state != STATE_READY:
+                return False
+            self._discard_locked(job)
+            return True
 
     def key_for(self, job_id: str, owner: str) -> Optional[BackupJob]:
         """取得已完成工作的金鑰（可重複下載，直到工作逾時或被新備份取代）。"""
@@ -238,15 +281,12 @@ class BackupJobManager:
                 return None
             return job
 
-    def discard_file(self, job: BackupJob) -> None:
-        shutil.rmtree(job.path.parent, ignore_errors=True)
-
     def expire(self) -> int:
         now = time.time()
         removed = 0
         with self._lock:
             for job in list(self._jobs.values()):
-                if job.state != STATE_RUNNING and job.finished_at and now - job.finished_at > self.ttl_seconds:
+                if job.state != STATE_RUNNING and not job.downloads and job.expires_at and now > job.expires_at:
                     self._discard_locked(job)
                     removed += 1
         return removed

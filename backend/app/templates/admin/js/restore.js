@@ -3,6 +3,7 @@
     // ═══════════════════════════════════════════════
     const RESTORE_API = `${API_URL}/api/admin/restore`;
     let _restorePollTimer = null;
+    const RESTORE_SPACE_RECHECK_MS = 10000;
     let _restorePendingId = null;
     let _restoreRunning = false;
     let _restoreWindowMinutes = 60;
@@ -44,7 +45,27 @@
         }));
     }
 
-    function renderRestorePending(pending) {
+    // 逾時被刪除的備份：說明是哪個檔案、差哪一步
+    function renderRestoreExpired(expired) {
+        const el = document.getElementById('restoreExpired');
+        el.classList.toggle('hidden', !expired);
+        if (expired) {
+            el.textContent = _fill(expired.reason === 'confirm' ? 'restore.expiredConfirm' : 'restore.expiredKey',
+                { file: expired.filename, time: _fmtDeadline(expired.at) });
+        }
+    }
+
+    // 空間不足時不能按確認；清出空間後會自動更新
+    function _renderRestoreSpace(space) {
+        document.getElementById('restoreConfirmBtn').disabled = !!space?.problem;
+        const el = document.getElementById('restoreSpace');
+        el.classList.toggle('font-medium', !!space?.problem);
+        el.textContent = !space ? '' : _fill(space.problem ? 'restore.spaceShort' : 'restore.space',
+            { need: _formatBytes(space.required_bytes), free: _formatBytes(space.free_bytes) });
+        return !!space?.problem;
+    }
+
+    function renderRestorePending(pending, space) {
         const verified = document.getElementById('restoreVerified');
         const form = document.getElementById('restoreUploadForm');
         const keyRetry = document.getElementById('restoreKeyRetry');
@@ -52,6 +73,7 @@
         keyRetry.classList.add('hidden');
         form.classList.remove('hidden');
         _restorePendingId = null;
+        clearTimeout(_restorePollTimer);
         if (!pending) {
             if (!_restoreRunning) _setRestoreProgress(null);
             return;
@@ -64,7 +86,8 @@
             document.getElementById('restoreKeyRetryText').textContent = _fill('restore.awaitingKey', { v: pending.filename });
             document.getElementById('restoreKeyRetryError').textContent = pending.error || '';
             document.getElementById('restoreKeyDeadline').textContent =
-                pending.deadline ? _fill('restore.keyDeadline', { time: _fmtTime(pending.deadline) }) : '';
+                _fill('restore.keyDeadline', { time: _fmtDeadline(pending.deadline) });
+            _scheduleRestorePoll(_untilDeadline(pending.deadline));
         } else if (pending.state === 'verifying' || pending.state === 'uploading') {
             form.classList.add('hidden');
             _setRestoreProgress(t('restore.verifying'), 100);
@@ -88,6 +111,10 @@
             }));
             document.getElementById('restoreSensitiveNote').textContent =
                 t(info.includes_sensitive ? 'restore.withSensitive' : 'restore.withoutSensitive');
+            document.getElementById('restoreConfirmDeadline').textContent =
+                _fill('restore.confirmDeadline', { time: _fmtDeadline(pending.deadline) });
+            const short = _renderRestoreSpace(space);
+            _scheduleRestorePoll(short ? RESTORE_SPACE_RECHECK_MS : _untilDeadline(pending.deadline));
         } else if (pending.state === 'invalid') {
             _setRestoreProgress(null);
             showToast(t('restore.invalid') + (pending.error || ''), 'error');
@@ -100,9 +127,9 @@
         }
     }
 
-    function _scheduleRestorePoll() {
+    function _scheduleRestorePoll(delay = 1500) {
         clearTimeout(_restorePollTimer);
-        _restorePollTimer = setTimeout(loadRestoreStatus, 1500);
+        _restorePollTimer = setTimeout(loadRestoreStatus, delay);
     }
 
     async function loadRestoreStatus() {
@@ -120,13 +147,11 @@
                 loadPreviousStorage();
             }
             renderRestoreResult(data.last_result);
-            renderRestorePending(data.pending);
+            renderRestorePending(data.pending, data.space);
+            renderRestoreExpired(data.pending ? null : data.last_expired);
             _restoreWindowMinutes = Math.round((data.window_seconds || 3600) / 60);
-            const hint = [_fill('restore.windowHint', { minutes: _restoreWindowMinutes })];
-            if (data.last_expired && !data.pending) {
-                hint.push(_fill('restore.expired', { file: data.last_expired.filename, time: _fmtTime(data.last_expired.at) }));
-            }
-            document.getElementById('restoreWindowHint').textContent = hint.join(' ');
+            document.getElementById('restoreWindowHint').textContent =
+                _fill('restore.windowHint', { minutes: _restoreWindowMinutes });
         } catch (err) {
             // 還原完成後所有 session 失效：401 攔截器會導向登入頁
             if (_restoreRunning && err.response?.status !== 401) _scheduleRestorePoll();
@@ -181,6 +206,7 @@
         const keyContent = await keyFile.slice(0, 4096).text();
         const btn = document.getElementById('restoreUploadBtn');
         btn.disabled = true;
+        renderRestoreExpired(null);
         _setRestoreProgress(`${t('restore.uploading')} 0%`, 0);
         try {
             const res = await trackTransfer(axios.post(`${RESTORE_API}/upload`, file, {
@@ -253,6 +279,7 @@
             _scheduleRestorePoll();
         } catch (err) {
             showToast(t('restore.failedAction') + errorText(err), 'error');
+            loadRestoreStatus();
         } finally {
             btn.disabled = false;
         }
@@ -311,6 +338,7 @@
             await axios.post(`${RESTORE_API}/previous/${encodeURIComponent(name)}/delete`, { password });
             showToast(t('restore.previousDeleted'));
             loadPreviousStorage();
+            if (_restorePendingId) loadRestoreStatus();  // 空間可能已經足夠
         } catch (err) {
             btn.disabled = false;
             showToast(t('restore.failedAction') + errorText(err), 'error');

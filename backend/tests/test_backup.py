@@ -72,7 +72,7 @@ class BackupTests(unittest.TestCase):
     def test_backup_rejects_manifest_that_restore_cannot_read(self):
         destination = self.root / "backup.zip"
         with patch("app.backup._MAX_MANIFEST_BYTES", 1):
-            with self.assertRaisesRegex(ValueError, "驗證清單過大"):
+            with self.assertRaisesRegex(ValueError, "檔案太多"):
                 create_backup(destination, self.storage)
         self.assertFalse(destination.exists())
 

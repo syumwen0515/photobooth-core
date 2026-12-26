@@ -12,7 +12,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.routing import Match
 
-from app import app_state, auth, config, rate_limits, request_security, scan_guard, site_settings, storage_space
+from app import app_state, auth, config, rate_limits, request_security, scan_guard, site_settings, storage_jobs, storage_space
 from app.request_limits import RequestBodyLimitMiddleware
 
 logger = logging.getLogger(__name__)
@@ -35,20 +35,26 @@ def _backup_guard_applies(request: Request) -> bool:
 
 
 async def backup_running_guard(request: Request, call_next):
-    """備份建立中時，會改動 storage 的管理操作先回 409 警告；管理員確認後取消備份再執行。"""
-    if _backup_guard_applies(request) and app_state.backup_jobs.is_running():
-        username = auth.validate_session(request.cookies.get(config.SESSION_COOKIE_NAME), touch=False)
-        if username:  # 未登入的請求交給路由回 401，不透露也不能取消備份
-            if request.headers.get(config.BACKUP_CANCEL_CONFIRM_HEADER) == "1":
-                job = app_state.backup_jobs.cancel_running()
-                if job:
-                    logger.warning(f"⚠ {username} 確認執行 {request.method} {request.url.path}，已取消建立中的備份")
-            else:
-                return JSONResponse(
-                    {"detail": "備份正在建立中，執行此操作會停止備份", "backup_running": True},
-                    status_code=409,
-                )
-    return await call_next(request)
+    """備份建立中時，會改動 storage 的管理操作先回 409 警告；管理員確認後才執行。
+
+    備份等操作真的執行了才停止：權限、密碼或內容有誤而被拒絕（4xx）時，資料沒有變動，備份繼續。
+    """
+    job = app_state.backup_jobs.running() if _backup_guard_applies(request) else None
+    username = job and auth.validate_session(request.cookies.get(config.SESSION_COOKIE_NAME), touch=False)
+    if not username:  # 未登入的請求交給路由回 401，不透露也不能取消備份
+        return await call_next(request)
+    if username != config.SUPER_ADMIN_USERNAME:  # 只有 admin 能停止備份
+        return JSONResponse({"detail": "管理員正在建立備份，請等備份完成後再操作"}, status_code=409)
+    if not storage_jobs.backup_stop_confirmed(request):
+        return JSONResponse({"detail": "備份正在建立中，執行此操作會停止備份", "backup_running": True}, status_code=409)
+    status = 500
+    try:
+        response = await call_next(request)
+        status = response.status_code
+        return response
+    finally:
+        if not 400 <= status < 500 and app_state.backup_jobs.discard_changed(job):
+            logger.warning("⚠ %s 執行了 %s %s，已停止建立中的備份", username, request.method, request.url.path)
 
 
 async def restore_maintenance_gate(request: Request, call_next):

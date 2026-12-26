@@ -100,5 +100,6 @@ apply_runtime_settings()
 
 # 還原期間的維護模式：除還原狀態與存活檢查外，所有 HTTP 請求回傳 503
 maintenance_active = False
+reset_active = False  # 系統重置進行中（見 storage_jobs.py）
 inflight_requests = 0
 restore_task: Optional["asyncio.Task[None]"] = None

@@ -13,7 +13,7 @@ from fastapi.responses import Response
 
 from app import (
     app_state, config, errors, photo_library, photo_metadata, pickup_codes, realtime, request_security, schemas,
-    site_settings, thumbnails, web,
+    site_settings, storage_jobs, thumbnails, web,
 )
 
 logger = logging.getLogger(__name__)
@@ -176,11 +176,12 @@ async def delete_selected_incoming(
 
 @router.delete(f"{config.API_ADMIN_PREFIX}/incoming", tags=["Incoming"])
 async def clear_incoming(
-    body: Optional[schemas.PasswordConfirmRequest] = None, pb_session: Optional[str] = Cookie(default=None),
+    request: Request, body: Optional[schemas.PasswordConfirmRequest] = None, pb_session: Optional[str] = Cookie(default=None),
 ) -> Dict[str, Any]:
     # 一次刪除所有照片與取件碼且無法復原：與備份還原一樣再次確認密碼
     username = web.require_auth(pb_session)
     await web.confirm_password(username, body.password if body else None)
+    storage_jobs.stop_confirmed_backup(request)
     # 不能使用的格式（HEIC 等）也是客人的照片，一起刪除
     formats = (*config.SUPPORTED_IMAGE_FORMATS, *config.UNSUPPORTED_MEDIA_FORMATS)
     deleted, failed = photo_library.delete_photos(

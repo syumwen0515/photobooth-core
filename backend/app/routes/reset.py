@@ -5,11 +5,11 @@ import logging
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from fastapi import APIRouter, Cookie
+from fastapi import APIRouter, Cookie, Request
 
 from app import (
     app_state, backup, config, connection_settings, errors, ngrok_policy,
-    photo_library, photo_stats, realtime, schemas, site_settings, template_store, thumbnails, tunnels, web,
+    photo_library, photo_stats, realtime, schemas, site_settings, storage_jobs, template_store, thumbnails, tunnels, web,
 )
 
 logger = logging.getLogger(__name__)
@@ -164,12 +164,20 @@ _RESET_STEPS: Tuple[Tuple[str, Callable[[], str]], ...] = (
 
 @router.post(f"{config.API_ADMIN_PREFIX}/reset", tags=["System"])
 async def reset_system(
-    body: Optional[schemas.ResetRequest] = None, pb_session: Optional[str] = Cookie(default=None),
+    request: Request, body: Optional[schemas.ResetRequest] = None, pb_session: Optional[str] = Cookie(default=None),
 ) -> Dict[str, Any]:
     username = web.require_super_admin(pb_session, "僅 admin 可重置系統")
     # 重置會刪除所有照片、模板與設定且無法復原：再次確認密碼
     await web.confirm_password(username, body.password if body else None)
+    storage_jobs.require_idle(request)
+    app_state.reset_active = True
+    try:
+        return await _run_reset(username, body.delete_previous if body else [])
+    finally:
+        app_state.reset_active = False
 
+
+async def _run_reset(username: str, delete_previous: List[str]) -> Dict[str, Any]:
     results: Dict[str, str] = {}
     failed = []
     for name, step in _RESET_STEPS:
@@ -182,9 +190,9 @@ async def reset_system(
 
     await realtime.announce_deleted(1)  # 數量在 results 的說明裡；這裡只是讓其他後台頁面重新載入
     loop = asyncio.get_running_loop()
-    if body and body.delete_previous:
+    if delete_previous:
         try:
-            results["pre_restore"] = await loop.run_in_executor(None, _delete_previous, body.delete_previous)
+            results["pre_restore"] = await loop.run_in_executor(None, _delete_previous, delete_previous)
         except Exception as exc:  # noqa: BLE001
             failed.append("pre_restore")
             logger.exception("還原前保留的資料刪除失敗")

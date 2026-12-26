@@ -9,13 +9,12 @@ from urllib.parse import unquote
 
 from fastapi import APIRouter, Cookie, HTTPException, Request
 from fastapi.responses import FileResponse, Response
-from starlette.background import BackgroundTask
 
-from app import app_state, backup, config, errors, restore_flow, schemas, web
+from app import app_state, backup, config, errors, restore_flow, schemas, storage_jobs, web
 from app.backup_crypto import BackupKeyError
-from app.backup_jobs import BackupBusyError
+from app.backup_jobs import BackupBusyError, BackupJob
 from app.backup_keys import build_key_file, parse_key_file
-from app.restore_jobs import RestoreBusyError, RestoreWindowExpiredError
+from app.restore_jobs import EXPIRED_KEY, PendingRestore, RestoreBusyError, RestoreWindowExpiredError
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -39,8 +38,7 @@ async def create_admin_backup(
     # 下載備份等同取得所有照片與設定：再次確認密碼
     await web.confirm_password(username, body.password)
     loop = asyncio.get_running_loop()
-    if app_state.restore_jobs.is_busy():
-        raise HTTPException(status_code=409, detail="正在上傳或還原備份，請稍後再建立")
+    storage_jobs.require_idle()
     try:
         job = app_state.backup_jobs.prepare(username, body.include_sensitive)
     except BackupBusyError as exc:
@@ -57,33 +55,51 @@ async def get_admin_backup_job(job_id: str, pb_session: Optional[str] = Cookie(d
     username = web.require_super_admin(pb_session, "僅 admin 可建立備份")
     job = app_state.backup_jobs.get(job_id, username)
     if job is None:
-        raise HTTPException(status_code=404, detail="找不到備份，可能已下載或逾時")
+        raise HTTPException(status_code=404, detail="找不到備份，可能已經刪除或逾時")
     return {"job": job.public()}
 
 
-@router.delete(f"{config.API_ADMIN_BACKUP_ROUTE}/{{job_id}}", tags=["Backup"], summary="取消建立中的備份")
+@router.delete(f"{config.API_ADMIN_BACKUP_ROUTE}/{{job_id}}", tags=["Backup"], summary="取消建立中的備份，或刪除已建好的備份")
 async def cancel_admin_backup(job_id: str, pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, Any]:
     username = web.require_super_admin(pb_session, "僅 admin 可建立備份")
     job = app_state.backup_jobs.get(job_id, username)
-    if job is None or app_state.backup_jobs.cancel_running(job_id) is None:
-        raise HTTPException(status_code=404, detail="找不到建立中的備份")
-    logger.info(f"✓ {username} 取消建立中的備份 {job.filename}")
-    return {"job": job.public()}
+    if job and app_state.backup_jobs.cancel_running(job_id):
+        logger.info(f"✓ {username} 取消建立中的備份 {job.filename}")
+        return {"job": job.public()}
+    if job and app_state.backup_jobs.delete(job_id, username):
+        logger.info(f"✓ {username} 刪除已建好的備份 {job.filename}")
+        return {"job": None}
+    raise HTTPException(status_code=404, detail="找不到這份備份，可能已經刪除或逾時")
 
 
-@router.get(f"{config.API_ADMIN_BACKUP_ROUTE}/{{job_id}}/download", tags=["Backup"], summary="下載加密備份（一次性）")
+class _BackupDownload(FileResponse):
+    """記錄下載從開始到結束（含中斷），下載途中才不會因為逾時被清除。"""
+
+    def __init__(self, job: BackupJob, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._job = job
+
+    async def __call__(self, scope, receive, send) -> None:
+        jobs = app_state.backup_jobs
+        jobs.begin_download(self._job)
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            jobs.end_download(self._job)
+
+
+@router.get(f"{config.API_ADMIN_BACKUP_ROUTE}/{{job_id}}/download", tags=["Backup"], summary="下載加密備份（期限內可重複下載）")
 async def download_admin_backup(job_id: str, pb_session: Optional[str] = Cookie(default=None)) -> FileResponse:
     username = web.require_super_admin(pb_session, "僅 admin 可下載備份")
-    job = app_state.backup_jobs.claim_download(job_id, username)
+    job = app_state.backup_jobs.ready_for(job_id, username)
     if job is None:
-        raise HTTPException(status_code=404, detail="找不到備份，可能已下載或逾時，請重新建立")
+        raise HTTPException(status_code=404, detail="找不到備份，可能已經刪除或逾時，請重新建立")
     logger.info(f"✓ {username} 下載備份 {job.filename}")
-    return FileResponse(
-        str(job.path),
+    return _BackupDownload(
+        job, str(job.path),
         media_type=config.BACKUP_MEDIA_TYPE,
         filename=job.filename,
         headers={"Cache-Control": "no-store"},
-        background=BackgroundTask(app_state.backup_jobs.discard_file, job),
     )
 
 
@@ -110,13 +126,28 @@ async def download_admin_backup_key(job_id: str, pb_session: Optional[str] = Coo
 async def get_restore_status(pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, Any]:
     username = web.require_super_admin(pb_session, "僅 admin 可還原備份")
     pending = app_state.restore_jobs.pending_for(username)
+    space = None
+    if pending and pending.info and not app_state.maintenance_active:
+        space = await asyncio.get_running_loop().run_in_executor(None, _restore_space, pending)
     return {
         "max_upload_bytes": config.BACKUP_RESTORE_MAX_UPLOAD_BYTES,
         "window_seconds": app_state.setting("backup_restore_window_seconds"),
         "last_expired": app_state.restore_jobs.last_expired,
         "maintenance": app_state.maintenance_active,
         "pending": pending.public() if pending else None,
+        "space": space,
         "last_result": app_state.restore_jobs.last_result,
+    }
+
+
+def _restore_space(pending: PendingRestore) -> Dict[str, Any]:
+    """已驗證的備份還原時需要與目前剩餘的空間；problem 為 None 表示足夠。"""
+    parent = config.STORAGE_DIR.resolve().parent
+    required = backup.restore_space_needed(pending.path.stat().st_size, pending.info["total_bytes"])
+    return {
+        "required_bytes": required,
+        "free_bytes": shutil.disk_usage(parent).free,
+        "problem": backup.space_problem(parent, required, "無法還原"),
     }
 
 
@@ -146,17 +177,19 @@ async def _stream_request_to_file(request: Request, pending) -> int:
 @router.post(config.API_ADMIN_RESTORE_UPLOAD_ROUTE, tags=["Backup"], summary="上傳加密備份並驗證（僅最高管理者）")
 async def upload_restore_backup(request: Request, pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, Any]:
     username = web.require_super_admin(pb_session, "僅 admin 可還原備份")
-    if app_state.backup_jobs.is_running():
-        raise HTTPException(status_code=409, detail="備份建立中，請稍後再上傳")
     if problem := await asyncio.get_running_loop().run_in_executor(None, backup.restore_location_problem, config.STORAGE_DIR):
         # 先擋下，免得上傳好幾 GB 後才在維護模式中失敗
         raise HTTPException(status_code=409, detail=problem)
     declared = request.headers.get("content-length")
     if declared and declared.isdigit():
-        usage = await asyncio.get_running_loop().run_in_executor(None, shutil.disk_usage, config.BACKUP_WORK_DIR.parent)
-        if usage.free < int(declared) + config.BACKUP_FREE_SPACE_MARGIN_BYTES:
-            raise HTTPException(status_code=400, detail="磁碟空間不足，無法上傳備份")
+        problem = await asyncio.get_running_loop().run_in_executor(
+            None, backup.upload_space_problem, int(declared), config.BACKUP_WORK_DIR.parent, config.STORAGE_DIR,
+            config.BACKUP_FREE_SPACE_MARGIN_BYTES,
+        )
+        if problem:
+            raise HTTPException(status_code=400, detail=problem)
     filename = unquote(request.headers.get(config.BACKUP_RESTORE_FILENAME_HEADER, "")) or "backup.pbbak"
+    storage_jobs.require_idle(request)
     try:
         pending = app_state.restore_jobs.begin_upload(username, filename)
     except RestoreBusyError as exc:
@@ -184,17 +217,22 @@ async def upload_restore_backup(request: Request, pb_session: Optional[str] = Co
 
 @router.post(f"{config.API_ADMIN_RESTORE_ROUTE}/{{pending_id}}/key", tags=["Backup"], summary="提供金鑰檔並驗證已上傳的備份")
 async def verify_restore_with_key(
-    pending_id: str, body: schemas.BackupKeyFileRequest, pb_session: Optional[str] = Cookie(default=None),
+    pending_id: str, body: schemas.BackupKeyFileRequest, request: Request, pb_session: Optional[str] = Cookie(default=None),
 ) -> Dict[str, Any]:
     username = web.require_super_admin(pb_session, "僅 admin 可還原備份")
     try:
         key, _ = parse_key_file(body.content.encode("utf-8"))
     except BackupKeyError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    waiting = app_state.restore_jobs.pending_for(username)
+    if waiting and waiting.id == pending_id:
+        storage_jobs.require_idle(request)
     pending = app_state.restore_jobs.start_verify(pending_id, username)
     if pending is None:
-        app_state.restore_jobs.expire()
-        raise HTTPException(status_code=404, detail="找不到等待金鑰的備份（可能已超過上傳時限），請重新上傳")
+        expired = app_state.restore_jobs.last_expired
+        if expired and expired["reason"] == EXPIRED_KEY:
+            raise HTTPException(status_code=404, detail=f"「{expired['filename']}」已超過上傳時限並刪除，請重新上傳")
+        raise HTTPException(status_code=404, detail="找不到等待金鑰的備份，請重新上傳")
     asyncio.get_running_loop().run_in_executor(None, app_state.restore_jobs.verify, pending, key)
     logger.info(f"✓ {username} 提供金鑰檔，開始驗證 {pending.filename}")
     return {"pending": pending.public()}
@@ -216,8 +254,15 @@ async def confirm_restore(
 ) -> Dict[str, Any]:
     username = web.require_super_admin(pb_session, "僅 admin 可還原備份")
     await web.confirm_password(username, body.password)
-    if app_state.backup_jobs.is_running() or app_state.maintenance_active:
-        raise HTTPException(status_code=409, detail="備份建立或還原進行中，請稍後再試")
+    ready = app_state.restore_jobs.pending_for(username)
+    if ready is None or ready.id != pending_id:
+        raise HTTPException(status_code=404, detail="找不到已驗證的備份，請重新上傳")
+    if ready.info and not app_state.restore_jobs.is_busy():
+        # 進入維護模式之前就先檢查，不足時備份仍保留，清出空間後可以再試
+        space = await asyncio.get_running_loop().run_in_executor(None, _restore_space, ready)
+        if space["problem"]:
+            raise HTTPException(status_code=409, detail=space["problem"])
+    storage_jobs.require_idle(request)
     pending = app_state.restore_jobs.claim(pending_id, username)
     if pending is None:
         raise HTTPException(status_code=404, detail="找不到已驗證的備份，請重新上傳")

@@ -1,0 +1,46 @@
+"""備份、還原與重置都會動到整個 storage：一次只能執行一個。
+
+這裡的檢查與接著登記工作（prepare、begin_upload、claim、reset_active）之間不可以有 await，
+否則兩個請求可能同時通過檢查。
+"""
+
+import logging
+from typing import Optional
+
+from fastapi import HTTPException, Request
+
+from app import app_state, config
+
+logger = logging.getLogger(__name__)
+
+
+def _conflict() -> Optional[str]:
+    if app_state.reset_active:
+        return "系統重置正在進行中，請稍後再試"
+    if app_state.maintenance_active or app_state.restore_jobs.is_busy():
+        return "正在上傳、驗證或還原備份，請稍後再試"
+    return None
+
+
+def backup_stop_confirmed(request: Request) -> bool:
+    return request.headers.get(config.BACKUP_CANCEL_CONFIRM_HEADER) == "1"
+
+
+def stop_confirmed_backup(request: Request) -> None:
+    """管理員已確認停止備份時，在大量改動資料之前就停止，不讓備份邊讀邊被刪除檔案。"""
+    if backup_stop_confirmed(request) and (job := app_state.backup_jobs.cancel_running()):
+        logger.warning("⚠ 確認執行 %s %s，已停止建立中的備份 %s", request.method, request.url.path, job.filename)
+
+
+def require_idle(request: Optional[Request] = None) -> None:
+    """確認沒有其他整體操作在進行，否則回 409。
+
+    傳入 request 時，管理員已確認停止備份的話會在這裡停止；呼叫前要先檢查權限、密碼與內容，
+    免得備份停了，操作卻沒有成功。
+    """
+    if problem := _conflict():
+        raise HTTPException(status_code=409, detail=problem)
+    if request is not None:
+        stop_confirmed_backup(request)
+    if app_state.backup_jobs.is_running():
+        raise HTTPException(status_code=409, detail="備份正在建立中，請稍後再試")

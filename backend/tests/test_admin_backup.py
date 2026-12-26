@@ -55,7 +55,7 @@ def _plain_names(blob, key):
         return set(archive.namelist())
 
 
-def test_super_admin_can_create_and_download_once(env):
+def test_super_admin_can_download_again_until_expiry(env):
     tmp_path, manager = env
     client, headers = _client()
     status = client.get(f"{ROUTE}/status").json()
@@ -83,14 +83,14 @@ def test_super_admin_can_create_and_download_once(env):
     names = _plain_names(download.content, key)
     assert "incoming/a.jpg" in names
     assert "accounts.json" not in names and "line_config.json" not in names
-    # 一次性：下載後檔案刪除、連結失效
-    assert client.get(f"{ROUTE}/{job['id']}/download").status_code == 404
-    assert not any((tmp_path / "work").rglob("*.pbbak"))
-    # 金鑰檔仍可再次下載（同一把），逾時後清除
+    # 期限內可以再次下載同一份檔案與同一把金鑰，逾時後一起清除
+    assert client.get(f"{ROUTE}/{job['id']}/download").content == download.content
     assert parse_key_file(client.get(f"{ROUTE}/{job['id']}/key").content)[0] == key
     assert client.get(f"{ROUTE}/{job['id']}").json()["job"]["backup_downloaded"] is True
-    manager.get(job["id"], "admin").finished_at -= 3600
+    manager.get(job["id"], "admin").expires_at -= 3600
     assert client.get(f"{ROUTE}/{job['id']}/key").status_code == 404
+    assert client.get(f"{ROUTE}/{job['id']}/download").status_code == 404
+    assert not any((tmp_path / "work").rglob("*.pbbak"))
 
 
 def test_each_backup_gets_its_own_key(env):
@@ -143,7 +143,7 @@ def test_other_user_cannot_download_and_unknown_job_is_404(env):
     assert other.get(f"{ROUTE}/{job.id}/key").status_code == 401
     assert manager.key_for(job.id, "someone-else") is None
     assert manager.get(job.id, "someone-else") is None
-    assert manager.claim_download(job.id, "someone-else") is None
+    assert manager.ready_for(job.id, "someone-else") is None
     client, _ = _client()
     assert client.get(f"{ROUTE}/does-not-exist/download").status_code == 404
     assert client.get(f"{ROUTE}/does-not-exist/key").status_code == 404
@@ -159,7 +159,7 @@ def test_only_one_running_job_and_expiry_removes_file(env):
     second = manager.prepare("admin", False)  # 新備份會清掉先前未下載的檔案
     assert not first.path.exists()
     manager.run(second)
-    second.finished_at -= 3600
+    second.expires_at -= 3600
     assert manager.expire() == 1
     assert not second.path.exists()
 
@@ -242,3 +242,89 @@ def test_backup_guard_ignores_exempt_and_unauthenticated_requests(env):
     # 備份自己的端點不受影響（查詢、下載金鑰等）
     assert client.get(f"{ROUTE}/{job.id}").status_code == 200
     assert job.state == "running"
+
+
+def _ready_job(manager):
+    job = manager.prepare("admin", False)
+    manager.run(job)
+    assert job.state == "ready"
+    return job
+
+
+def test_interrupted_download_keeps_backup_and_restarts_deadline(env):
+    _, manager = env
+    job = _ready_job(manager)
+    manager.begin_download(job)
+    job.expires_at = time.time() - 1
+    assert manager.expire() == 0  # 下載途中不會因為逾時被清除
+    manager.end_download(job)  # 完成或中斷都會呼叫
+    assert job.expires_at > time.time()
+    client, _ = _client()
+    assert client.get(f"{ROUTE}/{job.id}/download").status_code == 200
+    assert job.downloads == 0
+
+
+def test_finished_backup_can_be_deleted(env):
+    _, manager = env
+    job = _ready_job(manager)
+    staff, staff_headers = _client("staff")
+    assert staff.delete(f"{ROUTE}/{job.id}", headers=staff_headers).status_code == 403
+    client, headers = _client()
+    assert client.delete(f"{ROUTE}/{job.id}", headers=headers).json() == {"job": None}
+    assert not job.path.parent.exists() and job.key == b""
+    assert client.get(f"{ROUTE}/{job.id}/download").status_code == 404
+    assert client.get(f"{ROUTE}/{job.id}/key").status_code == 404
+    assert client.delete(f"{ROUTE}/{job.id}", headers=headers).status_code == 404
+
+
+def test_rejected_change_does_not_stop_backup(env):
+    _, manager = env
+    client, headers = _client()
+    job = manager.prepare("admin", False)
+    confirmed = {**headers, config.BACKUP_CANCEL_CONFIRM_HEADER: "1"}
+    assert client.post("/api/admin/index-text", json={"main_title": 1}, headers=confirmed).status_code == 422
+    with patch.object(auth, "verify_credentials", return_value=False):
+        assert client.post("/api/admin/reset", json={"password": "x"}, headers=confirmed).status_code == 403
+        cleared = client.request("DELETE", "/api/admin/incoming", json={"password": "x"}, headers=confirmed)
+        assert cleared.status_code == 403
+    assert job.state == "running"
+
+
+def test_backup_finishing_during_a_change_is_discarded(env):
+    _, manager = env
+    client, headers = _client()
+    job = manager.prepare("admin", False)
+    body = {"main_title": "a", "subtitle": "b", "middle_text": "c", "font": "Noto Sans JP"}
+    with patch.object(site_settings, "save_index_text", side_effect=lambda *a, **k: manager.run(job)):
+        client.post("/api/admin/index-text", json=body, headers={**headers, config.BACKUP_CANCEL_CONFIRM_HEADER: "1"})
+    assert job.state == "cancelled" and job.key == b""
+    assert not job.path.parent.exists()
+
+
+def test_other_accounts_cannot_stop_backup(env):
+    _, manager = env
+    job = manager.prepare("admin", False)
+    client, headers = _client("staff")
+    body = {"main_title": "a", "subtitle": "b", "middle_text": "c", "font": "Noto Sans JP"}
+    for extra in ({}, {config.BACKUP_CANCEL_CONFIRM_HEADER: "1"}):
+        response = client.post("/api/admin/index-text", json=body, headers={**headers, **extra})
+        assert response.status_code == 409
+        assert "管理員正在建立備份" in response.json()["detail"]
+        assert "backup_running" not in response.json()
+    assert job.state == "running"
+
+
+def test_backup_and_reset_wait_for_other_storage_operations(env):
+    _, manager = env
+    client, headers = _client()
+    with patch.object(auth, "verify_credentials", return_value=True):
+        with patch.object(app_state, "reset_active", True):
+            for route in (ROUTE, "/api/admin/reset"):
+                response = client.post(route, json={"password": "pw"}, headers=headers)
+                assert response.status_code == 409 and "重置" in response.json()["detail"]
+        with patch.object(app_state.restore_jobs, "is_busy", return_value=True):
+            for route in (ROUTE, "/api/admin/reset"):
+                response = client.post(route, json={"password": "pw"}, headers=headers)
+                assert response.status_code == 409 and "還原" in response.json()["detail"]
+    assert manager.latest_for("admin") is None
+    assert app_state.reset_active is False
