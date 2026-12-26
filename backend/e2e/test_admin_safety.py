@@ -251,6 +251,66 @@ def test_sub_account_does_not_see_an_empty_system_category(open_admin):
     expect(page.locator("#navGroup-system")).to_be_hidden()
 
 
+ADMIN_ONLY = ("access", "limits", "audit", "perf", "backup", "settings", "logs", "reset")
+RECORD_MENU = """(() => {
+    window.__seen = new Set();
+    const look = () => {
+        document.querySelectorAll('.nav-item').forEach(el => { if (el.checkVisibility({ visibilityProperty: true })) window.__seen.add(el.dataset.page); });
+        requestAnimationFrame(look);
+    };
+    requestAnimationFrame(look);
+})()"""
+
+
+def _open_with_held_accounts(new_page, admin_session, viewport, page_id="overview"):
+    """開啟後台，但先扣住帳號權限的回應，回傳頁面與被扣住的請求。"""
+    page = new_page(viewport=viewport, storage_state=admin_session)
+    held = []
+    page.route("**/api/admin/accounts", held.append)
+    page.add_init_script(RECORD_MENU)
+    with page.expect_request("**/api/admin/accounts"):
+        page.goto(f"/admin#{page_id}", wait_until="domcontentloaded")
+    expect(page.locator("#bootScreen")).to_be_visible()
+    expect(page.locator(".admin-layout")).to_be_hidden()
+    return page, held
+
+
+@pytest.mark.parametrize("viewport", [{"width": 1440, "height": 900}, {"width": 390, "height": 844}])
+def test_sub_account_never_sees_admin_only_pages_while_loading(new_page, admin_session, viewport):
+    page, held = _open_with_held_accounts(new_page, admin_session, viewport, "logs")
+    data = held[0].fetch().json()
+    held[0].fulfill(json={**data, "current": "staff"})
+    expect(page.locator("#bootScreen")).to_be_hidden()
+    expect(page.locator("#page-overview")).to_be_visible()
+    assert not set(page.evaluate("[...window.__seen]")) & set(ADMIN_ONLY)
+    for page_id in ADMIN_ONLY:
+        assert page.locator(f'#navSelect option[value="{page_id}"]').is_disabled()
+
+
+def test_admin_gets_every_page_after_the_loading_screen(new_page, admin_session):
+    page, held = _open_with_held_accounts(new_page, admin_session, {"width": 1440, "height": 900}, "logs")
+    held[0].continue_()
+    expect(page.locator("#page-logs")).to_be_visible()
+    expect(page.locator(".nav-item:visible")).to_have_count(18)
+
+
+def test_loading_screen_gives_way_when_permissions_cannot_be_read(new_page, admin_session):
+    page, held = _open_with_held_accounts(new_page, admin_session, {"width": 1440, "height": 900})
+    held[0].fulfill(status=500, json={"detail": "x"})
+    expect(page.locator("#bootScreen")).to_be_hidden()
+    expect(page.locator('.load-error[data-load="accounts"]')).to_be_visible()
+    expect(page.locator('.nav-item[data-page="logs"]')).to_be_hidden()
+
+
+def test_loading_screen_gives_way_when_permissions_never_arrive(new_page, admin_session):
+    page, _held = _open_with_held_accounts(new_page, admin_session, {"width": 1440, "height": 900})
+    # 直接把 10 秒的 CSS 期限快轉到結束
+    page.evaluate("""document.getAnimations().filter(a => ['bootHide', 'bootShow'].includes(a.animationName)).forEach(a => a.finish())""")
+    expect(page.locator("#bootScreen")).to_be_hidden()
+    expect(page.locator("#page-overview")).to_be_visible()
+    expect(page.locator('.nav-item[data-page="logs"]')).to_be_hidden()
+
+
 def test_reset_lists_the_result_in_plain_words(open_admin):
     page = open_admin("reset")
     result = {"ok": True, "message": "", "failed": [], "remaining_previous": [],

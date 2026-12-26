@@ -1,3 +1,14 @@
+        /* 載入畫面：確認帳號權限前不顯示後台。10 秒後一律顯示，程式出錯或連線卡住時不會停在這裡 */
+        .boot-screen { display: none; }
+        .booting .boot-screen { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; animation: bootHide 0s 10s forwards; }
+        .booting .admin-layout, .booting .skip-link { visibility: hidden; animation: bootShow 0s 10s forwards; }
+        /* 很快就載入完成時不顯示轉圈，避免閃一下 */
+        .boot-spinner { width: 2rem; height: 2rem; border: 2px solid var(--border); border-top-color: var(--text-sub); border-radius: 50%; opacity: 0; animation: bootSpin 0.9s linear infinite, bootFadeIn 0.2s 0.2s forwards; }
+        @keyframes bootHide { to { visibility: hidden; } }
+        @keyframes bootShow { to { visibility: visible; } }
+        @keyframes bootFadeIn { to { opacity: 1; } }
+        @keyframes bootSpin { to { transform: rotate(360deg); } }
+
         /* ── 新版版面與元件（沿用原版視覺） ── */
         .btn-secondary {
             display: inline-block; padding: 6px 18px; font: 300 0.8125rem/1.5 'Noto Sans JP', sans-serif;

@@ -71,9 +71,11 @@
             updateLogsPolling();
             renderAccounts(res.data.accounts, res.data.current, res.data.super_admin);
             updatePerfPolling();
-        } catch (_) {
+        } catch (err) {
             setLoadState('accounts', 'failed');
+            if (err.response?.status === 401) return;  // 正要回到登入頁，不必再顯示後台
         }
+        document.body.classList.remove('booting');
     }
 
     function renderAccounts(accounts, current, superAdmin) {
