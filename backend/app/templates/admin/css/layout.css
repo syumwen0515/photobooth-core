@@ -66,12 +66,14 @@
         .sidebar-brand-title { font-size: 1.15rem; font-weight: 200; letter-spacing: 0.38em; color: var(--text-main); }
         .sidebar-brand-sub { font-size: 0.55rem; letter-spacing: 0.32em; color: #9aa8ba; font-weight: 300; }
         /* 視窗較矮時只捲動選單，語言、外觀與登出固定在底部 */
-        .sidebar-nav { display: flex; flex-direction: column; flex: 1; gap: 1px; min-height: 0; overflow-y: auto; }
+        .sidebar-nav { display: flex; flex-direction: column; flex: 1; gap: 0.35rem; min-height: 0; overflow-y: auto; }
         .sidebar-nav > * { flex: none; }
-        .nav-group { padding: 0.55rem 0.6rem 0.1rem; font-size: 0.8125rem; letter-spacing: 0.24em; color: var(--text-sub); font-weight: 400; }
+        /* 每個分類一個細框，分類名稱是框頂的白字色條，與可點的頁面項目區別 */
+        .nav-section { display: flex; flex-direction: column; gap: 1px; padding: 0 3px 3px; border: 1px solid var(--nav-frame); border-radius: 0.5rem; }
+        .nav-group { margin: -1px -4px 2px; padding: 0.08rem 0.7rem; border-radius: 0.5rem 0.5rem 0 0; background: var(--nav-group-bg); color: #fff; font-size: 0.8125rem; letter-spacing: 0.24em; font-weight: 500; }
         .nav-item {
             display: flex; align-items: center; justify-content: space-between; gap: 0.5rem;
-            padding: 0.3rem 0.6rem; border-radius: 0.5rem; font-size: 0.8125rem; font-weight: 300;
+            padding: 0.25rem 0.6rem; border-radius: 0.5rem; font-size: 0.8125rem; font-weight: 300;
             color: var(--text-main); transition: background 0.15s;
         }
         .nav-item:hover { background: rgba(184, 197, 214, 0.14); }

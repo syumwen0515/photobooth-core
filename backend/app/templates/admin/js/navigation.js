@@ -133,14 +133,8 @@
             const option = document.querySelector(`#navSelect option[value="${pageId}"]`);
             if (option) { option.hidden = !available; option.disabled = !available; }
         });
-        document.querySelectorAll('.nav-group').forEach(group => {
-            let el = group.nextElementSibling;
-            let any = false;
-            while (el && el.classList.contains('nav-item')) {
-                if (!el.classList.contains('hidden')) any = true;
-                el = el.nextElementSibling;
-            }
-            group.classList.toggle('hidden', !any);
+        document.querySelectorAll('.nav-section').forEach(section => {
+            section.classList.toggle('hidden', !section.querySelector('.nav-item:not(.hidden)'));
         });
         document.querySelectorAll('#navSelect optgroup').forEach(group => {
             group.hidden = Array.from(group.children).every(option => option.hidden);
