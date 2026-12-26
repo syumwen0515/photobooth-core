@@ -39,6 +39,7 @@ def run_server(root: Path):
         **os.environ, "PB_INITIAL_ADMIN_PASSWORD": ADMIN_PASSWORD, "LOG_DIR": str(root / "logs"),
         "SECURE_COOKIES": "false", "PYTHONIOENCODING": "utf-8",
         "RELOAD_ADMIN_HTML": "false",  # 測試實際送給瀏覽器的壓縮版
+        "LOGIN_RATE_LIMIT": "100",  # 所有測試從同一個 IP 登入，預設每分鐘 10 次不夠用
     }
     log_path = root / "server.log"
     with open(log_path, "wb") as log:

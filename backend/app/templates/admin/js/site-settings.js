@@ -2,10 +2,15 @@
     // Auth / Logout
     // ═══════════════════════════════════════════════
     async function logout() {
+        _logout = 'pending';
         try {
             await axios.post('/api/auth/logout');
-            window.location.href = '/login';
+            _logout = 'done';
+            goToLogin();
         } catch (err) {
+            const loggedOut = await isLoggedOut();  // 可能只是沒收到回覆，其實已經登出
+            _logout = loggedOut ? 'done' : '';
+            if (loggedOut) { goToLogin(); return; }
             showToast(t('err.logoutFail') + errorText(err), 'error');
         }
     }
