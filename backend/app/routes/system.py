@@ -57,7 +57,6 @@ async def health_ready() -> JSONResponse:
         {
             "status": "ready" if is_ready else "not_ready",
             "checks": checks,
-            "storage_free_bytes": storage_free_bytes,
         },
         status_code=200 if is_ready else 503,
     )

@@ -38,6 +38,10 @@
         return el;
     }
 
+    function auditActionName(entry) {
+        return _lang === 'en' ? entry.action_en || entry.action : entry.action;
+    }
+
     function _renderAuditEntry(entry) {
         const row = document.createElement('div');
         row.className = `audit-row res-${entry.result}`;
@@ -45,7 +49,7 @@
         row.title = `${entry.method} ${entry.path} → ${entry.status}`;
         row.appendChild(_auditCell(_formatAuditTime(entry), 'audit-time audit-mono'));
         row.appendChild(_auditCell(entry.actor, 'audit-actor'));
-        row.appendChild(_auditCell(entry.action, 'audit-action'));
+        row.appendChild(_auditCell(auditActionName(entry), 'audit-action'));
         row.appendChild(_ipBreakable(_auditCell('', 'audit-ip audit-mono'), entry.ip));
         row.appendChild(_auditCell(`${t('audit.res.' + entry.result)} ${entry.status}`, 'audit-result'));
         const detail = Object.entries(entry.detail || {})

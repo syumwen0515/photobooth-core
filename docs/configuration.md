@@ -1,0 +1,138 @@
+# 設定
+
+環境變數在啟動時讀取，改了要重新啟動。設定值看不懂時，服務會一次列出所有問題並停止啟動；`TRUSTED_PROXY_IPS`、`PUBLIC_BASE_URL` 這類不影響啟動的錯誤則寫進系統日誌的警告。數字與開關留空等於使用預設值。
+
+## 更改連接埠
+
+預設為 8000，若衝突可用 `PORT` 環境變數指定：
+
+```bash
+PORT=8080 ./start.sh               # Linux
+```
+
+```bat
+set "PORT=8080" && start.bat
+```
+
+Windows 請照樣保留引號，否則數字後面會多一個空格。ngrok 會自動使用實際的連接埠，不需要另外填寫。
+
+## 環境變數
+
+| 變數 | 預設值 | 說明 |
+|------|--------|------|
+| `SECURE_COOKIES` | `false` | 設為 `true` 時 Session Cookie 加上 `Secure` flag，透過 ngrok HTTPS 部署時必須啟用 |
+| `HSTS_INCLUDE_SUBDOMAINS` | `false` | 以 HTTPS 連線時，要求瀏覽器對同網域底下的所有子網域也只用 HTTPS。確定所有子網域都支援 HTTPS 才開啟，否則它們會打不開 |
+| `PRODUCTION_MODE` | `false` | 啟用時要求 Secure cookie、HTTPS 公開網址及 `WEB_CONCURRENCY=1`；不驗證實際 TLS 配置或 CLI 指定的 worker 數量 |
+| `ADMIN_ALLOWED_NETWORKS` | 空（停用） | 逗號分隔 IPv4／IPv6 位址或 CIDR；限制登入、管理 API／頁面、原圖及管理 WebSocket，來源依可信代理規則解析（後台可調） |
+| `CSRF_TRUSTED_ORIGINS` | 空 | 額外允許的精確 HTTP(S) Origin，逗號分隔、不含路徑；公開網址與正在使用的 ngrok 網址亦受信任（後台可調） |
+| `PORT` | `8000` | 伺服器監聽埠；`start.sh` / `start.bat` 與 ngrok 預設埠共用 |
+| `PB_INITIAL_ADMIN_PASSWORD` | 空（隨機產生） | 首次建立 `admin` 帳號的初始密碼，至少 12 字元；未設定時產生隨機密碼並寫入 `PB_INITIAL_ADMIN_PASSWORD_FILE`（不寫進日誌） |
+| `PB_INITIAL_ADMIN_PASSWORD_FILE` | `backend/logs/initial-admin-password.txt` | 隨機初始密碼的存放檔（權限 0600，不在 storage 內、不進備份）；admin 改密碼後自動刪除 |
+| `CORS_ORIGINS` | 空（不允許跨來源） | 逗號分隔的允許來源，例如 `https://example.ngrok.io`（後台可調）；格式不完整或使用 `*` 時服務拒絕啟動 |
+| `PUBLIC_BASE_URL` | 空 | 固定公開網址；正式模式必須設定 HTTPS 網址 |
+| `NGROK_AUTHTOKEN` | — | ngrok Auth Token（優先序高於後台儲存的 Token；亦接受舊名 `NGROK_AUTH_TOKEN`）|
+| `NGROK_DOMAIN` | — | ngrok 固定網域（免費帳號也有一個；優先序高於後台儲存的網域，留空則使用 ngrok 指定的網址）|
+| `CLOUDFLARE_TUNNEL_TOKEN` | — | Cloudflare 具名通道 Token（優先序高於後台儲存的 Token；有設定時預設為具名通道）|
+| `CLOUDFLARE_TUNNEL_HOSTNAME` | — | Cloudflare 具名通道的公開網域（留空則用 cloudflared 收到的設定）|
+| `CLOUDFLARED_PATH` | — | cloudflared 執行檔路徑（未設定時找 `PATH`，再找 `CLOUDFLARED_BIN_DIR`）|
+| `CLOUDFLARED_BIN_DIR` | `backend/bin` | 後台「下載 cloudflared」的存放目錄（storage 以外，不進備份）|
+| `LINE_CHANNEL_SECRET` | — | LINE Channel Secret（**優先序高於後台儲存的設定**，建議生產部署使用）|
+| `LINE_CHANNEL_ACCESS_TOKEN` | — | LINE Channel Access Token（同上，兩個都設定才生效）|
+| `LOG_LEVEL` | `INFO` | 日誌等級：`DEBUG` / `INFO` / `WARNING` / `ERROR`（後台可調） |
+| `LOG_FILE_ENABLED` | `true` | 是否另寫日誌檔供後台「系統 → 系統日誌」檢視；`false` 時只輸出到終端機／journald |
+| `LOG_DIR` | `backend/logs` | 日誌檔目錄（服務帳號需可寫；放在 storage 以外） |
+| `LOG_FILE_MAX_BYTES` | `2097152`（2 MiB） | 單一日誌檔上限，超過即輪替（至少 64 KiB） |
+| `LOG_FILE_BACKUP_COUNT` | `5` | 保留的舊日誌檔份數（1–20） |
+| `AUDIT_LOG_MAX_BYTES` | `2097152`（2 MiB） | 後台操作紀錄 `LOG_DIR/audit.log` 單檔上限，超過即輪替（至少 64 KiB） |
+| `AUDIT_LOG_BACKUP_COUNT` | `9` | 保留的舊操作紀錄檔份數（1–50） |
+| `RELOAD_ADMIN_HTML` | `false` | 設為 `true` 停用 HTML 快取，並送出未壓縮混淆的原始頁面（開發用，正式環境不要開）|
+| `LOGIN_RATE_LIMIT` | `10` | 每個 IP 每分鐘最多幾次登入嘗試（可調高，建議不低於 5）（後台可調） |
+| `SELFIE_RATE_LIMIT` | `20` | 客戶自拍合成端點每個 IP 每分鐘最多幾次（後台可調） |
+| `PUBLIC_RATE_LIMIT` | `300` | 每個 IP 每分鐘最多幾次取件查詢與照片下載；自拍頁讀取版型、首頁讀取照片列表各自另外計數，上限相同。同一場地 Wi-Fi 的客人通常共用一個 IP，一位客人完整取件約 5 次請求（後台可調，30–5000） |
+| `PICKUP_FAIL_LIMIT` | `30` | 同一 IP 在時間窗內輸入錯誤取件碼幾次後暫停取件查詢（後台可調） |
+| `PICKUP_FAIL_WINDOW_SECONDS` | `600` | 上述錯誤次數的計算時間窗（後台可調） |
+| `PICKUP_BLOCK_DURATION_SECONDS` | `900` | 暫停取件查詢多久（後台可調） |
+| `BACKUP_RESTORE_WINDOW_SECONDS` | `3600`（60 分鐘） | 後台還原從開始上傳起，上傳完備份檔並送出金鑰檔的時限；網路慢或備份很大時調高（後台可調） |
+| `BACKUP_RESTORE_MAX_UPLOAD_BYTES` | `53687091200`（50 GiB） | 後台上傳還原的備份檔大小上限 |
+| `BACKUP_WORK_DIR` | `backend/backup_work` | 後台建立備份與還原上傳（`restore/` 子目錄）的暫存目錄，必須在 storage 之外；啟動時會清空。需有足夠空間容納一份完整備份，還原約需備份大小的三倍 |
+| `MIN_FREE_STORAGE_BYTES` | `104857600`（100 MiB） | storage 磁碟剩餘空間低於此值時 `/health/ready` 回 503，並暫停客人自拍合成（後台可調） |
+| `LOW_STORAGE_WARNING_BYTES` | `2147483648`（2 GiB） | 剩餘空間低於此值時，後台總覽顯示提醒；`0` 為不提醒（後台可調） |
+| `WEB_CONCURRENCY` | `1` | 僅供 `PRODUCTION_MODE` 檢查；不是 1 時拒絕啟動（本服務只支援單一 worker）|
+| `TRUSTED_PROXY_IPS` | 空（不信任） | 逗號分隔的可信代理 IP 或網段，設定後才信任 `X-Forwarded-For`；例如 `127.0.0.1,::1`（放在 nginx 後方時使用）|
+
+掃描探測相關的 `SCAN_*` 變數見[下一節](#掃描探測的變數)。
+
+> **安全建議**：生產展場部署時，建議透過環境變數注入所有敏感 Token（`NGROK_AUTHTOKEN`、`LINE_CHANNEL_SECRET`、`LINE_CHANNEL_ACCESS_TOKEN`），避免憑證以明文形式落盤於 `storage/` 目錄。
+
+## 掃描探測的變數
+
+計數方式與例外見[安全性設計](security.md#掃描探測限制)。
+
+| 環境變數 | 預設 | 說明 |
+|---|---:|---|
+| `SCAN_DETECT_WINDOW_SECONDS` | `60` | 滑動視窗秒數，必須大於 0（後台可調） |
+| `SCAN_BLOCK_THRESHOLD` | `5` | 視窗內碰到敏感路徑達此次數即封鎖，必須大於 0（後台可調） |
+| `SCAN_NOT_FOUND_THRESHOLD` | `30` | 視窗內開啟不存在的網址達此次數即封鎖，必須大於 0（後台可調） |
+| `SCAN_BLOCK_DURATION_SECONDS` | `300` | 封鎖秒數，必須大於 0（後台可調） |
+| `SCAN_SENSITIVE_PATHS` | 見 `backend/app/config.py` | 逗號分隔的敏感路徑；一般項目同時比對自身與子路徑，結尾 `*` 則比對字首。設定為空只停用直接清單比對，不影響巢狀後綴或未匹配路由的 404 計數（後台可調） |
+| `SCAN_NESTED_SENSITIVE_SUFFIXES` | `/.env,/.git/config,/.git/head` | 巢狀敏感路徑結尾，逗號分隔；設定為空可停用此比對，不影響其他偵測（後台可調） |
+
+## 在後台調整
+
+標示「後台可調」的變數也可以在後台「安全 → 防護參數」（速率限制、取件、掃描封鎖）或「系統 → 維運參數」（磁碟警戒、還原時限、日誌等級）由 `admin` 調整，儲存後立即生效、不需重新啟動，設定存於 `storage/system_settings.json`（會隨備份一起備份與還原，系統重置會恢復預設）。**有設定環境變數時以環境變數為準**，後台顯示為唯讀；後台輸入另有上下限（例如登入速率限制至少 5 次／分鐘）。
+
+「安全 → 存取限制」可設定管理員 IP 白名單、額外信任的後台網址、CORS 與掃描偵測路徑（每行一項）。變更白名單、信任網址或 CORS 須重新輸入密碼；儲存前會確認目前的連線仍能進入後台（IP 在白名單內、目前網址仍被信任），掃描清單也不能擋到本系統現有的網址。
+
+## 被擋在後台外時的救援
+
+沒有桌面的伺服器也適用：
+
+```bash
+# 1. 用 SSH 登入伺服器，以執行服務的同一個帳號：
+cd /path/to/photobooth-core/backend
+../.venv/bin/python -m app.settings_cli reset-access   # 清除 IP 白名單、信任網址與 CORS
+../.venv/bin/python -m app.settings_cli clear-ngrok-policy  # 清除 ngrok 防護規則（之後要重新啟動 ngrok）
+../.venv/bin/python -m app.settings_cli show            # 查看所有系統參數與來源
+../.venv/bin/python -m app.settings_cli reset KEY ...   # 把指定參數恢復預設
+```
+
+執行中的服務每 5 秒檢查一次設定檔，被修改時自動套用，不需重新啟動。也可以用 SSH 通道直接連到服務的埠（`ssh -L 8000:127.0.0.1:8000 user@server`，再開 `http://localhost:8000/admin`）：TCP 來源為 127.0.0.1／::1 且沒有任何轉送標頭的連線，白名單一律放行；網址是 `localhost`／`127.0.0.1`／`[::1]` 時，即使 `PRODUCTION_MODE=true` 也視為信任來源，可正常登入操作。經 ngrok 或反向代理轉送的請求一定帶轉送標頭，不適用此例外。若白名單是由環境變數設定，請改環境變數後重新啟動服務。這些清單型環境變數只要有設定（即使是空字串）就以環境變數為準。
+
+## 上傳大小上限
+
+HTTP request body 預設上限為 1 MiB；網站圖示為單檔 1 MiB、照片/底圖為單檔 50 MiB、模板 20 MiB、字型每檔 20 MiB 且每批最多 5 個，客戶合成單張自拍 12 MiB、每個模板最多 12 張；後台還原上傳的備份檔上限為 `BACKUP_RESTORE_MAX_UPLOAD_BYTES`（預設 50 GiB），金鑰檔 4 KiB。多檔端點另受整體 request body 上限約束；若部署在反向代理後，代理也應設定相同或更小的 request body 限制。磁碟空間低於 `MIN_FREE_STORAGE_BYTES`（預設 100 MiB）時 `/health/ready` 回 503；可依設備容量調整。
+
+## 資料存放位置
+
+```
+backend/
+├── logs/                      # 系統日誌與操作紀錄（LOG_DIR，不進備份）
+├── backup_work/               # 備份與還原的暫存（BACKUP_WORK_DIR，啟動時清空）
+├── .storage-pre-restore-*/    # 還原前保留的舊資料（不會自動刪除）
+└── storage/
+    ├── incoming/              # 相機照片輸入資料夾
+    ├── bg/                    # 首頁底圖（bg.jpg + bg.webp）
+    ├── thumbs/                # 縮圖快取（480px WebP，新照片預先生成、缺少時按需生成）
+    ├── fonts/                 # 自訂字型檔案（TTF / OTF / WOFF / WOFF2）
+    ├── accounts.json
+    ├── fonts_meta.json        # 自訂字型元資料（按需生成）
+    ├── gallery_config.json    # Gallery 啟用狀態 + 浮水印文字（按需生成）
+    ├── gallery_hidden.json    # 不在首頁相簿公開的照片（按需生成）
+    ├── photo_stats.json       # 活動統計，不含取件碼（按需生成）
+    ├── announcement_config.json # 系統公告開關 + Markdown 文字（按需生成）
+    ├── favicon.ico             # 管理員上傳的網站圖示（按需生成）
+    ├── system_settings.json   # 後台調整過的系統參數（按需生成）
+    ├── ngrok_traffic_policy.yml # ngrok 防護規則（按需生成）
+    ├── cloudflare_tunnel.json # Cloudflare Tunnel 設定（按需生成）
+    ├── templates/             # 合成模板 PNG（按需生成）
+    ├── templates.json         # 模板中繼資料與槽位座標（按需生成）
+    ├── selfie_config.json     # 自拍活動開關、隱私告知、平板閒置秒數（按需生成）
+    ├── line_config.json
+    ├── ngrok_config.json
+    ├── tunnel_state.json      # 外網連線是否執行中，重開後用來恢復（按需生成）
+    ├── photo_codes.json
+    ├── index_text.json        # 首頁文字設定（按需生成）
+    └── damaged/               # 讀不出來的設定檔原檔（重新儲存設定時移入，系統重置會清除）
+```
+
+設定檔壞掉讀不出來時，服務仍會啟動，後台總覽會說明是哪個檔案。原檔在你重新儲存那項設定之前不會被動到，之後移到 `storage/damaged/`，不會直接覆蓋。

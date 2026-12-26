@@ -1,14 +1,14 @@
 """對外連線的設定讀寫：ngrok、Cloudflare Tunnel、LINE BOT 與公開網址。"""
 
-import json
 import logging
 import os
+from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
 from fastapi import Request
 
 from app import app_state, cloudflared_manager, config, line_bot, ngrok_manager, pickup_codes
-from app.persistence import atomic_write_json
+from app.persistence import atomic_write_json, read_json
 
 logger = logging.getLogger(__name__)
 
@@ -34,15 +34,16 @@ def load_ngrok_token() -> Optional[str]:
     return ngrok_env_token() or _read_ngrok_config().get("auth_token") or None
 
 
+def _read_config(path: Path) -> Dict[str, Any]:
+    try:
+        return read_json(path, lambda data: isinstance(data, dict)) or {}
+    except OSError as exc:
+        logger.error("設定檔 %s 無法讀取: %s", path.name, exc)
+        return {}
+
+
 def _read_ngrok_config() -> Dict[str, Any]:
-    if config.NGROK_CONFIG_FILE.exists():
-        try:
-            cfg = json.loads(config.NGROK_CONFIG_FILE.read_text(encoding="utf-8"))
-            if isinstance(cfg, dict):
-                return cfg
-        except Exception:
-            pass
-    return {}
+    return _read_config(config.NGROK_CONFIG_FILE)
 
 
 def _write_ngrok_config(cfg: Dict[str, Any]) -> None:
@@ -97,11 +98,7 @@ def save_ngrok_domain(domain: Optional[str]) -> None:
 
 # ── Cloudflare Tunnel 設定（Token 優先序低於環境變數 CLOUDFLARE_TUNNEL_TOKEN）────
 def read_cloudflare_config() -> Dict[str, Any]:
-    try:
-        cfg = json.loads(config.CLOUDFLARE_CONFIG_FILE.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return cfg if isinstance(cfg, dict) else {}
+    return _read_config(config.CLOUDFLARE_CONFIG_FILE)
 
 
 def write_cloudflare_config(cfg: Dict[str, Any]) -> None:
@@ -171,14 +168,8 @@ def load_line_config() -> Optional[Dict[str, str]]:
     # 環境變數優先序高於 JSON 檔案（適合生產部署，避免 token 明文落盤）
     if env_config := line_env_config():
         return env_config
-    if config.LINE_CONFIG_FILE.exists():
-        try:
-            cfg = json.loads(config.LINE_CONFIG_FILE.read_text(encoding="utf-8"))
-            if cfg.get("channel_secret") and cfg.get("channel_access_token"):
-                return cfg
-        except Exception:
-            pass
-    return None
+    cfg = _read_config(config.LINE_CONFIG_FILE)
+    return cfg if cfg.get("channel_secret") and cfg.get("channel_access_token") else None
 
 
 def save_line_config(channel_secret: str, channel_access_token: str) -> None:

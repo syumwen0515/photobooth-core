@@ -71,6 +71,17 @@
         if (dot) dot.className = `nav-dot status-dot status-${state}`;
     }
 
+    // 損壞的設定檔 → 可以重新設定的頁面
+    const DAMAGED_FILE_PAGES = {
+        'templates.json': 'selfie', 'selfie_config.json': 'selfie', 'gallery_config.json': 'content',
+        'gallery_hidden.json': 'content', 'announcement_config.json': 'content', 'index_text.json': 'content',
+        'fonts_meta.json': 'look', 'photo_stats.json': 'stats', 'ngrok_config.json': 'ngrok',
+        'cloudflare_tunnel.json': 'cloudflare', 'line_config.json': 'line', 'system_settings.json': 'settings',
+    };
+    const DAMAGED_FILE_WARNINGS = {
+        'gallery_hidden.json': 'ov.warn.damagedHidden', 'photo_stats.json': 'ov.warn.damagedStats',
+    };
+
     function renderOverview() {
         const loading = t('ov.loading');
         const onOff = v => v === null ? loading : t(v ? 'ov.on' : 'ov.off');
@@ -102,6 +113,13 @@
             row.classList.add('ov-row-warn');
             attention.push(row);
         }
+        (_ov.storage?.damaged_files || []).forEach(name => {
+            const page = DAMAGED_FILE_PAGES[name];
+            const text = t(DAMAGED_FILE_WARNINGS[name] || 'ov.warn.damaged', t(`damaged.${name}`));
+            const row = page && isPageAvailable(page) ? _ovRow(text, t('ov.check'), page) : _ovRow(text);
+            row.classList.add('ov-row-warn');
+            attention.push(row);
+        });
         if (_ov.unsupported?.count) {
             const { count, files } = _ov.unsupported;
             // 同一種原因只寫一次：HEIC 常常一次來好幾張
@@ -143,7 +161,7 @@
             const rows = (_ov.recent || []).map(entry => {
                 // 時間不斷行；IP 固定欄寬、太長就換行，不擠壓左邊的帳號與操作
                 const row = _ovEl('div', 'ov-row ov-recent-row');
-                row.appendChild(_ovEl('span', 'ov-row-text', `${entry.actor} · ${entry.action}`));
+                row.appendChild(_ovEl('span', 'ov-row-text', `${entry.actor} · ${auditActionName(entry)}`));
                 const meta = _ovEl('span', 'ov-recent-meta');
                 meta.append(_ovEl('span', 'ov-recent-time', _formatAuditTime(entry).slice(5, 16)),
                     _ipBreakable(_ovEl('span', 'ov-recent-ip'), entry.ip));

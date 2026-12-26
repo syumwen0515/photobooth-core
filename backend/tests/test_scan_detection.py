@@ -288,7 +288,7 @@ class ScanDetectionTests(unittest.TestCase):
             env=env, capture_output=True, text=True,
         )
         self.assertNotEqual(invalid.returncode, 0)
-        self.assertIn("must be positive", invalid.stderr)
+        self.assertIn("SCAN_BLOCK_THRESHOLD", invalid.stderr)
 
 
 if __name__ == "__main__":

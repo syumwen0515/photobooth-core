@@ -5,11 +5,13 @@
 
 import os
 import re
-import ipaddress
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from app.environment import Environment, parse_network, parse_scan_path, parse_scan_suffix
 from app.origins import normalize_origin
+
+_env = Environment()  # 填錯的環境變數會收集起來，在檔案最後一次列出
 
 # 應用程式設定
 APP_TITLE = "智能拍貼機邊緣端系統"
@@ -35,7 +37,9 @@ UNSUPPORTED_MEDIA_FORMATS = {
     **dict.fromkeys(('.cr2', '.cr3', '.nef', '.arw', '.raf', '.orf', '.rw2', '.dng', '.pef', '.srw'), "raw"),
     **dict.fromkeys(('.mp4', '.mov', '.avi', '.mts', '.m4v'), "video"),
     **dict.fromkeys(('.tif', '.tiff', '.bmp', '.gif', '.jxl'), "other"),
+    '.incomplete': "incomplete",
 }
+INCOMPLETE_PHOTO_EXTENSION = ".incomplete"  # 相機沒有傳完整的照片改成這個副檔名，不發出取件碼
 RESET_FAILURE_LIST_LIMIT = 10  # 重置結果最多列出幾個刪不掉的檔名
 UNSUPPORTED_LIST_LIMIT = 5  # 後台一次最多列出幾個檔名（另附總數）
 # 取件下載前移除的中繼資料（app/photo_metadata.py）：PNG 丟棄的區塊、串流讀檔大小、解析失敗時重新編碼的 JPEG 品質
@@ -70,6 +74,9 @@ WATCHER_STABILITY_TIMEOUT = 120.0  # 等待檔案寫入完成的最長時間（�
 # 相機照片寫入完成後改成不重複的檔名；Windows 上同步軟體可能還占用檔案，等一下再試
 INCOMING_RENAME_ATTEMPTS = 10
 INCOMING_RENAME_RETRY_SECONDS = 1.0
+# 相機照片讀不完整時可能只是傳輸暫停：多久重讀一次、最多讀幾次
+INCOMING_READ_ATTEMPTS = 6
+INCOMING_READ_RETRY_SECONDS = 5.0
 # 系統自己產生的照片檔名：毫秒時間戳 + 底線（後台上傳、客戶自拍與改名後的相機照片）
 INCOMING_NAME_PATTERN = r"\d{13}_"
 INCOMING_STEM_MAX_LENGTH = 32
@@ -78,34 +85,24 @@ PHOTO_ANNOUNCE_DEDUP_SECONDS = WATCHER_STABILITY_TIMEOUT + 30.0
 
 # CORS 配置
 # 若未設定環境變數則不允許任何跨來源，請透過 CORS_ORIGINS 指定允許的來源
-_cors_env = os.getenv("CORS_ORIGINS", "")
-try:
-    CORS_ORIGINS = [normalize_origin(o.strip()) for o in _cors_env.split(",") if o.strip()]
-except ValueError as exc:
-    # 允許帶 cookie 的跨來源請求，所以不接受 *：否則任何網站都能讀取已登入管理員的資料
-    raise ValueError(f"CORS_ORIGINS 設定無效：{exc}") from exc
+# 允許帶 cookie 的跨來源請求，所以不接受 *：否則任何網站都能讀取已登入管理員的資料
+CORS_ORIGINS = list(_env.items("CORS_ORIGINS", normalize_origin))
 CORS_ALLOW_CREDENTIALS = True
 CORS_ALLOW_METHODS = ["GET", "POST", "PUT", "DELETE", "OPTIONS"]
 CORS_ALLOW_HEADERS = ["Content-Type", "Cookie", "X-Requested-With", "X-CSRF-Token"]
 
 # 日誌設定
 LOG_LEVEL_CHOICES = ("DEBUG", "INFO", "WARNING", "ERROR")
-LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").strip().upper() or "INFO"
-if LOG_LEVEL not in LOG_LEVEL_CHOICES:
-    raise ValueError(f"LOG_LEVEL must be one of {', '.join(LOG_LEVEL_CHOICES)}")
+LOG_LEVEL = _env.choice("LOG_LEVEL", "INFO", LOG_LEVEL_CHOICES)
 LOG_FORMAT = "[%(asctime)s] %(levelname)s: %(message)s"
 
 # 後台「維護 → 系統日誌」：除了輸出到終端機／journald，另寫一份輪替日誌檔供後台檢視與下載。
 # 日誌檔放在 storage 外，不會進入備份，也不會被系統重置清除；寫入前先遮蔽 Token、密碼等敏感值。
-LOG_FILE_ENABLED = os.getenv("LOG_FILE_ENABLED", "true").strip().lower() not in ("0", "false", "no", "off")
+LOG_FILE_ENABLED = _env.flag("LOG_FILE_ENABLED", True)
 LOG_DIR = Path(os.getenv("LOG_DIR", str(BASE_DIR / "logs"))).resolve()
 LOG_FILE_NAME = "photobooth.log"
-LOG_FILE_MAX_BYTES = int(os.getenv("LOG_FILE_MAX_BYTES", str(2 * 1024 * 1024)))
-LOG_FILE_BACKUP_COUNT = int(os.getenv("LOG_FILE_BACKUP_COUNT", "5"))
-if LOG_FILE_MAX_BYTES < 64 * 1024:
-    raise ValueError("LOG_FILE_MAX_BYTES must be at least 65536")
-if not 1 <= LOG_FILE_BACKUP_COUNT <= 20:
-    raise ValueError("LOG_FILE_BACKUP_COUNT must be between 1 and 20")
+LOG_FILE_MAX_BYTES = _env.integer("LOG_FILE_MAX_BYTES", 2 * 1024 * 1024, 64 * 1024)
+LOG_FILE_BACKUP_COUNT = _env.integer("LOG_FILE_BACKUP_COUNT", 5, 1, 20)
 # 未設 PB_INITIAL_ADMIN_PASSWORD 時，隨機產生的初次密碼只寫進這個檔案（權限 0600），不寫進日誌。
 # 預設放在 LOG_DIR：正式部署時服務帳號一定能寫入（backend/ 本身通常屬於 root），且不在 storage 內、不進備份；
 # 後台「系統日誌」只讀 photobooth.log*，看不到這個檔案。admin 改密碼後自動刪除。
@@ -117,6 +114,7 @@ LOG_FILE_EXTRA_LOGGERS = ("uvicorn", "uvicorn.access")
 LOG_VIEW_DEFAULT_LIMIT = 200
 LOG_VIEW_MAX_LIMIT = 500
 LOG_VIEW_QUERY_MAX_LENGTH = 100
+LOG_CACHE_IDLE_SECONDS = 600  # 多久沒有人查看日誌或操作紀錄，就釋放已讀進記憶體的內容
 # 取件碼等同照片的存取憑證，日誌中這些路徑後面的取件碼一律遮蔽
 LOG_REDACT_CODE_PATH_PREFIXES = ("/download/", "/api/photo/")  # 網頁取件的 POST /api/pickup 取件碼在 body，不進日誌
 
@@ -177,12 +175,18 @@ INITIAL_ADMIN_PASSWORD_MIN_LENGTH = 12
 ACCOUNT_PASSWORD_MIN_LENGTH = 12
 
 # ngrok 設定（無法取得實際監聽 port 時的備援值）
-NGROK_DEFAULT_PORT = int(os.getenv("PORT", "8000"))
+NGROK_DEFAULT_PORT = _env.integer("PORT", 8000, 1, 65535)
 
 # LINE BOT 設定
 LINE_CONFIG_FILE = STORAGE_DIR / "line_config.json"
 PHOTO_CODES_FILE = STORAGE_DIR / "photo_codes.json"
-PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "")
+PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "").strip()
+if re.match(r"(?i)https?://[^/\s]", PUBLIC_BASE_URL):
+    # 主機名稱不分大小寫，統一成小寫才能與瀏覽器送來的來源比對
+    _base_url = urlsplit(PUBLIC_BASE_URL)
+    PUBLIC_BASE_URL = _base_url._replace(scheme=_base_url.scheme.lower(), netloc=_base_url.netloc.lower()).geturl()
+elif PUBLIC_BASE_URL:
+    _env.warnings.append(f"PUBLIC_BASE_URL={PUBLIC_BASE_URL!r} 不是完整的網址（例如 https://photo.example.com），取件連結會打不開")
 
 # ngrok 設定（token 儲存於此，優先序低於環境變數 NGROK_AUTHTOKEN）
 NGROK_CONFIG_FILE = STORAGE_DIR / "ngrok_config.json"
@@ -310,53 +314,31 @@ MAX_FONT_UPLOAD_FILES = 5
 # HTTP body limits include multipart boundaries and request metadata.
 DEFAULT_REQUEST_BODY_LIMIT_BYTES = 1 * 1024 * 1024
 MULTIPART_OVERHEAD_LIMIT_BYTES = 1 * 1024 * 1024
-MIN_FREE_STORAGE_BYTES = int(os.getenv("MIN_FREE_STORAGE_BYTES", str(100 * 1024 * 1024)))
+MIN_FREE_STORAGE_BYTES = _env.integer("MIN_FREE_STORAGE_BYTES", 100 * 1024 * 1024, 0)
 # 剩餘空間低於此值時，後台總覽先提醒；低於 MIN_FREE_STORAGE_BYTES 才會暫停受理自拍
-LOW_STORAGE_WARNING_BYTES = int(os.getenv("LOW_STORAGE_WARNING_BYTES", str(2 * 1024 ** 3)))
+LOW_STORAGE_WARNING_BYTES = _env.integer("LOW_STORAGE_WARNING_BYTES", 2 * 1024 ** 3, 0)
 
 # 安全設定
 # 設 SECURE_COOKIES=true 可在 HTTPS 環境（如 ngrok）下強制 secure cookie
-def _environment_flag(name: str) -> bool:
-    value = os.getenv(name, "false").strip().lower()
-    if value not in ("true", "false", "1", "0"):
-        raise ValueError(f"{name} must be true or false")
-    return value in ("true", "1")
-
-
-SECURE_COOKIES = _environment_flag("SECURE_COOKIES")
-PRODUCTION_MODE = _environment_flag("PRODUCTION_MODE")
-ADMIN_ALLOWED_NETWORKS = tuple(
-    ipaddress.ip_network(value.strip(), strict=False)
-    for value in os.getenv("ADMIN_ALLOWED_NETWORKS", "").split(",")
-    if value.strip()
-)
+SECURE_COOKIES = _env.flag("SECURE_COOKIES")
+PRODUCTION_MODE = _env.flag("PRODUCTION_MODE")
+# SECURE_COOKIES 開啟時要求瀏覽器一年內都用 HTTPS 開啟本站。預設不影響同網域的其他子網域，
+# 它們可能還在用 HTTP；確定全部都支援 HTTPS 時才設 HSTS_INCLUDE_SUBDOMAINS=true
+HSTS_HEADER = "max-age=31536000" + ("; includeSubDomains" if _env.flag("HSTS_INCLUDE_SUBDOMAINS") else "")
+ADMIN_ALLOWED_NETWORKS = _env.items("ADMIN_ALLOWED_NETWORKS", parse_network)
 CSRF_COOKIE_NAME = "pb_csrf"
 CSRF_HEADER_NAME = "X-CSRF-Token"
 CSRF_TOKEN_BYTES = 32
-CSRF_TRUSTED_ORIGINS = tuple(
-    value.strip().rstrip("/")
-    for value in os.getenv("CSRF_TRUSTED_ORIGINS", "").split(",")
-    if value.strip()
-)
-for origin in CSRF_TRUSTED_ORIGINS:
-    parsed = urlsplit(origin)
-    if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.path or parsed.query or parsed.fragment or parsed.username or parsed.password:
-        raise ValueError("CSRF_TRUSTED_ORIGINS must contain exact HTTP(S) origins")
-    try:
-        parsed.port
-    except ValueError as exc:
-        raise ValueError("CSRF_TRUSTED_ORIGINS contains an invalid port") from exc
-# 設 ENABLE_API_DOCS=true 才開放 /api/docs、/api/openapi.json（預設關閉）
-ENABLE_API_DOCS: bool = os.getenv("ENABLE_API_DOCS", "false").lower() == "true"
+CSRF_TRUSTED_ORIGINS = _env.items("CSRF_TRUSTED_ORIGINS", normalize_origin)
 
 # 登入速率限制（IP 維度，防止分散式暴力破解）
-LOGIN_RATE_LIMIT: int = int(os.getenv("LOGIN_RATE_LIMIT", "10"))   # 每個 IP 每分鐘最多 N 次
+LOGIN_RATE_LIMIT: int = _env.integer("LOGIN_RATE_LIMIT", 10, 1)   # 每個 IP 每分鐘最多 N 次
 LOGIN_RATE_WINDOW: int = 60  # 秒
 
 # 公開瀏覽速率限制（IP 維度）：取件查詢／照片、自拍頁版型各自計數，共用同一個上限。
 # 活動現場的客人常共用 Wi-Fi（同一個對外 IP），一次取件約 4 個請求、開一次自拍頁約「1 + 版型數」個請求，
 # 所以上限只用來擋異常大量請求；防止猜取件碼靠下方的 PICKUP_FAIL_*（只計錯誤次數）。
-PUBLIC_RATE_LIMIT: int = int(os.getenv("PUBLIC_RATE_LIMIT", "300"))  # 每個 IP 每分鐘最多 N 次
+PUBLIC_RATE_LIMIT: int = _env.integer("PUBLIC_RATE_LIMIT", 300, 1)  # 每個 IP 每分鐘最多 N 次
 PUBLIC_RATE_WINDOW = 60  # 秒
 # LINE Bot 每位使用者查詢取件碼的次數上限（LINE 通道不經過網頁端的 IP 速率限制）
 LINE_CODE_RATE_LIMIT = 10
@@ -382,29 +364,25 @@ RATE_LIMIT_REASON_SCAN = "blocked"
 PICKUP_NOT_FOUND_DETAIL = "找不到照片，請確認取件碼是否正確"
 # 取件碼「猜錯」鎖定：同一來源 IP（IPv6 以 /64 計）在時間內輸入錯誤達門檻，暫停該來源的所有取件查詢。
 # 只算錯誤次數：正常客人輸入正確取件碼後載入縮圖、下載原圖都不會累計。
-PICKUP_FAIL_LIMIT = int(os.getenv("PICKUP_FAIL_LIMIT", "30"))
-PICKUP_FAIL_WINDOW_SECONDS = int(os.getenv("PICKUP_FAIL_WINDOW_SECONDS", "600"))
-PICKUP_BLOCK_DURATION_SECONDS = int(os.getenv("PICKUP_BLOCK_DURATION_SECONDS", "900"))
+PICKUP_FAIL_LIMIT = _env.integer("PICKUP_FAIL_LIMIT", 30, 1)
+PICKUP_FAIL_WINDOW_SECONDS = _env.integer("PICKUP_FAIL_WINDOW_SECONDS", 600, 1)
+PICKUP_BLOCK_DURATION_SECONDS = _env.integer("PICKUP_BLOCK_DURATION_SECONDS", 900, 1)
 
 # 敏感路徑及未匹配路由的掃描偵測；路徑以逗號分隔，結尾 * 表示字首。
-SCAN_DETECT_WINDOW_SECONDS = int(os.getenv("SCAN_DETECT_WINDOW_SECONDS", "60"))
-SCAN_BLOCK_THRESHOLD = int(os.getenv("SCAN_BLOCK_THRESHOLD", "5"))
+SCAN_DETECT_WINDOW_SECONDS = _env.integer("SCAN_DETECT_WINDOW_SECONDS", 60, 1)
+SCAN_BLOCK_THRESHOLD = _env.integer("SCAN_BLOCK_THRESHOLD", 5, 1)
 # 不存在但也不可疑的網址（打錯字、舊連結）另外計數：客人常共用同一個 Wi-Fi IP，門檻要寬鬆得多
-SCAN_NOT_FOUND_THRESHOLD = int(os.getenv("SCAN_NOT_FOUND_THRESHOLD", "30"))
-SCAN_BLOCK_DURATION_SECONDS = int(os.getenv("SCAN_BLOCK_DURATION_SECONDS", "300"))
-SCAN_SENSITIVE_PATHS = tuple(
-    path.strip().lower().rstrip("/") for path in os.getenv(
-        "SCAN_SENSITIVE_PATHS",
-        "/.env,/.env.*,/.git,/wp-login.php,/wp-config.php,/actuator,"
-        "/configprops,/manage/env,/debug,/api/debug,/_debug,/__debug__,"
-        "/phpinfo.php,/php_info.php,/info.php,/test.php,/pi.php,/i.php,"
-        "/server-status,/server-info,/graphql",
-    ).split(",") if path.strip()
+SCAN_NOT_FOUND_THRESHOLD = _env.integer("SCAN_NOT_FOUND_THRESHOLD", 30, 1)
+SCAN_BLOCK_DURATION_SECONDS = _env.integer("SCAN_BLOCK_DURATION_SECONDS", 300, 1)
+SCAN_SENSITIVE_PATHS = _env.items(
+    "SCAN_SENSITIVE_PATHS", parse_scan_path,
+    default="/.env,/.env.*,/.git,/wp-login.php,/wp-config.php,/actuator,"
+            "/configprops,/manage/env,/debug,/api/debug,/_debug,/__debug__,"
+            "/phpinfo.php,/php_info.php,/info.php,/test.php,/pi.php,/i.php,"
+            "/server-status,/server-info,/graphql",
 )
-SCAN_NESTED_SENSITIVE_SUFFIXES = tuple(
-    path.strip().lower().rstrip("/") for path in os.getenv(
-        "SCAN_NESTED_SENSITIVE_SUFFIXES", "/.env,/.git/config,/.git/head"
-    ).split(",") if path.strip()
+SCAN_NESTED_SENSITIVE_SUFFIXES = _env.items(
+    "SCAN_NESTED_SENSITIVE_SUFFIXES", parse_scan_suffix, default="/.env,/.git/config,/.git/head",
 )
 SCAN_LOG_PATH_MAX_LENGTH = 160
 SCAN_LOG_KEY_BYTES = 16
@@ -415,25 +393,15 @@ SCAN_IGNORED_404_PATTERN = (
     r"/(?:apple-touch-icon|favicon|android-chrome|mstile)[^/]*\.(?:png|ico|svg)"
     r"|/(?:manifest\.json|site\.webmanifest|browserconfig\.xml|sitemap\.xml|ads\.txt|security\.txt|sw\.js|service-worker\.js)"
 )
-if min(SCAN_DETECT_WINDOW_SECONDS, SCAN_BLOCK_THRESHOLD, SCAN_NOT_FOUND_THRESHOLD, SCAN_BLOCK_DURATION_SECONDS) <= 0:
-    raise ValueError("SCAN_DETECT_WINDOW_SECONDS, SCAN_BLOCK_THRESHOLD, SCAN_NOT_FOUND_THRESHOLD "
-                     "and SCAN_BLOCK_DURATION_SECONDS must be positive")
-if MIN_FREE_STORAGE_BYTES < 0 or MAX_FONT_UPLOAD_FILES <= 0:
-    raise ValueError("MIN_FREE_STORAGE_BYTES must be non-negative and MAX_FONT_UPLOAD_FILES must be positive")
-if LOW_STORAGE_WARNING_BYTES < 0:
-    raise ValueError("LOW_STORAGE_WARNING_BYTES must be non-negative")
-if any(not path.startswith("/") or path == "/" or "*" in path[:-1] or path == "/*"
-       for path in SCAN_SENSITIVE_PATHS):
-    raise ValueError("SCAN_SENSITIVE_PATHS entries must be absolute paths with an optional trailing *")
-if any(not path.startswith("/") or not path or "*" in path or "//" in path
-       or any(part in (".", "..") for part in path.split("/"))
-       for path in SCAN_NESTED_SENSITIVE_SUFFIXES):
-    raise ValueError("SCAN_NESTED_SENSITIVE_SUFFIXES entries must be normalized absolute paths")
-
 # 可信任的反向代理 IP（逗號分隔；設定後才信任 X-Forwarded-For；空白＝不信任任何代理）
 # 範例：TRUSTED_PROXY_IPS=127.0.0.1,::1
-_trusted_proxy_env = os.getenv("TRUSTED_PROXY_IPS", "")
-TRUSTED_PROXY_IPS: set = {ip.strip() for ip in _trusted_proxy_env.split(",") if ip.strip()}
+TRUSTED_PROXY_IPS: set = set()
+for _proxy in filter(None, map(str.strip, os.getenv("TRUSTED_PROXY_IPS", "").split(","))):
+    TRUSTED_PROXY_IPS.add(_proxy)
+    try:
+        parse_network(_proxy)
+    except ValueError as _exc:
+        _env.warnings.append(f"TRUSTED_PROXY_IPS 的{_exc}，這一項不會生效，經過該代理的客人會被當成同一個 IP")
 
 # 模板合成 / 客戶自拍設定
 TEMPLATES_DIR = STORAGE_DIR / "templates"
@@ -488,10 +456,11 @@ MAX_FONT_BATCH_REQUEST_BYTES = (
     MAX_FONT_UPLOAD_FILES * MAX_FONT_SIZE_BYTES + MULTIPART_OVERHEAD_LIMIT_BYTES
 )
 MAX_TEMPLATE_REQUEST_BYTES = TEMPLATE_MAX_BYTES + MULTIPART_OVERHEAD_LIMIT_BYTES
-SELFIE_RATE_LIMIT = int(os.getenv("SELFIE_RATE_LIMIT", "20"))  # 每個 IP 每分鐘最多合成 N 次
+SELFIE_RATE_LIMIT = _env.integer("SELFIE_RATE_LIMIT", 20, 1)  # 每個 IP 每分鐘最多合成 N 次
 SELFIE_RATE_WINDOW = 60  # 秒
 
 THUMB_MAX_CONCURRENCY = 2       # 同時生成縮圖的工作數（避免 CPU / 記憶體暴衝）
+THUMB_UNFINISHED_MAX_AGE_SECONDS = 3600  # 寫到一半留下的縮圖暫存檔，超過多久才清除
 THUMB_SIZE = 480                # 縮圖最長邊（px）
 WS_SEND_TIMEOUT = 5.0           # WebSocket 單一連線送出逾時（秒），逾時視為死連線
 GALLERY_PAGE_SIZE = 60           # /api/gallery 一次回傳幾張
@@ -553,16 +522,14 @@ BACKUP_HOUSEKEEPING_INTERVAL_SECONDS = 60   # 逾時備份與待還原檔的背�
 API_ADMIN_RESTORE_ROUTE = f"{API_ADMIN_PREFIX}/restore"
 API_ADMIN_RESTORE_UPLOAD_ROUTE = f"{API_ADMIN_RESTORE_ROUTE}/upload"
 API_ADMIN_RESTORE_STATUS_ROUTE = f"{API_ADMIN_RESTORE_ROUTE}/status"
-BACKUP_RESTORE_MAX_UPLOAD_BYTES = int(os.getenv("BACKUP_RESTORE_MAX_UPLOAD_BYTES", str(50 * 1024 ** 3)))
+BACKUP_RESTORE_MAX_UPLOAD_BYTES = _env.integer("BACKUP_RESTORE_MAX_UPLOAD_BYTES", 50 * 1024 ** 3, 1)
 # 從開始上傳備份檔起算，必須在此時限內上傳完備份檔並送出金鑰檔，逾時即刪除上傳檔
-BACKUP_RESTORE_WINDOW_SECONDS = int(os.getenv("BACKUP_RESTORE_WINDOW_SECONDS", str(60 * 60)))
+BACKUP_RESTORE_WINDOW_SECONDS = _env.integer("BACKUP_RESTORE_WINDOW_SECONDS", 60 * 60, 1)
 BACKUP_RESTORE_UPLOAD_TTL_SECONDS = 30 * 60      # 驗證完成後等待確認的時限
 BACKUP_RESTORE_DRAIN_SECONDS = 15                # 維護模式等待進行中請求結束的上限；超過就取消還原
 BACKUP_RESTORE_RETRY_AFTER_SECONDS = 60
 BACKUP_RESTORE_FILENAME_HEADER = "X-Backup-Filename"
 BACKUP_UPLOAD_WRITE_CHUNK_BYTES = 4 * 1024 * 1024
-if BACKUP_RESTORE_WINDOW_SECONDS <= 0:
-    raise ValueError("BACKUP_RESTORE_WINDOW_SECONDS must be positive")
 
 # 後台「系統參數」：可在管理頁即時調整的設定（僅 admin）。
 # 優先序：有設定對應環境變數時以環境變數為準，後台顯示為唯讀；否則使用 SYSTEM_SETTINGS_FILE，最後才是預設值。
@@ -628,12 +595,8 @@ LOOPBACK_HOSTNAMES = frozenset({"localhost", "127.0.0.1", "::1"})
 # 後台「安全 → 操作紀錄」：誰、何時、從哪個 IP 做了哪個後台操作（僅 admin 可檢視）。
 # 寫在 LOG_DIR（storage 以外），不進備份、不會被還原覆蓋或系統重置清除。
 AUDIT_LOG_FILE_NAME = "audit.log"
-AUDIT_LOG_MAX_BYTES = int(os.getenv("AUDIT_LOG_MAX_BYTES", str(2 * 1024 * 1024)))
-AUDIT_LOG_BACKUP_COUNT = int(os.getenv("AUDIT_LOG_BACKUP_COUNT", "9"))
-if AUDIT_LOG_MAX_BYTES < 64 * 1024:
-    raise ValueError("AUDIT_LOG_MAX_BYTES must be at least 65536")
-if not 1 <= AUDIT_LOG_BACKUP_COUNT <= 50:
-    raise ValueError("AUDIT_LOG_BACKUP_COUNT must be between 1 and 50")
+AUDIT_LOG_MAX_BYTES = _env.integer("AUDIT_LOG_MAX_BYTES", 2 * 1024 * 1024, 64 * 1024)
+AUDIT_LOG_BACKUP_COUNT = _env.integer("AUDIT_LOG_BACKUP_COUNT", 9, 1, 50)
 API_ADMIN_AUDIT_ROUTE = f"{API_ADMIN_PREFIX}/audit-log"
 API_ADMIN_AUDIT_DOWNLOAD_ROUTE = f"{API_ADMIN_PREFIX}/audit-log/download"
 # 未登入者被擋下的登入（403／429）：同一來源在這段時間內只記第一筆，避免灌滿操作紀錄
@@ -657,63 +620,63 @@ AUDIT_SKIP_ROUTES = frozenset({
 # 已登入者被拒（401/403）、伺服器錯誤會記錄；其餘 4xx（格式錯誤、備份中 409 等）沒有實際執行，不記錄。
 # 維護模式 503 是還原期間的一般擋下，也不記錄。
 AUDIT_SKIP_STATUS = frozenset({503})
-# 操作名稱：(方法, 路由樣板) → 顯示文字；未列出的路由以「方法 路徑」顯示（tests 會檢查每條後台路由都有名稱）
+# 操作名稱：(方法, 路由樣板) → (中文名稱, 英文名稱)；未列出的路由以「方法 路徑」顯示（tests 會檢查每條後台路由都有名稱）
 AUDIT_ACTION_LABELS = {
-    ("POST", f"{API_AUTH_PREFIX}/login"): "登入",
-    ("POST", f"{API_AUTH_PREFIX}/logout"): "登出",
-    ("POST", f"{API_ADMIN_PREFIX}/accounts"): "新增帳號",
-    ("PUT", f"{API_ADMIN_PREFIX}/accounts/password"): "修改密碼",
-    ("DELETE", f"{API_ADMIN_PREFIX}/accounts"): "刪除帳號",
-    ("POST", ADMIN_FAVICON_ROUTE): "上傳網站圖示",
-    ("DELETE", ADMIN_FAVICON_ROUTE): "移除網站圖示",
-    ("POST", f"{API_ADMIN_PREFIX}/upload-bg"): "上傳首頁底圖",
-    ("DELETE", f"{API_ADMIN_PREFIX}/bg"): "移除首頁底圖",
-    ("POST", f"{API_ADMIN_PREFIX}/index-text"): "修改首頁文字",
-    ("POST", API_ADMIN_BACKUP_ROUTE): "建立加密備份",
-    ("DELETE", f"{API_ADMIN_BACKUP_ROUTE}/{{job_id}}"): "取消或刪除備份",
-    ("GET", f"{API_ADMIN_BACKUP_ROUTE}/{{job_id}}/download"): "下載備份檔",
-    ("GET", f"{API_ADMIN_BACKUP_ROUTE}/{{job_id}}/key"): "下載備份金鑰檔",
-    ("POST", API_ADMIN_RESTORE_UPLOAD_ROUTE): "上傳待還原備份",
-    ("POST", f"{API_ADMIN_RESTORE_ROUTE}/{{pending_id}}/key"): "提供還原金鑰",
-    ("DELETE", API_ADMIN_RESTORE_UPLOAD_ROUTE): "取消待還原備份",
-    ("POST", f"{API_ADMIN_RESTORE_ROUTE}/{{pending_id}}/confirm"): "確認還原備份",
-    ("POST", f"{API_ADMIN_RESTORE_ROUTE}/previous/{{name}}/delete"): "刪除還原前資料",
-    ("POST", f"{API_ADMIN_PREFIX}/gallery-settings"): "修改公開相簿設定",
-    ("POST", f"{API_ADMIN_PREFIX}/announcement-settings"): "修改系統公告",
-    ("POST", f"{API_ADMIN_PREFIX}/fonts"): "上傳字型",
-    ("DELETE", f"{API_ADMIN_PREFIX}/fonts/{{filename}}"): "刪除字型",
-    ("DELETE", f"{API_ADMIN_PREFIX}/incoming/{{filename}}"): "刪除照片",
-    ("POST", f"{API_ADMIN_PREFIX}/incoming/delete"): "刪除選取的照片",
-    ("DELETE", f"{API_ADMIN_PREFIX}/incoming"): "清空所有照片",
-    ("PUT", f"{API_ADMIN_PREFIX}/incoming/{{filename}}/gallery"): "切換公開相簿顯示",
-    ("POST", f"{API_ADMIN_PREFIX}/upload-incoming"): "上傳照片",
-    ("POST", f"{API_ADMIN_STATS_ROUTE}/reset"): "活動統計歸零",
-    ("POST", f"{API_ADMIN_PREFIX}/open-incoming-folder"): "開啟照片資料夾",
-    ("POST", f"{API_ADMIN_PREFIX}/ngrok/domain"): "修改 ngrok 網域",
-    ("POST", f"{API_ADMIN_PREFIX}/ngrok/token"): "修改 ngrok Token",
-    ("PUT", f"{API_ADMIN_PREFIX}/ngrok/traffic-policy"): "修改 ngrok 防護規則",
-    ("DELETE", f"{API_ADMIN_PREFIX}/ngrok/config"): "清除 ngrok 憑證",
-    ("POST", f"{API_ADMIN_PREFIX}/ngrok/start"): "啟動 ngrok",
-    ("POST", f"{API_ADMIN_PREFIX}/ngrok/stop"): "停止 ngrok",
-    ("POST", f"{API_ADMIN_PREFIX}/cloudflare/config"): "修改 Cloudflare Tunnel 設定",
-    ("DELETE", f"{API_ADMIN_PREFIX}/cloudflare/config"): "清除 Cloudflare Tunnel 憑證",
-    ("POST", f"{API_ADMIN_PREFIX}/cloudflare/install"): "下載 cloudflared",
-    ("POST", f"{API_ADMIN_PREFIX}/cloudflare/start"): "啟動 Cloudflare Tunnel",
-    ("POST", f"{API_ADMIN_PREFIX}/cloudflare/stop"): "停止 Cloudflare Tunnel",
-    ("POST", f"{API_ADMIN_PREFIX}/line/config"): "修改 LINE 設定",
-    ("DELETE", f"{API_ADMIN_PREFIX}/line/config"): "清除 LINE 憑證",
-    ("POST", f"{API_ADMIN_PREFIX}/line/verify"): "重新測試 LINE 憑證",
-    ("POST", f"{API_ADMIN_PREFIX}/selfie-settings"): "修改自拍活動設定",
-    ("POST", f"{API_ADMIN_PREFIX}/templates"): "上傳模板",
-    ("POST", f"{API_ADMIN_PREFIX}/templates/{{template_id}}/slots"): "修改模板槽位",
-    ("PUT", f"{API_ADMIN_PREFIX}/templates/{{template_id}}"): "編輯模板",
-    ("PUT", f"{API_ADMIN_PREFIX}/templates/order"): "調整模板順序",
-    ("POST", f"{API_ADMIN_PREFIX}/templates/replace-image"): "更換模板底圖",
-    ("DELETE", f"{API_ADMIN_PREFIX}/templates/{{template_id}}"): "刪除模板",
-    ("PUT", API_ADMIN_SYSTEM_SETTINGS_ROUTE): "修改系統參數",
-    ("GET", API_ADMIN_LOGS_DOWNLOAD_ROUTE): "下載系統日誌",
-    ("GET", API_ADMIN_AUDIT_DOWNLOAD_ROUTE): "下載操作紀錄",
-    ("POST", f"{API_ADMIN_PREFIX}/reset"): "系統重置",
+    ("POST", f"{API_AUTH_PREFIX}/login"): ("登入", "Sign in"),
+    ("POST", f"{API_AUTH_PREFIX}/logout"): ("登出", "Sign out"),
+    ("POST", f"{API_ADMIN_PREFIX}/accounts"): ("新增帳號", "Add account"),
+    ("PUT", f"{API_ADMIN_PREFIX}/accounts/password"): ("修改密碼", "Change password"),
+    ("DELETE", f"{API_ADMIN_PREFIX}/accounts"): ("刪除帳號", "Delete account"),
+    ("POST", ADMIN_FAVICON_ROUTE): ("上傳網站圖示", "Upload site icon"),
+    ("DELETE", ADMIN_FAVICON_ROUTE): ("移除網站圖示", "Remove site icon"),
+    ("POST", f"{API_ADMIN_PREFIX}/upload-bg"): ("上傳首頁底圖", "Upload homepage background"),
+    ("DELETE", f"{API_ADMIN_PREFIX}/bg"): ("移除首頁底圖", "Remove homepage background"),
+    ("POST", f"{API_ADMIN_PREFIX}/index-text"): ("修改首頁文字", "Edit homepage text"),
+    ("POST", API_ADMIN_BACKUP_ROUTE): ("建立加密備份", "Create encrypted backup"),
+    ("DELETE", f"{API_ADMIN_BACKUP_ROUTE}/{{job_id}}"): ("取消或刪除備份", "Cancel or delete backup"),
+    ("GET", f"{API_ADMIN_BACKUP_ROUTE}/{{job_id}}/download"): ("下載備份檔", "Download backup file"),
+    ("GET", f"{API_ADMIN_BACKUP_ROUTE}/{{job_id}}/key"): ("下載備份金鑰檔", "Download backup key file"),
+    ("POST", API_ADMIN_RESTORE_UPLOAD_ROUTE): ("上傳待還原備份", "Upload backup to restore"),
+    ("POST", f"{API_ADMIN_RESTORE_ROUTE}/{{pending_id}}/key"): ("提供還原金鑰", "Provide restore key"),
+    ("DELETE", API_ADMIN_RESTORE_UPLOAD_ROUTE): ("取消待還原備份", "Cancel pending restore"),
+    ("POST", f"{API_ADMIN_RESTORE_ROUTE}/{{pending_id}}/confirm"): ("確認還原備份", "Confirm restore"),
+    ("POST", f"{API_ADMIN_RESTORE_ROUTE}/previous/{{name}}/delete"): ("刪除還原前資料", "Delete pre-restore data"),
+    ("POST", f"{API_ADMIN_PREFIX}/gallery-settings"): ("修改公開相簿設定", "Edit public gallery settings"),
+    ("POST", f"{API_ADMIN_PREFIX}/announcement-settings"): ("修改系統公告", "Edit announcement"),
+    ("POST", f"{API_ADMIN_PREFIX}/fonts"): ("上傳字型", "Upload fonts"),
+    ("DELETE", f"{API_ADMIN_PREFIX}/fonts/{{filename}}"): ("刪除字型", "Delete font"),
+    ("DELETE", f"{API_ADMIN_PREFIX}/incoming/{{filename}}"): ("刪除照片", "Delete photo"),
+    ("POST", f"{API_ADMIN_PREFIX}/incoming/delete"): ("刪除選取的照片", "Delete selected photos"),
+    ("DELETE", f"{API_ADMIN_PREFIX}/incoming"): ("清空所有照片", "Delete all photos"),
+    ("PUT", f"{API_ADMIN_PREFIX}/incoming/{{filename}}/gallery"): ("切換公開相簿顯示", "Change photo visibility in gallery"),
+    ("POST", f"{API_ADMIN_PREFIX}/upload-incoming"): ("上傳照片", "Upload photo"),
+    ("POST", f"{API_ADMIN_STATS_ROUTE}/reset"): ("活動統計歸零", "Reset event statistics"),
+    ("POST", f"{API_ADMIN_PREFIX}/open-incoming-folder"): ("開啟照片資料夾", "Open photo folder"),
+    ("POST", f"{API_ADMIN_PREFIX}/ngrok/domain"): ("修改 ngrok 網域", "Edit ngrok domain"),
+    ("POST", f"{API_ADMIN_PREFIX}/ngrok/token"): ("修改 ngrok Token", "Edit ngrok token"),
+    ("PUT", f"{API_ADMIN_PREFIX}/ngrok/traffic-policy"): ("修改 ngrok 防護規則", "Edit ngrok traffic policy"),
+    ("DELETE", f"{API_ADMIN_PREFIX}/ngrok/config"): ("清除 ngrok 憑證", "Clear ngrok credentials"),
+    ("POST", f"{API_ADMIN_PREFIX}/ngrok/start"): ("啟動 ngrok", "Start ngrok"),
+    ("POST", f"{API_ADMIN_PREFIX}/ngrok/stop"): ("停止 ngrok", "Stop ngrok"),
+    ("POST", f"{API_ADMIN_PREFIX}/cloudflare/config"): ("修改 Cloudflare Tunnel 設定", "Edit Cloudflare Tunnel settings"),
+    ("DELETE", f"{API_ADMIN_PREFIX}/cloudflare/config"): ("清除 Cloudflare Tunnel 憑證", "Clear Cloudflare Tunnel credentials"),
+    ("POST", f"{API_ADMIN_PREFIX}/cloudflare/install"): ("下載 cloudflared", "Download cloudflared"),
+    ("POST", f"{API_ADMIN_PREFIX}/cloudflare/start"): ("啟動 Cloudflare Tunnel", "Start Cloudflare Tunnel"),
+    ("POST", f"{API_ADMIN_PREFIX}/cloudflare/stop"): ("停止 Cloudflare Tunnel", "Stop Cloudflare Tunnel"),
+    ("POST", f"{API_ADMIN_PREFIX}/line/config"): ("修改 LINE 設定", "Edit LINE settings"),
+    ("DELETE", f"{API_ADMIN_PREFIX}/line/config"): ("清除 LINE 憑證", "Clear LINE credentials"),
+    ("POST", f"{API_ADMIN_PREFIX}/line/verify"): ("重新測試 LINE 憑證", "Retest LINE credentials"),
+    ("POST", f"{API_ADMIN_PREFIX}/selfie-settings"): ("修改自拍活動設定", "Edit selfie event settings"),
+    ("POST", f"{API_ADMIN_PREFIX}/templates"): ("上傳模板", "Upload template"),
+    ("POST", f"{API_ADMIN_PREFIX}/templates/{{template_id}}/slots"): ("修改模板槽位", "Edit template slots"),
+    ("PUT", f"{API_ADMIN_PREFIX}/templates/{{template_id}}"): ("編輯模板", "Edit template"),
+    ("PUT", f"{API_ADMIN_PREFIX}/templates/order"): ("調整模板順序", "Reorder templates"),
+    ("POST", f"{API_ADMIN_PREFIX}/templates/replace-image"): ("更換模板底圖", "Replace template image"),
+    ("DELETE", f"{API_ADMIN_PREFIX}/templates/{{template_id}}"): ("刪除模板", "Delete template"),
+    ("PUT", API_ADMIN_SYSTEM_SETTINGS_ROUTE): ("修改系統參數", "Edit system settings"),
+    ("GET", API_ADMIN_LOGS_DOWNLOAD_ROUTE): ("下載系統日誌", "Download system log"),
+    ("GET", API_ADMIN_AUDIT_DOWNLOAD_ROUTE): ("下載操作紀錄", "Download audit log"),
+    ("POST", f"{API_ADMIN_PREFIX}/reset"): ("系統重置", "Reset system"),
 }
 
 HEALTH_LIVE_ROUTE = "/health/live"
@@ -725,6 +688,11 @@ MAINTENANCE_PAGE_HTML = (
     "<body><p>系統正在還原資料，請稍候，頁面會自動重新整理。</p>"
     "<p>The system is restoring data. This page will refresh automatically.</p></body></html>"
 )
+
+if MIN_FREE_STORAGE_BYTES > LOW_STORAGE_WARNING_BYTES:
+    _env.warnings.append("LOW_STORAGE_WARNING_BYTES 小於 MIN_FREE_STORAGE_BYTES：自拍已經暫停時，總覽才會提醒空間不足")
+_env.finish()
+ENVIRONMENT_WARNINGS = tuple(_env.warnings)  # 啟動時寫進日誌
 
 for directory in [BG_DIR, THUMB_DIR, FONTS_DIR, TEMPLATES_DIR]:
     directory.mkdir(parents=True, exist_ok=True)

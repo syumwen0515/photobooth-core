@@ -2,9 +2,18 @@
 
 功能實作不放在這裡：路由在 app/routes/，共用邏輯在 app/ 各模組。
 """
+import sys
+
 from fastapi import FastAPI
 
-from app import config, lifecycle, middleware
+from app.environment import ConfigurationError
+
+try:
+    from app import config
+except ConfigurationError as exc:
+    sys.exit(f"\n{exc}\n")  # 只顯示填錯的項目，不顯示程式錯誤訊息
+
+from app import lifecycle, middleware
 from app.routes import (
     accounts, backups, cloudflare, gallery, incoming, line, live, logs, ngrok, pages, pickup, reset,
     selfie, settings, site, stats, system, templates, tunnel,
@@ -22,9 +31,10 @@ def create_app() -> FastAPI:
         title=config.APP_TITLE,
         version=config.APP_VERSION,
         description=config.APP_DESCRIPTION,
-        docs_url="/api/docs" if config.ENABLE_API_DOCS else None,
-        redoc_url="/api/redoc" if config.ENABLE_API_DOCS else None,
-        openapi_url="/api/openapi.json" if config.ENABLE_API_DOCS else None,
+        # 不提供 API 文件頁：頁面需要外部腳本，會被安全標頭擋下；API 清單在 docs/api.md
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
         lifespan=lifecycle.lifespan,
     )
     middleware.install(app)

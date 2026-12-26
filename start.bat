@@ -25,7 +25,7 @@ powershell -NoProfile -Command "if (!(Test-Path '%INSTALL_MARKER%') -or (Get-Ite
 if errorlevel 1 (
     echo Installing locked dependencies...>&2
     python\python.exe -m pip install --require-hashes -r "%REQUIREMENTS_FILE%" --no-warn-script-location
-    if errorlevel 1 exit /b 1
+    if errorlevel 1 goto :install_failed
     echo installed>"%INSTALL_MARKER%"
 )
 
@@ -34,5 +34,19 @@ cd backend
 cd /d "%~dp0"
 
 echo.
-echo Server stopped.
+echo Server stopped. If it stopped right after starting, the reason is shown above.
 pause
+exit /b 0
+
+:install_failed
+echo.
+echo [ERROR] Package installation failed. The reason is shown above.
+echo.
+echo What to do next:
+echo   1. Check the internet connection and free disk space, then run start.bat again.
+echo   2. If the message says "No module named pip", run first_run_setup.bat
+echo      and choose N at the last step to keep photos and settings.
+echo.
+echo Photos and settings were not changed.
+pause
+exit /b 1

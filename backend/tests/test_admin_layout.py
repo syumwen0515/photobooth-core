@@ -8,7 +8,7 @@ HTML = web.get_html("admin.html")
 
 def _translation_keys(lang: str) -> set:
     start = HTML.index(f"'{lang}': {{") + len(lang) + 5
-    end = HTML.index("\n        },", start)
+    end = HTML.index("\n        }", start)
     return set(re.findall(r"^\s*'([^']+)':", HTML[start:end], re.M))
 
 

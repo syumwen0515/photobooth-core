@@ -1,0 +1,200 @@
+# API 端點
+
+服務不提供線上的 API 文件頁（`/api/docs`），完整清單以這份文件為準。會改變資料的管理端請求需要登入與 CSRF token，做法見[安全性設計](security.md#管理-api-的-csrf-防護)。
+
+## 系統
+| 方法 | 端點 | 說明 |
+|------|------|------|
+| GET | `/api` | 服務狀態與版本 |
+| GET | `/health/live` | 存活檢查（還原維護模式期間仍回 200）|
+| GET | `/health/ready` | 就緒檢查：storage 可寫、剩餘空間 ≥ `MIN_FREE_STORAGE_BYTES`、Watchdog 與背景工作；任一失敗回 503，回應只列出各項是否正常，不含剩餘空間 |
+| GET | `/` | 首頁 |
+| GET | `/favicon.ico` | 公開網站圖示；尚未上傳時回傳 204 |
+| GET | `/admin` | 管理後台（需登入）|
+| GET | `/login` | 登入頁面 |
+| GET | `/robots.txt` | 要求搜尋引擎不要收錄 |
+| GET | `/apple-touch-icon.png` | iPhone 主畫面圖示，由網站圖示產生；尚未上傳時回傳 204 |
+| POST | `/api/admin/reset` | 系統一鍵重置（僅最高管理者 `admin`，需密碼）；`delete_previous` 可列出要一起刪除的還原前保留資料；回傳 `ok`、`failed`、逐項結果 `details` 與仍保留的 `remaining_previous` |
+| GET/PUT | `/api/admin/system-settings` | 取得 / 更新系統參數與存取限制（僅 `admin`；存取限制需密碼）|
+| GET | `/api/admin/diagnostics` | 效能診斷（僅最高管理者 `admin`）|
+| GET | `/api/admin/logs` | 系統日誌（僅 `admin`；`level`、`q`、`hide_ips`、`limit`，往回翻頁用回傳的 `cursor`）|
+| GET | `/api/admin/logs/download` | 下載系統日誌（僅 `admin`；篩選參數同上）|
+| GET | `/api/admin/audit-log` | 後台操作紀錄（僅 `admin`；`actor`、`result`（`ok`／`denied`／`failed`）、`q`、`limit`，往回翻頁用回傳的 `next_before_id` 當 `before_id`）|
+| GET | `/api/admin/audit-log/download` | 下載操作紀錄 CSV（僅 `admin`；篩選參數同上；操作名稱有中文與英文兩欄）|
+
+## 備份與還原（僅最高管理者 `admin`）
+所有端點皆需 `admin` 的 Session，狀態變更另需 CSRF token 與 Origin 驗證；建立備份、確認還原及刪除還原前資料須在 body 重新輸入密碼。
+
+備份建立中，其他會改動資料的管理端 POST／PUT／PATCH／DELETE 會回 `409`（`{"backup_running": true}`）；帶 `X-Backup-Cancel-Confirm: 1` 重送即表示確認，伺服器執行成功後停止備份（被拒絕時備份繼續）。`admin` 以外的帳號一律回 409、不能停止備份，且沒有 `backup_running`。備份、還原、重置同時執行時也回 `409`。未登入的請求不受此影響（照常回 401）。
+
+| 方法 | 端點 | 說明 |
+|------|------|------|
+| GET | `/api/admin/backup/status` | 目前使用者最近一次備份工作與下載期限 |
+| POST | `/api/admin/backup` | 建立加密備份（`password`、`include_sensitive`）；同時只能有一個在建立中 |
+| GET | `/api/admin/backup/{job_id}` | 查詢備份進度 |
+| DELETE | `/api/admin/backup/{job_id}` | 取消建立中的備份，或刪除已建好的備份與金鑰 |
+| GET | `/api/admin/backup/{job_id}/key` | 下載這份備份專屬的 `.pbkey` 金鑰檔（逾時前可重複下載）|
+| GET | `/api/admin/backup/{job_id}/download` | 下載 `.pbbak` 備份檔（逾時前可重複下載）|
+| GET | `/api/admin/restore/status` | 待還原備份（含期限與需要的空間 `space`）、逾時原因 `last_expired`、維護模式與上次還原結果（維護模式期間仍可存取）|
+| POST | `/api/admin/restore/upload` | 以 raw body 串流上傳 `.pbbak`（檔名放在 `X-Backup-Filename`；上限 `BACKUP_RESTORE_MAX_UPLOAD_BYTES`；開始計算上傳時限）|
+| DELETE | `/api/admin/restore/upload` | 取消待還原的備份 |
+| POST | `/api/admin/restore/{id}/key` | 送出 `.pbkey` 內容（`content`）並開始背景解密驗證；須在上傳時限內，配錯時保留上傳檔可在時限內重試 |
+| POST | `/api/admin/restore/{id}/confirm` | 重新輸入密碼後進入維護模式還原 |
+| GET | `/api/admin/restore/previous` | 列出 `.storage-pre-restore-*` 保留資料 |
+| POST | `/api/admin/restore/previous/{name}/delete` | 重新輸入密碼後永久刪除一份還原前資料 |
+
+## 身份驗證
+| 方法 | 端點 | 說明 |
+|------|------|------|
+| GET | `/api/auth/csrf` | 取得綁定目前 Cookie 的 CSRF token，登入前及登入後需各取一次 |
+| POST | `/api/auth/login` | 登入 |
+| POST | `/api/auth/logout` | 登出 |
+| GET | `/api/auth/me` | 取得目前登入帳號 |
+
+## 帳號管理
+| 方法 | 端點 | 說明 |
+|------|------|------|
+| GET | `/api/admin/accounts` | 帳號列表（含 `current` 目前登入者、`super_admin`）|
+| POST | `/api/admin/accounts` | 新增子帳號（僅 `admin`；名稱 2 到 32 個字，只能使用中文、英文、數字、`_`、`-` 與 `.`）|
+| PUT | `/api/admin/accounts/password` | 改密碼，帳號放在 body 的 `username`（僅本人；`admin` 可改任何人，否則 403）|
+| DELETE | `/api/admin/accounts?username=` | 刪除帳號，舊規則建立的任何名稱都能刪（僅 `admin` 可刪，且 `admin` 本身不可刪）|
+
+## 首頁底圖
+| 方法 | 端點 | 說明 |
+|------|------|------|
+| POST | `/api/admin/upload-bg` | 上傳底圖（依照片方向轉正；處理完成後才替換舊圖）|
+| DELETE | `/api/admin/bg` | 刪除底圖 |
+| GET | `/api/admin/bg-status` | 底圖狀態（需登入） |
+
+## 網站圖示
+管理後台「網站 → 首頁外觀」可上傳、替換或移除網站圖示（PNG 或 ICO）。PNG 會轉成多尺寸 ICO，iPhone 索取的 `/apple-touch-icon*.png` 由同一個圖示產生。上傳檔案會驗證 ICO 內容，大小上限為 1 MiB；已設定的圖示透過公開 `/favicon.ico` 提供，移除後回傳 204。
+
+| 方法 | 端點 | 說明 |
+|------|------|------|
+| GET | `/favicon.ico` | 取得網站圖示（公開；未設定時回傳 204）|
+| GET | `/api/admin/favicon-status` | 網站圖示狀態（需登入）|
+| POST | `/api/admin/favicon` | 上傳或替換圖示（PNG 或 ICO，最大 1 MiB；需管理員 Session、CSRF token 及 Origin 驗證）|
+| DELETE | `/api/admin/favicon` | 移除網站圖示（需管理員 Session、CSRF token 及 Origin 驗證）|
+
+## 首頁文字
+| 方法 | 端點 | 說明 |
+|------|------|------|
+| GET | `/api/index-text` | 取得首頁文字設定（公開）|
+| POST | `/api/admin/index-text` | 儲存首頁文字設定（含 `snow_effect`: `auto`／`on`／`off`，省略時沿用原設定；主標題與副標題最多 30 字、中段文字最多 60 字，超過時回 400）|
+
+## 系統公告
+後台「網站 → 首頁內容」可啟用／停用首頁右上角公告，並編輯最多 800 字的 Markdown。公告預設停用；首頁只在開關啟用且內容非空時顯示。訪客關閉公告後，同一則不再顯示，內容更新後才會再出現。支援 CommonMark 與表格等擴充語法；渲染結果經 HTML allowlist 清理後才呈現。
+
+| 方法 | 端點 | 說明 |
+|------|------|------|
+| GET | `/api/announcement` | 取得啟用狀態、清理後的 Markdown HTML 與 `version`（公開；內容改變時 `version` 才會變，客人關閉後同一則不再顯示）|
+| GET | `/api/admin/announcement-settings` | 取得公告設定（需管理員 Session）|
+| POST | `/api/admin/announcement-settings` | 儲存公告開關與 Markdown 文字（最多 800 字；需管理員 Session、CSRF token 及 Origin 驗證）|
+
+## 自訂字型
+| 方法 | 端點 | 說明 |
+|------|------|------|
+| GET | `/api/fonts` | 取得已上傳字型列表（公開）|
+| POST | `/api/admin/fonts` | 上傳字型（TTF / OTF / WOFF / WOFF2，最大 20 MB，支援多檔批次上傳）|
+| DELETE | `/api/admin/fonts/{filename}` | 刪除字型 |
+
+## 拍攝照片（incoming）
+| 方法 | 端點 | 說明 |
+|------|------|------|
+| GET | `/api/admin/incoming` | 照片列表（含取件碼，新到舊分頁）。參數 `page`（預設 1，超出範圍回最後一頁）、`page_size`（預設 24，上限 200）、`q`（取件碼或檔名片段）；回傳 `photos`、`count`（符合數）、`total`（全部）、`page`、`pages` |
+| POST | `/api/admin/upload-incoming` | 單一請求上傳一張照片（JPG / PNG / WebP，最大 50 MB，內容不是照片時回 400）；管理介面支援多選並逐檔送出 |
+| GET | `/api/admin/incoming/thumb/{filename}` | 取得縮圖（480px；依 `Accept` 回傳 WebP 或 JPEG，有快取）|
+| PUT | `/api/admin/incoming/{filename}/gallery` | 設定單張照片是否在首頁相簿公開（`{"hidden": true}`）；不影響取件 |
+| GET | `/api/admin/incoming/{filename}/info` | 看大圖時的資料：轉正後的寬高、相機記錄的拍攝時間 `taken_at`（沒有則為 `null`）、檔案大小、收到時間 |
+| DELETE | `/api/admin/incoming/{filename}` | 刪除單張 |
+| POST | `/api/admin/incoming/delete` | 刪除選取的照片（`{"filenames": [...]}`，一次最多 500 張）；已經不在的照片會略過，回傳 `deleted`、`errors`、`count` |
+| DELETE | `/api/admin/incoming` | 清除全部（需要密碼）|
+| POST | `/api/admin/open-incoming-folder` | 以系統檔案總管開啟 incoming 資料夾（僅限本機，遠端回傳 403）|
+
+## ngrok
+| 方法 | 端點 | 說明 |
+|------|------|------|
+| GET | `/api/admin/ngrok/status` | 隧道狀態 |
+| POST | `/api/admin/ngrok/token` | 儲存 Auth Token |
+| POST | `/api/admin/ngrok/domain` | 儲存自訂網域（空字串＝清除，改用免費網域）|
+| GET/PUT | `/api/admin/ngrok/traffic-policy` | 取得 / 儲存防護規則 YAML（僅 `admin`；儲存需密碼）|
+| POST | `/api/admin/ngrok/traffic-policy/validate` | 檢查規則但不儲存（僅 `admin`）|
+| DELETE | `/api/admin/ngrok/config` | 清除後台儲存的 Token 與網域（僅 admin；執行中回 409）|
+| POST | `/api/admin/ngrok/start` | 啟動隧道 |
+| POST | `/api/admin/ngrok/stop` | 停止隧道 |
+| GET | `/api/ngrok-url` | 取得公開網址（公開；Cloudflare Tunnel 執行中時回傳它的網址）|
+
+## Cloudflare Tunnel
+| 方法 | 路徑 | 說明 |
+|------|------|------|
+| GET | `/api/admin/cloudflare/status` | 狀態、cloudflared 版本、公開網址、設定 |
+| POST | `/api/admin/cloudflare/config` | 儲存模式、Token（空字串＝沿用）、公開網域（僅 admin）|
+| DELETE | `/api/admin/cloudflare/config` | 清除後台儲存的設定（僅 admin；執行中回 409）|
+| POST | `/api/admin/cloudflare/install` | 從官方 GitHub 下載 cloudflared 並驗證 SHA-256（僅 admin）|
+| POST | `/api/admin/cloudflare/start` | 啟動（ngrok 執行中回 409）|
+| POST | `/api/admin/cloudflare/stop` | 停止 |
+
+## 外網連線狀態
+| 方法 | 端點 | 說明 |
+|------|------|------|
+| GET | `/api/admin/tunnel/status` | ngrok 與 Cloudflare 共用的狀態：執行中、重試中、已中斷、網址、確認時間（後台每 30 秒查詢，不延長登入時間）|
+
+## LINE BOT
+| 方法 | 端點 | 說明 |
+|------|------|------|
+| GET | `/api/admin/line/config` | 取得設定、驗證結果 + Webhook URL |
+| POST | `/api/admin/line/config` | 向 LINE 驗證後儲存；憑證無效不儲存，連不到 LINE 仍儲存並標示尚未驗證（僅 admin）|
+| DELETE | `/api/admin/line/config` | 清除後台儲存的憑證（僅 admin）|
+| POST | `/api/admin/line/verify` | 重新測試目前的憑證（僅 admin）|
+| POST | `/api/line/webhook` | LINE Webhook 接收端 |
+
+## 公開相簿
+| 方法 | 端點 | 說明 |
+|------|------|------|
+| GET | `/api/gallery` | 照片列表（公開，新的在前；`offset`、`limit` 分批，一批預設 60 張、最多 200 張；含 `enabled`、總張數 `count`、`wm_version`；每個 IP 的次數上限同 `PUBLIC_RATE_LIMIT`，另外計數）|
+| GET | `/api/gallery/thumb/{filename}` | 公開縮圖（480px；依 `Accept` 回傳含浮水印的 WebP 或 JPEG，MD5 hash 快取；接受 `?v=` query 用於瀏覽器快取失效）|
+
+## 公開相簿設定
+| 方法 | 端點 | 說明 |
+|------|------|------|
+| GET | `/api/admin/gallery-settings` | 取得公開相簿設定（需登入）|
+| POST | `/api/admin/gallery-settings` | 儲存公開相簿設定（`enabled`、`watermark_text`，最多 40 字）；浮水印變更時自動清除公開縮圖快取 |
+
+## 活動統計與儲存空間
+| 方法 | 端點 | 說明 |
+|------|------|------|
+| GET | `/api/admin/stats` | 每日張數、取件率、自拍與版型使用次數（需登入）|
+| POST | `/api/admin/stats/reset` | 統計歸零，不影響照片（僅 `admin`）|
+| GET | `/api/admin/storage-status` | 照片磁碟的剩餘空間、是否過低，以及讀不出來的設定檔 `damaged_files`（需登入）|
+
+## 自拍活動與模板
+| 方法 | 端點 | 說明 |
+|------|------|------|
+| GET/POST | `/api/admin/selfie-settings` | 取得 / 儲存自拍活動開關、隱私告知（`privacy_notice`）與平板閒置秒數（`kiosk_idle_seconds`）（需登入）|
+| GET | `/api/admin/templates` | 模板列表（需登入）|
+| POST | `/api/admin/templates` | 上傳模板 PNG 並自動偵測透明槽位（`file`、選填 `name`；需登入）|
+| PUT | `/api/admin/templates/{id}` | 編輯模板名稱、相片框與是否顯示給客人 `visible`（需登入）|
+| PUT | `/api/admin/templates/order` | 調整模板順序（`{"template_ids": [...]}`，需列出全部模板；清單已改變時回 409；需登入）|
+| POST | `/api/admin/templates/{id}/slots` | 微調槽位座標（需登入）|
+| POST | `/api/admin/templates/replace-image` | 更換模板底圖、保留相片框（需登入）|
+| DELETE | `/api/admin/templates/{id}` | 刪除模板（需登入）|
+| GET | `/api/admin/templates/{id}/image` | 模板圖檔（需登入）|
+| GET | `/app` | 客戶自拍頁（需 HTTPS 才能開啟相機；僅此路徑 `Permissions-Policy: camera=(self)`）|
+| GET | `/api/v1/customer/templates` | 可用模板列表（活動關閉時 `enabled:false`）|
+| GET | `/api/v1/customer/templates/{id}/image` | 模板圖檔（活動關閉時 403）|
+| POST | `/api/v1/customer/composite` | `multipart/form-data`：`template_id` + `files`（照片數須等於槽位數，依槽位順序），選填 `positions`（JSON 陣列，每張照片一組 `[x, y]`，0 到 1，決定裁切時保留哪一段）；回傳 `code` 與 `download_url`。速率限制：`SELFIE_RATE_LIMIT`/分/IP |
+
+## 照片取件
+| 方法 | 端點 | 說明 |
+|------|------|------|
+| GET | `/pickup` | 網頁取件：輸入取件碼的頁面 |
+| POST | `/api/pickup` | 查詢取件碼（JSON `{"code": "..."}`，成功回傳 `download_url`；格式不符與查無照片一律 404 同一訊息）|
+| GET | `/download/{code}` | 取件頁面（速率限制：`PUBLIC_RATE_LIMIT`/分/IP）|
+| GET | `/api/photo/{code}` | 取得照片原檔（`?dl=1` 強制下載；`prefetch=1` 不計入取件統計；速率限制同上）|
+| POST | `/api/photo/{code}/picked` | 客人按下載後計入取件統計，每張只算一次（速率限制同上）|
+| GET | `/api/photo/{code}/thumb` | 取件頁預覽縮圖（480px，依 `Accept` 回傳 WebP 或 JPEG，無浮水印；速率限制同上；有快取）|
+
+## 即時通訊
+| 方法 | 端點 | 說明 |
+|------|------|------|
+| WS | `/ws/photos` | 新照片（`new_incoming`）、不能使用的檔案（`unsupported_incoming`）與照片已刪除（`photos_deleted`，含張數 `count`）的即時通知（需登入）|

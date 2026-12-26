@@ -10,8 +10,8 @@ from fastapi import Request
 
 from app import (
     app_state, auth, backup, cloudflared_manager, config, connection_settings, errors, lifecycle,
-    ngrok_manager, ngrok_policy, photo_library, photo_stats, pickup_codes, realtime, request_security, site_settings,
-    template_store, thumbnails, tunnels,
+    ngrok_manager, ngrok_policy, persistence, photo_library, photo_stats, pickup_codes, realtime, request_security,
+    settings_files, site_settings, template_store, thumbnails, tunnels,
 )
 from app.runtime_settings import SettingsValidationError
 
@@ -50,6 +50,7 @@ def _reload_state_after_restore() -> List[str]:
     """storage 被替換後，重新載入所有記憶體快取與設定；回傳非致命警告。"""
     warnings: List[str] = []
     _ensure_storage_dirs()
+    persistence.clear_damaged()
     site_settings.clear_cache()
     template_store.clear_cache()
     photo_stats.clear_cache()
@@ -83,6 +84,7 @@ def _reload_state_after_restore() -> List[str]:
     auth._sessions.clear()
     auth._failed_logins.clear()
     connection_settings.reload_line_bot()
+    settings_files.check()
     tunnels.save()  # 備份當時的通道狀態不適用於現在：維持還原前正在執行（或沒有執行）的通道
     return warnings
 

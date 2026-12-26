@@ -184,7 +184,7 @@ async def add_security_headers(request: Request, call_next):
         "base-uri 'self'"
     )
     if config.SECURE_COOKIES:
-        response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+        response.headers["Strict-Transport-Security"] = config.HSTS_HEADER
     return response
 
 
@@ -277,7 +277,7 @@ async def audit_admin_actions(request: Request, call_next):
             app_state.audit_log.record(
                 actor=actor or "(未登入)", ip=ip, method=method, path=path,
                 route=route_path,
-                action=config.AUDIT_ACTION_LABELS.get((method, route_path), f"{method} {route_path}"),
+                action=config.AUDIT_ACTION_LABELS.get((method, route_path), (f"{method} {route_path}",))[0],
                 status=status, detail=detail,
             )
             if app_state.audit_log.error:

@@ -249,6 +249,16 @@ async def upload_font(files: List[UploadFile] = File(...), pb_session: Optional[
         raw_stem = Path(file.filename).stem
         safe_family = re.sub(r"[^\w\s\-]", "", raw_stem).strip() or "CustomFont"
         safe_filename = safe_family + ext
+        # 首頁用字型名稱選字型，兩個檔案同名就分不出是哪一個（Windows 的檔名也不分大小寫）
+        same_name = next((
+            f for f in fonts if f["family"].lower() == safe_family.lower() and f["filename"] != safe_filename
+        ), None)
+        if same_name:
+            errors.append({
+                "filename": file.filename,
+                "error": f"已有同名的字型 {same_name['filename']}，請先刪除它或改檔名後再上傳",
+            })
+            continue
         (config.FONTS_DIR / safe_filename).write_bytes(content)
         fonts = [f for f in fonts if f["filename"] != safe_filename]
         fonts.append({"family": safe_family, "filename": safe_filename, "format": config.SUPPORTED_FONT_EXTS[ext]})

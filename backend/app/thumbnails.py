@@ -9,6 +9,7 @@ import math
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Dict, Optional
 
@@ -232,6 +233,32 @@ def delete_photo_thumbs(filename: str) -> None:
         (config.THUMB_DIR / f"{filename}.thumb{extension}").unlink(missing_ok=True)
     for fmt in (config.WEBP_FORMAT, config.JPEG_FORMAT):
         pub_thumb_path(filename, fmt).unlink(missing_ok=True)
+
+
+def remove_orphans() -> int:
+    """清掉原圖或模板已經不在的縮圖（例如直接在資料夾刪除照片），回傳刪除的數量。"""
+    # 先列縮圖再列照片：列完縮圖之後才出現的照片不會被誤刪
+    thumbs = [path for path in config.THUMB_DIR.iterdir() if path.name != config.WM_FONT_MARKER_NAME]
+    keep = {template_webp_path(template_id).name for template_id in template_store.load_templates()}
+    for photo in config.INCOMING_DIR.iterdir():
+        for fmt, extension in (
+            (config.WEBP_FORMAT, config.WEBP_EXTENSION), (config.JPEG_FORMAT, config.JPEG_EXTENSION),
+        ):
+            keep.add(f"{photo.name}.thumb{extension}")
+            keep.add(pub_thumb_path(photo.name, fmt).name)
+    unfinished_before = time.time() - config.THUMB_UNFINISHED_MAX_AGE_SECONDS
+    removed = 0
+    for path in thumbs:
+        try:
+            if path.name in keep or not path.is_file():
+                continue
+            if path.suffix == ".tmp" and path.stat().st_mtime > unfinished_before:
+                continue  # 正在寫入
+            path.unlink()
+            removed += 1
+        except OSError:
+            continue  # 使用中或已被刪除，下次再清
+    return removed
 
 
 def generate_public_thumbnail(

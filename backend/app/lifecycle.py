@@ -14,7 +14,7 @@ from fastapi import FastAPI
 
 from app import (
     app_state, auth, backup, config, connection_settings, line_bot,
-    photo_library, photo_stats, pickup_codes, rate_limits, realtime, scan_guard, thumbnails, tunnels,
+    photo_library, photo_stats, pickup_codes, rate_limits, realtime, scan_guard, settings_files, thumbnails, tunnels,
 )
 from app.watcher import start_watcher
 
@@ -42,6 +42,19 @@ async def _session_cleanup_task() -> None:
         scan_guard.cleanup_scan_records(now)
         auth.cleanup_failed_logins()
         app_state.backup_jobs.expire()
+        await _remove_orphan_thumbs()
+
+
+async def _remove_orphan_thumbs() -> None:
+    if app_state.maintenance_active:
+        return
+    try:
+        removed = await asyncio.get_running_loop().run_in_executor(None, thumbnails.remove_orphans)
+    except OSError as exc:  # 清除失敗不可讓背景工作停止
+        logger.warning("縮圖清理失敗: %s", exc)
+        return
+    if removed:
+        logger.info(f"✓ 已清理 {removed} 個沒有原圖的縮圖")
 
 
 perf_history: "deque[Dict[str, Any]]" = deque(maxlen=config.PERF_HISTORY_SIZE)
@@ -54,6 +67,8 @@ async def _backup_housekeeping_task() -> None:
         try:
             app_state.backup_jobs.expire()
             app_state.restore_jobs.expire()
+            app_state.log_store.release_idle(config.LOG_CACHE_IDLE_SECONDS)
+            app_state.audit_log.release_idle(config.LOG_CACHE_IDLE_SECONDS)
         except Exception:  # noqa: BLE001 — 清除失敗不可讓背景工作停止
             logger.exception("✗ 備份暫存檔清除失敗")
 
@@ -153,6 +168,9 @@ perf_task: Optional["asyncio.Task[None]"] = None
 
 
 async def _handle_watched_photo(original_name: str) -> None:
+    # 系統自己寫入的照片（後台上傳、自拍合成）寫入前已經檢查過
+    if not photo_library.is_system_name(original_name) and not await photo_library.wait_until_readable(original_name):
+        return
     filename = await photo_library.take_in(original_name)
     if filename is None:
         return
@@ -182,6 +200,8 @@ def stop_incoming_watcher() -> None:
 async def lifespan(app: FastAPI):
     global cleanup_task, perf_task
     _validate_production_config()
+    for warning in config.ENVIRONMENT_WARNINGS:
+        logger.warning("⚠ 環境變數：%s", warning)
     auth.init(config.ACCOUNTS_FILE)
     try:
         app_state.backup_jobs.reset_work_dir()
@@ -196,6 +216,7 @@ async def lifespan(app: FastAPI):
     pickup_codes.load_photo_codes()
     photo_library.take_in_existing()
     connection_settings.reload_line_bot()
+    settings_files.check()
     verify_line_in_background()
     tunnels.load()
     loop = asyncio.get_running_loop()

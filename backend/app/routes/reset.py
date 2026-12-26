@@ -8,7 +8,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from fastapi import APIRouter, Cookie, Request
 
 from app import (
-    app_state, backup, config, connection_settings, errors, ngrok_policy,
+    app_state, backup, config, connection_settings, errors, ngrok_policy, persistence,
     photo_library, photo_stats, realtime, schemas, site_settings, storage_jobs, template_store, thumbnails, tunnels, web,
 )
 
@@ -129,6 +129,14 @@ def _reset_fonts() -> str:
     return f"已刪除 {cleared} 個字型" if cleared else "無自訂字型，略過"
 
 
+def _reset_damaged_files() -> str:
+    """損壞後另外保留的設定檔原檔（可能含憑證片段）。"""
+    folder = config.STORAGE_DIR / persistence.DAMAGED_DIR_NAME
+    removed = _delete_files_in(folder) if folder.is_dir() else 0
+    persistence.clear_damaged()
+    return "已清除" if removed else "沒有損壞的設定檔，略過"
+
+
 def _delete_previous(names: List[str]) -> str:
     """刪除還原備份時保留的舊資料；其中一份刪不掉時仍繼續刪其他的。"""
     deleted, failures = 0, []
@@ -159,6 +167,7 @@ _RESET_STEPS: Tuple[Tuple[str, Callable[[], str]], ...] = (
     ("photo_stats", _reset_stats),
     ("selfie", _reset_selfie),
     ("custom_fonts", _reset_fonts),
+    ("damaged_files", _reset_damaged_files),
 )
 
 
