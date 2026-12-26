@@ -162,6 +162,31 @@ sudo cat /opt/photobooth-core/backend/logs/initial-admin-password.txt
 
 > 從舊版升級：舊版會把隨機密碼寫進日誌。後台「系統日誌」檢視與下載時已自動遮蔽那一行，但舊的日誌檔本身仍有原文；admin 改過密碼後那組密碼就已失效，想清乾淨可執行 `sudo sed -i 's/\(管理員密碼（請立即保存）：\).*/\1***/' /opt/photobooth-core/backend/logs/photobooth.log*`。
 
+### 2.7 admin 首次設定兩步驟驗證
+
+`admin` 輸入密碼後，登入頁會要求**設定授權碼**。設定過程會顯示金鑰與復原碼，請用 HTTPS 網址或下面的 SSH 通道進行。
+
+1. 手機安裝驗證器 App，並確認主機時間正確（`timedatectl` 顯示 `System clock synchronized: yes`）。
+2. 以服務帳號產生授權碼，服務不需停止。授權碼 15 分鐘內有效、只能用一次，再執行一次就會作廢前一組。請勿傳給別人。
+
+   ```bash
+   cd /opt/photobooth-core/backend
+   sudo -u photobooth ../.venv/bin/python -m app.settings_cli mfa-setup-code
+   ```
+
+3. 在登入頁輸入授權碼，掃描 QR code，再輸入手機顯示的 6 位數字。
+4. 下載或抄下 10 組復原碼並離線保存。
+
+主金鑰會自動建立在 storage 實際位置的旁邊，照本指南設定時是 `/var/lib/photobooth/data/.photobooth-secrets`（可用 `MFA_SECRETS_DIR` 改位置；上一層資料夾要存在且服務帳號可寫，或自行先以服務帳號擁有、權限 `0700` 建立）。它**不會**進備份；換主機時的處理見[備份說明](../docs/backup.md#還原與兩步驟驗證)。隨時可以檢查，這個指令只檢查、不修改：
+
+```bash
+sudo -u photobooth ../.venv/bin/python -m app.settings_cli mfa-check
+```
+
+環境變數檔有設定 `MFA_SECRETS_DIR` 時，指令也要帶上同一個值，否則會找不到資料夾：`sudo -u photobooth MFA_SECRETS_DIR=/你的/路徑 ../.venv/bin/python -m app.settings_cli …`。
+
+### 2.8 從自己的電腦進後台
+
 伺服器沒有桌面也能先登入後台：在**你自己的電腦**開 SSH 通道，再用瀏覽器開 `http://localhost:8000/admin`（建議 Chrome 或 Firefox，`Secure` Cookie 在 `http://localhost` 上才會被接受）：
 
 ```bash
@@ -296,6 +321,8 @@ curl -s -o /dev/null -w '%{http_code}\n' https://photo.example.com/health/live
 ## 4. 上線前驗證
 
 - [ ] 從外部開 `https://photo.example.com/`、`/login`、`/app`（自拍需允許相機）都正常；瀏覽器開發者工具看 `pb_session` Cookie 有 `Secure`。
+- [ ] 對外只有 `https://` 能打開後台；`http://` 會轉址或打不開。兩步驟驗證不能代替 HTTPS，見[安全性](../docs/security.md#兩步驟驗證)。
+- [ ] `mfa-check` 全部正常；登出再登入一次，確認手機驗證碼可用，復原碼已離線保存。
 - [ ] 後台登入、上傳一張照片、用取件碼在手機取件，QR Code 網址是 `PUBLIC_BASE_URL`。
 - [ ] 後台「系統 → 系統日誌」看得到紀錄。
 - [ ] 完成第 3 節的 `X-Forwarded-For` 實測。
@@ -314,7 +341,7 @@ curl -s -o /dev/null -w '%{http_code}\n' https://photo.example.com/health/live
 | 類別 | 變數 | 在哪裡改 | 生效 |
 |---|---|---|---|
 | 只能用環境變數 | `PRODUCTION_MODE`、`SECURE_COOKIES`、`PUBLIC_BASE_URL`、`HSTS_INCLUDE_SUBDOMAINS`、`WEB_CONCURRENCY`、`TRUSTED_PROXY_IPS`、`PB_INITIAL_ADMIN_PASSWORD`（只在建立 admin 時用）、`PB_INITIAL_ADMIN_PASSWORD_FILE` | 環境變數檔 | 重啟服務 |
-| 只能用環境變數（路徑與上限） | `LOG_DIR`、`LOG_FILE_ENABLED`、`LOG_FILE_MAX_BYTES`、`LOG_FILE_BACKUP_COUNT`、`BACKUP_WORK_DIR`、`BACKUP_RESTORE_MAX_UPLOAD_BYTES`；埠號改 unit 的 `--port` | 環境變數檔／unit | 重啟服務 |
+| 只能用環境變數（路徑與上限） | `LOG_DIR`、`LOG_FILE_ENABLED`、`LOG_FILE_MAX_BYTES`、`LOG_FILE_BACKUP_COUNT`、`BACKUP_WORK_DIR`、`MFA_SECRETS_DIR`、`BACKUP_RESTORE_MAX_UPLOAD_BYTES`；埠號改 unit 的 `--port` | 環境變數檔／unit | 重啟服務 |
 | 正式環境保持預設 | `RELOAD_ADMIN_HTML=false` | — | — |
 | 憑證（兩邊都可，環境變數優先） | `NGROK_AUTHTOKEN`、`NGROK_DOMAIN`、`CLOUDFLARE_TUNNEL_TOKEN`、`CLOUDFLARE_TUNNEL_HOSTNAME`、`LINE_CHANNEL_SECRET`、`LINE_CHANNEL_ACCESS_TOKEN` | 建議環境變數檔；或後台「連線 → 外網連線（ngrok）」「Cloudflare Tunnel」「LINE BOT」 | 重啟／下次啟動隧道 |
 | 後台「安全 → 防護參數」／「系統 → 維運參數」 | `LOGIN_RATE_LIMIT`、`SELFIE_RATE_LIMIT`、`PUBLIC_RATE_LIMIT`、`PICKUP_FAIL_LIMIT`、`PICKUP_FAIL_WINDOW_SECONDS`、`PICKUP_BLOCK_DURATION_SECONDS`、`SCAN_DETECT_WINDOW_SECONDS`、`SCAN_BLOCK_THRESHOLD`、`SCAN_NOT_FOUND_THRESHOLD`、`SCAN_BLOCK_DURATION_SECONDS`／`MIN_FREE_STORAGE_BYTES`、`LOW_STORAGE_WARNING_BYTES`、`BACKUP_RESTORE_WINDOW_SECONDS`、`LOG_LEVEL` | 後台 | 立即 |
@@ -349,6 +376,21 @@ ssh -L 8000:127.0.0.1:8000 你的帳號@伺服器
 再開 `http://localhost:8000/admin`。從伺服器本機 loopback、而且**沒有任何轉送標頭**的連線不受 IP 白名單限制，網址是 `localhost`／`127.0.0.1`／`[::1]` 時在正式模式下也被視為信任來源，所以可以直接登入修正設定。經 ngrok 或反向代理進來的請求一定帶轉送標頭，不適用這個例外。
 
 如果白名單是用**環境變數**設的，上面兩種方法都改不到：請修改環境變數檔後 `sudo systemctl restart photobooth`。
+
+### 手機與復原碼都遺失
+
+還有復原碼時，用復原碼登入，再到「安全 → 帳號 → 更換手機」即可。子帳號可以請 `admin` 在同一頁重設。
+
+`admin` 兩者都遺失時，在主機上以服務帳號執行：
+
+```bash
+cd /opt/photobooth-core/backend
+sudo -u photobooth ../.venv/bin/python -m app.settings_cli reset-mfa admin
+```
+
+`admin` 的登入會在幾秒內全部失效，指令並顯示新的設定授權碼，接著依[第 2.7 節](#27-admin-首次設定兩步驟驗證)重新設定。密碼不變。這項重設會出現在系統日誌與後台總覽。
+
+後台回 503 並提到「受保護資料夾」時，先執行 `mfa-check`，依它的說明修正擁有者或權限，不必重啟服務。
 
 ---
 
@@ -398,7 +440,7 @@ sudo systemctl start photobooth
 
 ## 8. 升級
 
-1. 先在後台建立一份加密備份並下載（含 `.pbkey`）。確認**沒有**備份正在建立、也沒有還原上傳進行中：重啟會清空 `backup_work/`。
+1. 避開活動當天。先在後台建立一份加密備份並下載（含 `.pbkey`）；要能退回舊版的帳號，請勾選包含高敏感資料。確認**沒有**備份正在建立、也沒有還原上傳進行中：重啟會清空 `backup_work/`。
 2. 取得新版程式並更新依賴：
 
    ```bash
@@ -410,10 +452,23 @@ sudo systemctl start photobooth
    ```
 
 3. 看一下新版 `deploy/photobooth.service` 與本文件是否有變動；有的話同步到 `/etc/systemd/system/` 並 `sudo systemctl daemon-reload`。
-4. `sudo systemctl restart photobooth`，確認 `curl -s http://127.0.0.1:8000/health/ready` 回 200，並看 `sudo journalctl -u photobooth -n 50` 沒有錯誤；出現「無法壓縮混淆」代表步驟 2 的套件沒有更新。由後台啟動的通道（B1、C1）會自動恢復。
+4. `sudo systemctl restart photobooth`，執行 `mfa-check`（見[第 2.7 節](#27-admin-首次設定兩步驟驗證)），並確認 `curl -s http://127.0.0.1:8000/health/ready` 回 200，並看 `sudo journalctl -u photobooth -n 50` 沒有錯誤；出現「無法壓縮混淆」代表步驟 2 的套件沒有更新。由後台啟動的通道（B1、C1）會自動恢復。
 5. 重啟後所有 Session 失效，大家需重新登入（這是正常的）。
 
+**第一次升級到有兩步驟驗證的版本**：帳號與密碼不變，舊帳號會自動補上需要的欄位。`admin` 下次登入時必須完成[首次設定](#27-admin-首次設定兩步驟驗證)，請預留時間並帶著手機。子帳號照常以密碼登入。storage 若仍直接放在 root 擁有的 `backend/` 裡，服務無法建立主金鑰資料夾，後台會停止登入；請先依[第 2.3 節](#23-建立可寫目錄並設定權限)改用連結，或以 `MFA_SECRETS_DIR` 指定服務帳號可寫的位置。
+
 出問題時 `git checkout` 回舊版本、重新安裝依賴並重啟；資料格式有變動時，用步驟 1 的備份還原。
+
+### 退回沒有兩步驟驗證的舊版
+
+**這等同停用兩步驟驗證**：舊版會忽略帳號檔裡的相關欄位，只靠密碼登入，新版無法阻擋。請照順序操作：
+
+1. 停止 ngrok 與 Cloudflare Tunnel，並關閉反向代理或防火牆上的對外連線。
+2. 在環境變數檔以 `ADMIN_ALLOWED_NETWORKS` 把後台限制在可信任的區域網路。
+3. 從外部網路確認打不開 `/login`，再 `git checkout` 舊版、安裝依賴並重啟。
+4. 問題修正後更新回新版，確認 `admin` 登入仍需要驗證碼，才重新對外開放。
+
+舊版可以直接讀取新版的 `accounts.json`，不必還原備份，照片與設定也不受影響。舊版改過密碼或帳號後，再更新時已開啟的兩步驟驗證仍然保留；在舊版期間新增的帳號會自動補上欄位。不要刪除 `.photobooth-secrets`，否則更新回來後手機驗證碼無法使用。
 
 ---
 
@@ -435,7 +490,8 @@ Windows 範本尚未在實際的 Windows 服務環境驗證過，正式使用前
 2. 為服務帳號設定[第 2.4 節](#24-環境變數檔)的環境變數（系統內容 → 環境變數，或服務監督器的設定），不要寫進指令碼。
 3. [`start-service.ps1`](start-service.ps1) 是非互動式啟動範本（單一 worker、只聽 `127.0.0.1`、埠讀 `PORT`），交給 Windows 服務監督器（例如 NSSM 或工作排程器）執行，並設定自動重啟、受限帳號與 stdout/stderr 輪替。依系統政策設定 PowerShell 執行原則。
 4. 不要用互動式的 `start.bat` 當正式服務（它聽 `0.0.0.0`）。
-5. 對外連線、`TRUSTED_PROXY_IPS` 實測、備份、升級與救援流程與 Linux 相同；指令裡的 `../.venv/bin/python` 換成 `..\python\python.exe`。
+5. `mfa-setup-code`、`reset-mfa` 與 `mfa-check` 要以**執行服務的同一個 Windows 帳號**執行（例如 `runas /user:服務帳號 powershell`），否則指令會拒絕執行。主金鑰資料夾只允許該帳號、SYSTEM 與 Administrators；服務改用別的帳號後，`mfa-check` 會指出權限不符。
+6. 對外連線、`TRUSTED_PROXY_IPS` 實測、備份、升級與救援流程與 Linux 相同；指令裡的 `../.venv/bin/python` 換成 `..\python\python.exe`。
 
 ---
 

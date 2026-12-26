@@ -395,6 +395,7 @@
         // Re-sync theme label text with current language
         document.getElementById('themeLabel').textContent = _theme === 'dark' ? t('toolbar.dark') : t('toolbar.light');
         renderServiceStates();
+        renderMfa();
         translateTemplateCards();
     }
 

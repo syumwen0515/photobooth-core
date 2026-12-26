@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 from fastapi import FastAPI
 
 from app import (
-    app_state, auth, backup, config, connection_settings, line_bot,
+    app_state, auth, backup, config, connection_settings, line_bot, master_key, mfa_accounts, mfa_limits, mfa_tickets,
     photo_library, photo_stats, pickup_codes, rate_limits, realtime, scan_guard, settings_files, thumbnails, tunnels,
 )
 from app.watcher import start_watcher
@@ -41,6 +41,8 @@ async def _session_cleanup_task() -> None:
         pickup_codes.cleanup_pickup_records(now)
         scan_guard.cleanup_scan_records(now)
         auth.cleanup_failed_logins()
+        mfa_tickets.cleanup()
+        mfa_limits.cleanup()
         app_state.backup_jobs.expire()
         await _remove_orphan_thumbs()
 
@@ -55,6 +57,19 @@ async def _remove_orphan_thumbs() -> None:
         return
     if removed:
         logger.info(f"✓ 已清理 {removed} 個沒有原圖的縮圖")
+
+
+async def _session_watch_task() -> None:
+    """其他程序（伺服器指令）改過帳號時，讓閒置的後台連線也在幾秒內失效，並記下重設。"""
+    while True:
+        try:
+            await realtime.manager.disconnect_revoked()
+            mfa_accounts.report_server_changes()  # 啟動時先記下現況，之後的重設才不會漏報
+        except auth.AccountsUnavailableError:
+            pass  # 連線已經關閉；帳號資料恢復後才繼續比對
+        except Exception:  # noqa: BLE001 — 檢查失敗不可讓背景工作停止
+            logger.exception("✗ 登入狀態檢查失敗")
+        await asyncio.sleep(config.SESSION_CHECK_INTERVAL_SECONDS)
 
 
 perf_history: "deque[Dict[str, Any]]" = deque(maxlen=config.PERF_HISTORY_SIZE)
@@ -202,6 +217,7 @@ async def lifespan(app: FastAPI):
     _validate_production_config()
     for warning in config.ENVIRONMENT_WARNINGS:
         logger.warning("⚠ 環境變數：%s", warning)
+    master_key.prepare()
     auth.init(config.ACCOUNTS_FILE)
     try:
         app_state.backup_jobs.reset_work_dir()
@@ -226,7 +242,7 @@ async def lifespan(app: FastAPI):
     tasks = [
         cleanup_task, perf_task,
         loop.create_task(_backup_housekeeping_task()), loop.create_task(_system_settings_watch_task()),
-        loop.create_task(_tunnel_watch_task()),
+        loop.create_task(_tunnel_watch_task()), loop.create_task(_session_watch_task()),
     ]
     logger.info("✓ 拍貼機服務啟動完成")
     yield

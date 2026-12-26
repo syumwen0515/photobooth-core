@@ -7,6 +7,8 @@ from unittest.mock import patch
 import pytest
 from fastapi.testclient import TestClient
 
+from mfa_helpers import finish_admin_setup
+
 from app import app_state, auth, config, main, rate_limits, site_settings
 from app.runtime_settings import RuntimeSettings
 from app.audit_log import AuditLog, clean_text
@@ -198,12 +200,17 @@ def test_login_success_failure_and_logout(audit):
                        headers=headers).status_code == 401
     assert client.post("/api/auth/login", json={"username": "admin", "password": PASSWORD},
                        headers=headers).status_code == 200
+    secret, codes = finish_admin_setup(client)
     headers = {"X-CSRF-Token": client.get("/api/auth/csrf").json()["token"]}  # 登入後換新 token
     assert client.post("/api/auth/logout", headers=headers).status_code == 200
     entries = _entries(audit)
     assert [(e["action"], e["actor"], e["result"]) for e in entries] == [
-        ("登入", "admin", "denied"), ("登入", "admin", "ok"), ("登出", "admin", "ok"),
+        ("登入", "admin", "denied"), ("登入", "admin", "ok"), ("輸入設定授權碼", "admin", "ok"),
+        ("取得兩步驟驗證設定", "admin", "ok"), ("首次設定兩步驟驗證", "admin", "ok"), ("登出", "admin", "ok"),
     ]
+    assert entries[1]["detail"] == {"result": "密碼正確，等待第二步"}
+    written = audit.path.read_text(encoding="utf-8")
+    assert not any(value in written for value in (secret, *codes))
     assert all(e["ip"] == "192.0.2.44" for e in entries)
     assert PASSWORD not in audit.path.read_text(encoding="utf-8")
 

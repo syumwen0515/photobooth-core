@@ -38,9 +38,10 @@ async def create_admin_backup(
     # 下載備份等同取得所有照片與設定：再次確認密碼
     await web.confirm_password(username, body.password)
     loop = asyncio.get_running_loop()
-    storage_jobs.require_idle()
     try:
-        job = app_state.backup_jobs.prepare(username, body.include_sensitive)
+        async with web.sensitive_change(pb_session):
+            storage_jobs.require_idle()
+            job = app_state.backup_jobs.prepare(username, body.include_sensitive)
     except BackupBusyError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
     except ValueError as exc:
@@ -262,8 +263,9 @@ async def confirm_restore(
         space = await asyncio.get_running_loop().run_in_executor(None, _restore_space, ready)
         if space["problem"]:
             raise HTTPException(status_code=409, detail=space["problem"])
-    storage_jobs.require_idle(request)
-    pending = app_state.restore_jobs.claim(pending_id, username)
+    async with web.sensitive_change(pb_session):
+        storage_jobs.require_idle(request)
+        pending = app_state.restore_jobs.claim(pending_id, username)
     if pending is None:
         raise HTTPException(status_code=404, detail="找不到已驗證的備份，請重新上傳")
     app_state.restore_task = asyncio.create_task(restore_flow.run_restore(pending, pending.key, username, request))
@@ -283,6 +285,8 @@ async def delete_previous_storage(
 ) -> Dict[str, str]:
     username = web.require_super_admin(pb_session, "僅 admin 可管理還原前資料")
     await web.confirm_password(username, body.password)
+    async with web.sensitive_change(pb_session):
+        pass  # 刪除較久，只在開始前確認登入仍有效
     try:
         await asyncio.get_running_loop().run_in_executor(None, backup.delete_pre_restore_dir, name, config.STORAGE_DIR)
     except ValueError as exc:

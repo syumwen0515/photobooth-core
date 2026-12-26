@@ -3,11 +3,15 @@
 執行方式見 README「瀏覽器測試」。不在 tests/ 內，一般的 pytest tests 不需要安裝瀏覽器。
 """
 
+import base64
+import hashlib
+import hmac
 import io
 import os
 import re
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import time
@@ -15,6 +19,7 @@ import urllib.request
 from contextlib import contextmanager
 from pathlib import Path
 
+import httpx2
 import pytest
 from PIL import Image, ImageDraw
 from playwright.sync_api import sync_playwright
@@ -30,13 +35,74 @@ def _free_port() -> int:
         return sock.getsockname()[1]
 
 
+def time_step() -> int:
+    return int(time.time() // 30)
+
+
+def totp(secret: str) -> str:
+    """手機驗證器的算法（RFC 6238），刻意不使用程式自己的那一份。"""
+    key = base64.b32decode(secret + "=" * (-len(secret) % 8))
+    digest = hmac.digest(key, struct.pack(">Q", time_step()), hashlib.sha1)
+    offset = digest[-1] & 15
+    return f"{(struct.unpack('>I', digest[offset:offset + 4])[0] & 0x7FFFFFFF) % 1_000_000:06}"
+
+
+class Admin:
+    """一份服務的 admin：像真人一樣保管驗證器金鑰與復原碼。"""
+
+    def __init__(self, url: str, root: Path, env: dict):
+        self.url, self.root, self.env = url, root, env
+        self.secret, self.recovery_codes, self.last_step = "", [], 0
+
+    def cli(self, *args: str) -> str:
+        result = subprocess.run(
+            [sys.executable, "-m", "app.settings_cli", *args], cwd=self.root, env=self.env,
+            capture_output=True, text=True, encoding="utf-8", timeout=60, check=False,
+        )
+        assert result.returncode == 0, result.stderr
+        return result.stdout
+
+    def setup_code(self) -> str:
+        return re.search(r"授權碼：([0-9A-Z-]+)", self.cli("mfa-setup-code"))[1]
+
+    def totp(self) -> str:
+        """目前的驗證碼；同一組不能用兩次，已經用過就等驗證器產生下一組。"""
+        while time_step() <= self.last_step:
+            time.sleep(0.5)
+        self.last_step = time_step()
+        return totp(self.secret)
+
+    def second_factor(self) -> dict:
+        """不必等待的第二步：驗證碼用過時改用復原碼。"""
+        if time_step() > self.last_step or not self.recovery_codes:
+            return {"code": self.totp()}
+        return {"recovery_code": self.recovery_codes.pop()}
+
+    def set_up(self) -> None:
+        with httpx2.Client(base_url=self.url, timeout=30) as client:
+            def post(path, **body):
+                token = client.get("/api/auth/csrf").json()["token"]
+                response = client.post(path, json=body, headers={"X-CSRF-Token": token})
+                assert response.status_code == 200, response.text
+                return response.json()
+
+            post("/api/auth/login", username="admin", password=ADMIN_PASSWORD)
+            post("/api/auth/mfa/setup-code", code=self.setup_code())
+            self.secret = post("/api/auth/mfa/setup")["secret"]
+            self.recovery_codes = post("/api/auth/mfa/setup/confirm", code=self.totp())["recovery_codes"]
+
+
+ADMINS: dict[str, Admin] = {}
+
+
 @contextmanager
-def run_server(root: Path):
+def run_server(root: Path, set_up_admin: bool = True):
     """storage 固定在程式旁邊，所以複製一份 app/ 到暫存資料夾，不碰開發機上的資料。"""
     shutil.copytree(BACKEND / "app", root / "app", ignore=shutil.ignore_patterns("__pycache__"))
     port = _free_port()
     env = {
         **os.environ, "PB_INITIAL_ADMIN_PASSWORD": ADMIN_PASSWORD, "LOG_DIR": str(root / "logs"),
+        "MFA_SECRETS_DIR": str(root / "private"),
         "SECURE_COOKIES": "false", "PYTHONIOENCODING": "utf-8",
         "RELOAD_ADMIN_HTML": "false",  # 測試實際送給瀏覽器的壓縮版
         "LOGIN_RATE_LIMIT": "100",  # 所有測試從同一個 IP 登入，預設每分鐘 10 次不夠用
@@ -58,6 +124,9 @@ def run_server(root: Path):
                 if process.poll() is not None or time.monotonic() > deadline:
                     pytest.fail("服務沒有啟動：\n" + log_path.read_text(encoding="utf-8", errors="replace")[-3000:])
                 time.sleep(0.2)
+        ADMINS[url] = Admin(url, root, env)
+        if set_up_admin:
+            ADMINS[url].set_up()
         yield url
     finally:
         process.terminate()
@@ -107,13 +176,31 @@ def new_page(browser, server):
     assert not problems, "\n".join(problems)
 
 
+def admin_of(page) -> Admin:
+    return ADMINS[re.match(r"https?://[^/]+", page.url)[0]]
+
+
+def fill_second_factor(page, factor: dict) -> None:
+    page.wait_for_selector("#codeForm:visible")
+    if "recovery_code" in factor:
+        page.click("#recoveryToggle")
+    page.fill("#secondCode", *factor.values())
+    page.click("#codeForm button[type=submit]")
+
+
 def log_in(page) -> None:
     # 外部字型不會載入完成，所以只等 DOM
     page.goto("/login", wait_until="domcontentloaded")
     page.fill("#username", "admin")
     page.fill("#password", ADMIN_PASSWORD)
     page.click("#loginBtn")
+    factor = admin_of(page).second_factor()
+    fill_second_factor(page, factor)
     page.wait_for_url("**/admin*", wait_until="domcontentloaded")
+    if "recovery_code" in factor:  # 用復原碼登入會先到帳號頁
+        page.wait_for_selector("#page-accounts:visible")
+        page.goto("about:blank")
+        page.goto("/admin", wait_until="domcontentloaded")
     page.wait_for_selector("#page-overview:visible")
 
 
@@ -152,6 +239,18 @@ def photo_file(color="teal") -> dict:
     return {"name": f"{color}.jpg", "mimeType": "image/jpeg", "buffer": buffer.getvalue()}
 
 
+def api_log_in(api, url: str) -> dict:
+    """不開頁面登入，回傳之後修改資料要帶的標頭。"""
+    def headers():
+        return {"X-CSRF-Token": api.get("/api/auth/csrf").json()["token"]}
+
+    login = api.post("/api/auth/login", data={"username": "admin", "password": ADMIN_PASSWORD}, headers=headers())
+    assert login.ok, login.text()
+    verified = api.post("/api/auth/mfa/verify", data=ADMINS[url].second_factor(), headers=headers())
+    assert verified.ok, verified.text()
+    return headers()
+
+
 def _template_png(slots: int) -> bytes:
     image = Image.new("RGBA", (600, 900), (150, 40, 50, 255))
     draw = ImageDraw.Draw(image)
@@ -168,10 +267,7 @@ def selfie_event(browser, server):
     """上傳一個三格模板並開放自拍與公開相簿。"""
     context = browser.new_context(base_url=server)
     api = context.request
-    headers = {"X-CSRF-Token": api.get("/api/auth/csrf").json()["token"]}
-    login = api.post("/api/auth/login", data={"username": "admin", "password": ADMIN_PASSWORD}, headers=headers)
-    assert login.ok, login.text()
-    headers = {"X-CSRF-Token": api.get("/api/auth/csrf").json()["token"]}
+    headers = api_log_in(api, server)
     file = {"name": "三格.png", "mimeType": "image/png", "buffer": _template_png(3)}
     for response in (
         api.post("/api/admin/templates", multipart={"file": file}, headers=headers),

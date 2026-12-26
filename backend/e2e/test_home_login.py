@@ -7,7 +7,7 @@ import pytest
 from PIL import Image
 from playwright.sync_api import expect
 
-from conftest import ADMIN_PASSWORD, log_in
+from conftest import ADMIN_PASSWORD, admin_of, fill_second_factor, log_in
 
 PHONE = {"width": 390, "height": 844}
 BLOCK_STORAGE = "Object.defineProperty(window, 'localStorage', { get() { throw new DOMException('denied', 'SecurityError'); } });"
@@ -186,11 +186,20 @@ def test_login_explains_errors_and_returns_to_the_same_page(new_page):
     expect(error).to_contain_text("連不到伺服器")
     page.unroute("**/api/auth/login")
     page.fill("#password", ADMIN_PASSWORD)
+    page.route("**/api/auth/mfa/stage", lambda route: route.fulfill(json={"stage": None}))
+    page.click("#loginBtn")
+    expect(error).to_contain_text("Cookie")  # 密碼正確但瀏覽器不留 Cookie
+    page.unroute("**/api/auth/mfa/stage")
+    page.click("#loginBtn")
     page.route("**/api/auth/me", lambda route: route.fulfill(status=401, json={"detail": ""}))
-    page.click("#loginBtn")
-    expect(error).to_contain_text("Cookie")  # 登入成功但瀏覽器不留 Cookie
+    fill_second_factor(page, admin_of(page).second_factor())
+    expect(error).to_contain_text("Cookie")  # 第二步完成後同樣說明
     page.unroute("**/api/auth/me")
+    page.click("#codeForm button[type=submit]")
+    expect(error).to_contain_text("請重新輸入密碼")
+    page.fill("#password", ADMIN_PASSWORD)
     page.click("#loginBtn")
+    fill_second_factor(page, {"code": admin_of(page).totp()})
     page.wait_for_selector("#page-backup:visible")
 
     # 服務重開或逾時：瀏覽器還帶著舊的 Cookie

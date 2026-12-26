@@ -52,6 +52,7 @@ Windows 請照樣保留引號，否則數字後面會多一個空格。ngrok 會
 | `PICKUP_FAIL_LIMIT` | `30` | 同一 IP 在時間窗內輸入錯誤取件碼幾次後暫停取件查詢（後台可調） |
 | `PICKUP_FAIL_WINDOW_SECONDS` | `600` | 上述錯誤次數的計算時間窗（後台可調） |
 | `PICKUP_BLOCK_DURATION_SECONDS` | `900` | 暫停取件查詢多久（後台可調） |
+| `MFA_SECRETS_DIR` | storage 實際位置旁的 `.photobooth-secrets` | 兩步驟驗證的主金鑰、設定授權碼與帳號鎖所在的資料夾，不可放在 storage 內。不存在時會自動建立，並設成只有服務帳號可用；它的上一層資料夾必須已經存在，而且服務帳號可寫。詳見[部署指南](../deploy/README.md#27-admin-首次設定兩步驟驗證) |
 | `BACKUP_RESTORE_WINDOW_SECONDS` | `3600`（60 分鐘） | 後台還原從開始上傳起，上傳完備份檔並送出金鑰檔的時限；網路慢或備份很大時調高（後台可調） |
 | `BACKUP_RESTORE_MAX_UPLOAD_BYTES` | `53687091200`（50 GiB） | 後台上傳還原的備份檔大小上限 |
 | `BACKUP_WORK_DIR` | `backend/backup_work` | 後台建立備份與還原上傳（`restore/` 子目錄）的暫存目錄，必須在 storage 之外；啟動時會清空。需有足夠空間容納一份完整備份，還原約需備份大小的三倍 |
@@ -96,6 +97,8 @@ cd /path/to/photobooth-core/backend
 ../.venv/bin/python -m app.settings_cli reset KEY ...   # 把指定參數恢復預設
 ```
 
+手機與復原碼都遺失時，重設兩步驟驗證的指令見[部署指南第 6 節](../deploy/README.md#手機與復原碼都遺失)。
+
 執行中的服務每 5 秒檢查一次設定檔，被修改時自動套用，不需重新啟動。也可以用 SSH 通道直接連到服務的埠（`ssh -L 8000:127.0.0.1:8000 user@server`，再開 `http://localhost:8000/admin`）：TCP 來源為 127.0.0.1／::1 且沒有任何轉送標頭的連線，白名單一律放行；網址是 `localhost`／`127.0.0.1`／`[::1]` 時，即使 `PRODUCTION_MODE=true` 也視為信任來源，可正常登入操作。經 ngrok 或反向代理轉送的請求一定帶轉送標頭，不適用此例外。若白名單是由環境變數設定，請改環境變數後重新啟動服務。這些清單型環境變數只要有設定（即使是空字串）就以環境變數為準。
 
 ## 上傳大小上限
@@ -109,6 +112,7 @@ backend/
 ├── logs/                      # 系統日誌與操作紀錄（LOG_DIR，不進備份）
 ├── backup_work/               # 備份與還原的暫存（BACKUP_WORK_DIR，啟動時清空）
 ├── .storage-pre-restore-*/    # 還原前保留的舊資料（不會自動刪除）
+├── .photobooth-secrets/       # 兩步驟驗證的主金鑰（MFA_SECRETS_DIR，不進備份）
 └── storage/
     ├── incoming/              # 相機照片輸入資料夾
     ├── bg/                    # 首頁底圖（bg.jpg + bg.webp）

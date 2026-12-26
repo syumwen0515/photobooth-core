@@ -13,10 +13,11 @@ atexit.register(shutil.rmtree, _test_root, ignore_errors=True)
 os.environ["PB_TEST_STORAGE_DIR"] = str(_test_root / "storage")
 os.environ["LOG_DIR"] = str(_test_root / "logs")
 os.environ["BACKUP_WORK_DIR"] = str(_test_root / "backup_work")
+os.environ["MFA_SECRETS_DIR"] = str(_test_root / "secrets")
 # 測試比對的是原始碼；送給瀏覽器的壓縮版由 test_page_minify.py 與 e2e/ 檢查
 os.environ["RELOAD_ADMIN_HTML"] = "true"
 
-from app import auth, photo_stats  # noqa: E402
+from app import auth, master_key, mfa_limits, mfa_tickets, photo_stats  # noqa: E402
 
 
 def _project_data() -> dict:
@@ -47,3 +48,30 @@ def _isolated_photo_stats(monkeypatch):
     """測試拍的照片不計入其他測試看到的活動統計。"""
     monkeypatch.setattr(photo_stats, "_cache", photo_stats._empty())
     monkeypatch.setattr(photo_stats, "_save", lambda: None)
+
+
+@pytest.fixture(autouse=True)
+def _mfa_state():
+    """服務啟動時會準備好的主金鑰資料夾；次數限制與登入途中的憑證不帶到下一個測試。"""
+    master_key.prepare()
+    yield
+    mfa_limits.clear()
+    mfa_tickets.clear()
+
+
+@pytest.fixture(autouse=True)
+def _sessions_have_accounts(tmp_path, monkeypatch):
+    """測試直接以名稱建立登入時，先補上帳號：正式程式不接受沒有帳號的登入，這裡不能因此放寬檢查。"""
+    if auth._ACCOUNTS_FILE is None or not auth._ACCOUNTS_FILE.parent.is_dir():
+        monkeypatch.setattr(auth, "_ACCOUNTS_FILE", tmp_path / "accounts.json")
+    create_session = auth.create_session
+
+    def with_account(identity):
+        if isinstance(identity, str):
+            with auth.edit_accounts() as edit:
+                if edit.find(identity) is None:
+                    edit.accounts.append({"username": identity, "password_hash": "-", "salt": "-", "algo": "pbkdf2"})
+                    edit.save()
+        return create_session(identity)
+
+    monkeypatch.setattr(auth, "create_session", with_account)

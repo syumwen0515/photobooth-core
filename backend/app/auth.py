@@ -1,4 +1,11 @@
+"""帳號、密碼與登入狀態。
+
+每個帳號有不變的 user_id 與只增不減的 auth_version。登入時記下兩者，之後每次使用都和帳號檔比對：
+改密碼、改 MFA 或在伺服器上重設會讓版本加 1，舊的登入（包含其他程序改的）就在下一次檢查時失效。
+"""
+
 import base64
+import contextlib
 import hashlib
 import hmac
 import json
@@ -6,10 +13,12 @@ import logging
 import os
 import secrets
 import sys
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Optional
+from typing import Any, Dict, Iterator, NamedTuple, Optional
 
+from app import account_lock, mfa_codes, private_dir
 from app.config import (
     ACCOUNT_NAME_PATTERN,
     ACCOUNT_PASSWORD_MIN_LENGTH,
@@ -35,12 +44,39 @@ _FAILED_LOGINS_MAX_ENTRIES = 10_000
 
 _PBKDF2_ITERATIONS = 260_000
 _DUMMY_SALT = secrets.token_hex(16)
+_FILE_RETRIES = 50 if os.name == "nt" else 1  # Windows：檔案正被另一個程序讀取或替換時稍等再試
+_FILE_RETRY_SECONDS = 0.02
+
+
+class AccountsUnavailableError(RuntimeError):
+    """帳號檔無法讀取或內容損壞：拒絕所有需要登入的操作，不沿用舊資料。"""
+
+
+class SessionRevokedError(RuntimeError):
+    """操作執行前，這個登入已經失效。"""
+
+
+class Identity(NamedTuple):
+    """通過驗證當時的帳號與版本。"""
+    username: str
+    user_id: str
+    auth_version: int
+
+
+def use_file(accounts_file: Path) -> None:
+    """指定帳號檔，不建立也不修改；伺服器指令使用。"""
+    global _ACCOUNTS_FILE
+    _ACCOUNTS_FILE = accounts_file
 
 
 def init(accounts_file: Path) -> None:
-    global _ACCOUNTS_FILE
-    _ACCOUNTS_FILE = accounts_file
-    _ensure_default_account()
+    use_file(accounts_file)
+    try:
+        _ensure_default_account()
+        _assign_missing_ids()
+    except (private_dir.PrivateDirError, account_lock.AccountLockError) as exc:
+        # 客人拍照與取件不需要帳號，服務照常啟動；後台登入會被拒絕，直到在主機上修正
+        logger.error("✗ 帳號資料無法更新，後台暫時不能登入：%s", exc)
     _cleanup_stale_initial_password_file()
 
 
@@ -71,40 +107,218 @@ def _verify_password(password: str, account: dict) -> bool:
     return hmac.compare_digest(account["password_hash"], _hash_password_sha256(password, account["salt"]))
 
 
-def _upgrade_to_pbkdf2(username: str, password: str) -> None:
-    """舊 SHA-256 帳號登入成功後，靜默升級為 PBKDF2。"""
-    accounts = _load_accounts()
-    for acc in accounts:
-        if acc["username"] == username and acc.get("algo", "sha256") == "sha256":
-            acc["salt"] = secrets.token_hex(16)
-            acc["password_hash"] = _hash_password_pbkdf2(password, acc["salt"])
-            acc["algo"] = "pbkdf2"
-            _save_accounts(accounts)
-            return
+def _upgrade_account(verified: dict, password: str) -> Optional[dict]:
+    """登入成功後補齊舊帳號：SHA-256 升級為 PBKDF2，並補上 user_id。驗證後帳號已被改過時回傳 None。"""
+    upgraded = new_password_fields(password)
+    with edit_accounts() as edit:
+        account = edit.find(verified["username"])
+        if account is None or account["password_hash"] != verified["password_hash"]:
+            return None
+        if account.get("algo", "sha256") == "sha256":
+            account.update(upgraded)
+        edit.save()
+        return account
+
+
+def new_password_fields(password: str) -> dict:
+    salt = secrets.token_hex(16)
+    return {"password_hash": _hash_password_pbkdf2(password, salt), "salt": salt, "algo": "pbkdf2"}
 
 
 # ── 帳號持久化 ───────────────────────────────────────────────
 
-def _load_accounts() -> list:
-    if not _ACCOUNTS_FILE or not _ACCOUNTS_FILE.exists():
-        return []
+def _valid_mfa(mfa: Any) -> bool:
+    if mfa is None:
+        return True
+    return (
+        isinstance(mfa, dict)
+        and isinstance(mfa.get("secret"), dict)
+        and type(mfa.get("last_step")) is int
+        and isinstance(mfa.get("recovery"), list)
+        and all(mfa_codes.valid_hash_record(record) for record in mfa["recovery"])
+    )
+
+
+def _valid_account(account: Any) -> bool:
+    """MFA 或版本資料壞掉時整份視為無效，不可當成「沒有開啟 MFA」。"""
+    if not isinstance(account, dict):
+        return False
+    version = account.get("auth_version", 1)
+    return (
+        all(isinstance(account.get(field), str) for field in ("username", "password_hash", "salt"))
+        and isinstance(account.get("user_id", ""), str)
+        and type(version) is int and version >= 1
+        and _valid_mfa(account.get("mfa"))
+    )
+
+
+def parse_accounts(raw: bytes) -> list:
     try:
-        accounts = json.loads(_ACCOUNTS_FILE.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+        accounts = json.loads(raw.decode("utf-8"))
+    except (ValueError, RecursionError) as exc:
         logger.error("無法讀取帳號資料，拒絕初始化新帳號: %s", exc)
-        raise RuntimeError("帳號資料無法讀取，請先從備份復原") from exc
-    if not isinstance(accounts, list) or any(
-        not isinstance(account, dict)
-        or any(not isinstance(account.get(field), str) for field in ("username", "password_hash", "salt"))
-        for account in accounts
-    ):
+        raise AccountsUnavailableError("帳號資料無法讀取，請先從備份復原") from exc
+    if not isinstance(accounts, list) or not all(_valid_account(account) for account in accounts):
         logger.error("帳號資料格式無效，拒絕初始化新帳號")
-        raise RuntimeError("帳號資料格式無效，請先從備份復原")
+        raise AccountsUnavailableError("帳號資料格式無效，請先從備份復原")
     return accounts
 
 
+def _stamp(info: os.stat_result) -> tuple:
+    return (info.st_mtime_ns, info.st_size, info.st_ino)
+
+
+def _read_accounts_file() -> tuple:
+    """回傳 (檔案戳記, 帳號)。檔案整份替換，所以從同一個開啟的檔案取得的戳記與內容一定相符。"""
+    for attempt in range(_FILE_RETRIES):
+        try:
+            with open(_ACCOUNTS_FILE, "rb") as source:
+                return _stamp(os.fstat(source.fileno())), parse_accounts(source.read())
+        except PermissionError:
+            if attempt == _FILE_RETRIES - 1:
+                raise
+            time.sleep(_FILE_RETRY_SECONDS)
+    raise AssertionError("unreachable")
+
+
+def _load_accounts() -> list:
+    if not _ACCOUNTS_FILE:
+        return []
+    try:
+        return _read_accounts_file()[1]
+    except FileNotFoundError:
+        return []
+    except OSError as exc:
+        logger.error("無法讀取帳號資料，拒絕初始化新帳號: %s", exc)
+        raise AccountsUnavailableError("帳號資料無法讀取，請先從備份復原") from exc
+
+
+class _Snapshot(NamedTuple):
+    path: Path
+    stamp: tuple
+    accounts: Dict[str, dict]
+
+
+_snapshot: Optional[_Snapshot] = None
+
+
+def current_accounts() -> Dict[str, dict]:
+    """目前的帳號（名稱 → 資料）。每次都查詢檔案狀態，其他程序改過就重新讀取；讀不到時拋出例外。"""
+    global _snapshot
+    try:
+        if not _ACCOUNTS_FILE:
+            raise FileNotFoundError("帳號資料尚未載入")
+        cached = _snapshot
+        if cached and cached.path == _ACCOUNTS_FILE and cached.stamp == _stamp(os.stat(_ACCOUNTS_FILE)):
+            return cached.accounts
+        stamp, accounts = _read_accounts_file()
+    except OSError as exc:
+        raise AccountsUnavailableError("帳號資料暫時無法讀取，請稍後再試") from exc
+    _snapshot = _Snapshot(_ACCOUNTS_FILE, stamp, {account["username"]: account for account in accounts})
+    return _snapshot.accounts
+
+
 def _save_accounts(accounts: list) -> None:
-    atomic_write_json(_ACCOUNTS_FILE, accounts)
+    global _snapshot
+    for account in accounts:
+        if not account.get("user_id"):
+            account["user_id"] = secrets.token_hex(16)
+        account.setdefault("auth_version", 1)
+    for attempt in range(_FILE_RETRIES):
+        try:
+            atomic_write_json(_ACCOUNTS_FILE, accounts)
+            break
+        except PermissionError:
+            if attempt == _FILE_RETRIES - 1:
+                raise
+            time.sleep(_FILE_RETRY_SECONDS)
+    _snapshot = None
+
+
+class AccountEdit:
+    """持有帳號鎖期間的帳號資料；save() 之後才寫回檔案。"""
+
+    def __init__(self, accounts: list) -> None:
+        self.accounts = accounts
+
+    def find(self, username: str) -> Optional[dict]:
+        return next((account for account in self.accounts if account["username"] == username), None)
+
+    def current(self, identity: Identity) -> dict:
+        """identity 對應的帳號；驗證之後帳號改變過就拒絕。"""
+        account = self.find(identity.username)
+        if account is None or identity_of(account) != identity:
+            raise SessionRevokedError("登入已失效，請重新登入")
+        return account
+
+    def save(self) -> None:
+        _save_accounts(self.accounts)
+
+
+@contextlib.contextmanager
+def edit_accounts(operator: Optional[Identity] = None) -> Iterator[AccountEdit]:
+    """改帳號的唯一入口：在跨程序鎖內重新讀取，並確認操作者的登入仍然有效。會等待，不可在事件迴圈中呼叫。"""
+    with account_lock.hold():
+        edit = AccountEdit(_load_accounts())
+        if operator is not None:
+            edit.current(operator)
+        yield edit
+
+
+def identity_of(account: dict) -> Identity:
+    return Identity(account["username"], account.get("user_id", ""), account.get("auth_version", 1))
+
+
+def bump_version(account: dict) -> None:
+    account["auth_version"] = account.get("auth_version", 1) + 1
+
+
+def find_account(username: str) -> Optional[dict]:
+    """目前的帳號資料，只供讀取。"""
+    return current_accounts().get(username)
+
+
+def is_current(identity: Identity) -> bool:
+    account = find_account(identity.username)
+    return account is not None and bool(identity.user_id) and identity_of(account) == identity
+
+
+def _assign_missing_ids() -> None:
+    if all(account.get("user_id") and "auth_version" in account for account in _load_accounts()):
+        return
+    with edit_accounts() as edit:
+        edit.save()
+
+
+def merge_restored_accounts(current: list, restored: list) -> list:
+    """還原備份時決定每個帳號的 MFA：舊備份不能關閉現有的 MFA，也不能讓用過的復原碼重新生效。
+
+    密碼使用備份的版本；auth_version 一律比目前與備份都大，還原前的登入全部失效。
+    """
+    by_id = {account["user_id"]: account for account in current if account.get("user_id")}
+    by_name = {account["username"]: account for account in current}
+    merged = []
+    for backup in restored:
+        account = dict(backup)
+        if account.get("user_id"):
+            kept = by_id.get(account["user_id"])
+            same_name = by_name.get(account["username"])
+            if kept is None and account["username"] == SUPER_ADMIN_USERNAME and same_name and same_name.get("mfa"):
+                kept = same_name  # 換過主機等情況，admin 的編號不同：保留目前已開啟的 MFA
+        else:
+            kept = by_name.get(account["username"])  # 還沒有 user_id 的舊備份
+        if kept is not None and kept.get("user_id"):
+            account["user_id"] = kept["user_id"]
+            for field in ("mfa", "mfa_changed"):
+                account.pop(field, None)
+                if kept.get(field) is not None:
+                    account[field] = kept[field]
+        known = [account.get("auth_version", 1)] + [
+            other.get("auth_version", 1) for other in (kept, by_name.get(account["username"])) if other
+        ]
+        account["auth_version"] = max(known) + 1
+        merged.append(account)
+    return merged
 
 
 def _ensure_default_account() -> None:
@@ -122,18 +336,16 @@ def _ensure_default_account() -> None:
             f"PB_INITIAL_ADMIN_PASSWORD 至少需要 {INITIAL_ADMIN_PASSWORD_MIN_LENGTH} 個字元"
         )
 
-    salt = secrets.token_hex(16)
-    new_admin = {
-        "username": "admin",
-        "password_hash": _hash_password_pbkdf2(password, salt),
-        "salt": salt,
-        "algo": "pbkdf2",
-    }
-    if accounts:
-        accounts = [new_admin if account["username"] == "admin" else account for account in accounts]
-    else:
-        accounts = [new_admin]
-    _save_accounts(accounts)
+    with edit_accounts() as edit:
+        if edit.accounts != accounts:
+            return  # 等待鎖的期間，帳號已由其他程序建立或修改
+        admin = edit.find(SUPER_ADMIN_USERNAME)
+        if admin is None:
+            admin = {"username": SUPER_ADMIN_USERNAME}
+            edit.accounts.append(admin)
+        admin.update(new_password_fields(password))
+        bump_version(admin)
+        edit.save()
 
     if generated:
         _publish_generated_password(password)
@@ -256,24 +468,27 @@ def cleanup_failed_logins() -> int:
     return len(stale)
 
 
-def verify_credentials(username: str, password: str, scope: str = "") -> bool:
-    """驗證帳密；scope 決定失敗次數記在哪個來源（見 _attempt_key）。"""
+def authenticate(username: str, password: str, scope: str = "") -> Optional[Identity]:
+    """驗證帳密，回傳驗證當時的帳號與版本；scope 決定失敗次數記在哪個來源（見 _attempt_key）。"""
     if _is_locked_out(username, scope):
-        return False
-    for acc in _load_accounts():
-        if acc["username"] == username:
-            if _verify_password(password, acc):
-                _clear_failed_logins(username, scope)
-                # 舊帳號靜默升級
-                if acc.get("algo", "sha256") == "sha256":
-                    _upgrade_to_pbkdf2(username, password)
-                return True
-            _record_failed_login(username, scope)
-            return False
-    # 帳號不存在也跑一次 PBKDF2，避免以回應時間判斷帳號是否存在
-    _hash_password_pbkdf2(password, _DUMMY_SALT)
-    _record_failed_login(username, scope)
-    return False
+        return None
+    account = next((acc for acc in _load_accounts() if acc["username"] == username), None)
+    if account is None:
+        # 帳號不存在也跑一次 PBKDF2，避免以回應時間判斷帳號是否存在
+        _hash_password_pbkdf2(password, _DUMMY_SALT)
+        _record_failed_login(username, scope)
+        return None
+    if not _verify_password(password, account):
+        _record_failed_login(username, scope)
+        return None
+    _clear_failed_logins(username, scope)
+    if account.get("algo", "sha256") == "sha256" or not account.get("user_id"):
+        account = _upgrade_account(account, password)
+    return identity_of(account) if account else None
+
+
+def verify_credentials(username: str, password: str, scope: str = "") -> bool:
+    return authenticate(username, password, scope) is not None
 
 
 def is_account_locked(username: str, scope: str = "") -> bool:
@@ -282,34 +497,59 @@ def is_account_locked(username: str, scope: str = "") -> bool:
 
 # ── Session 管理 ─────────────────────────────────────────────
 
-def create_session(username: str) -> str:
+def create_session(identity: "Identity | str") -> str:
+    """以通過驗證當時的帳號版本建立登入；驗證後版本已改變時，這個登入第一次使用就會被拒絕。"""
+    if isinstance(identity, str):
+        account = find_account(identity)
+        if account is None:
+            raise ValueError("帳號不存在")
+        identity = identity_of(account)
     token = secrets.token_urlsafe(32)
     now = datetime.now()
-    _sessions[token] = {"username": username, "created_at": now, "last_seen_at": now}
+    _sessions[token] = {"username": identity.username, "identity": identity, "created_at": now, "last_seen_at": now}
     return token
 
 
 def validate_session(token: Optional[str], *, touch: bool = True) -> Optional[str]:
-    if not token or token not in _sessions:
+    sess = _sessions.get(token) if token else None
+    if sess is None:
         return None
-    sess = _sessions[token]
     now = datetime.now()
     last_seen_at = sess.get("last_seen_at", sess["created_at"])
     if (
         now - sess["created_at"] >= timedelta(hours=SESSION_MAX_TTL_HOURS)
         or now - last_seen_at >= timedelta(hours=SESSION_IDLE_TTL_HOURS)
+        or not is_current(sess["identity"])
     ):
-        del _sessions[token]
+        _sessions.pop(token, None)
         return None
     if touch:
         sess["last_seen_at"] = now
     return sess["username"]
 
 
+def signed_in_user(token: Optional[str]) -> Optional[str]:
+    """給背景檢查與操作紀錄使用：不延長登入，帳號資料讀不到時視為沒有登入。"""
+    try:
+        return validate_session(token, touch=False)
+    except AccountsUnavailableError:
+        return None
+
+
+def session_identity(token: Optional[str]) -> Identity:
+    """目前登入的帳號與版本，交給 edit_accounts() 在鎖內再確認一次。"""
+    session = _sessions.get(token) if validate_session(token, touch=False) else None
+    if session is None:
+        raise SessionRevokedError("登入已失效，請重新登入")
+    return session["identity"]
+
+
 def session_remaining_seconds(token: Optional[str]) -> float:
     if not validate_session(token, touch=False):
         return 0.0
-    sess = _sessions[token]
+    sess = _sessions.get(token)
+    if sess is None:
+        return 0.0
     deadline = min(
         sess["created_at"] + timedelta(hours=SESSION_MAX_TTL_HOURS),
         sess.get("last_seen_at", sess["created_at"]) + timedelta(hours=SESSION_IDLE_TTL_HOURS),
@@ -330,7 +570,7 @@ def destroy_session(token: str) -> None:
 def destroy_user_sessions(username: str) -> None:
     for token, session in list(_sessions.items()):
         if session["username"] == username:
-            del _sessions[token]
+            _sessions.pop(token, None)
 
 
 def expire_sessions() -> list[str]:
@@ -339,12 +579,12 @@ def expire_sessions() -> list[str]:
     idle_cutoff = now - timedelta(hours=SESSION_IDLE_TTL_HOURS)
     max_cutoff = now - timedelta(hours=SESSION_MAX_TTL_HOURS)
     expired = [
-        token for token, session in _sessions.items()
+        token for token, session in list(_sessions.items())
         if session["created_at"] <= max_cutoff
         or session.get("last_seen_at", session["created_at"]) <= idle_cutoff
     ]
     for t in expired:
-        del _sessions[t]
+        _sessions.pop(t, None)
     return expired
 
 
@@ -359,51 +599,47 @@ def get_accounts() -> list[str]:
     return [a["username"] for a in _load_accounts()]
 
 
-def add_account(username: str, password: str) -> tuple[bool, str]:
+def add_account(username: str, password: str, operator: Optional[Identity] = None) -> tuple[bool, str]:
     if not ACCOUNT_NAME_PATTERN.fullmatch(username):
         return False, "帳號名稱需要 2 到 32 個字，只能使用中文、英文、數字、底線（_）、連字號（-）與點（.）"
     if len(password) < ACCOUNT_PASSWORD_MIN_LENGTH:
         return False, f"密碼至少需要 {ACCOUNT_PASSWORD_MIN_LENGTH} 個字元"
-    accounts = _load_accounts()
-    if any(a["username"] == username for a in accounts):
-        return False, "帳號已存在"
-    salt = secrets.token_hex(16)
-    accounts.append({
-        "username": username,
-        "password_hash": _hash_password_pbkdf2(password, salt),
-        "salt": salt,
-        "algo": "pbkdf2",
-    })
-    _save_accounts(accounts)
+    fields = new_password_fields(password)
+    with edit_accounts(operator) as edit:
+        if edit.find(username):
+            return False, "帳號已存在"
+        edit.accounts.append({"username": username, **fields})
+        edit.save()
     return True, "帳號新增成功"
 
 
-def delete_account(username: str) -> tuple[bool, str]:
+def delete_account(username: str, operator: Optional[Identity] = None) -> tuple[bool, str]:
     if username == SUPER_ADMIN_USERNAME:
         return False, "無法刪除最高管理者帳號"
-    accounts = _load_accounts()
-    if len(accounts) <= 1:
-        return False, "至少需保留一組帳號"
-    new_accounts = [a for a in accounts if a["username"] != username]
-    if len(new_accounts) == len(accounts):
-        return False, "帳號不存在"
-    _save_accounts(new_accounts)
+    with edit_accounts(operator) as edit:
+        if len(edit.accounts) <= 1:
+            return False, "至少需保留一組帳號"
+        account = edit.find(username)
+        if account is None:
+            return False, "帳號不存在"
+        edit.accounts.remove(account)
+        edit.save()
     destroy_user_sessions(username)
     return True, "帳號已刪除"
 
 
-def change_password(username: str, new_password: str) -> tuple[bool, str]:
+def change_password(username: str, new_password: str, operator: Optional[Identity] = None) -> tuple[bool, str]:
     if len(new_password) < ACCOUNT_PASSWORD_MIN_LENGTH:
         return False, f"密碼至少需要 {ACCOUNT_PASSWORD_MIN_LENGTH} 個字元"
-    accounts = _load_accounts()
-    for acc in accounts:
-        if acc["username"] == username:
-            acc["salt"] = secrets.token_hex(16)
-            acc["password_hash"] = _hash_password_pbkdf2(new_password, acc["salt"])
-            acc["algo"] = "pbkdf2"
-            _save_accounts(accounts)
-            destroy_user_sessions(username)
-            if username == SUPER_ADMIN_USERNAME:
-                _remove_initial_password_file()
-            return True, "密碼已更新"
-    return False, "帳號不存在"
+    fields = new_password_fields(new_password)
+    with edit_accounts(operator) as edit:
+        account = edit.find(username)
+        if account is None:
+            return False, "帳號不存在"
+        account.update(fields)
+        bump_version(account)
+        edit.save()
+    destroy_user_sessions(username)
+    if username == SUPER_ADMIN_USERNAME:
+        _remove_initial_password_file()
+    return True, "密碼已更新"

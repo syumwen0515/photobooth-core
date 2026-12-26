@@ -131,7 +131,45 @@
     </form>
 </div>
 
+<!-- ── 兩步驟驗證 Modal ────────────────────────── -->
+<div id="mfaModal" class="confirm-overlay hidden" role="presentation">
+    <form id="mfaForm" class="confirm-dialog space-y-4" role="dialog" aria-modal="true" aria-labelledby="mfaModalTitle" autocomplete="off">
+        <h2 id="mfaModalTitle" class="text-base font-medium text-wa-gray"></h2>
+        <p id="mfaNote" class="text-sm text-wa-gray"></p>
+        <div data-mfa-step="confirm" class="space-y-3">
+            <div>
+                <label for="mfaPassword" class="block text-xs text-sub font-light mb-1" data-i18n="mfa.password">你自己目前的密碼</label>
+                <input type="password" id="mfaPassword" class="wa-input w-full" autocomplete="current-password">
+            </div>
+            <div id="mfaSecondRow">
+                <label for="mfaSecond" id="mfaSecondLabel" class="block text-xs text-sub font-light mb-1"></label>
+                <input type="text" id="mfaSecond" class="wa-input w-full" maxlength="64">
+                <button id="mfaRecoveryToggle" type="button" class="ov-link mfa-toggle"></button>
+            </div>
+        </div>
+        <div data-mfa-step="scan" class="space-y-3">
+            <canvas id="mfaQr" class="mfa-qr" role="img" aria-label="QR code"></canvas>
+            <p class="text-xs text-sub font-light"><span data-i18n="mfa.manual">無法掃描時，手動輸入這組金鑰：</span> <span id="mfaKey" class="mfa-key"></span></p>
+            <div>
+                <label for="mfaNewCode" class="block text-xs text-sub font-light mb-1" data-i18n="mfa.code">驗證碼</label>
+                <input type="text" id="mfaNewCode" class="wa-input w-full" maxlength="64" inputmode="numeric" autocomplete="one-time-code">
+            </div>
+        </div>
+        <div data-mfa-step="codes" class="space-y-3">
+            <ul id="mfaCodes" class="mfa-codes"></ul>
+            <button id="mfaDownloadBtn" type="button" class="btn-secondary m-full" data-i18n="mfa.download">下載復原碼</button>
+        </div>
+        <p id="mfaErr" class="hidden text-xs text-danger font-light" role="alert"></p>
+        <div class="flex justify-end gap-2">
+            <button id="mfaCancelBtn" type="button" class="btn-secondary" data-i18n="btn.cancel">取消</button>
+            <button id="mfaSubmitBtn" type="submit" class="btn-primary"></button>
+        </div>
+    </form>
+</div>
+
+<script nonce="__CSP_NONCE__">__QR_CODE_GENERATOR__</script>
 <script nonce="__CSP_NONCE__">
+    /* __PB_INCLUDE__ partials/mfa_setup.js */
     /* __PB_INCLUDE__ admin/js/api.js */
     /* __PB_INCLUDE__ admin/js/i18n.js */
     /* __PB_INCLUDE__ admin/js/core.js */
@@ -156,6 +194,7 @@
     /* __PB_INCLUDE__ admin/js/line.js */
     /* __PB_INCLUDE__ admin/js/look.js */
     /* __PB_INCLUDE__ admin/js/accounts.js */
+    /* __PB_INCLUDE__ admin/js/mfa.js */
     /* __PB_INCLUDE__ admin/js/fonts.js */
     /* __PB_INCLUDE__ admin/js/home-content.js */
     /* __PB_INCLUDE__ admin/js/backup.js */

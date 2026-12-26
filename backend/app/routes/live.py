@@ -21,7 +21,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
         await websocket.close(code=config.WS_CLOSE_TRY_AGAIN_LATER)
         return
     pb_session = websocket.cookies.get(config.SESSION_COOKIE_NAME)
-    username = auth.validate_session(pb_session, touch=False)
+    username = auth.signed_in_user(pb_session)
     if not username:
         await websocket.close(code=1008)  # Policy Violation
         return

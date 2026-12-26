@@ -37,7 +37,7 @@ _RECORD_HEAD = re.compile(
 )
 _KEY_VALUE = re.compile(
     r"(?i)(?P<key>\b(?:password|passwd|pwd|secret|token|auth_?token|access_?token|refresh_?token|"
-    r"channel_secret|channel_access_token|api_?key|csrf_?token|x-csrf-token|pb_session|session_?id|"
+    r"channel_secret|channel_access_token|api_?key|csrf_?token|x-csrf-token|pb_session|pb_mfa|recovery_?codes?|setup_?code|session_?id|"
     r"cookie|authorization)\b[\"']?\s*[:=]\s*[\"']?)(?P<value>(?:bearer\s+|basic\s+)?[^\s\"'&,;}]+)"
 )
 # 舊版會把隨機產生的初次 admin 密碼寫進日誌（「初次啟動管理員密碼（請立即保存）：xxx」），
@@ -47,6 +47,7 @@ _LEGACY_INITIAL_PASSWORD = re.compile(r"(管理員密碼（[^）\n]*）[：:]\s*
 _LEGACY_PICKUP_CODE = re.compile(r"((?:取件碼已指派|管理員上傳照片|客戶自拍合成): .+? → )(\S+)")
 # LINE 使用者 ID（舊版會寫進日誌；LINE SDK 的錯誤訊息也可能帶到）
 _LINE_USER_ID = re.compile(r"\bU[0-9a-f]{32}\b")
+_OTPAUTH = re.compile(r"(?i)otpauth://\S+")
 _BEARER = re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}")
 _IPV4 = re.compile(r"(?<![\w.])(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?![\w.])")
 _IPV6 = re.compile(r"(?<![\w:])(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}(?![\w:])")
@@ -101,6 +102,7 @@ class Redactor:
         text = _LEGACY_INITIAL_PASSWORD.sub(lambda m: m.group(1) + REDACTED, text)
         text = _LEGACY_PICKUP_CODE.sub(lambda m: m.group(1) + REDACTED, text)
         text = _LINE_USER_ID.sub("U" + REDACTED, text)
+        text = _OTPAUTH.sub("otpauth://" + REDACTED, text)
         text = _BEARER.sub(lambda m: f"{m.group(1)} {REDACTED}", text)
         text = _KEY_VALUE.sub(
             lambda m: m.group("key") + (REDACTED if m.group("value") != REDACTED else m.group("value")), text,

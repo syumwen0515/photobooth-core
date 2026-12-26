@@ -51,16 +51,17 @@ async def save_cloudflare_config(request: schemas.CloudflareConfigRequest, pb_se
         hostname = cloudflared_manager.normalize_hostname(request.hostname)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    cfg = connection_settings.read_cloudflare_config()
-    cfg["mode"] = request.mode
-    if token:
-        cfg["token"] = token
-    if hostname:
-        cfg["hostname"] = hostname
-    else:
-        cfg.pop("hostname", None)
     try:
-        connection_settings.write_cloudflare_config(cfg)
+        async with web.sensitive_change(pb_session):
+            cfg = connection_settings.read_cloudflare_config()
+            cfg["mode"] = request.mode
+            if token:
+                cfg["token"] = token
+            if hostname:
+                cfg["hostname"] = hostname
+            else:
+                cfg.pop("hostname", None)
+            connection_settings.write_cloudflare_config(cfg)
     except OSError as e:
         logger.error(f"Cloudflare Tunnel 設定儲存失敗: {e}")
         raise HTTPException(status_code=500, detail="Cloudflare Tunnel 設定儲存失敗")
@@ -76,7 +77,8 @@ async def clear_cloudflare_config(pb_session: Optional[str] = Cookie(default=Non
     if tunnels.in_use(tunnels.CLOUDFLARE):
         raise HTTPException(status_code=409, detail="請先停止 Cloudflare Tunnel 再清除憑證")
     try:
-        connection_settings.clear_cloudflare_config()
+        async with web.sensitive_change(pb_session):
+            connection_settings.clear_cloudflare_config()
     except OSError as e:
         logger.error(f"Cloudflare Tunnel 憑證清除失敗: {e}")
         raise HTTPException(status_code=500, detail="Cloudflare Tunnel 憑證清除失敗")

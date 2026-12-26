@@ -51,6 +51,13 @@ class ConnectionManager:
             except Exception as exc:
                 logger.debug("WebSocket close failed during session revocation: %s", exc)
 
+    async def disconnect_revoked(self) -> None:
+        """關閉登入已失效的連線；伺服器指令改過帳號時，閒置中的連線靠這裡才會關閉。"""
+        await self._close_connections([
+            connection for connection, token in list(self._connection_sessions.items())
+            if not auth.signed_in_user(token)
+        ])
+
     async def disconnect_all(self) -> None:
         # 1012 Service Restart：前端會稍後重連，不視為登出
         await self._close_connections(list(self.active_connections), code=config.WS_CLOSE_SERVICE_RESTART)
@@ -59,7 +66,7 @@ class ConnectionManager:
         connections = list(self.active_connections)
 
         async def _send(conn: WebSocket) -> Optional[WebSocket]:
-            if not auth.validate_session(self._connection_sessions.get(conn), touch=False):
+            if not auth.signed_in_user(self._connection_sessions.get(conn)):
                 await self._close_connections([conn])
                 return None
             try:
