@@ -7,8 +7,13 @@
         return s;
     }
 
+    // 自己按登出時，伺服器會先切斷即時更新才回覆，不能當成登入過期
+    let _logout = '';  // ''、'pending'（等伺服器回覆）、'done'
+
     // 登入頁依 reason 說明原因；# 保留目前頁面，重新登入後回到這裡
     function goToLogin(reason) {
+        if (_logout === 'pending') return;  // 收到回覆後由 logout() 前往登入頁
+        if (_logout === 'done') { window.location.href = '/login'; return; }
         window.location.href = `/login?reason=${reason}#${currentPage() || ''}`;
     }
 

@@ -200,6 +200,31 @@ def test_login_explains_errors_and_returns_to_the_same_page(new_page):
     assert page.url.endswith("#backup")
 
 
+def test_logging_out_is_not_reported_as_an_expired_session(new_page):
+    page = new_page()
+    log_in(page)
+    expect(page.locator("#liveOffline")).to_be_hidden()
+
+    def slow_reply(route):
+        # 伺服器已經登出並切斷即時更新，回覆卻晚到
+        response = route.fetch()
+        page.wait_for_timeout(500)
+        route.fulfill(response=response)
+
+    page.route("**/api/auth/logout", slow_reply)
+    page.click("#logoutBtn")
+    page.wait_for_url(re.compile(r"/login"), wait_until="domcontentloaded")
+    assert page.url.endswith("/login")
+    expect(page.locator("#loginNotice")).to_be_hidden()
+
+
+def test_a_revoked_session_still_explains_why(new_page):
+    page = new_page()
+    log_in(page)
+    page.evaluate("axios.post('/api/auth/logout')")  # 不是按登出按鈕，等同在別處失效
+    page.wait_for_url(re.compile(r"reason=expired"), wait_until="domcontentloaded")
+
+
 def test_login_fits_a_phone_held_sideways(new_page):
     page = new_page(viewport={"width": 667, "height": 320})
     page.goto("/login", wait_until="domcontentloaded")
