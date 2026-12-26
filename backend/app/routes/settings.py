@@ -40,9 +40,9 @@ def _system_settings_guard(request: Request, changed: Collection[str]) -> Callab
         for sample in samples:
             if scan_guard.is_sensitive_scan_path(sample, list(values["scan_sensitive_paths"])):
                 raise SettingsValidationError(f"敏感路徑清單會擋到現有網址 {sample}，請移除對應項目")
-            for suffix in values["scan_nested_sensitive_suffixes"]:
+            for position, suffix in enumerate(values["scan_nested_sensitive_suffixes"], start=1):
                 if sample.endswith(suffix):
-                    raise SettingsValidationError(f"巢狀敏感路徑「{suffix}」會擋到現有網址 {sample}，請移除")
+                    raise SettingsValidationError(f"巢狀敏感路徑第 {position} 項會擋到現有網址 {sample}，請移除")
     return check
 
 

@@ -34,24 +34,25 @@ PROTECTION = "protection"  # 登入次數、掃描封鎖等防護：10 分鐘內
 OPERATIONS = "operations"  # 磁碟空間提醒等維運：只需要是 admin
 
 
+# 錯誤訊息會回傳給瀏覽器，所以只說是第幾項、有什麼問題，不重複輸入的內容
 def _normalize_network(value: str) -> str:
     try:
         return str(ipaddress.ip_network(value, strict=False))
     except ValueError as exc:
-        raise SettingsValidationError(f"「{value}」不是有效的 IP 或 CIDR 網段") from exc
+        raise SettingsValidationError("不是有效的 IP 或 CIDR 網段") from exc
 
 
 def _normalize_origin(value: str) -> str:
     try:
         return normalize_origin(value)
     except ValueError as exc:
-        raise SettingsValidationError(str(exc)) from exc
+        raise SettingsValidationError("必須是完整的來源，例如 https://photo.example.com（不含路徑，也不能使用 *）") from exc
 
 
 def _normalize_scan_path(value: str) -> str:
     path = value.lower().rstrip("/")
     if not path.startswith("/") or path == "/*" or "*" in path[:-1] or "//" in path:
-        raise SettingsValidationError(f"「{value}」必須是以 / 開頭的路徑，只能在結尾使用 *")
+        raise SettingsValidationError("必須是以 / 開頭的路徑，只能在結尾使用 *")
     return path
 
 
@@ -59,7 +60,7 @@ def _normalize_scan_suffix(value: str) -> str:
     path = value.lower().rstrip("/")
     if (not path.startswith("/") or "*" in path or "//" in path
             or any(part in (".", "..") for part in path.split("/"))):
-        raise SettingsValidationError(f"「{value}」必須是以 / 開頭的完整路徑結尾，不能使用 *")
+        raise SettingsValidationError("必須是以 / 開頭的完整路徑結尾，不能使用 *")
     return path
 
 
@@ -139,7 +140,7 @@ class RuntimeSettings:
     def _validate(self, key: str, value: Any) -> Any:
         spec = self._specs.get(key)
         if spec is None:
-            raise SettingsValidationError(f"未知的設定：{key}")
+            raise SettingsValidationError("有不認得的設定，請重新整理頁面後再試")
         label = self._label(spec)
         if spec["kind"] == "int":
             if isinstance(value, bool) or not isinstance(value, int):
@@ -154,16 +155,16 @@ class RuntimeSettings:
                 raise SettingsValidationError(f"「{label}」必須是文字清單")
             normalize = LIST_ITEM_NORMALIZERS[spec["item"]]
             result: list[str] = []
-            for raw in value:
+            for position, raw in enumerate(value, start=1):
                 raw = raw.strip()
                 if not raw:
                     continue
                 if len(raw) > LIST_ITEM_MAX_LENGTH:
-                    raise SettingsValidationError(f"「{label}」的項目過長（最多 {LIST_ITEM_MAX_LENGTH} 字元）")
+                    raise SettingsValidationError(f"「{label}」第 {position} 項過長（最多 {LIST_ITEM_MAX_LENGTH} 字元）")
                 try:
                     item = normalize(raw)
                 except SettingsValidationError as exc:
-                    raise SettingsValidationError(f"「{label}」：{exc}") from exc
+                    raise SettingsValidationError(f"「{label}」第 {position} 項{exc}") from exc
                 if item not in result:
                     result.append(item)
             if len(result) > spec["max_items"]:
@@ -210,7 +211,7 @@ class RuntimeSettings:
             try:
                 stored[key] = self._validate(key, value)
             except SettingsValidationError as exc:
-                logger.warning("略過無效的系統參數：%s", exc)
+                logger.warning("略過無效的系統參數 %s：%s", key, exc)
         with self._lock:
             self._stored = stored
             self._values = self._effective(stored)
@@ -233,7 +234,7 @@ class RuntimeSettings:
         stored = dict(self._stored)
         for key, value in changes.items():
             if key not in self._specs:
-                raise SettingsValidationError(f"未知的設定：{key}")
+                raise SettingsValidationError("有不認得的設定，請重新整理頁面後再試")
             if self.env_locked(key):
                 raise SettingsValidationError(
                     f"「{self._label(self._specs[key])}」由環境變數 {self._specs[key]['env']} 設定，無法在後台修改"

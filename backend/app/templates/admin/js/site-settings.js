@@ -39,6 +39,22 @@
         document.getElementById('galleryAdminHint').classList.toggle('hidden', !locked);
     }
 
+    // 儲存失敗時可能已被別人關閉：只更新開關，保留還沒儲存的浮水印文字
+    async function syncClosedGallery() {
+        try {
+            const res = await axios.get(`${API_URL}/api/admin/gallery-settings`);
+            if (res.data.enabled !== false) return;
+        } catch (_) {
+            return;
+        }
+        const toggle = document.getElementById('galleryEnabled');
+        toggle.checked = false;
+        toggle.dataset.savedValue = 'false';
+        toggle.dispatchEvent(new Event('change'));
+        setOverview({ gallery: false });
+        applyGalleryAccess();
+    }
+
     async function saveGallerySettings() {
         const toggle = document.getElementById('galleryEnabled');
         const enabled = toggle.checked;
@@ -55,7 +71,7 @@
             showToast(t('msg.saved'));
         } catch (err) {
             showToast(t('err.saveFail') + errorText(err), 'error');
-            if (enabled && !opening) loadGallerySettings();  // 可能已被別人關閉：更新成目前的狀態
+            if (enabled && !opening) await syncClosedGallery();
         }
     }
 

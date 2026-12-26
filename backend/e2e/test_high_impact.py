@@ -107,6 +107,31 @@ def test_opening_the_gallery_asks_and_closing_does_not(new_page, staff):
     assert saved() is False
 
 
+def test_failed_save_keeps_the_typed_watermark_and_shows_a_closed_gallery(new_page):
+    page = new_page(viewport=PHONE)
+    log_in(page)
+    _open(page, "content")
+    if not page.locator("#galleryEnabled").is_checked():
+        page.locator("label:has(#galleryEnabled)").click()
+        page.click("#saveGalleryBtn")
+        confirm_again(page)
+        expect(page.locator("#toast")).to_contain_text("已儲存")
+    page.fill("#galleryWatermark", "還沒儲存的文字")
+    page.route("**/api/admin/gallery-settings", lambda route: route.fulfill(status=503, json={"detail": "忙碌中"})
+               if route.request.method == "POST" else route.fallback())
+    page.click("#saveGalleryBtn")
+    expect(page.locator("#toastErrors")).to_contain_text("忙碌中")
+    expect(page.locator("#galleryWatermark")).to_have_value("還沒儲存的文字")
+    expect(page.locator("#galleryEnabled")).to_be_checked()
+    page.unroute("**/api/admin/gallery-settings")
+
+    token = page.request.get("/api/auth/csrf").json()["token"]  # 另一個分頁關閉了相簿
+    page.request.post("/api/admin/gallery-settings", data={"enabled": False, "watermark_text": "原本的"}, headers={"X-CSRF-Token": token})
+    page.click("#saveGalleryBtn")
+    expect(page.locator("#galleryEnabled")).not_to_be_checked()
+    expect(page.locator("#galleryWatermark")).to_have_value("還沒儲存的文字")
+
+
 def test_too_many_picked_photos_are_split_by_the_user(new_page):
     page = new_page(viewport=PHONE)
     log_in(page)

@@ -225,3 +225,19 @@ def test_schemas_have_no_custom_validators():
         if isinstance(model, type) and issubclass(model, BaseModel) and model is not BaseModel:
             decorators = model.__pydantic_decorators__
             assert not (decorators.field_validators or decorators.model_validators or decorators.validators), model
+
+
+@pytest.mark.parametrize("key, value, problem", [
+    ("admin_allowed_networks", ["192.0.2.0/24", SECRET], "第 2 項不是有效的 IP"),
+    ("csrf_trusted_origins", [SECRET], "第 1 項必須是完整的來源"),
+    ("cors_origins", [f"https://user:{SECRET}@example.com"], "第 1 項必須是完整的來源"),
+    ("scan_sensitive_paths", [SECRET], "第 1 項必須是以 / 開頭的路徑"),
+    ("scan_nested_sensitive_suffixes", [SECRET], "第 1 項必須是以 / 開頭的完整路徑結尾"),
+    ("scan_sensitive_paths", [f"/{SECRET}" + "x" * 300], "第 1 項過長"),
+    ("scan_nested_sensitive_suffixes", ["/admin"], "第 1 項會擋到現有網址"),
+    (SECRET, 1, "有不認得的設定"),
+])
+def test_refused_settings_name_the_item_without_repeating_it(client, key, value, problem):
+    detail = _refused(client, "PUT", config.API_ADMIN_SYSTEM_SETTINGS_ROUTE,
+                      {"values": {key: value}, "password": "admin-password-1", "code": "000000"}, status=400)
+    assert problem in detail

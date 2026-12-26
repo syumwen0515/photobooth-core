@@ -126,7 +126,7 @@ def test_failed_background_keeps_the_old_one(tmp_path, monkeypatch):
     ("pickup_fail_window_seconds", 1, "「取件碼錯誤計算時間」必須介於 1 到 1440 分鐘 之間"),
     ("min_free_storage_bytes", -1, "「暫停自拍的剩餘空間」必須介於 0 到 1048576 MB 之間"),
     ("login_rate_limit", "5", "「登入速率限制」必須是整數"),
-    ("admin_allowed_networks", ["abc"], "「管理員 IP 白名單」：「abc」不是有效的 IP 或 CIDR 網段"),
+    ("admin_allowed_networks", ["abc"], "「管理員 IP 白名單」第 1 項不是有效的 IP 或 CIDR 網段"),
 ])
 def test_setting_errors_use_the_names_and_units_on_screen(tmp_path, key, value, message):
     settings = RuntimeSettings(config.SYSTEM_SETTING_SPECS, tmp_path / "settings.json", {})
