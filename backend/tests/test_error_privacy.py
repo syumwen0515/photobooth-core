@@ -80,7 +80,9 @@ def test_unreadable_bodies_are_not_repeated(client, content, content_type):
 
 
 def test_deeply_nested_body_is_refused_quietly(client):
-    assert "error" in _refused(client, "POST", LOGIN, "[" * 100_000 + SECRET, status=400)
+    response = client.post(LOGIN, content="[" * 100_000 + SECRET, headers={"Content-Type": "application/json"})
+    assert response.status_code in (400, 422)  # 巢狀太深時 Python 3.13 以前回 400；3.14 能讀到壞掉的位置，回 422
+    assert SECRET not in response.text and "no-store" in response.headers["cache-control"]
 
 
 def test_text_that_cannot_be_encoded_is_not_repeated(client, caplog):
