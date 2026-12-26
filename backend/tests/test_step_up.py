@@ -513,7 +513,7 @@ def backup_file(request, world, monkeypatch, tmp_path):
     path.write_bytes(b"encrypted")
     job = app_state.backup_jobs.ready_for("job", "admin")
     job.path, job.include_sensitive = path, request.param
-    monkeypatch.setattr(app_state.backup_jobs, "begin_download", lambda job: None)
+    monkeypatch.setattr(app_state.backup_jobs, "begin_download", lambda job: True)
     monkeypatch.setattr(app_state.backup_jobs, "end_download", lambda job: None)
     return job
 

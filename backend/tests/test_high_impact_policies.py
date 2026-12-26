@@ -355,6 +355,40 @@ def test_download_that_already_started_is_not_cut_off(admin, backups, monkeypatc
     assert job.downloads == 0
 
 
+def _remove(manager, how):
+    if how == "deleted":
+        assert manager.delete(next(iter(manager._jobs)), "admin")
+    elif how == "replaced":
+        manager.ready()
+    else:
+        for job in manager._jobs.values():
+            job.expires_at = 1
+        assert manager.expire() == 1
+
+
+@pytest.mark.parametrize("how", ["deleted", "expired", "replaced"])
+def test_backup_that_vanishes_while_the_permission_is_checked_is_reported(admin, backups, monkeypatch, how):  # noqa: F811
+    """已確認備份存在、正在核對授權時，備份被刪除、清除或取代：說明找不到，不能是 500。"""
+    job = backups.ready()
+    _allow(admin, job)
+    gate = Gate(monkeypatch, mfa_tickets, "take_download")
+    gone = interrupt(gate, lambda: admin.get(f"{_url(job)}/download"), lambda: _remove(backups, how))
+    assert gone.status_code == 404 and "重新建立" in gone.json()["detail"]
+    assert job.downloads == 0 and not job.path.exists()
+
+
+def test_backup_deleted_after_the_download_began_is_sent_completely_then_removed(admin, backups, monkeypatch):  # noqa: F811
+    """開始下載但還沒打開檔案時被刪除：這次下載完整送出，結束後檔案清除，金鑰立即失效。"""
+    job = backups.ready()
+    content = job.path.read_bytes()
+    _allow(admin, job)
+    begin = backups.begin_download
+    monkeypatch.setattr(backups, "begin_download", lambda item: begin(item) and backups.delete(item.id, "admin"))
+    done = admin.get(f"{_url(job)}/download")
+    assert done.status_code == 200 and done.content == content
+    assert not job.path.exists() and job.key == b"" and job.downloads == 0
+
+
 def test_interrupted_download_needs_a_new_verification_but_not_a_new_backup(admin, backups):  # noqa: F811
     job = backups.ready()
     _allow(admin, job)

@@ -106,17 +106,22 @@ class _BackupDownload(FileResponse):
     async def __call__(self, scope, receive, send) -> None:
         scope = {**scope, "headers": [item for item in scope["headers"] if item[0] not in (b"range", b"if-range")]}
         jobs = app_state.backup_jobs
-        jobs.begin_download(self._job)
+        if not jobs.begin_download(self._job):  # 核對授權的期間剛好被刪除或清除
+            raise _backup_gone()
         try:
             await super().__call__(scope, receive, send)
         finally:
             jobs.end_download(self._job)
 
 
+def _backup_gone() -> HTTPException:
+    return HTTPException(status_code=404, detail="找不到備份，可能已經刪除或逾時，請重新建立")
+
+
 def _ready_backup(job_id: str, username: str) -> BackupJob:
     job = app_state.backup_jobs.ready_for(job_id, username)
     if job is None:
-        raise HTTPException(status_code=404, detail="找不到備份，可能已經刪除或逾時，請重新建立")
+        raise _backup_gone()
     return job
 
 
