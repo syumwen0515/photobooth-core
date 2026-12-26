@@ -31,7 +31,9 @@ async def csrf_token(request: Request, response: Response) -> Dict[str, str]:
 
 
 @router.post("/api/auth/login", tags=["Auth"], summary="管理員登入")
-async def login(body: schemas.LoginRequest, http_request: Request, response: Response) -> Dict[str, str]:
+async def login(
+    body: schemas.LoginRequest, http_request: Request, response: Response, pb_mfa: Optional[str] = Cookie(default=None),
+) -> Dict[str, str]:
     client_ip = request_security.get_client_ip(http_request)
     app_state.audit_note(actor=body.username)
     if not rate_limits.check_login_rate_limit(client_ip):
@@ -51,20 +53,21 @@ async def login(body: schemas.LoginRequest, http_request: Request, response: Res
     account = auth.find_account(identity.username)
     if account is None or auth.identity_of(account) != identity:
         raise HTTPException(status_code=401, detail="帳號或密碼錯誤")
+    await loop.run_in_executor(None, mfa_tickets.cancel_login, pb_mfa)  # 同一個瀏覽器重新登入，取代上一次
     if account.get("mfa") or identity.username == config.SUPER_ADMIN_USERNAME:
         stage = mfa_tickets.VERIFY if account.get("mfa") else mfa_tickets.SETUP_CODE
         web.set_login_ticket(response, mfa_tickets.start_login(stage, identity))
         app_state.audit_note(result="密碼正確，等待第二步")
         return {"message": "請繼續第二步", "mfa": stage}
-    web.start_session(response, identity)
+    web.set_session_cookie(response, auth.create_session(identity))
     return {"message": "登入成功", "username": body.username}
 
 
 @router.post("/api/auth/logout", tags=["Auth"], summary="管理員登出")
 async def logout(response: Response, pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, str]:
     if pb_session:
-        auth.destroy_session(pb_session)
-        mfa_tickets.forget_session(pb_session)
+        # 正在提交的變更會先完成：要等待，不可佔住事件迴圈
+        await asyncio.get_running_loop().run_in_executor(None, mfa_tickets.end_session, pb_session)
         await realtime.manager.disconnect_session(pb_session)
     response.delete_cookie(key=config.SESSION_COOKIE_NAME)
     # 共用電腦上登出後，瀏覽器快取裡的照片縮圖也一併清掉（僅 HTTPS / localhost 生效）
@@ -105,7 +108,7 @@ async def add_account(request: schemas.AddAccountRequest, pb_session: Optional[s
     # 只有 admin 能新增帳號：一般帳號被盜用時，不能藉此建立後門帳號
     web.require_super_admin(pb_session, "僅 admin 可新增帳號")
     app_state.audit_note(username=request.username)
-    ok, msg = await _change(auth.add_account, request.username, request.password, auth.session_identity(pb_session))
+    ok, msg = await _change(auth.add_account, request.username, request.password, auth.SessionPermit(pb_session))
     if not ok:
         raise HTTPException(status_code=400, detail=msg)
     return {"message": msg}
@@ -119,8 +122,9 @@ async def change_password(request: schemas.ChangePasswordRequest, pb_session: Op
     app_state.audit_note(username=username)
     if operator != config.SUPER_ADMIN_USERNAME and operator != username:
         raise HTTPException(status_code=403, detail="只能修改自己的密碼")
+    permit = auth.SessionPermit(pb_session)
     await web.confirm_password(operator, request.current_password)
-    ok, msg = await _change(auth.change_password, username, request.new_password, auth.session_identity(pb_session))
+    ok, msg = await _change(auth.change_password, username, request.new_password, permit)
     if not ok:
         raise HTTPException(status_code=400, detail=msg)
     await realtime.manager.disconnect_user(username)
@@ -135,7 +139,7 @@ async def delete_account(username: str, pb_session: Optional[str] = Cookie(defau
         raise HTTPException(status_code=403, detail="僅 admin 可刪除帳號")
     if username == config.SUPER_ADMIN_USERNAME:
         raise HTTPException(status_code=403, detail="無法刪除最高管理者帳號")
-    ok, msg = await _change(auth.delete_account, username, auth.session_identity(pb_session))
+    ok, msg = await _change(auth.delete_account, username, auth.SessionPermit(pb_session))
     if not ok:
         raise HTTPException(status_code=400, detail=msg)
     await realtime.manager.disconnect_user(username)

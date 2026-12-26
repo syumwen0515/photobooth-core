@@ -54,15 +54,13 @@ def require_auth(pb_session: Optional[str], *, touch: bool = True) -> str:
     return username
 
 
-def start_session(response: Response, identity: auth.Identity) -> str:
-    """登入完成：建立登入並寫入 Cookie，同時清掉登入途中的憑證。"""
-    token = auth.create_session(identity)
+def set_session_cookie(response: Response, token: str) -> None:
+    """登入完成：把登入交給瀏覽器，同時清掉登入途中的憑證。"""
     response.set_cookie(
         key=config.SESSION_COOKIE_NAME, value=token, httponly=True, secure=config.SECURE_COOKIES,
         samesite="lax", max_age=config.SESSION_COOKIE_MAX_AGE_SECONDS,
     )
     response.delete_cookie(config.MFA_COOKIE_NAME)
-    return token
 
 
 def set_login_ticket(response: Response, ticket: str) -> None:
@@ -74,11 +72,14 @@ def set_login_ticket(response: Response, ticket: str) -> None:
 
 @contextlib.asynccontextmanager
 async def sensitive_change(pb_session: Optional[str]) -> AsyncIterator[None]:
-    """敏感變更的寫入放在這裡面：持有帳號鎖並再次確認登入仍然有效。
+    """敏感變更的寫入放在這裡面：確認登入仍然有效之後才執行，執行期間不能被撤銷。
 
-    改密碼、改 MFA 或在主機上重設也要取得同一個鎖，所以不會有「登入剛被撤銷，變更卻還是寫進去」的空檔。
-    裡面只放短時間的寫入；較久的工作（備份、還原、重置）只在這裡面啟動。不可在裡面再改帳號（鎖不能重複取得）。
+    改密碼、改 MFA 或在主機上重設要取得同一個帳號鎖，登出要取得 auth.revocations，兩個鎖在這裡面都持有，
+    所以不會有「登入剛被撤銷，變更卻還是寫進去」的空檔。
+    裡面只放短時間的寫入，不可使用 await；較久的工作（備份、還原、重置）在這裡面啟動，啟動後登出不會中止它。
+    不可在裡面再改帳號（帳號鎖不能重複取得）。
     """
+    permit = auth.SessionPermit(pb_session)
     pending = asyncio.get_running_loop().run_in_executor(None, account_lock.acquire)
     try:
         held = await asyncio.shield(pending)
@@ -87,8 +88,9 @@ async def sensitive_change(pb_session: Optional[str]) -> AsyncIterator[None]:
         pending.add_done_callback(lambda done: None if done.exception() else account_lock.release(done.result()))
         raise
     try:
-        auth.session_identity(pb_session)
-        yield
+        with auth.revocations:  # 寫入較久的人都先持有帳號鎖，所以事件迴圈在這裡不會久等
+            permit.check()
+            yield
     finally:
         account_lock.release(held)
 

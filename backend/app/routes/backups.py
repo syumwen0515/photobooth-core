@@ -285,10 +285,10 @@ async def delete_previous_storage(
 ) -> Dict[str, str]:
     username = web.require_super_admin(pb_session, "僅 admin 可管理還原前資料")
     await web.confirm_password(username, body.password)
-    async with web.sensitive_change(pb_session):
-        pass  # 刪除較久，只在開始前確認登入仍有效
+    async with web.sensitive_change(pb_session):  # 刪除較久，在這裡面只啟動
+        deleting = asyncio.get_running_loop().run_in_executor(None, backup.delete_pre_restore_dir, name, config.STORAGE_DIR)
     try:
-        await asyncio.get_running_loop().run_in_executor(None, backup.delete_pre_restore_dir, name, config.STORAGE_DIR)
+        await deleting
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     logger.warning(f"⚠ {username} 永久刪除還原前資料 {name}")

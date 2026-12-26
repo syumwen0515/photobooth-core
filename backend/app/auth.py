@@ -13,10 +13,11 @@ import logging
 import os
 import secrets
 import sys
+import threading
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Dict, Iterator, NamedTuple, Optional
+from typing import Any, Callable, Dict, Iterator, NamedTuple, Optional
 
 from app import account_lock, mfa_codes, private_dir
 from app.config import (
@@ -37,6 +38,9 @@ logger = logging.getLogger(__name__)
 
 _ACCOUNTS_FILE: Optional[Path] = None
 _sessions: dict = {}
+# 「確認授權仍有效並寫入」與「撤銷登入或短效憑證」共用的鎖，兩者一定有先後：先寫入，撤銷就等寫入完成；
+# 先撤銷，寫入就被拒絕。順序固定是帳號鎖在外、這個鎖在內，持有這個鎖時不可再取得帳號鎖。
+revocations = threading.RLock()
 
 _LOGIN_MAX_ATTEMPTS = 5
 _LOGIN_LOCKOUT_MINUTES = 10
@@ -235,11 +239,51 @@ def _save_accounts(accounts: list) -> None:
     _snapshot = None
 
 
+class Permit:
+    """授權一次變更的登入或短效憑證；提交的當下還要再確認一次。"""
+
+    identity: Identity
+
+    def check(self) -> None:
+        """授權已經失效時拋出例外。呼叫時持有 revocations。"""
+        raise NotImplementedError
+
+    def used(self) -> None:
+        """寫入成功之後：只能使用一次的憑證在這裡作廢。"""
+
+
+class SessionPermit(Permit):
+    """已登入的操作者。登出只刪除這個登入，不影響同一帳號的其他裝置，所以要核對登入本身，不能只看帳號版本。"""
+
+    def __init__(self, token: Optional[str]) -> None:
+        self.token = token
+        self.identity = session_identity(token)
+
+    def check(self) -> None:
+        if session_identity(self.token) != self.identity:
+            raise SessionRevokedError("登入已失效，請重新登入")
+
+
+def commit(permit: Optional[Permit], write: Callable[[], Any], then: Callable[[], Any] = lambda: None) -> Any:
+    """提交點：確認授權、寫入、作廢憑證與後續動作（例如建立登入）一次完成，中間不會被撤銷插隊。
+
+    會等待寫入，不可在事件迴圈中直接呼叫。回傳 then() 的結果；寫入失敗時憑證仍可再用。
+    """
+    with revocations:
+        if permit:
+            permit.check()
+        write()
+        if permit:
+            permit.used()
+        return then()
+
+
 class AccountEdit:
     """持有帳號鎖期間的帳號資料；save() 之後才寫回檔案。"""
 
-    def __init__(self, accounts: list) -> None:
+    def __init__(self, accounts: list, permit: Optional[Permit] = None) -> None:
         self.accounts = accounts
+        self._permit = permit
 
     def find(self, username: str) -> Optional[dict]:
         return next((account for account in self.accounts if account["username"] == username), None)
@@ -251,17 +295,25 @@ class AccountEdit:
             raise SessionRevokedError("登入已失效，請重新登入")
         return account
 
-    def save(self) -> None:
-        _save_accounts(self.accounts)
+    def commit(self, write: Callable[[], Any], then: Callable[[], Any] = lambda: None) -> Any:
+        return commit(self._permit, write, then)
+
+    def save(self, then: Callable[[], Any] = lambda: None) -> Any:
+        return self.commit(lambda: _save_accounts(self.accounts), then)
 
 
 @contextlib.contextmanager
-def edit_accounts(operator: Optional[Identity] = None) -> Iterator[AccountEdit]:
-    """改帳號的唯一入口：在跨程序鎖內重新讀取，並確認操作者的登入仍然有效。會等待，不可在事件迴圈中呼叫。"""
+def edit_accounts(permit: Optional[Permit] = None) -> Iterator[AccountEdit]:
+    """改帳號的唯一入口：在跨程序鎖內重新讀取，save() 時再確認授權仍然有效。會等待，不可在事件迴圈中呼叫。
+
+    由網頁發起的變更一定要帶 permit；只有伺服器指令與啟動時的整理不帶。
+    """
     with account_lock.hold():
-        edit = AccountEdit(_load_accounts())
-        if operator is not None:
-            edit.current(operator)
+        edit = AccountEdit(_load_accounts(), permit)
+        if permit is not None:
+            with revocations:
+                permit.check()  # 等待鎖的期間已經失效：不必再核對驗證碼
+            edit.current(permit.identity)
         yield edit
 
 
@@ -497,8 +549,12 @@ def is_account_locked(username: str, scope: str = "") -> bool:
 
 # ── Session 管理 ─────────────────────────────────────────────
 
-def create_session(identity: "Identity | str") -> str:
-    """以通過驗證當時的帳號版本建立登入；驗證後版本已改變時，這個登入第一次使用就會被拒絕。"""
+def create_session(identity: "Identity | str", replaces: Optional[str] = None) -> str:
+    """以通過驗證當時的帳號版本建立登入；驗證後版本已改變時，這個登入第一次使用就會被拒絕。
+
+    replaces：換來這個登入的舊登入或登入憑證。瀏覽器還沒收到新 Cookie 就登出或取消時，帶來的是舊的，
+    新的登入要一起刪除，否則登出後又變成已登入。
+    """
     if isinstance(identity, str):
         account = find_account(identity)
         if account is None:
@@ -507,6 +563,8 @@ def create_session(identity: "Identity | str") -> str:
     token = secrets.token_urlsafe(32)
     now = datetime.now()
     _sessions[token] = {"username": identity.username, "identity": identity, "created_at": now, "last_seen_at": now}
+    if replaces:
+        _sessions[token]["replaces"] = replaces
     return token
 
 
@@ -523,6 +581,7 @@ def validate_session(token: Optional[str], *, touch: bool = True) -> Optional[st
     ):
         _sessions.pop(token, None)
         return None
+    sess.pop("replaces", None)  # 瀏覽器已經改用這個登入
     if touch:
         sess["last_seen_at"] = now
     return sess["username"]
@@ -537,7 +596,7 @@ def signed_in_user(token: Optional[str]) -> Optional[str]:
 
 
 def session_identity(token: Optional[str]) -> Identity:
-    """目前登入的帳號與版本，交給 edit_accounts() 在鎖內再確認一次。"""
+    """目前登入的帳號與版本。"""
     session = _sessions.get(token) if validate_session(token, touch=False) else None
     if session is None:
         raise SessionRevokedError("登入已失效，請重新登入")
@@ -564,13 +623,19 @@ def session_remaining_seconds(token: Optional[str]) -> float:
 
 
 def destroy_session(token: str) -> None:
-    _sessions.pop(token, None)
+    """撤銷一個登入，以及由它換來、瀏覽器還沒收到的登入。正在提交的變更會先完成，所以會等待。"""
+    with revocations:
+        _sessions.pop(token, None)
+        for new_token, session in list(_sessions.items()):
+            if session.get("replaces") == token:
+                _sessions.pop(new_token, None)
 
 
 def destroy_user_sessions(username: str) -> None:
-    for token, session in list(_sessions.items()):
-        if session["username"] == username:
-            _sessions.pop(token, None)
+    with revocations:
+        for token, session in list(_sessions.items()):
+            if session["username"] == username:
+                _sessions.pop(token, None)
 
 
 def expire_sessions() -> list[str]:
@@ -599,13 +664,13 @@ def get_accounts() -> list[str]:
     return [a["username"] for a in _load_accounts()]
 
 
-def add_account(username: str, password: str, operator: Optional[Identity] = None) -> tuple[bool, str]:
+def add_account(username: str, password: str, permit: Optional[Permit] = None) -> tuple[bool, str]:
     if not ACCOUNT_NAME_PATTERN.fullmatch(username):
         return False, "帳號名稱需要 2 到 32 個字，只能使用中文、英文、數字、底線（_）、連字號（-）與點（.）"
     if len(password) < ACCOUNT_PASSWORD_MIN_LENGTH:
         return False, f"密碼至少需要 {ACCOUNT_PASSWORD_MIN_LENGTH} 個字元"
     fields = new_password_fields(password)
-    with edit_accounts(operator) as edit:
+    with edit_accounts(permit) as edit:
         if edit.find(username):
             return False, "帳號已存在"
         edit.accounts.append({"username": username, **fields})
@@ -613,33 +678,31 @@ def add_account(username: str, password: str, operator: Optional[Identity] = Non
     return True, "帳號新增成功"
 
 
-def delete_account(username: str, operator: Optional[Identity] = None) -> tuple[bool, str]:
+def delete_account(username: str, permit: Optional[Permit] = None) -> tuple[bool, str]:
     if username == SUPER_ADMIN_USERNAME:
         return False, "無法刪除最高管理者帳號"
-    with edit_accounts(operator) as edit:
+    with edit_accounts(permit) as edit:
         if len(edit.accounts) <= 1:
             return False, "至少需保留一組帳號"
         account = edit.find(username)
         if account is None:
             return False, "帳號不存在"
         edit.accounts.remove(account)
-        edit.save()
-    destroy_user_sessions(username)
+        edit.save(lambda: destroy_user_sessions(username))
     return True, "帳號已刪除"
 
 
-def change_password(username: str, new_password: str, operator: Optional[Identity] = None) -> tuple[bool, str]:
+def change_password(username: str, new_password: str, permit: Optional[Permit] = None) -> tuple[bool, str]:
     if len(new_password) < ACCOUNT_PASSWORD_MIN_LENGTH:
         return False, f"密碼至少需要 {ACCOUNT_PASSWORD_MIN_LENGTH} 個字元"
     fields = new_password_fields(new_password)
-    with edit_accounts(operator) as edit:
+    with edit_accounts(permit) as edit:
         account = edit.find(username)
         if account is None:
             return False, "帳號不存在"
         account.update(fields)
         bump_version(account)
-        edit.save()
-    destroy_user_sessions(username)
+        edit.save(lambda: destroy_user_sessions(username))
     if username == SUPER_ADMIN_USERNAME:
         _remove_initial_password_file()
     return True, "密碼已更新"

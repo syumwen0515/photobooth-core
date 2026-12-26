@@ -11,7 +11,7 @@ import time
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from typing import Any, BinaryIO, Callable, ContextManager, Optional
+from typing import Any, BinaryIO, Callable, Collection, ContextManager, Optional
 
 from app import account_lock, auth, config, mfa_accounts, private_dir
 from app.backup_crypto import (
@@ -477,8 +477,20 @@ def delete_pre_restore_dir(name: str, storage_dir: Path = STORAGE_DIR) -> None:
     shutil.rmtree(target)
 
 
+def _keep_current_sensitive_files(storage_dir: Path, temporary_dir: Path, archive_files: Collection[str]) -> None:
+    """備份不含帳號與憑證：沿用目前伺服器上的版本，避免還原後無法登入。
+
+    必須持有帳號鎖：改帳號與後台儲存憑證都在同一個鎖內，複製到替換完成之間才不會漏掉別人剛寫入的內容。
+    """
+    for name in BACKUP_SENSITIVE_FILES:
+        current = storage_dir / name
+        if name not in archive_files and current.is_file() and not current.is_symlink():
+            shutil.copy2(current, temporary_dir / name)
+            os.chmod(temporary_dir / name, 0o600)
+
+
 def _accounts_locked() -> ContextManager[None]:
-    """合併帳號到替換完成之間不可有其他程序改帳號。
+    """讀取目前的帳號到替換完成之間，不可有其他程序改帳號。
 
     受保護資料夾還不存在時（在新主機上先還原、再啟動服務），任何程序都還不能改帳號，不需要鎖。
     """
@@ -537,18 +549,10 @@ def _restore_archive(archive_path: Path, storage_dir: Path) -> Path | None:
                 if size != record["size"] or digest.hexdigest() != record["sha256"]:
                     raise ValueError(f"備份檔案驗證失敗: {name}")
 
-        if manifest.get("includes_sensitive") is False:
-            # 備份不含帳號與憑證：沿用目前伺服器上的版本，避免還原後無法登入
-            for name in BACKUP_SENSITIVE_FILES:
-                if name in archive_files:
-                    continue
-                current = storage_dir / name
-                if current.is_file() and not current.is_symlink():
-                    shutil.copy2(current, temporary_dir / name)
-                    os.chmod(temporary_dir / name, 0o600)
-
         try:
             with _accounts_locked():
+                if manifest.get("includes_sensitive") is False:
+                    _keep_current_sensitive_files(storage_dir, temporary_dir, archive_files)
                 _merge_accounts(storage_dir / config.ACCOUNTS_FILE.name, temporary_dir / config.ACCOUNTS_FILE.name)
                 old_moved = _swap_storage(storage_dir, temporary_dir, previous_dir)
         except (private_dir.PrivateDirError, account_lock.AccountLockError) as exc:

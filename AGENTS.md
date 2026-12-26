@@ -111,8 +111,8 @@ backend/app/
 ├── request_security.py ← 客人真實 IP、可信代理、IP 白名單、Origin、CSRF
 ├── rate_limits.py   ← IP 速率限制（各用途分開計數）
 ├── scan_guard.py    ← 掃描探測偵測與暫時封鎖
-├── auth.py          ← 密碼雜湊（PBKDF2）、Session、帳號 CRUD；寫入帳號一律經 `edit_accounts()`
-├── auth_errors.py   ← 帳號、鎖與 MFA 例外對應的 HTTP 回應（路由不必各自處理）
+├── auth.py          ← 密碼雜湊（PBKDF2）、Session、帳號 CRUD；寫入帳號一律經 `edit_accounts()`，撤銷與寫入的先後由 `revocations` 決定
+├── auth_errors.py   ← 帳號、鎖與 MFA 例外對應的 HTTP 回應（路由不必各自處理）；422 與錯誤訊息不含敏感內容
 ├── account_lock.py  ← 跨程序的帳號檔案鎖（服務、伺服器指令與還原共用）
 ├── private_dir.py  windows_acl.py ← 受保護資料夾：建立、讀寫與權限檢查（Linux／Windows）
 ├── master_key.py    ← MFA 主金鑰與驗證器金鑰的加解密
@@ -264,8 +264,10 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 
 | 日期 | 決策 | 原因 |
 |------|------|------|
+| 2026-12-26 | 撤銷與寫入共用 `auth.revocations`：變更帶著 `Permit`（登入或登入途中的憑證），在寫入的同一刻確認授權、寫入、作廢憑證並建立新的登入；登出與取消要等進行中的寫入結束。鎖的順序固定是帳號鎖在外、`auth.revocations` 在內 | PR 72 獨立審查 P1-01、P1-02。只多檢查一次仍有空檔；登出不改變 `auth_version`，否則會登出同一帳號的所有裝置，所以必須核對登入本身 |
+| 2026-12-26 | 422 只回傳欄位、原因與類型，不含 FastAPI 預設附上的 `input`；錯誤訊息中已設定的憑證會遮蔽（`auth_errors.py`） | PR 72 獨立審查 P2-02。密碼、驗證碼與 Token 可能出現在任何欄位，逐欄列管會漏掉，所以一律不回傳內容 |
 | 2026-12-26 | 後台兩步驟驗證（TOTP）：`admin` 強制、子帳號自選；首次設定要有主機指令產生的授權碼；帳號以 `user_id` 與 `auth_version` 判斷登入是否仍有效；驗證器金鑰以 storage 外的主金鑰加密。規則見 `docs/security.md`「兩步驟驗證」 | 外部評估 SEC-02，使用者核定設計。沒有使用通行密鑰：它綁定網域，而後台可能從區域網路 IP、ngrok 或臨時網址開啟 |
-| 2026-12-26 | 敏感變更以 `web.sensitive_change()` 在帳號鎖內再確認一次登入 | 核對密碼要花時間，期間登入可能已被撤銷；不在鎖內確認，已撤銷的登入仍能完成變更 |
+| 2026-12-26 | 敏感變更以 `web.sensitive_change()` 在帳號鎖內再確認一次登入，寫入期間不能登出 | 核對密碼要花時間，期間登入可能已被撤銷；不在鎖內確認，已撤銷的登入仍能完成變更 |
 | 2026-12-26 | 取件頁與取件原圖由 `private_no_store` middleware 統一加上 `PICKUP_NO_STORE_HEADERS`，錯誤回應也包含在內；取件縮圖維持 `THUMB_CACHE_CONTROL` | 外部評估 SEC-01。原本沒有標明快取規則，由瀏覽器與代理自行決定；寫在路由裡會漏掉 429 與維護中的回應。縮圖的取捨見 `docs/security.md` |
 | 2026-12-26 | 後台以 `<body class="booting">` 先顯示載入畫面，`loadAccounts()` 成功或失敗後才顯示；CSS 在 10 秒後一律顯示，出錯時不會卡住 | 使用者提議載入畫面。原本選單先畫出全部頁面，程式執行後才藏起來，子帳號會看到不能用的頁面閃過 |
 | 2026-12-26 | README 只留簡介、快速開始、常見操作與故障排除；細節移到 `docs/`，歷史移到 `CHANGELOG.md` | 使用者同意。README 有 700 多行，同一件事寫在好幾處，互相矛盾也找不到要的內容 |
@@ -441,6 +443,8 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 - **不得**使用 SHA-256 / MD5 / SHA-1 做密碼雜湊；必須用 `_hash_password_pbkdf2()`
 - **不得**在主金鑰、帳號檔或 MFA 資料有錯時當成「沒有開啟」而略過第二步；**不得**自動改寫權限或蓋掉讀不出來的主金鑰；**不得**在只有密碼時顯示設定金鑰，或提供產生授權碼的 API
 - **不得**繞過 `auth.edit_accounts()` 寫入帳號檔，或在新增的敏感操作省略 `web.sensitive_change()` — 伺服器指令與還原可能同時修改
+- 由網頁發起的帳號變更**必須**把 `Permit` 交給 `edit_accounts()`；建立登入等後續動作放在 `save(then)`。**不得**在 `web.sensitive_change()` 裡使用 `await`，**不得**在持有 `auth.revocations` 時取得帳號鎖，**不得**在事件迴圈直接呼叫會等待這個鎖的函式（登出、取消、開始設定）
+- **不得**在 API 的錯誤回應放入使用者送出的內容
 - **不得**在事件迴圈直接核對復原碼或設定授權碼 — 經 `hash_queue.run()`，並先檢查格式與錯誤次數
 - **不得**在取件碼或照片端點跳過速率限制（`check_code_rate_limit`）
 - **不得**讓取件與版型圖片共用同一個計數，或把 `public_rate_limit` 調回單一客人的尺度 — 場地 Wi-Fi 的客人共用一個 IP；防猜碼靠 `_pickup_fail_log` 的錯誤計數

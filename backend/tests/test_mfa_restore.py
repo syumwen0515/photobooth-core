@@ -1,11 +1,17 @@
 """還原備份時的 MFA：舊備份不能關閉現有的 MFA，也不能讓用過的復原碼、舊登入或授權碼重新生效。"""
 import json
+import os
 import shutil
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
 from app import account_lock, auth, backup, config, master_key, mfa_accounts, private_dir
-from mfa_helpers import enable
+from mfa_helpers import enable, run_cli
+from race_helpers import Gate, interrupt
+
+
+REAL_ITERATIONS = config.MFA_CODE_HASH_ITERATIONS
 
 
 def _account(name, user_id=None, mfa=None, version=1, password="old"):
@@ -153,3 +159,94 @@ def test_accounts_from_before_mfa_are_completed_and_keep_working(host):
     before = path.read_bytes()
     auth.init(path)
     assert path.read_bytes() == before
+
+
+# ── 還原與其他變更同時發生 ──
+
+def _restore(archive, host):
+    return lambda: backup.restore_backup(archive, host)
+
+
+def _reset_with_cli(host):
+    env = {**os.environ, "PB_TEST_STORAGE_DIR": str(host), "MFA_SECRETS_DIR": str(config.MFA_SECRETS_DIR),
+           "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
+    result = run_cli("reset-mfa", "staff", env=env)  # 真正的另一個程序
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.fixture
+def concurrent(host, tmp_path, monkeypatch):
+    """名稱 → (還原期間的變更, 還原後必須成立的事)。備份建立後、還原前，帳號沒有其他改變。"""
+    monkeypatch.setattr(config, "MFA_CODE_HASH_ITERATIONS", REAL_ITERATIONS)  # 指令是另一個程序，只接受正式強度
+    _, codes = enable("staff")
+    auth.add_account("leaving", "leaving-password-1")
+    archive = tmp_path / "partial.zip"
+    backup.create_backup(archive, host, include_sensitive=False)
+    changes = {
+        "password": (lambda: auth.change_password("staff", "changed-password-1"),
+                     lambda: auth.verify_credentials("staff", "changed-password-1")
+                     and not auth.verify_credentials("staff", "staff-password-1")),
+        "add": (lambda: auth.add_account("new", "new-password-1"), lambda: "new" in auth.get_accounts()),
+        "delete": (lambda: auth.delete_account("leaving"), lambda: "leaving" not in auth.get_accounts()),
+        "cli-reset": (lambda: _reset_with_cli(host), lambda: not mfa_accounts.is_enabled("staff")),
+        "recovery-code": (lambda: mfa_accounts.use_recovery_code(_identity("staff"), codes[0], "ip"),
+                          lambda: mfa_accounts.recovery_codes_left("staff") == 9),
+    }
+    return archive, changes
+
+
+CHANGES = pytest.mark.parametrize("change", ["password", "add", "delete", "cli-reset", "recovery-code"])
+
+
+@CHANGES
+def test_change_finished_before_the_restore_gets_the_lock_is_kept(host, concurrent, monkeypatch, change):
+    archive, changes = concurrent
+    act, kept = changes[change]
+    admin_password = auth.find_account("admin")["password_hash"]
+    interrupt(Gate(monkeypatch, account_lock, "acquire"), _restore(archive, host), act)
+    assert kept() and auth.find_account("admin")["password_hash"] == admin_password
+
+
+@CHANGES
+def test_change_started_during_the_restore_waits_and_is_kept(host, concurrent, monkeypatch, change):
+    """帳號已經複製、還沒替換：變更要等還原完成，並寫進還原後的檔案。"""
+    archive, changes = concurrent
+    act, kept = changes[change]
+    with ThreadPoolExecutor(1) as pool:
+        started = []
+
+        def meanwhile():
+            started.append(pool.submit(act))
+            with pytest.raises(TimeoutError):
+                started[0].result(3 if change == "cli-reset" else 0.5)  # 還原持有鎖，變更不可能完成（指令啟動較久）
+
+        interrupt(Gate(monkeypatch, backup, "_swap_storage"), _restore(archive, host), meanwhile)
+        if change == "recovery-code":  # 還原讓帳號版本改變，舊的登入途中不能再用掉復原碼
+            with pytest.raises(auth.SessionRevokedError):
+                started[0].result(30)
+            act()
+        else:
+            started[0].result(30)
+    assert kept()
+
+
+def test_code_used_during_a_full_restore_stays_used(host, tmp_path, monkeypatch):
+    _, codes = enable("staff")
+    archive = tmp_path / "full.zip"
+    backup.create_backup(archive, host)
+    interrupt(Gate(monkeypatch, account_lock, "acquire"), _restore(archive, host),
+              lambda: mfa_accounts.use_recovery_code(_identity("staff"), codes[0], "ip"))
+    with pytest.raises(mfa_accounts.MfaError):
+        mfa_accounts.use_recovery_code(_identity("staff"), codes[0], "ip")
+    assert mfa_accounts.recovery_codes_left("staff") == 9
+
+
+def test_credentials_saved_while_the_restore_waits_are_kept(host, tmp_path, monkeypatch):
+    """LINE 等憑證與帳號在同一個鎖內複製。"""
+    line = host / config.LINE_CONFIG_FILE.name
+    line.write_text('{"channel_secret": "old"}', encoding="utf-8")
+    archive = tmp_path / "partial.zip"
+    backup.create_backup(archive, host, include_sensitive=False)
+    interrupt(Gate(monkeypatch, account_lock, "acquire"), _restore(archive, host),
+              lambda: line.write_text('{"channel_secret": "new"}', encoding="utf-8"))
+    assert "new" in line.read_text(encoding="utf-8")

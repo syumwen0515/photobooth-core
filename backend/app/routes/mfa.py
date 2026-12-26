@@ -2,7 +2,7 @@
 
 import asyncio
 import functools
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, Optional, Tuple
 
 from fastapi import APIRouter, Cookie, HTTPException, Request
 from fastapi.responses import Response
@@ -25,17 +25,10 @@ def _source(request: Request) -> str:
     return rate_limits.rate_limit_key(request_security.get_client_ip(request))
 
 
-def _login_ticket(pb_mfa: Optional[str], stage: Optional[str] = None) -> mfa_tickets.Ticket:
-    ticket = mfa_tickets.login(pb_mfa, stage)
-    if ticket is None:
-        raise mfa_accounts.MfaError("expired", "登入已逾時，請重新輸入密碼", 401)
-    app_state.audit_note(actor=ticket.identity.username)
-    return ticket
-
-
-def _use_login_ticket(pb_mfa: Optional[str]) -> None:
-    if not mfa_tickets.finish_login(pb_mfa):
-        raise mfa_accounts.MfaError("expired", "登入已逾時，請重新輸入密碼", 401)
+def _login_permit(pb_mfa: Optional[str], stage: str) -> mfa_tickets.LoginPermit:
+    permit = mfa_tickets.LoginPermit(pb_mfa, stage)
+    app_state.audit_note(actor=permit.identity.username)
+    return permit
 
 
 def _setup_payload(secret: bytes, username: str) -> Dict[str, str]:
@@ -54,19 +47,24 @@ async def get_login_stage(pb_mfa: Optional[str] = Cookie(default=None)) -> Dict[
 async def verify_login(
     body: schemas.SecondFactorRequest, request: Request, response: Response, pb_mfa: Optional[str] = Cookie(default=None),
 ) -> Dict[str, Any]:
-    identity = _login_ticket(pb_mfa, mfa_tickets.VERIFY).identity
-    used_recovery = await _check_second_factor(identity, body, _source(request))
-    _use_login_ticket(pb_mfa)
-    token = web.start_session(response, identity)
-    if used_recovery:
-        # 用掉的可能是最後一組：留一次更換手機的機會，否則登入後反而沒有第二步可用
-        mfa_tickets.grant_replacement(token, identity)
+    permit = _login_permit(pb_mfa, mfa_tickets.VERIFY)
+    identity = permit.identity
+
+    def sign_in() -> str:
+        token = auth.create_session(identity, replaces=pb_mfa)
+        if not body.code:
+            # 用掉的可能是最後一組復原碼：留一次更換手機的機會，否則登入後反而沒有第二步可用
+            mfa_tickets.grant_replacement(token, identity)
+        return token
+
+    used_recovery, token = await _check_second_factor(permit, body, _source(request), sign_in)
+    web.set_session_cookie(response, token)
     return {"message": "登入成功", "username": identity.username, "used_recovery_code": used_recovery}
 
 
 @router.post(f"{_LOGIN}/cancel", tags=["Auth"], summary="放棄登入，回到輸入密碼")
 async def cancel_login(response: Response, pb_mfa: Optional[str] = Cookie(default=None)) -> Dict[str, str]:
-    mfa_tickets.finish_login(pb_mfa)
+    await _in_thread(mfa_tickets.cancel_login, pb_mfa)
     response.delete_cookie(config.MFA_COOKIE_NAME)
     return {"message": "已取消"}
 
@@ -75,18 +73,19 @@ async def cancel_login(response: Response, pb_mfa: Optional[str] = Cookie(defaul
 async def verify_setup_code(
     body: schemas.CodeRequest, request: Request, response: Response, pb_mfa: Optional[str] = Cookie(default=None),
 ) -> Dict[str, str]:
-    identity = _login_ticket(pb_mfa, mfa_tickets.SETUP_CODE).identity
+    permit = _login_permit(pb_mfa, mfa_tickets.SETUP_CODE)
     source = _source(request)
-    mfa_accounts.check_setup_attempt(identity, body.code, source)
-    await hash_queue.run(mfa_accounts.use_setup_code, identity, body.code, source)
-    _use_login_ticket(pb_mfa)
-    web.set_login_ticket(response, mfa_tickets.start_login(mfa_tickets.SETUP, identity))
+    mfa_accounts.check_setup_attempt(permit.identity, body.code, source)
+    next_ticket = functools.partial(mfa_tickets.start_login, mfa_tickets.SETUP, permit.identity)
+    web.set_login_ticket(response, await hash_queue.run(
+        mfa_accounts.use_setup_code, permit.identity, body.code, source, permit, next_ticket,
+    ))
     return {"message": "設定授權碼正確"}
 
 
 @router.post(f"{_LOGIN}/setup", tags=["Auth"], summary="admin 首次設定：取得 QR Code 內容")
 async def load_login_setup(pb_mfa: Optional[str] = Cookie(default=None)) -> Dict[str, str]:
-    ticket = _login_ticket(pb_mfa, mfa_tickets.SETUP)
+    ticket = _login_permit(pb_mfa, mfa_tickets.SETUP).ticket
     return _setup_payload(ticket.secret, ticket.identity.username)
 
 
@@ -94,11 +93,10 @@ async def load_login_setup(pb_mfa: Optional[str] = Cookie(default=None)) -> Dict
 async def confirm_login_setup(
     body: schemas.CodeRequest, response: Response, pb_mfa: Optional[str] = Cookie(default=None),
 ) -> Dict[str, Any]:
-    ticket = _login_ticket(pb_mfa, mfa_tickets.SETUP)
-    identity, codes = await hash_queue.run(mfa_accounts.enable, ticket.identity, ticket.secret, body.code)
-    mfa_tickets.finish_login(pb_mfa)
-    web.start_session(response, identity)
-    return {"message": "兩步驟驗證已開啟", "username": identity.username, "recovery_codes": codes}
+    permit = _login_permit(pb_mfa, mfa_tickets.SETUP)
+    token, codes = await hash_queue.run(mfa_accounts.enable, permit.identity, permit.ticket.secret, body.code, permit)
+    web.set_session_cookie(response, token)
+    return {"message": "兩步驟驗證已開啟", "username": permit.identity.username, "recovery_codes": codes}
 
 
 # ── 登入後的管理 ─────────────────────────────────────────────
@@ -109,27 +107,32 @@ def _provided_recovery(body: schemas.SecondFactorRequest) -> bool:
     return not body.code
 
 
-async def _check_second_factor(identity: auth.Identity, body: schemas.SecondFactorRequest, source: str) -> bool:
-    """核對並用掉驗證碼或復原碼；回傳是否使用了復原碼。"""
+async def _check_second_factor(
+    permit: auth.Permit, body: schemas.SecondFactorRequest, source: str, then: Callable[[], Any] = lambda: None,
+) -> Tuple[bool, Any]:
+    """核對並用掉驗證碼或復原碼；回傳是否使用了復原碼，以及 then() 的結果。"""
+    identity = permit.identity
     recovery = _provided_recovery(body)
     app_state.audit_note(method="復原碼" if recovery else "驗證碼")
     if recovery:
         mfa_accounts.check_recovery_attempt(identity, body.recovery_code, source)
-        await hash_queue.run(mfa_accounts.use_recovery_code, identity, body.recovery_code, source)
-    else:
-        await _in_thread(mfa_accounts.verify_totp, identity, body.code, source)
-    return recovery
+        return True, await hash_queue.run(
+            mfa_accounts.use_recovery_code, identity, body.recovery_code, source, permit, then,
+        )
+    return False, await _in_thread(mfa_accounts.verify_totp, identity, body.code, source, permit, then)
 
 
-async def _confirm_operator(pb_session: Optional[str], body: schemas.MfaConfirmRequest, request: Request) -> auth.Identity:
+async def _confirm_operator(
+    pb_session: Optional[str], body: schemas.MfaConfirmRequest, request: Request,
+) -> auth.SessionPermit:
     """關閉、重設與重新產生復原碼：密碼加上第二步，缺一不可。"""
-    web.require_auth(pb_session)
-    identity = auth.session_identity(pb_session)
-    if mfa_accounts.is_enabled(identity.username):
+    username = web.require_auth(pb_session)
+    permit = auth.SessionPermit(pb_session)
+    if mfa_accounts.is_enabled(username):
         _provided_recovery(body)  # 缺少第二步時先拒絕，不必先核對密碼
-    await web.confirm_password(identity.username, body.password)
-    await _check_second_factor(identity, body, _source(request))
-    return identity
+    await web.confirm_password(username, body.password)
+    await _check_second_factor(permit, body, _source(request))
+    return permit
 
 
 @router.get(_ADMIN, tags=["Accounts"], summary="自己的兩步驟驗證狀態與安全提醒")
@@ -153,16 +156,19 @@ async def start_enrollment(
     body: schemas.MfaConfirmRequest, request: Request, pb_session: Optional[str] = Cookie(default=None),
 ) -> Dict[str, str]:
     web.require_auth(pb_session)
-    identity = auth.session_identity(pb_session)
+    permit = auth.SessionPermit(pb_session)
+    identity = permit.identity
     needs_code = mfa_accounts.is_enabled(identity.username) and not mfa_tickets.can_replace(pb_session, identity)
     if needs_code:
         _provided_recovery(body)
     await web.confirm_password(identity.username, body.password)
-    if needs_code and await _check_second_factor(identity, body, _source(request)):
-        mfa_tickets.grant_replacement(pb_session, identity)  # 中途放棄再重來時，不必再用掉一組復原碼
-    if auth.session_identity(pb_session) != identity:
-        raise auth.SessionRevokedError("登入已失效，請重新登入")
-    return _setup_payload(mfa_tickets.start_enrollment(pb_session, identity), identity.username)
+    if needs_code:
+        def allow_retry() -> None:
+            if not body.code:  # 中途放棄再重來時，不必再用掉一組復原碼
+                mfa_tickets.grant_replacement(pb_session, identity)
+
+        await _check_second_factor(permit, body, _source(request), allow_retry)
+    return _setup_payload(await _in_thread(mfa_tickets.start_enrollment, permit), identity.username)
 
 
 @router.post(f"{_ADMIN}/enroll/confirm", tags=["Accounts"], summary="開啟或更換手機：以新手機的驗證碼確認")
@@ -170,14 +176,10 @@ async def confirm_enrollment(
     body: schemas.CodeRequest, response: Response, pb_session: Optional[str] = Cookie(default=None),
 ) -> Dict[str, Any]:
     username = web.require_auth(pb_session)
-    ticket = mfa_tickets.enrollment(pb_session)
-    if ticket is None:
-        raise mfa_accounts.MfaError("setup_expired", "設定已逾時，請重新開始", 409)
-    identity, codes = await hash_queue.run(mfa_accounts.enable, ticket.identity, ticket.secret, body.code)
-    mfa_tickets.forget_session(pb_session)
-    # 這個帳號的所有登入都已失效；目前的瀏覽器剛通過密碼與新手機驗證，換成新的登入
+    permit = mfa_tickets.EnrollmentPermit(pb_session)
+    token, codes = await hash_queue.run(mfa_accounts.enable, permit.identity, permit.ticket.secret, body.code, permit)
     await realtime.manager.disconnect_user(username)
-    web.start_session(response, identity)
+    web.set_session_cookie(response, token)
     return {"message": "兩步驟驗證已設定", "recovery_codes": codes}
 
 
@@ -185,8 +187,8 @@ async def confirm_enrollment(
 async def regenerate_recovery_codes(
     body: schemas.MfaConfirmRequest, request: Request, pb_session: Optional[str] = Cookie(default=None),
 ) -> Dict[str, Any]:
-    identity = await _confirm_operator(pb_session, body, request)
-    return {"recovery_codes": await hash_queue.run(mfa_accounts.regenerate_recovery_codes, identity)}
+    permit = await _confirm_operator(pb_session, body, request)
+    return {"recovery_codes": await hash_queue.run(mfa_accounts.regenerate_recovery_codes, permit.identity, permit)}
 
 
 @router.post(f"{_ADMIN}/disable", tags=["Accounts"], summary="關閉自己的兩步驟驗證（admin 不能關閉）")
@@ -195,9 +197,9 @@ async def disable_mfa(
 ) -> Dict[str, str]:
     if web.require_auth(pb_session) == config.SUPER_ADMIN_USERNAME:
         raise HTTPException(status_code=403, detail="admin 必須使用兩步驟驗證，只能更換手機")
-    identity = await _confirm_operator(pb_session, body, request)
-    await _in_thread(mfa_accounts.disable, identity)
-    await realtime.manager.disconnect_user(identity.username)
+    permit = await _confirm_operator(pb_session, body, request)
+    await _in_thread(mfa_accounts.disable, permit.identity, permit)
+    await realtime.manager.disconnect_user(permit.identity.username)
     response.delete_cookie(config.SESSION_COOKIE_NAME)
     return {"message": "兩步驟驗證已關閉，請重新登入"}
 
@@ -214,7 +216,7 @@ async def reset_mfa(
         raise HTTPException(status_code=404, detail="帳號不存在")
     if not mfa_accounts.is_enabled(body.username):
         raise HTTPException(status_code=409, detail="這個帳號沒有開啟兩步驟驗證")
-    identity = await _confirm_operator(pb_session, body, request)
-    await _in_thread(mfa_accounts.reset, body.username, identity)
+    permit = await _confirm_operator(pb_session, body, request)
+    await _in_thread(mfa_accounts.reset, body.username, permit)
     await realtime.manager.disconnect_user(body.username)
     return {"message": f"已重設 {body.username} 的兩步驟驗證"}

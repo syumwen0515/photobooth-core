@@ -343,7 +343,7 @@ def test_only_admin_sees_who_has_mfa(admin, staff):
     lambda: auth.change_password("staff", "another-password-1"),
     lambda: enable("staff"),
     lambda: mfa_accounts.disable(auth.identity_of(auth.find_account("staff"))),
-    lambda: mfa_accounts.reset("staff", auth.identity_of(auth.find_account("admin"))),
+    lambda: mfa_accounts.reset("staff", auth.SessionPermit(auth.create_session("admin"))),
     lambda: mfa_accounts.reset_from_server("staff"),
     lambda: auth.delete_account("staff"),
 ], ids=["password", "replace", "disable", "admin-reset", "server-reset", "delete"])

@@ -6,7 +6,7 @@ from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Cookie, HTTPException, Request
 
-from app import auth_errors, config, connection_settings, ngrok_manager, ngrok_policy, schemas, tunnels, web
+from app import app_state, auth_errors, config, connection_settings, ngrok_manager, ngrok_policy, schemas, tunnels, web
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -145,7 +145,7 @@ async def save_ngrok_traffic_policy(request: schemas.NgrokTrafficPolicySaveReque
             await loop.run_in_executor(None, ngrok_manager.update_traffic_policy, policy)
             applied = True
         except RuntimeError as e:
-            applied, apply_error = False, str(e)
+            applied, apply_error = False, app_state.log_redactor.hide_known_secrets(str(e))
             logger.warning(f"⚠ ngrok Traffic Policy 即時更新失敗，下次啟動時套用: {e}")
     if applied is True:
         message = "已儲存，並已套用到執行中的 ngrok"

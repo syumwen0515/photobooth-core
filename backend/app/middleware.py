@@ -213,6 +213,8 @@ async def private_no_store(request: Request, call_next):
         response.headers["Cache-Control"] = "no-store"
     elif _under_prefix(path, config.PICKUP_NO_STORE_PREFIXES):
         response.headers.update(config.PICKUP_NO_STORE_HEADERS)
+    elif response.status_code == 422:
+        response.headers["Cache-Control"] = "no-store"  # 說明的是使用者剛送出的內容
     return response
 
 

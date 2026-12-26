@@ -66,12 +66,12 @@ def _sessions_have_accounts(tmp_path, monkeypatch):
         monkeypatch.setattr(auth, "_ACCOUNTS_FILE", tmp_path / "accounts.json")
     create_session = auth.create_session
 
-    def with_account(identity):
+    def with_account(identity, **options):
         if isinstance(identity, str):
             with auth.edit_accounts() as edit:
                 if edit.find(identity) is None:
                     edit.accounts.append({"username": identity, "password_hash": "-", "salt": "-", "algo": "pbkdf2"})
                     edit.save()
-        return create_session(identity)
+        return create_session(identity, **options)
 
     monkeypatch.setattr(auth, "create_session", with_account)

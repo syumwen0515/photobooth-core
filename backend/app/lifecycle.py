@@ -41,7 +41,7 @@ async def _session_cleanup_task() -> None:
         pickup_codes.cleanup_pickup_records(now)
         scan_guard.cleanup_scan_records(now)
         auth.cleanup_failed_logins()
-        mfa_tickets.cleanup()
+        await asyncio.get_running_loop().run_in_executor(None, mfa_tickets.cleanup)
         mfa_limits.cleanup()
         app_state.backup_jobs.expire()
         await _remove_orphan_thumbs()

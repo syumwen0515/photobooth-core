@@ -96,9 +96,14 @@ class Redactor:
         with self._secrets_lock:
             return self._secrets_version
 
-    def redact(self, text: str) -> str:
+    def hide_known_secrets(self, text: str) -> str:
+        """只遮蔽目前設定的憑證本身，不改動其他文字；給畫面上的錯誤訊息使用。"""
         for secret in self._known_secrets():
             text = text.replace(secret, REDACTED)
+        return text
+
+    def redact(self, text: str) -> str:
+        text = self.hide_known_secrets(text)
         text = _LEGACY_INITIAL_PASSWORD.sub(lambda m: m.group(1) + REDACTED, text)
         text = _LEGACY_PICKUP_CODE.sub(lambda m: m.group(1) + REDACTED, text)
         text = _LINE_USER_ID.sub("U" + REDACTED, text)
