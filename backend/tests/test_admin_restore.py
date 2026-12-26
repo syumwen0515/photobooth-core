@@ -1,3 +1,4 @@
+import threading
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -32,7 +33,7 @@ def env(tmp_path):
         tmp_path / "work", storage, ttl_seconds=60, free_space_margin=0,
         filename_prefix="p", extension=".pbbak",
     )
-    calls = {"restore": [], "reload": 0, "watcher": 0}
+    calls = {"restore": [], "reload": 0, "watcher": 0, "accounts_thread": []}
 
     def fake_restore(path, storage_dir, *, encryption_key, require_encrypted):
         calls["restore"].append((Path(path).read_bytes()[:8], require_encrypted, encryption_key == key))
@@ -48,6 +49,7 @@ def env(tmp_path):
          patch.object(app_state, "backup_jobs", backup_manager), \
          patch.object(backup, "restore_backup", fake_restore), \
          patch.object(restore_flow, "_reload_state_after_restore", fake_reload), \
+         patch.object(auth, "init", lambda path: calls["accounts_thread"].append(threading.current_thread())), \
          patch.object(lifecycle, "start_incoming_watcher", lambda loop: calls.__setitem__("watcher", calls["watcher"] + 1)):
         yield backup_file, restore_manager, calls
     auth._sessions.clear()
@@ -136,6 +138,8 @@ def test_upload_verifies_and_restore_runs_in_maintenance_mode(env):
     assert result["previous"] == ".storage-pre-restore-20261208-000000-abcd1234"
     assert calls["restore"] == [(b"PBBAKENC", True, True)]
     assert calls["reload"] == 1 and calls["watcher"] == 1
+    loop_thread = _shared.portal.call(threading.current_thread)
+    assert len(calls["accounts_thread"]) == 1 and loop_thread not in calls["accounts_thread"]  # 會等待帳號鎖
     assert app_state.maintenance_active is False
     # 所有 session 失效，需要重新登入
     assert client.get(STATUS).status_code == 401

@@ -37,6 +37,7 @@ class Ticket(NamedTuple):
     identity: auth.Identity
     expires_at: float
     secret: Optional[bytes] = None
+    replaces: Optional[str] = None  # 用哪一張登入憑證換來的
 
 
 # 新增一律用新的亂數當鍵或在 auth.revocations 內；撤銷與使用都在 auth.revocations 內
@@ -54,10 +55,10 @@ def _live(table: Dict[str, Ticket], token: Optional[str]) -> Optional[Ticket]:
 
 # ── 登入憑證 ────────────────────────────────────────────────
 
-def start_login(stage: str, identity: auth.Identity) -> str:
+def start_login(stage: str, identity: auth.Identity, replaces: Optional[str] = None) -> str:
     token = secrets.token_urlsafe(32)
     secret = mfa_codes.new_totp_secret() if stage == SETUP else None
-    _logins[token] = Ticket(stage, identity, time.monotonic() + _LIFETIMES[stage], secret)
+    _logins[token] = Ticket(stage, identity, time.monotonic() + _LIFETIMES[stage], secret, replaces)
     return token
 
 
@@ -88,10 +89,12 @@ class LoginPermit(auth.Permit):
 
 
 def cancel_login(token: Optional[str]) -> None:
-    """放棄或取代登入憑證；剛用它完成、瀏覽器還沒收到的登入也一起刪除。會等待。"""
+    """放棄或取代登入憑證；剛用它換到、瀏覽器還沒收到的設定憑證或登入也一起刪除。會等待。"""
     if token:
         with auth.revocations:
-            _logins.pop(token, None)
+            for name, ticket in list(_logins.items()):
+                if token in (name, ticket.replaces):
+                    _logins.pop(name, None)
             auth.destroy_session(token)
 
 

@@ -1,12 +1,15 @@
 """錯誤回應不含使用者送出的內容或已設定的憑證，但仍說得出哪個欄位有什麼問題。"""
 import json
+from types import SimpleNamespace
 
 import pytest
 from fastapi.exceptions import RequestValidationError
 from fastapi.testclient import TestClient
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError, field_validator
+from pydantic_core import PydanticCustomError
+from starlette.exceptions import HTTPException
 
-from app import app_state, auth, auth_errors, config, main, schemas, tunnels
+from app import app_state, auth, auth_errors, config, main, schemas, tunnels, web
 from mfa_helpers import enable
 
 SECRET = "TOP-SECRET-VALUE"
@@ -138,6 +141,80 @@ def test_configured_tokens_are_hidden_in_error_messages(client, monkeypatch):
         assert "ngrok 啟動失敗" in _refused(client, "POST", "/api/admin/ngrok/start", {}, status=500)
         monkeypatch.setattr(tunnels, "_last_error", f"Your authtoken: {SECRET}")
         assert SECRET not in client.get("/api/admin/tunnel/status").text
+    finally:
+        monkeypatch.undo()
+        app_state.log_redactor.invalidate_secrets()
+
+
+def test_unknown_message_types_are_replaced():
+    """以後新增或自訂的類型：類型名稱與訊息都不顯示，不需要先知道它的名稱。"""
+    class Body(BaseModel):
+        code: str
+
+        @field_validator("code")
+        @classmethod
+        def check(cls, value):
+            raise PydanticCustomError(f"bad_{value}", "Bad code {value}", {"value": value})
+
+    with pytest.raises(ValidationError) as failed:
+        Body(code=SECRET)
+    raised = [{**error, "loc": ("body", *error["loc"])} for error in failed.value.errors()]
+    assert SECRET in raised[0]["msg"] and SECRET in raised[0]["type"]
+    safe = auth_errors._safe_errors(SimpleNamespace(scope={}), RequestValidationError(raised))
+    assert safe == [{"type": "invalid", "loc": ["body", "code"], "msg": "欄位內容不正確"}]
+
+
+@pytest.mark.parametrize("detail", [
+    f"token {SECRET}", [f"token {SECRET}"], {"reason": [{"text": f"token {SECRET}"}]}, {SECRET: 1},
+])
+def test_configured_secrets_are_hidden_anywhere_in_the_detail(client, monkeypatch, detail):
+    monkeypatch.setenv("LINE_CHANNEL_SECRET", SECRET)
+    app_state.log_redactor.invalidate_secrets()
+
+    def fail(*args, **kwargs):
+        raise HTTPException(status_code=400, detail=detail)
+
+    monkeypatch.setattr(web, "require_auth", fail)
+    try:
+        assert "***" in json.dumps(_refused(client, "GET", MFA, "", status=400))
+    finally:
+        monkeypatch.undo()
+        app_state.log_redactor.invalidate_secrets()
+
+
+def test_unexpected_errors_are_fixed_text_and_not_stored(client, monkeypatch):
+    def fail(*args, **kwargs):
+        raise RuntimeError(SECRET)
+
+    monkeypatch.setattr(web, "require_auth", fail)
+    response = client.get(MFA)
+    assert (response.status_code, response.text) == (500, "Internal Server Error")
+    assert response.headers["cache-control"] == "no-store"
+
+
+def test_traffic_policy_passwords_are_known_secrets(tmp_path, monkeypatch):
+    """ngrok 拒絕規則時，說明可能重複規則內容，而啟動通道不限 admin。"""
+    path = tmp_path / "policy.yml"
+    monkeypatch.setattr(config, "NGROK_TRAFFIC_POLICY_FILE", path)
+    path.write_text("""on_http_request:
+  - actions:
+      - type: basic-auth
+        config: {credentials: ["guest:basic-password-1"]}
+      - type: openid-connect
+        config: {client_id: public-client, client_secret: oidc-secret-1}
+      - type: add-headers
+        config: {headers: {Authorization: "Basic header-secret-1", X-Event: wedding-photos}}
+""", encoding="utf-8")
+    app_state.log_redactor.invalidate_secrets()
+    try:
+        shown = app_state.log_redactor.hide_known_secrets(
+            "guest:basic-password-1 basic-password-1 oidc-secret-1 Basic header-secret-1 public-client wedding-photos basic-auth"
+        )
+        assert "secret-1" not in shown and "password-1" not in shown
+        assert "public-client wedding-photos basic-auth" in shown
+        path.write_text("not: [a policy", encoding="utf-8")
+        app_state.log_redactor.invalidate_secrets()
+        assert app_state.log_redactor.hide_known_secrets("照常運作") == "照常運作"
     finally:
         monkeypatch.undo()
         app_state.log_redactor.invalidate_secrets()

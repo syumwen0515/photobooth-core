@@ -76,7 +76,7 @@ async def verify_setup_code(
     permit = _login_permit(pb_mfa, mfa_tickets.SETUP_CODE)
     source = _source(request)
     mfa_accounts.check_setup_attempt(permit.identity, body.code, source)
-    next_ticket = functools.partial(mfa_tickets.start_login, mfa_tickets.SETUP, permit.identity)
+    next_ticket = functools.partial(mfa_tickets.start_login, mfa_tickets.SETUP, permit.identity, pb_mfa)
     web.set_login_ticket(response, await hash_queue.run(
         mfa_accounts.use_setup_code, permit.identity, body.code, source, permit, next_ticket,
     ))

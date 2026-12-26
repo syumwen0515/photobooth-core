@@ -49,7 +49,11 @@ def prepare() -> None:
     global _startup_problem
     _startup_problem = None
     try:
-        private_dir.ensure()
+        if private_dir.exists():
+            private_dir.check()
+        else:
+            with account_lock.hold_creation():  # 等進行中的還原完成，之後才可能有人改帳號
+                private_dir.ensure()
         with account_lock.hold():
             private_dir.remove_leftovers()
             if private_dir.read_file(config.MFA_KEY_FILE_NAME, _LABEL) is None:

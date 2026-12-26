@@ -431,7 +431,22 @@ sudo systemctl start photobooth
 
 - 不加 `--encrypt` 會產生未加密 ZIP，只有 SHA-256 完整性檢查，**不加密也無法驗證來源**。
 - `--exclude-sensitive` 不含帳號雜湊與 LINE／ngrok 憑證。
-- 還原（同樣先停服務）：`sudo -u photobooth ../.venv/bin/python -m app.backup restore <檔案.pbbak> --key <檔案.pbkey>`。原 storage 會保留在 `/var/lib/photobooth/data/.storage-pre-restore-*`。
+- 還原會把原 storage 保留在 `/var/lib/photobooth/data/.storage-pre-restore-*`。
+
+**還原的順序（新主機也一樣）**：不要同時啟動服務與還原，前一步完成後才做下一步。
+
+```bash
+sudo systemctl stop photobooth
+systemctl is-active photobooth        # 必須顯示 inactive；自動啟動或監督器也要先停用
+cd /opt/photobooth-core/backend
+sudo -u photobooth ../.venv/bin/python -m app.backup restore <檔案.pbbak> --key <檔案.pbkey>
+sudo systemctl start photobooth       # 看到「還原完成」之後才執行
+sudo -u photobooth ../.venv/bin/python -m app.settings_cli mfa-check
+```
+
+- 環境變數檔有設定 `MFA_SECRETS_DIR` 時，還原與檢查指令都要帶上同一個值（見[第 2.7 節](#27-admin-首次設定兩步驟驗證)）。
+- 出現「沒有還原」時資料沒有改變，依訊息處理後再執行一次。
+- 不小心同時執行時，帳號與兩步驟驗證由鎖保護；取不到鎖的一方會停下來。服務在啟動時沒有等到，客人功能照常、後台不能登入；也可能因為資料夾正好被替換而啟動失敗。兩種情況都是等還原完成後重新啟動服務。照片、取件碼與設定沒有這個保護，仍要先停止服務。
 - 排程腳本任何一步失敗都要告警，並確保最後一定會把服務啟動回來。
 
 更細的備份格式與限制見[備份與還原](../docs/backup.md)。

@@ -32,6 +32,11 @@ def path() -> Path:
     return config.MFA_SECRETS_DIR
 
 
+def exists() -> bool:
+    """有這個名稱就算存在，不論是否安全；安全與否由 check() 判斷。"""
+    return os.path.lexists(path())
+
+
 def _account_name(uid: int) -> str:
     import pwd
     try:

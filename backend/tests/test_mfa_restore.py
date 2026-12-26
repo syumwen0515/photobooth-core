@@ -2,12 +2,13 @@
 import json
 import os
 import shutil
+import subprocess
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
 from app import account_lock, auth, backup, config, master_key, mfa_accounts, private_dir
-from mfa_helpers import enable, run_cli
+from mfa_helpers import enable, run_cli, run_python
 from race_helpers import Gate, interrupt
 
 
@@ -250,3 +251,105 @@ def test_credentials_saved_while_the_restore_waits_are_kept(host, tmp_path, monk
     interrupt(Gate(monkeypatch, account_lock, "acquire"), _restore(archive, host),
               lambda: line.write_text('{"channel_secret": "new"}', encoding="utf-8"))
     assert "new" in line.read_text(encoding="utf-8")
+
+
+# ── 還原與第一次啟動同時發生：受保護資料夾還不存在，沒有帳號鎖可用 ──
+
+@pytest.fixture
+def before_first_start(host, tmp_path, monkeypatch):
+    """從舊版更新、新版還沒啟動過的主機，和不含帳號的備份；回傳 (備份, 執行首次啟動並改帳號的函式)。"""
+    path = host / "accounts.json"
+    accounts = json.loads(path.read_text(encoding="utf-8"))
+    for account in accounts:
+        del account["user_id"], account["auth_version"]
+    path.write_text(json.dumps(accounts), encoding="utf-8")
+    archive = tmp_path / "partial.zip"
+    backup.create_backup(archive, host, include_sensitive=False)
+    monkeypatch.setattr(config, "MFA_SECRETS_DIR", tmp_path / "first-start")
+
+    def first_start():
+        env = {**os.environ, "PB_TEST_STORAGE_DIR": str(host), "MFA_SECRETS_DIR": str(tmp_path / "first-start"),
+               "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
+        process = run_python(
+            "from app import auth, config, master_key\nprint('starting', flush=True)\n"
+            "master_key.prepare()\nauth.init(config.ACCOUNTS_FILE)\nauth.add_account('new', 'new-password-1')", env,
+        )
+        assert process.stdout.readline().strip() == "starting", process.stderr.read()
+        return process
+
+    return archive, first_start
+
+
+def _finished(process):
+    _, errors = process.communicate(timeout=30)
+    assert process.returncode == 0, errors
+
+
+def _nothing_left_behind(tmp_path):
+    assert not [path.name for path in tmp_path.iterdir() if path.name.endswith(config.MFA_CREATION_LOCK_SUFFIX)]
+
+
+def test_first_start_waits_for_a_running_restore(host, before_first_start, tmp_path, monkeypatch):
+    """帳號已經複製、還沒替換時服務第一次啟動：等還原完成才建立資料夾，之後的變更不會遺失。"""
+    archive, first_start = before_first_start
+    started = []
+
+    def meanwhile():
+        started.append(first_start())
+        with pytest.raises(subprocess.TimeoutExpired):
+            started[0].wait(1.5)
+        assert not private_dir.exists()
+
+    interrupt(Gate(monkeypatch, backup, "_swap_storage"), _restore(archive, host), meanwhile)
+    _finished(started[0])
+    assert {"admin", "staff", "new"} <= set(auth.get_accounts())
+    assert private_dir.problem() is None and master_key.problem() is None
+    _nothing_left_behind(tmp_path)
+
+
+def test_first_start_finished_before_the_restore_continues_is_kept(host, before_first_start, monkeypatch):
+    """還原發現沒有資料夾、還沒取得互斥時服務啟動完成：還原要改用帳號鎖，並保留新的變更。"""
+    archive, first_start = before_first_start
+    acquire = Gate(monkeypatch, account_lock, "hold_creation")
+    normal_lock = []
+    real = account_lock.acquire
+    monkeypatch.setattr(account_lock, "acquire", lambda timeout=None: normal_lock.append(1) or real(timeout))
+    interrupt(acquire, _restore(archive, host), lambda: _finished(first_start()))
+    assert normal_lock and {"admin", "staff", "new"} <= set(auth.get_accounts())
+
+
+def test_neither_side_continues_when_the_other_does_not_finish(host, before_first_start, monkeypatch):
+    archive, _ = before_first_start
+    before = (host / "accounts.json").read_bytes()
+    monkeypatch.setattr(config, "ACCOUNT_LOCK_TIMEOUT_SECONDS", 0.3)
+    with account_lock.hold_creation():
+        with pytest.raises(ValueError, match="沒有還原"):
+            backup.restore_backup(archive, host)
+        master_key.prepare()
+        assert master_key.startup_problem() and not private_dir.exists()
+        with pytest.raises(private_dir.PrivateDirError):
+            auth.add_account("new", "new-password-1")
+    assert (host / "accounts.json").read_bytes() == before
+    master_key.prepare()
+    assert master_key.startup_problem() is None
+
+
+@pytest.mark.parametrize("damaged", [False, True])
+def test_restore_refuses_when_the_folder_of_a_used_host_is_missing(host, tmp_path, monkeypatch, damaged):
+    """指令沒有帶上服務的 MFA_SECRETS_DIR 時，不能當成新主機而略過服務正在使用的鎖。"""
+    archive = tmp_path / "b.zip"
+    backup.create_backup(archive, host)
+    if damaged:
+        (host / "accounts.json").write_bytes(b"{")
+    before = (host / "accounts.json").read_bytes()
+    monkeypatch.setattr(config, "MFA_SECRETS_DIR", tmp_path / "elsewhere")
+    with pytest.raises(ValueError, match="MFA_SECRETS_DIR"):
+        backup.restore_backup(archive, host)
+    assert (host / "accounts.json").read_bytes() == before and not private_dir.exists()
+
+
+def test_restore_refuses_when_the_folder_cannot_be_created_safely(host, before_first_start, tmp_path, monkeypatch):
+    archive, _ = before_first_start
+    monkeypatch.setattr(config, "MFA_SECRETS_DIR", tmp_path / "missing" / "private")
+    with pytest.raises(ValueError, match="上一層資料夾不存在"):
+        backup.restore_backup(archive, host)

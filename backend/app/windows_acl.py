@@ -4,6 +4,8 @@
 """
 
 import ctypes
+import msvcrt
+import os
 import re
 from ctypes import wintypes
 from pathlib import Path
@@ -17,6 +19,10 @@ _TOKEN_USER = 1
 _SE_FILE_OBJECT = 1
 _OWNER_AND_DACL = 0x1 | 0x4
 _SDDL_REVISION = 1
+_READ_AND_DELETE = 0x80000000 | 0x00010000
+_OPEN_ALWAYS = 4
+_DELETE_ON_CLOSE = 0x04000000 | 0x00200000  # 關閉時刪除；是連結時開啟連結本身
+_INVALID_HANDLE = ctypes.c_void_p(-1).value
 
 _advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
 _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -36,6 +42,10 @@ _kernel32.LocalFree.argtypes = [wintypes.LPVOID]
 _kernel32.LocalFree.restype = wintypes.LPVOID
 _kernel32.CreateDirectoryW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(_SecurityAttributes)]
 _kernel32.CreateDirectoryW.restype = wintypes.BOOL
+_kernel32.CreateFileW.argtypes = [
+    wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
+]
+_kernel32.CreateFileW.restype = wintypes.HANDLE
 _advapi32.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
 _advapi32.OpenProcessToken.restype = wintypes.BOOL
 _advapi32.GetTokenInformation.argtypes = [
@@ -116,6 +126,14 @@ def create_private_directory(path: Path) -> None:
         _require(_kernel32.CreateDirectoryW(str(path), ctypes.byref(attributes)))
     finally:
         _kernel32.LocalFree(descriptor)
+
+
+def open_exclusive(path: Path) -> int:
+    """開啟（必要時建立）不與任何人共用的檔案，關閉或程序結束時自動刪除；別人開著時拋出 OSError。"""
+    handle = _kernel32.CreateFileW(str(path), _READ_AND_DELETE, 0, None, _OPEN_ALWAYS, _DELETE_ON_CLOSE, None)
+    if handle in (None, _INVALID_HANDLE):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return msvcrt.open_osfhandle(handle, os.O_RDONLY)
 
 
 class Security(NamedTuple):

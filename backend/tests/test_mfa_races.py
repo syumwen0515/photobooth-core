@@ -375,6 +375,19 @@ def test_cancel_before_the_answer_arrives_also_ends_the_new_session(accounts, mo
     assert done.status_code == 200 and not _signed_in(client) and not auth._sessions
 
 
+@pytest.mark.parametrize("stop", [_cancel, _log_in_again])
+def test_cancel_before_the_answer_arrives_also_ends_the_new_setup(accounts, monkeypatch, stop):
+    """授權碼已經用掉、瀏覽器還沒收到新的 Cookie 時取消：之後收到的 Cookie 不能繼續首次設定。"""
+    client = _waiting("admin", ADMIN)
+    code = mfa_accounts.create_setup_code()
+    gate = Gate(monkeypatch, web, "set_login_ticket")
+    done = interrupt(gate, lambda: post(client, "/api/auth/mfa/setup-code", code=code), lambda: stop(client, monkeypatch))
+    assert done.status_code == 200
+    late = _client()
+    late.cookies.set(config.MFA_COOKIE_NAME, done.cookies[config.MFA_COOKIE_NAME])
+    assert post(late, "/api/auth/mfa/setup").status_code == 401
+
+
 def test_the_old_login_cannot_end_the_new_one_once_it_is_in_use(admin):
     code = _enrolled(_with_login(admin, "admin", ADMIN))
     old = _same_browser(admin)
@@ -442,3 +455,35 @@ def test_sensitive_blocks_never_wait():
                          if isinstance(child, (ast.Await, ast.AsyncWith, ast.AsyncFor))]
                 assert not waits, f"{path.name}:{node.lineno}"
     assert found >= 14
+
+
+NEEDS_PERMIT = {
+    "auth": {"add_account", "delete_account", "change_password"},
+    "mfa_accounts": {"verify_totp", "use_recovery_code", "regenerate_recovery_codes", "enable", "disable", "reset",
+                     "use_setup_code"},
+}
+SERVER_ONLY = {"create_setup_code", "reset_from_server"}  # 沒有授權檢查：能在主機上以服務帳號執行指令的人才可使用
+
+
+def test_web_changes_always_carry_a_permit_and_server_commands_stay_on_the_server():
+    """漏帶 permit 的呼叫照樣能執行，只是登出後仍會寫入，一般測試看不出來。"""
+    checked = 0
+    for path in (BACKEND / "app").rglob("*.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        names = {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)}
+        if path.name not in ("settings_cli.py", "mfa_accounts.py"):
+            assert not names & SERVER_ONLY, path.name
+        if path.name not in ("auth.py", "mfa_accounts.py"):
+            assert "edit_accounts" not in names, path.name
+        if path.name in ("auth.py", "mfa_accounts.py", "settings_cli.py"):
+            continue
+        allowed = set()
+        for call in (node for node in ast.walk(tree) if isinstance(node, ast.Call)):
+            parts = [call.func, *call.args]
+            if any("permit" in ast.unparse(part).lower() for part in (*call.args, *(k.value for k in call.keywords))):
+                allowed.update(id(part) for part in parts)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute) and node.attr in NEEDS_PERMIT.get(ast.unparse(node.value), ()):
+                assert id(node) in allowed, f"{path.name}:{node.lineno}"
+                checked += 1
+    assert checked >= 10

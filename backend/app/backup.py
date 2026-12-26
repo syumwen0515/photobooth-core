@@ -11,7 +11,7 @@ import time
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from typing import Any, BinaryIO, Callable, Collection, ContextManager, Optional
+from typing import Any, BinaryIO, Callable, Collection, Iterator, Optional
 
 from app import account_lock, auth, config, mfa_accounts, private_dir
 from app.backup_crypto import (
@@ -489,17 +489,40 @@ def _keep_current_sensitive_files(storage_dir: Path, temporary_dir: Path, archiv
             os.chmod(temporary_dir / name, 0o600)
 
 
-def _accounts_locked() -> ContextManager[None]:
-    """讀取目前的帳號到替換完成之間，不可有其他程序改帳號。
+@contextlib.contextmanager
+def _accounts_locked(storage_dir: Path) -> Iterator[None]:
+    """讀取目前的帳號到替換完成之間，不可有其他程序改帳號；取不到鎖就不還原。
 
-    受保護資料夾還不存在時（在新主機上先還原、再啟動服務），任何程序都還不能改帳號，不需要鎖。
+    受保護資料夾還不存在時（在新主機上先還原、再啟動服務）沒有帳號鎖可用，改為擋住服務建立這個資料夾。
     """
-    return account_lock.hold() if os.path.lexists(private_dir.path()) else contextlib.nullcontext()
+    if not private_dir.exists():
+        with account_lock.hold_creation():
+            if not private_dir.exists():
+                _require_unused_accounts(storage_dir / config.ACCOUNTS_FILE.name)
+                yield
+                return
+    with account_lock.hold():
+        yield
+
+
+def _require_unused_accounts(accounts_file: Path) -> None:
+    """帳號已由有鎖的版本使用過，卻找不到資料夾：多半是指令沒有帶上服務的 MFA_SECRETS_DIR，服務用的是另一個鎖。"""
+    try:
+        used = any(account.get("user_id") for account in auth.parse_accounts(accounts_file.read_bytes()))
+    except FileNotFoundError:
+        return
+    except (OSError, auth.AccountsUnavailableError):
+        used = True  # 無法判斷時不當成新主機
+    if used:
+        raise private_dir.PrivateDirError(
+            "找不到受保護資料夾，但這台主機已經有帳號資料。請確認指令與服務使用相同的 MFA_SECRETS_DIR；"
+            "資料夾確實已遺失時，先啟動一次服務讓它重新建立，停止服務後再還原"
+        )
 
 
 def _merge_accounts(current_file: Path, restored_file: Path) -> None:
     """還原舊備份不能關閉現在的 MFA，也不能讓以前的登入或設定授權碼重新生效。"""
-    if os.path.lexists(private_dir.path()):
+    if private_dir.exists():
         mfa_accounts.delete_setup_code()
     if not restored_file.is_file():
         return
@@ -550,7 +573,7 @@ def _restore_archive(archive_path: Path, storage_dir: Path) -> Path | None:
                     raise ValueError(f"備份檔案驗證失敗: {name}")
 
         try:
-            with _accounts_locked():
+            with _accounts_locked(storage_dir):
                 if manifest.get("includes_sensitive") is False:
                     _keep_current_sensitive_files(storage_dir, temporary_dir, archive_files)
                 _merge_accounts(storage_dir / config.ACCOUNTS_FILE.name, temporary_dir / config.ACCOUNTS_FILE.name)

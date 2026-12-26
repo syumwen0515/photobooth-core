@@ -184,6 +184,7 @@ if MFA_SECRETS_DIR.resolve().is_relative_to(STORAGE_DIR.resolve()):
 MFA_KEY_FILE_NAME = "mfa-master-key.json"
 MFA_SETUP_CODE_FILE_NAME = "admin-setup-code.json"
 MFA_LOCK_FILE_NAME = "accounts.lock"
+MFA_CREATION_LOCK_SUFFIX = ".creating"  # Windows：建立資料夾或還原期間才存在，放在受保護資料夾旁邊
 MFA_TEMP_FILE_PREFIX = ".new-"
 MFA_SECRET_FILE_MAX_BYTES = 64 * 1024
 MFA_KEY_FORMAT_VERSION = 1

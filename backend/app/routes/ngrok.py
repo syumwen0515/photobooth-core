@@ -130,6 +130,7 @@ async def save_ngrok_traffic_policy(request: schemas.NgrokTrafficPolicySaveReque
     try:
         async with web.sensitive_change(pb_session):
             ngrok_policy.save_policy_text(request.yaml, config.NGROK_TRAFFIC_POLICY_FILE)
+            app_state.log_redactor.invalidate_secrets()
     except OSError as e:
         logger.error(f"ngrok Traffic Policy 儲存失敗: {e}")
         raise HTTPException(status_code=500, detail="Traffic Policy 儲存失敗")
