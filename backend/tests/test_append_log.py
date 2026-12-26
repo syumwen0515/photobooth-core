@@ -44,7 +44,8 @@ def test_only_new_lines_are_parsed(tmp_path, parsed):
     with path.open("a") as fh:
         fh.write(_line(2, "two"))
     assert _texts(store) == ["one", "two"]
-    assert parsed == [_line(1, "one").encode(), _line(2, "two").encode()]
+    # Windows 的文字檔換行是 CRLF
+    assert [chunk.replace(b"\r\n", b"\n") for chunk in parsed] == [_line(1, "one").encode(), _line(2, "two").encode()]
 
 
 def test_unfinished_line_and_continuation_are_joined_later(tmp_path):
