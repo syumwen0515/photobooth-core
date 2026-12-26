@@ -40,9 +40,10 @@
             renderIncomingPager();
             if (d.photos.length === 0) {
                 grid.replaceChildren(createIncomingMessage(_incoming.query ? 'photos.noMatch' : 'photos.noPhotos'));
-                return;
+            } else {
+                grid.replaceChildren(...d.photos.map(p => renderIncomingCard(p.filename, p.code, p.gallery_hidden)));
             }
-            grid.replaceChildren(...d.photos.map(p => renderIncomingCard(p.filename, p.code, p.gallery_hidden)));
+            updatePhotoSelection();
         } catch (_) {
             if (seq !== _incoming.requestSeq) return;
             const retry = document.createElement('button');
@@ -174,12 +175,13 @@
         card.className = 'rounded-lg border overflow-hidden inc-card-bg inc-card';
         card.dataset.filename = filename;
 
-        const thumbWrap = document.createElement('div');
+        const thumbWrap = document.createElement('button');
+        thumbWrap.type = 'button';
         thumbWrap.className = 'w-full aspect-square overflow-hidden inc-thumb-bg inc-thumb-wrap';
         const img = document.createElement('img');
         img.src = `/api/admin/incoming/thumb/${encodeURIComponent(filename)}`;
         img.className = 'w-full h-full object-cover';
-        img.alt = filename;
+        img.alt = '';
         img.loading = 'lazy';
         thumbWrap.appendChild(img);
         const hiddenBadge = document.createElement('span');
@@ -246,6 +248,10 @@
     }
 
     document.getElementById('incomingGrid').addEventListener('click', (e) => {
+        const card = e.target.closest('.inc-card');
+        if (!card) return;
+        if (_picked.active) { togglePhotoPicked(card.dataset.filename); return; }
+        if (e.target.closest('.inc-thumb-wrap')) { openPhotoViewer(card.dataset.filename); return; }
         const btn = e.target.closest('[data-action="delete"]');
         if (btn) deleteIncomingPhoto(btn.dataset.filename, btn.dataset.code);
         const printBtn = e.target.closest('[data-action="print"]');
@@ -293,6 +299,7 @@
         _incoming.pages = Math.max(1, Math.ceil(_incoming.count / _incoming.pageSize));
         updateIncomingCount();
         renderIncomingPager();
+        updatePhotoSelection();
     }
 
     function findIncomingCard(filename) {
@@ -305,6 +312,7 @@
         try {
             await axios.delete(`${API_URL}/api/admin/incoming/${encodeURIComponent(filename)}`);
             findIncomingCard(filename)?.remove();
+            _picked.names.delete(filename);
             _incoming.seen.delete(filename);
             showToast(t('photos.deleted'));
             // 重新載入目前頁，讓下一頁的照片補上空位；伺服器會把超出範圍的頁碼夾回最後一頁
@@ -328,6 +336,7 @@
         try {
             const res = await axios.delete(`${API_URL}/api/admin/incoming`, { data: { password } });
             _incoming.seen.clear();
+            setPhotoSelecting(false);
             setIncomingNewHint(0);
             loadIncoming(1);
             const failed = res.data.errors || [];

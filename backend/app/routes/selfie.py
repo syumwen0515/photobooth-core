@@ -65,7 +65,7 @@ async def customer_list_templates(request: Request) -> Dict[str, Any]:
         "kiosk_idle_seconds": selfie_config["kiosk_idle_seconds"],
         "privacy_notice": selfie_config["privacy_notice"],
         "gallery_public": bool(site_settings.load_gallery_config().get("enabled", False)),
-        "templates": [_customer_template_view(t) for t in template_store.load_templates().values() if t["slots"]],
+        "templates": [_customer_template_view(t) for t in template_store.load_templates().values() if template_store.is_visible(t)],
     }
 
 

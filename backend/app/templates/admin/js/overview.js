@@ -2,7 +2,7 @@
     // 總覽：從各頁已載入的資料彙整，不另外打 API（最近操作除外）
     // ═══════════════════════════════════════════════
     const _ov = {
-        photos: null, selfie: null, templates: null, ngrok: null, ngrokUrl: '', cloudflare: null, cloudflareUrl: '',
+        photos: null, selfie: null, templates: null, templatesShown: null, ngrok: null, ngrokUrl: '', cloudflare: null, cloudflareUrl: '',
         tunnel: null, tunnelStale: false,
         line: null, lineWebhook: '', lineState: 'off', lineName: '', lineWarnings: [],
         gallery: null, announcement: null, snow: null, proxyWarning: false, recent: null, storage: null, unsupported: null,
@@ -119,7 +119,7 @@
             attention.push(row);
         });
         _ov.lineWarnings.forEach(text => attention.push(_ovRow(text, t('ov.check'), 'line')));
-        if (_ov.selfie && _ov.templates === 0) attention.push(_ovRow(t('ov.warn.noTemplates'), t('ov.fix'), 'selfie'));
+        if (_ov.selfie && _ov.templatesShown === 0) attention.push(_ovRow(t('ov.warn.noTemplates'), t('ov.fix'), 'selfie'));
         if (_ov.line && !_ov.lineWebhook) attention.push(_ovRow(t('ov.warn.lineNoUrl'), t('ov.fix'), 'ngrok'));
         if (_ov.cloudflare && !_ov.cloudflareUrl) attention.push(_ovRow(t('cf.warnNoUrl'), t('ov.fix'), 'cloudflare'));
         if (_ov.gallery) attention.push(_ovRow(t('ov.warn.galleryPublic'), t('ov.check'), 'content'));

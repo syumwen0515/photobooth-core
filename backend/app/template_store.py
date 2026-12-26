@@ -4,7 +4,7 @@ import json
 import logging
 import re
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException
 
@@ -47,6 +47,19 @@ def get_template_or_404(template_id: str) -> Dict[str, Any]:
     if tpl is None:
         raise HTTPException(status_code=404, detail="找不到模板")
     return tpl
+
+
+def is_visible(tpl: Dict[str, Any]) -> bool:
+    """客人能不能選這個模板：有相片框，而且後台沒有關閉顯示。舊資料沒有 visible 欄位，視為顯示。"""
+    return bool(tpl["slots"]) and tpl.get("visible", True)
+
+
+def reorder_templates(template_ids: List[str]) -> None:
+    """依 template_ids 重新排列。順序就是資料檔裡的先後，客人看到的也是這個順序。"""
+    current = load_templates()
+    if sorted(template_ids) != sorted(current):
+        raise HTTPException(status_code=409, detail="模板清單已經改變，請重新整理後再調整順序")
+    save_templates({template_id: current[template_id] for template_id in template_ids})
 
 
 def template_path(template_id: str) -> Path:

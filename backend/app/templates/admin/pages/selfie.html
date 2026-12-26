@@ -77,6 +77,9 @@
             </div>
             <div class="tpl-ed-tools" role="toolbar" data-i18n-aria="tpled.toolbar" aria-label="相片框工具">
                 <button type="button" class="btn-primary" data-ed-action="add" data-i18n="tpled.add">＋ 新增相片框</button>
+                <button type="button" class="tpl-chip" id="tplEdMultiBtn" aria-pressed="false" data-i18n="tpled.multiSelect">多選</button>
+                <button type="button" class="btn-secondary" data-ed-action="undo" data-i18n="tpled.undo">復原</button>
+                <button type="button" class="btn-secondary" data-ed-action="redo" data-i18n="tpled.redo">重做</button>
                 <button type="button" class="btn-secondary" data-ed-action="duplicate" data-needs="1" data-i18n="tpled.duplicate">複製</button>
                 <button type="button" class="btn-secondary" data-ed-action="remove" data-needs="1" data-i18n="tpled.remove">刪除</button>
                 <span class="tpl-ed-sep"></span>
@@ -104,7 +107,7 @@
                     </div>
                 </div>
                 <aside class="tpl-ed-side">
-                    <div id="tplEdNoSel" class="tpl-ed-note" data-i18n="tpled.noSelection">點一下相片框就能調整；按住 Shift 可以多選。</div>
+                    <div id="tplEdNoSel" class="tpl-ed-note" data-i18n="tpled.noSelection">點一下相片框就能調整。要一次調整多個，先按「多選」；電腦也可以按住 Shift。</div>
                     <div id="tplEdMulti" class="tpl-ed-note hidden"></div>
                     <div id="tplEdProps" class="tpl-ed-section hidden">
                         <h4 id="tplEdPropsTitle" class="tpl-ed-h"></h4>
@@ -114,7 +117,7 @@
                             <label><span data-i18n="tpled.w">寬</span><input type="number" class="wa-input" data-prop="width" min="1" inputmode="numeric"></label>
                             <label><span data-i18n="tpled.h">高</span><input type="number" class="wa-input" data-prop="height" min="1" inputmode="numeric"></label>
                         </div>
-                        <p class="tpl-ed-note" data-i18n="tpled.unitHint">單位是模板原始像素；方向鍵移動 1px，Shift＋方向鍵 10px。</p>
+                        <p class="tpl-ed-note" data-i18n="tpled.unitHint">單位是模板原始像素。電腦可用方向鍵移動 1px、Shift＋方向鍵 10px，Ctrl＋Z 復原。</p>
                         <h4 class="tpl-ed-h" data-i18n="tpled.ratio">比例</h4>
                         <div id="tplEdRatio" class="tpl-seg">
                             <button type="button" data-ratio="free" data-i18n="tpled.ratioFree">自由</button>

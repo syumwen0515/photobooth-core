@@ -117,6 +117,34 @@ def admin_page(new_page):
     return page
 
 
+@pytest.fixture(scope="session")
+def admin_session(browser, server):
+    """所有測試共用一次登入，避免碰到登入次數限制。"""
+    context = browser.new_context(base_url=server, locale="zh-TW")
+    context.route(EXTERNAL_HOSTS, lambda route: route.abort())
+    log_in(context.new_page())
+    state = context.storage_state()
+    context.close()
+    return state
+
+
+@pytest.fixture
+def open_admin(new_page, admin_session):
+    def open_page(page_id, prepare=lambda page: None, **options):
+        page = new_page(**{"viewport": {"width": 390, "height": 844}, "storage_state": admin_session, **options})
+        prepare(page)
+        page.goto(f"/admin#{page_id}", wait_until="domcontentloaded")
+        page.wait_for_selector(f"#page-{page_id}:visible .wa-card:visible")
+        return page
+    return open_page
+
+
+def photo_file(color="teal") -> dict:
+    buffer = io.BytesIO()
+    Image.new("RGB", (300, 200), color).save(buffer, "JPEG")
+    return {"name": f"{color}.jpg", "mimeType": "image/jpeg", "buffer": buffer.getvalue()}
+
+
 def _template_png(slots: int) -> bytes:
     image = Image.new("RGBA", (600, 900), (150, 40, 50, 255))
     draw = ImageDraw.Draw(image)

@@ -111,6 +111,15 @@ class TemplateUpdateRequest(BaseModel):
     name: Optional[str] = None
     slots: Optional[List[SlotItem]] = None
     mirror_rows: Optional[bool] = None
+    visible: Optional[bool] = None
+
+
+class TemplateOrderRequest(BaseModel):
+    template_ids: List[str]
+
+
+class PhotosDeleteRequest(BaseModel):
+    filenames: List[str] = Field(min_length=1, max_length=config.INCOMING_DELETE_MAX)
 
 
 class NgrokTokenRequest(BaseModel):

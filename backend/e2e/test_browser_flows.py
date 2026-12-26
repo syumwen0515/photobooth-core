@@ -135,6 +135,7 @@ def test_roll_snow_into_a_snowman_without_blocking_the_buttons(new_page):
     page = new_page(viewport={"width": 1280, "height": 800})
     page.clock.install(time="2026-12-24T20:00:00")
     page.goto("/", wait_until="domcontentloaded")
+    expect(page.locator("#snow-canvas")).to_have_attribute("data-snow", "1")  # 設定載入後才開始下雪
     page.clock.run_for(120_000)  # 讓雪積起來
     canvas = page.locator("#snow-canvas")
 
@@ -173,6 +174,7 @@ def test_phone_swipe_up_from_the_snow_still_scrolls(new_page):
     page = new_page(viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True)
     page.clock.install(time="2026-12-24T20:00:00")
     page.goto("/", wait_until="domcontentloaded")
+    expect(page.locator("#snow-canvas")).to_have_attribute("data-snow", "1")  # 設定載入後才開始下雪
     page.clock.run_for(90_000)  # 讓雪積起來
     # 預設沒有開相簿，首頁只有一頁；測試時打開第二頁，才有地方可以捲
     page.evaluate("""() => { const g = document.getElementById('gallery-section');

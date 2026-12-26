@@ -20,6 +20,7 @@ router = APIRouter()
 def _template_view(tpl: Dict[str, Any]) -> Dict[str, Any]:
     view = {k: tpl[k] for k in ("id", "name", "width", "height", "slots")}
     view["mirror_rows"] = bool(tpl.get("mirror_rows"))
+    view["visible"] = tpl.get("visible", True)
     view["photo_count"] = len(template_service.photo_groups(tpl))
     view["image_version"] = int(tpl.get("image_version", 0))
     return view
@@ -107,6 +108,16 @@ async def upload_template(
     return _template_view(tpl)
 
 
+# 要寫在 /templates/{template_id} 前面，否則 order 會被當成模板編號
+@router.put(f"{config.API_ADMIN_PREFIX}/templates/order", tags=["Templates"], summary="調整模板順序")
+async def reorder_templates(
+    request: schemas.TemplateOrderRequest, pb_session: Optional[str] = Cookie(default=None),
+) -> Dict[str, str]:
+    web.require_auth(pb_session)
+    template_store.reorder_templates(request.template_ids)
+    return {"message": "模板順序已儲存"}
+
+
 @router.put(f"{config.API_ADMIN_PREFIX}/templates/{{template_id}}", tags=["Templates"], summary="編輯模板名稱與相片框")
 async def update_template(
     template_id: str,
@@ -126,6 +137,8 @@ async def update_template(
         updated["slots"] = _validated_slots(request.slots, tpl["width"], tpl["height"])
     if request.mirror_rows is not None:
         updated["mirror_rows"] = request.mirror_rows
+    if request.visible is not None:
+        updated["visible"] = request.visible
     template_store.save_templates({**template_store.load_templates(), template_id: updated})
     return _template_view(updated)
 

@@ -12,7 +12,7 @@ from fastapi import APIRouter, Cookie, File, HTTPException, Query, Request, Uplo
 from fastapi.responses import Response
 
 from app import (
-    config, errors, photo_library, photo_metadata, pickup_codes, realtime, request_security, schemas,
+    app_state, config, errors, photo_library, photo_metadata, pickup_codes, realtime, request_security, schemas,
     site_settings, thumbnails, web,
 )
 
@@ -32,6 +32,20 @@ def _filter_incoming_names(names: List[str], query: str) -> List[str]:
         if (code_needle and code_needle in code) or needle in name.lower():
             result.append(name)
     return result
+
+
+def _photo_path(filename: str) -> Path:
+    """incoming/ 裡的一張照片；檔名不安全 → 400，找不到 → 404。"""
+    if not web.validate_filename_safety(filename):
+        raise HTTPException(status_code=400, detail="無效的檔案名稱")
+    path = config.INCOMING_DIR / filename
+    if not path.exists():
+        raise HTTPException(status_code=404, detail=f"找不到照片: {filename}")
+    try:
+        path.resolve().relative_to(config.INCOMING_DIR.resolve())
+    except ValueError:
+        raise HTTPException(status_code=400, detail="檔案路徑驗證失敗")
+    return path
 
 
 @router.get(f"{config.API_ADMIN_PREFIX}/incoming", tags=["Incoming"])
@@ -83,15 +97,7 @@ async def get_incoming_thumb(
     pb_session: Optional[str] = Cookie(default=None),
 ) -> Response:
     web.require_auth(pb_session)
-    if not web.validate_filename_safety(filename):
-        raise HTTPException(status_code=400, detail="無效的檔案名稱")
-    src_path = config.INCOMING_DIR / filename
-    if not src_path.exists():
-        raise HTTPException(status_code=404, detail=f"找不到照片: {filename}")
-    try:
-        src_path.resolve().relative_to(config.INCOMING_DIR.resolve())
-    except ValueError:
-        raise HTTPException(status_code=400, detail="路徑驗證失敗")
+    src_path = _photo_path(filename)
 
     fmt = config.WEBP_FORMAT if config.WEBP_MEDIA_TYPE in request.headers.get("accept", "") else config.JPEG_FORMAT
     extension = config.WEBP_EXTENSION if fmt == config.WEBP_FORMAT else config.JPEG_EXTENSION
@@ -109,6 +115,19 @@ async def get_incoming_thumb(
         config.WEBP_MEDIA_TYPE if fmt == config.WEBP_FORMAT else config.JPEG_MEDIA_TYPE,
         config.THUMB_CACHE_CONTROL,
     )
+
+
+@router.get(f"{config.API_ADMIN_PREFIX}/incoming/{{filename}}/info", tags=["Incoming"])
+async def get_photo_info(filename: str, pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, Any]:
+    """看大圖時才讀取的資料：尺寸、檔案大小、相機記錄的拍攝時間與系統收到的時間。"""
+    web.require_auth(pb_session)
+    path = _photo_path(filename)
+    try:
+        info = await asyncio.get_running_loop().run_in_executor(None, photo_metadata.read_photo_info, path)
+    except Exception as e:  # 損壞的照片仍要能看到收到的時間
+        logger.warning("照片資料讀取失敗 %s: %s", filename, e)
+        info = {"width": None, "height": None, "taken_at": None}
+    return {**info, "size": path.stat().st_size, "received_at": photo_library.received_at(path)}
 
 
 @router.put(f"{config.API_ADMIN_PREFIX}/incoming/{{filename}}/gallery", tags=["Incoming"])
@@ -130,20 +149,29 @@ async def set_photo_gallery_visibility(
 @router.delete(f"{config.API_ADMIN_PREFIX}/incoming/{{filename}}", tags=["Incoming"])
 async def delete_incoming(filename: str, pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, str]:
     web.require_auth(pb_session)
-    if not web.validate_filename_safety(filename):
-        raise HTTPException(status_code=400, detail="無效的檔案名稱")
-    file_path = config.INCOMING_DIR / filename
-    if not file_path.exists():
-        raise HTTPException(status_code=404, detail=f"找不到照片: {filename}")
-    try:
-        file_path.resolve().relative_to(config.INCOMING_DIR.resolve())
-    except ValueError:
-        raise HTTPException(status_code=400, detail="檔案路徑驗證失敗")
+    file_path = _photo_path(filename)
     _, failed = photo_library.delete_photos([file_path])
     if failed:
         raise HTTPException(status_code=500, detail=f"刪除失敗: {failed[0]}")
     await realtime.announce_deleted(1)
     return {"message": f"已刪除 {filename}", "filename": filename}
+
+
+@router.post(f"{config.API_ADMIN_PREFIX}/incoming/delete", tags=["Incoming"])
+async def delete_selected_incoming(
+    request: schemas.PhotosDeleteRequest, pb_session: Optional[str] = Cookie(default=None),
+) -> Dict[str, Any]:
+    """刪除選取的照片；已經被別人刪掉的略過。"""
+    web.require_auth(pb_session)
+    if not all(web.validate_filename_safety(name) for name in request.filenames):
+        raise HTTPException(status_code=400, detail="無效的檔案名稱")
+    existing = set(await asyncio.get_running_loop().run_in_executor(None, photo_library.scan_incoming_names))
+    deleted, failed = photo_library.delete_photos(
+        config.INCOMING_DIR / name for name in dict.fromkeys(request.filenames) if name in existing
+    )
+    app_state.audit_note(count=len(deleted))
+    await realtime.announce_deleted(len(deleted))
+    return {"deleted": deleted, "errors": failed, "count": len(deleted)}
 
 
 @router.delete(f"{config.API_ADMIN_PREFIX}/incoming", tags=["Incoming"])

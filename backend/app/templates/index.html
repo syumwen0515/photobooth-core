@@ -232,9 +232,11 @@
             width: 100%;
             height: 100%;
             display: block;
+            object-fit: cover;
             pointer-events: none;
             user-select: none;
         }
+        .gallery-item.lifted canvas { visibility: hidden; }
         /* Transparent overlay — intercepts right-click, drag */
         .gallery-item::after {
             content: '';
@@ -260,6 +262,7 @@
 
         /* 放大檢視：用的是同一張有浮水印的縮圖 */
         .lightbox { position: fixed; inset: 0; z-index: 40; display: flex; align-items: center; justify-content: center; background: rgba(6, 6, 12, 0.94); }
+        .lightbox.closing { pointer-events: none; }
         .lightbox-photo { max-width: 100%; max-height: 100%; object-fit: contain; width: 100%; height: 100%; padding: 60px 12px; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
         .lightbox-btn { position: absolute; width: 48px; height: 48px; border: 1px solid rgba(184, 197, 214, 0.4); border-radius: 50%; background: rgba(12, 12, 22, 0.75); color: #f5f5f0; font-size: 1.6rem; font-weight: 200; line-height: 1; cursor: pointer; }
         .lightbox-btn:hover { border-color: rgba(184, 197, 214, 0.9); }
@@ -1922,28 +1925,103 @@ function scrollToGallery() {
 const lightbox = document.getElementById('lightbox');
 let lightboxItem = null;
 
-async function openLightbox(item) {
+const lightboxPhoto = document.getElementById('lightbox-photo');
+const LIGHTBOX_OPEN_MS = 340, LIGHTBOX_CLOSE_MS = 260, LIGHTBOX_STEP_MS = 220;
+const calmMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+let lightboxMotions = [];
+
+function stopLightboxMotion() {
+    lightboxMotions.forEach(motion => { motion.onfinish = null; motion.cancel(); });
+    lightboxMotions = [];
+}
+
+function animateLightbox(element, frames, duration) {
+    const motion = element.animate(frames, { duration, easing: 'cubic-bezier(0.22, 0.8, 0.24, 1)', fill: 'both' });
+    lightboxMotions.push(motion);
+    return motion;
+}
+
+/* 背景與按鈕淡入；reverse 為 true 時淡出 */
+function fadeLightbox(reverse, duration) {
+    const run = (element, frames) => animateLightbox(element, reverse ? frames.reverse() : frames, duration);
+    lightbox.querySelectorAll('button').forEach(button => run(button, [{ opacity: 0 }, { opacity: 1 }]));
+    return run(lightbox, [{ backgroundColor: 'rgba(6, 6, 12, 0)' }, { backgroundColor: 'rgba(6, 6, 12, 0.94)' }]);
+}
+
+/* 照片在格子裡與放大後的位置：兩個狀態用同一張畫布的位移、縮放與裁切表示，中間才能連續變化。
+ * 格子裡的照片裁成 2:3、放大後是完整照片，所以裁切範圍也要跟著變。看不到格子時回傳 null */
+function lightboxFrames(item) {
+    const tile = item.getBoundingClientRect();
+    if (!item.isConnected || !tile.width || !lightboxPhoto.width) return null;
+    const box = lightboxPhoto.getBoundingClientRect();
+    const style = getComputedStyle(lightboxPhoto);
+    const fit = Math.min(
+        (box.width - 2 * parseFloat(style.paddingLeft)) / lightboxPhoto.width,
+        (box.height - 2 * parseFloat(style.paddingTop)) / lightboxPhoto.height);
+    const width = lightboxPhoto.width * fit, height = lightboxPhoto.height * fit;
+    const scale = Math.max(tile.width / width, tile.height / height);
+    const x = tile.left + tile.width / 2 - box.left - box.width / 2;
+    const y = tile.top + tile.height / 2 - box.top - box.height / 2;
+    const clip = (w, h) => `inset(${(box.height - h) / 2}px ${(box.width - w) / 2}px)`;
+    return {
+        tile: { transform: `translate(${x}px, ${y}px) scale(${scale})`, clipPath: clip(tile.width / scale, tile.height / scale) },
+        full: { transform: 'translate(0px, 0px) scale(1)', clipPath: clip(width, height) },
+    };
+}
+
+/* direction：0 是從格子打開，-1／1 是換上一張／下一張 */
+async function openLightbox(item, direction = 0) {
     if (!lightboxItem) history.pushState({ lightbox: true }, '');   /* 手機按上一頁＝關閉放大檢視 */
+    stopLightboxMotion();
+    galleryGrid.querySelector('.lifted')?.classList.remove('lifted');
     lightboxItem = item;
     lightbox.hidden = false;
+    lightbox.classList.remove('closing');
+    lightboxPhoto.width = lightboxPhoto.height = 0;   /* 還在載入時不顯示上一張照片 */
     document.getElementById('lightbox-prev').disabled = !item.previousElementSibling;
     document.getElementById('lightbox-next').disabled = !item.nextElementSibling;
     if (!lightbox.contains(document.activeElement)) document.getElementById('lightbox-close').focus();
-    await loadThumb(item);
+    if (!direction && !calmMotion.matches) fadeLightbox(false, LIGHTBOX_OPEN_MS);
+    if (item.dataset.state !== 'ready') await loadThumb(item);
     if (lightboxItem !== item || item.dataset.state !== 'ready') return;
     const source = item.firstChild;
-    const target = document.getElementById('lightbox-photo');
-    target.width  = source.width;
-    target.height = source.height;
-    target.getContext('2d').drawImage(source, 0, 0);
+    lightboxPhoto.width  = source.width;
+    lightboxPhoto.height = source.height;
+    lightboxPhoto.getContext('2d').drawImage(source, 0, 0);
+    const frames = lightboxFrames(item);
+    item.classList.add('lifted');   /* 照片離開格子，原位留空，關閉時再放回去 */
+    if (calmMotion.matches) return;
+    if (direction) animateLightbox(lightboxPhoto, [{ transform: `translateX(${direction * 48}px)`, opacity: 0 }, { transform: 'none', opacity: 1 }], LIGHTBOX_STEP_MS);
+    else if (frames) animateLightbox(lightboxPhoto, [frames.tile, frames.full], LIGHTBOX_OPEN_MS);
 }
 
 function hideLightbox() {
     if (!lightboxItem) return;
     const item = lightboxItem;
     lightboxItem = null;
-    lightbox.hidden = true;
-    if (item.isConnected) item.focus({ preventScroll: true });
+    const done = () => {
+        stopLightboxMotion();
+        lightbox.hidden = true;
+        lightbox.classList.remove('closing');
+        item.classList.remove('lifted');
+    };
+    if (item.isConnected) {
+        item.scrollIntoView({ block: 'nearest' });   /* 換過好幾張時，先讓那一格出現在畫面上 */
+        item.focus({ preventScroll: true });
+    }
+    const now = getComputedStyle(lightboxPhoto);
+    const from = { transform: now.transform, clipPath: now.clipPath, opacity: now.opacity };
+    stopLightboxMotion();
+    if (calmMotion.matches) { done(); return; }
+    lightbox.classList.add('closing');
+    const frames = lightboxFrames(item);
+    if (frames) {
+        if (from.clipPath === 'none') from.clipPath = frames.full.clipPath;
+        animateLightbox(lightboxPhoto, [from, { ...frames.tile, opacity: 1 }], LIGHTBOX_CLOSE_MS);
+    } else {
+        animateLightbox(lightboxPhoto, [{ opacity: 1 }, { opacity: 0 }], LIGHTBOX_CLOSE_MS);
+    }
+    fadeLightbox(true, LIGHTBOX_CLOSE_MS).onfinish = done;
 }
 
 function closeLightbox() {
@@ -1954,7 +2032,7 @@ function closeLightbox() {
 
 function stepLightbox(direction) {
     const next = lightboxItem && (direction < 0 ? lightboxItem.previousElementSibling : lightboxItem.nextElementSibling);
-    if (next) openLightbox(next);
+    if (next) openLightbox(next, direction);
 }
 
 window.addEventListener('popstate', hideLightbox);
