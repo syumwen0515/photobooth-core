@@ -32,6 +32,7 @@
 | 套件漏洞檢查 | GitHub 在每個 PR 與主要分支更新時，比對 Python 鎖檔與 `templates/vendor/` 的 JS（`backend/tools/audit_dependencies.py`）；每週排程要等這個檔案進到預設分支才會執行 |
 | LINE Webhook | 驗證 `X-Line-Signature`（HMAC-SHA256）|
 | 公開照片存取 | **Gallery**：公開內容僅有 480px 浮水印縮圖；Canvas 與右鍵/拖曳攔截只能降低一般另存便利，不能阻止使用者擷取瀏覽器已取得的資料。原圖需有效取件碼或管理員 session。**取件頁面**：先顯示縮圖，原圖載入後取代，可長按或按右鍵儲存；下載按鈕優先使用 Web Share API（iOS 15+ / Android 86+），不支援時以 blob URL 下載 |
+| 取件的瀏覽器快取 | `/download/{code}` 與 `/api/photo/{code}`（含 404、429 等錯誤）一律 `Cache-Control: private, no-store, max-age=0`，原圖與取件頁不留在瀏覽器或中間代理的快取。例外是取件縮圖 `/api/photo/{code}/thumb`：`private, max-age=86400`，只存在該瀏覽器最多一天，重新開啟取件頁不必再下載。風險：共用裝置的瀏覽器快取可能留有 480px 縮圖，照片刪除後同一台裝置一天內仍可能看得到；中間代理不會保存，縮圖的錯誤回應也不快取 |
 | 縮圖快取命名 | 公開縮圖以 `MD5(filename)` 命名（`pub_<hash>.webp` 或 `pub_<hash>.jpg`，依 `Accept` 格式協商），避免中文/特殊字元檔名在 Windows 路徑比對不一致；Pillow 讀圖改用 BytesIO，避免 Unicode path 相容問題 |
 | 取件碼生成 | 使用 Python `secrets.choice()`（CSPRNG）生成 6 碼取件碼，確保攻擊者無法從已知碼推算後續碼；`random.choices()`（梅森旋轉，非密碼學安全）已移除 |
 | 敏感 Token 環境變數注入 | `NGROK_AUTHTOKEN`、`LINE_CHANNEL_SECRET`、`LINE_CHANNEL_ACCESS_TOKEN` 均支援環境變數覆蓋，優先序高於 JSON 落盤設定；建議展場生產部署時以環境變數注入，不將 Token 存入 `storage/` 明文檔 |
