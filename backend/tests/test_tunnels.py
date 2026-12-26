@@ -2,6 +2,7 @@
 
 import json
 import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -44,7 +45,8 @@ class FakeTunnel:
 @pytest.fixture
 def clock(monkeypatch):
     now = SimpleNamespace(value=1000.0)
-    monkeypatch.setattr(tunnels.time, "monotonic", lambda: now.value)
+    # 只換掉這個模組的時鐘：再次驗證的期限也用單調時鐘，在剛開機的主機上會變成過期
+    monkeypatch.setattr(tunnels, "time", SimpleNamespace(monotonic=lambda: now.value, time=time.time))
     return now
 
 
