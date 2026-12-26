@@ -11,6 +11,11 @@
     <!-- 字型由腳本加入：外部字型站連不上或很慢時，不會擋住頁面與登入 -->
     <!-- __PB_INCLUDE__ partials/storage.html -->
     <!-- __PB_INCLUDE__ partials/web_font.html -->
+    <script nonce="__CSP_NONCE__">
+        /* 畫出載入畫面前先套用深淺色，深色模式才不會閃一下白底；規則與 theme.js 相同 */
+        document.documentElement.setAttribute('data-theme', pbStore.get('pb-theme')
+            || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'));
+    </script>
     <style nonce="__CSP_NONCE__">
         /* __PB_INCLUDE__ admin/css/base.css */
         /* __PB_INCLUDE__ admin/css/components.css */
@@ -21,7 +26,9 @@
         /* __PB_INCLUDE__ admin/css/mobile.css */
     </style>
 </head>
-<body class="min-h-screen">
+<body class="min-h-screen booting">
+    <!-- 確認帳號權限前的載入畫面；loadAccounts() 有結果後移除 booting -->
+    <div id="bootScreen" class="boot-screen" role="status" data-i18n-aria="loading" aria-label="載入中…"><span class="boot-spinner"></span></div>
     <div id="printArea"></div>
 
 <a href="#pageMain" class="skip-link" data-i18n="nav.skip">跳到主要內容</a>
