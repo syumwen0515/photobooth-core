@@ -211,11 +211,11 @@ def test_backup_download_uses_one_request_and_asks_again_after_an_interruption(n
     log_in(page)
     _open(page, "backup")
     expect(page.locator("#backupKindActivity")).to_be_checked()
-    earlier = page.locator("#backupReady").get_attribute("data-job-id") or ""  # 前一個裝置留下的備份
+    earlier = page.request.get("/api/admin/backup/status").json()["job"]  # 前一個裝置留下的備份；畫面可能還沒讀到，所以問伺服器
     page.click("#backupCreateBtn")
     expect(page.locator("#confirmMessage")).to_contain_text("建立活動資料備份")
     confirm_again(page)
-    expect(page.locator("#backupReady")).not_to_have_attribute("data-job-id", earlier, timeout=60_000)
+    expect(page.locator("#backupReady")).not_to_have_attribute("data-job-id", earlier["id"] if earlier else "", timeout=60_000)
     expect(page.locator("#backupReadyText")).to_contain_text("活動資料備份已建立", timeout=60_000)
     _no_sideways_scroll(page)
 

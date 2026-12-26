@@ -34,7 +34,7 @@ jobs:
   browser:
     # 實際開啟瀏覽器操作登入、後台、自拍與取件
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30  # 一組驗證碼只能用一次，需要再次驗證的測試要等下一組
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
