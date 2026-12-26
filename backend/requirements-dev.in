@@ -1,0 +1,4 @@
+-c requirements.lock.txt
+-r requirements.txt
+httpx2
+pytest

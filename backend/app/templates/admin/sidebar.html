@@ -1,0 +1,88 @@
+    <aside class="admin-sidebar">
+        <a href="#overview" class="sidebar-brand" data-page-link="overview">
+            <span class="sidebar-brand-title" data-i18n="brand.title">拍貼機</span>
+            <span class="sidebar-brand-sub" data-i18n="brand.sub">ADMIN · MANAGEMENT</span>
+        </a>
+        <nav class="sidebar-nav" id="sidebarNav" data-i18n-aria="nav.label" aria-label="管理選單">
+            <div class="nav-section" role="group" aria-labelledby="navGroup-event">
+                <p class="nav-group" id="navGroup-event" data-i18n="nav.group.event">活動現場</p>
+                <a href="#overview" class="nav-item" data-page="overview"><span data-i18n="nav.overview">總覽</span></a>
+                <a href="#photos" class="nav-item" data-page="photos"><span data-i18n="nav.photos">照片</span></a>
+                <a href="#selfie" class="nav-item" data-page="selfie"><span data-i18n="nav.selfie">自拍與模板</span><span class="nav-dot" id="navDot-selfie" aria-hidden="true"></span></a>
+                <a href="#stats" class="nav-item" data-page="stats"><span data-i18n="nav.stats">活動統計</span></a>
+            </div>
+            <div class="nav-section" role="group" aria-labelledby="navGroup-site">
+                <p class="nav-group" id="navGroup-site" data-i18n="nav.group.site">網站</p>
+                <a href="#look" class="nav-item" data-page="look"><span data-i18n="nav.look">首頁外觀</span></a>
+                <a href="#content" class="nav-item" data-page="content"><span data-i18n="nav.content">首頁內容</span></a>
+            </div>
+            <div class="nav-section" role="group" aria-labelledby="navGroup-connect">
+                <p class="nav-group" id="navGroup-connect" data-i18n="nav.group.connect">連線</p>
+                <a href="#ngrok" class="nav-item" data-page="ngrok"><span data-i18n="nav.ngrok">外網連線（ngrok）</span><span class="nav-dot" id="navDot-ngrok" aria-hidden="true"></span></a>
+                <a href="#cloudflare" class="nav-item" data-page="cloudflare"><span data-i18n="nav.cloudflare">外網連線（Cloudflare）</span><span class="nav-dot" id="navDot-cloudflare" aria-hidden="true"></span></a>
+                <a href="#line" class="nav-item" data-page="line"><span data-i18n="nav.line">LINE BOT</span><span class="nav-dot" id="navDot-line" aria-hidden="true"></span></a>
+            </div>
+            <div class="nav-section" role="group" aria-labelledby="navGroup-security">
+                <p class="nav-group" id="navGroup-security" data-i18n="nav.group.security">安全</p>
+                <a href="#accounts" class="nav-item" data-page="accounts"><span data-i18n="nav.accounts">帳號</span></a>
+                <a href="#access" class="nav-item" data-page="access"><span data-i18n="nav.access">存取限制</span></a>
+                <a href="#limits" class="nav-item" data-page="limits"><span data-i18n="nav.limits">防護參數</span></a>
+                <a href="#audit" class="nav-item" data-page="audit"><span data-i18n="nav.audit">操作紀錄</span></a>
+            </div>
+            <div class="nav-section" role="group" aria-labelledby="navGroup-system">
+                <p class="nav-group" id="navGroup-system" data-i18n="nav.group.system">系統</p>
+                <a href="#perf" class="nav-item" data-page="perf"><span data-i18n="nav.perf">效能</span></a>
+                <a href="#backup" class="nav-item" data-page="backup"><span data-i18n="nav.backup">備份與還原</span></a>
+                <a href="#settings" class="nav-item" data-page="settings"><span data-i18n="nav.settings">維運參數</span></a>
+                <a href="#logs" class="nav-item" data-page="logs"><span data-i18n="nav.logs">系統日誌</span></a>
+                <a href="#reset" class="nav-item" data-page="reset"><span data-i18n="nav.reset">重置</span></a>
+            </div>
+        </nav>
+        <label class="sidebar-select-wrap">
+            <span class="sr-only" data-i18n="nav.label">管理選單</span>
+            <select id="navSelect" class="wa-select sidebar-select">
+            <optgroup data-i18n-optgroup="nav.group.event" label="活動現場">
+                <option value="overview" data-i18n="nav.overview">總覽</option>
+                <option value="photos" data-i18n="nav.photos">照片</option>
+                <option value="selfie" data-i18n="nav.selfie">自拍與模板</option>
+                <option value="stats" data-i18n="nav.stats">活動統計</option>
+            </optgroup>
+            <optgroup data-i18n-optgroup="nav.group.site" label="網站">
+                <option value="look" data-i18n="nav.look">首頁外觀</option>
+                <option value="content" data-i18n="nav.content">首頁內容</option>
+            </optgroup>
+            <optgroup data-i18n-optgroup="nav.group.connect" label="連線">
+                <option value="ngrok" data-i18n="nav.ngrok">外網連線（ngrok）</option>
+                <option value="cloudflare" data-i18n="nav.cloudflare">外網連線（Cloudflare）</option>
+                <option value="line" data-i18n="nav.line">LINE BOT</option>
+            </optgroup>
+            <optgroup data-i18n-optgroup="nav.group.security" label="安全">
+                <option value="accounts" data-i18n="nav.accounts">帳號</option>
+                <option value="access" data-i18n="nav.access">存取限制</option>
+                <option value="limits" data-i18n="nav.limits">防護參數</option>
+                <option value="audit" data-i18n="nav.audit">操作紀錄</option>
+            </optgroup>
+            <optgroup data-i18n-optgroup="nav.group.system" label="系統">
+                <option value="perf" data-i18n="nav.perf">效能</option>
+                <option value="backup" data-i18n="nav.backup">備份與還原</option>
+                <option value="settings" data-i18n="nav.settings">維運參數</option>
+                <option value="logs" data-i18n="nav.logs">系統日誌</option>
+                <option value="reset" data-i18n="nav.reset">重置</option>
+            </optgroup>
+            </select>
+        </label>
+        <div class="sidebar-foot">
+            <p id="sidebarUser" class="sidebar-user"></p>
+            <div class="admin-tools">
+                <button id="themeToggle" class="btn-icon" title="切換主題">
+                    <span id="themeIcon">☀</span>
+                    <span id="themeLabel">淺色</span>
+                </button>
+                <button id="langToggle" class="btn-icon" title="Toggle language">
+                    <span id="langLabel">EN</span>
+                </button>
+                <button id="logoutBtn" class="btn-danger" data-i18n="nav.logout">登出</button>
+            </div>
+            <a href="/" class="sidebar-home" data-i18n="nav.home">← 首頁</a>
+        </div>
+    </aside>

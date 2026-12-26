@@ -2,20 +2,42 @@
 
 本文件供 AI 代理（Claude Code 等）在此專案工作時參考。說明如何執行專案、程式碼慣例、架構決策，以及禁止事項。
 
+安裝與常見操作請先看 [`README.md`](README.md)；正式服務部署見 [`deploy/README.md`](deploy/README.md)；API、設定、備份、安全性與功能細節在 [`docs/`](docs/)。
+
+文件分工：README 只放簡介、快速開始、常見操作與故障排除，細節寫進 `docs/` 對應的檔案，完成的改變寫進 [`CHANGELOG.md`](CHANGELOG.md)，決定的原因寫進本文件的決策表。同一件事只寫在一個地方，其他地方用連結。新增或修改 API、環境變數時，同步更新 `docs/api.md`、`docs/configuration.md`（`tests/test_docs.py` 會檢查）。
+
+## 目錄
+
+- [技術棧](#技術棧)
+- [執行專案與驗證](#執行專案)
+- [目錄結構與關鍵檔案](#目錄結構與關鍵檔案)
+- [程式碼慣例](#程式碼慣例)
+- [安全性規則](#安全性規則)
+- [常見工作模式](#常見工作模式)
+- [前端修改](#前端修改)
+  - [本地第三方 JS](#本地第三方-js)
+  - [CSP 外部資源白名單](#csp-外部資源白名單)
+  - [CSP Nonce](#csp-nonce)
+  - [深色與淺色模式](#深色與淺色模式)
+  - [多語系](#多語系-i18n)
+  - [視覺語言](#前端視覺語言)
+- [架構決策歷史](#架構決策歷史)
+- [不需要做的事](#不需要做的事)
+
 ---
 
 ## 技術棧
 
 | 層次 | 技術 |
 |------|------|
-| Runtime | Python 3.14（Linux 系統 Python；Windows 可使用內嵌 Python）|
+| Runtime | Python 3.12 以上（CI 測試 3.12 與 3.14；Linux 系統 Python，Windows 可使用內嵌 Python）|
 | Web 框架 | FastAPI + Uvicorn |
 | 即時通訊 | WebSocket（FastAPI 原生）|
 | 檔案監聽 | Watchdog |
-| 圖片處理 | Pillow（Pillow 操作必須用 `run_in_executor` 非同步化）|
-| 外網穿透 | pyngrok |
+| 圖片處理 | Pillow + numpy（Pillow 操作必須用 `run_in_executor` 非同步化；numpy 僅用於模板透明槽位偵測）|
+| 外網連線 | pyngrok；Cloudflare Tunnel（cloudflared 子程序）|
 | LINE 整合 | line-bot-sdk v3 |
-| 前端 | 純 HTML + Axios CDN（無建置工具）；`admin.html` 使用 Tailwind CDN，其餘頁面已移除 |
+| 前端 | 純 HTML + Axios（本地檔案，無建置工具）；各頁樣式以頁面內 CSS 維護 |
 
 ---
 
@@ -26,34 +48,40 @@
 cd /path/to/photobooth-core
 ./start.sh
 
-# Linux 開發模式（自動重載 + 開放 API 文件）
+# Linux 開發模式（自動重載 + 送出未壓縮的頁面）
 source .venv/bin/activate
 cd backend
-ENABLE_API_DOCS=true RELOAD_ADMIN_HTML=true python -m uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+RELOAD_ADMIN_HTML=true python -m uvicorn app.main:app --no-proxy-headers --reload --host 0.0.0.0 --port 8000
 ```
 
 ```powershell
 # Windows — 使用內嵌 Python
 cd backend
-..\python\python.exe -m uvicorn app.main:app --host 0.0.0.0 --port 8000
+..\python\python.exe -m uvicorn app.main:app --no-proxy-headers --host 0.0.0.0 --port 8000
 
-# 開發模式（自動重載 + 開放 API 文件）
-$env:ENABLE_API_DOCS="true"; $env:RELOAD_ADMIN_HTML="true"
-..\python\python.exe -m uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+# 開發模式（自動重載 + 送出未壓縮的頁面）
+$env:RELOAD_ADMIN_HTML="true"
+..\python\python.exe -m uvicorn app.main:app --no-proxy-headers --reload --host 0.0.0.0 --port 8000
 
 # 生產部署（敏感 Token 透過環境變數注入，不落盤）
+$env:PRODUCTION_MODE="true"
 $env:SECURE_COOKIES="true"
+$env:PUBLIC_BASE_URL="https://photo.example.com"
 $env:NGROK_AUTHTOKEN="your_ngrok_token"
 $env:LINE_CHANNEL_SECRET="your_line_secret"
 $env:LINE_CHANNEL_ACCESS_TOKEN="your_line_token"
-..\python\python.exe -m uvicorn app.main:app --host 0.0.0.0 --port 8000
+..\python\python.exe -m uvicorn app.main:app --no-proxy-headers --host 0.0.0.0 --port 8000
 ```
 
 `start.sh` / `start.bat` 以 `PORT` 環境變數指定監聽埠（預設 8000）。回歸測試位於 `backend/tests/`，於 `backend/` 下執行 `python -m pytest -q tests`。
 
+`PRODUCTION_MODE=true` 時啟動必須設定 `SECURE_COOKIES=true`、HTTPS `PUBLIC_BASE_URL` 和單一 worker；此檢查不驗證代理 TLS、公開網路或 CLI 指定的 worker 數量。`deploy/` 是 Linux／Windows 服務與營運範本，實際監控、告警、加密備份及定期還原演練須由營運方設定。以 CLI 備份與還原前須停止服務與照片寫入（後台備份／還原會自行處理）；不自動刪照。
+
+啟動必須停用 Uvicorn 代理標頭處理（`--no-proxy-headers`），以保留原始連線來源供 `get_client_ip()` 判斷；其他部署框架亦不得先改寫 ASGI client。`TRUSTED_PROXY_IPS` 只列明確可信的直接反向代理 IP，代理必須在 `X-Forwarded-For` 覆寫或附加真實來源，服務從右邊往左取第一個非可信代理的位址；多層代理須全部列入 `TRUSTED_PROXY_IPS`。此選項亦停用 `X-Forwarded-Proto`：TLS 終止於代理時應確認絕對 URL／轉址（必要時由代理改寫 `Location`），並啟用 `SECURE_COOKIES`。
+
 語法檢查（不執行應用，只做靜態分析）：
 ```bash
-python -c "import ast; ast.parse(open('app/main.py', encoding='utf-8').read()); print('OK')"
+python -m compileall -q app && echo OK
 ```
 
 ---
@@ -62,41 +90,135 @@ python -c "import ast; ast.parse(open('app/main.py', encoding='utf-8').read()); 
 
 ```
 backend/app/
+├── main.py          ← 只負責組裝：建立 app、掛 middleware、靜態目錄與 routes/ 的路由
 ├── config.py        ← 所有常數與環境變數的唯一來源
-├── main.py          ← FastAPI app、所有路由、middleware、lifespan
+├── environment.py   ← 讀取環境變數：收集所有錯誤後一次列出（ConfigurationError），可容忍的錯誤放進警告
+├── routes/          ← API 與頁面路由，一個功能一個檔案（每個檔案提供 router）
+│   ├── pages.py  live.py  system.py        ← 頁面／WebSocket／狀態與健康檢查
+│   ├── accounts.py  settings.py  logs.py  reset.py  backups.py  ← 後台帳號、參數、日誌、重置、備份還原
+│   ├── site.py  gallery.py  incoming.py    ← 網站外觀與內容／公開相簿／拍攝照片
+│   ├── stats.py                            ← 活動統計／儲存空間狀態
+│   ├── ngrok.py  cloudflare.py  line.py    ← 對外連線
+│   └── pickup.py  selfie.py  templates.py  ← 取件／客人自拍／模板管理
+├── schemas.py       ← 所有 request body 的 Pydantic 模型
+├── web.py           ← 路由共用工具：require_auth()、confirm_password()、讀上傳、get_html()、靜態檔
+├── page_minify.py   ← 送出頁面前壓縮混淆（開發模式除外）
+├── middleware.py    ← 所有 HTTP middleware；install() 決定執行順序
+├── lifecycle.py     ← 啟動／關閉、背景工作、資料夾監聽、正式環境檢查
+├── app_state.py     ← 共用執行狀態：日誌、操作紀錄、setting()、備份／還原工作、維護模式
+│
+├── request_security.py ← 客人真實 IP、可信代理、IP 白名單、Origin、CSRF
+├── rate_limits.py   ← IP 速率限制（各用途分開計數）
+├── scan_guard.py    ← 掃描探測偵測與暫時封鎖
 ├── auth.py          ← 密碼雜湊（PBKDF2）、Session、帳號 CRUD
+│
+├── photo_library.py ← 照片共用流程：publish()（取件碼 + 通知）、delete_photos()、列出檔案
+├── photo_events.py  ← 新照片通知：同一張照片只通知後台一次
+├── pickup_codes.py  ← 取件碼產生、儲存、查詢與猜錯暫停
+├── photo_stats.py   ← 活動統計：每日張數、取件率、版型使用（不存取件碼）
+├── storage_space.py ← 磁碟剩餘空間：過低提醒與暫停自拍的共用判斷
+├── watcher.py       ← Watchdog 監聽 incoming/（新增與改名），寫入完成後呼叫 on_photo
+├── realtime.py      ← 後台 WebSocket 連線管理（manager、photo_announcer）
+├── thumbnails.py    ← 縮圖、浮水印、可快取的圖片回應
+├── photo_metadata.py ← 取件下載前移除照片中繼資料（不重新編碼，只重組檔頭）
+├── template_store.py ← 自拍模板中繼資料
+├── services/        ← 同步 CPU 工作（由路由以 run_in_executor 呼叫）
+│   ├── template_service.py   ← 模板 Alpha 透明槽位偵測
+│   └── composite_service.py  ← 照片裁切、貼槽位、模板疊合、JPEG 輸出
+│
+├── site_settings.py ← 公開相簿、公告、自拍開關、首頁文字、字型的設定讀寫（含快取）
+├── connection_settings.py ← ngrok、Cloudflare、LINE 的設定讀寫與公開網址
+├── runtime_settings.py ← 後台可即時調整的設定（環境變數優先、驗證上下限）
+├── settings_cli.py  ← 伺服器上查看／重設系統參數（被擋在後台外時 reset-access）
+├── tunnels.py       ← ngrok 與 Cloudflare 共用的啟動／停止、重開後恢復、中斷重試與狀態（只從這裡操作通道）
+├── ngrok_manager.py ← pyngrok 隧道生命週期（含 Traffic Policy 即時更新、程序存活檢查）
+├── ngrok_policy.py  ← 後台編輯的 ngrok Traffic Policy YAML：驗證、儲存、範本
+├── cloudflared_manager.py ← Cloudflare Tunnel：cloudflared 子程序、輸出解析（網址／ingress）、下載驗證
 ├── line_bot.py      ← LINE Webhook handler（stateless，透過 init() 注入依賴）
-├── watcher.py       ← Watchdog 監聽 incoming/，廣播 WebSocket 事件
-├── ngrok_manager.py ← pyngrok 隧道生命週期
-└── templates/       ← 純靜態 HTML，啟動時載入並快取於記憶體
-    ├── index.html   ← 公開首頁（Hero + Gallery 雙區塊 scroll-snap）
-    ├── admin.html   ← 管理後台
+│
+├── backup.py        ← 備份／驗證／還原 CLI（可加密，自動辨識加密檔）
+├── backup_crypto.py ← 備份串流認證加密（AES-256-GCM 分段 STREAM 構造）
+├── backup_jobs.py   ← 後台建立加密備份的工作管理：期限內可重複下載、手動或逾時刪除
+├── backup_keys.py   ← 每份備份專屬的 .pbkey 金鑰檔格式（伺服器不保存金鑰）
+├── storage_jobs.py  ← 備份、還原、重置一次只執行一個的檢查，以及確認後停止備份
+├── restore_jobs.py  ← 後台上傳、驗證待還原備份的狀態管理
+├── restore_flow.py  ← 後台還原流程：維護模式、替換 storage、重新載入狀態
+├── persistence.py   ← JSON 原子寫入；讀不出來的設定檔記錄在 damaged_files()，原檔保留到重新儲存
+├── settings_files.py ← 啟動與還原後讀過每個設定檔，找出壞掉的檔案
+├── append_log.py    ← 只增不改的紀錄檔增量讀取（系統日誌與操作紀錄共用，閒置後釋放記憶體）
+├── log_store.py     ← 系統日誌檔：寫入前遮蔽敏感值、輪替、後台篩選／分頁／匯出
+├── audit_log.py     ← 後台操作紀錄（JSON Lines、輪替、id 游標分頁、CSV 匯出）
+├── request_limits.py ← HTTP request body 限制
+├── origins.py       ← 來源（scheme://host:port）格式檢查，環境變數與後台設定共用
+├── errors.py        ← public_error()：給後台看的錯誤訊息，不含伺服器路徑
+└── templates/       ← 純靜態 HTML，第一次讀取後快取於記憶體
+    ├── app.html     ← 客戶自拍頁（/app）
+    ├── index.html   ← 公開首頁（Hero + Gallery 雙區塊 scroll-snap + 系統公告浮窗）
+    ├── admin.html   ← 管理後台外殼，只列出要引用的檔案
+    ├── admin/       ← 後台內容：sidebar.html、pages/<頁面 id>.html、css/、js/（載入時併入 admin.html）
     ├── login.html
-    └── download.html
+    ├── download.html
+    ├── pickup.html  ← 網頁取件：輸入取件碼（/pickup → POST /api/pickup → /download/{code}）
+    ├── partials/web_font.html ← 以腳本加入網頁字型（所有頁面共用）
+    ├── partials/storage.html ← `window.pbStore`：瀏覽器禁止儲存時改放記憶體（所有頁面，須在其他腳本之前）
+    ├── partials/public_theme.html ← 深淺色模式共用片段（/app、/pickup、/download、/login、封鎖頁）
+    └── vendor/      ← 本地第三方 JS（axios 供登入頁與後台、qrcode-generator 供 /app）
 ```
 
 `storage/` 目錄由程式自動建立，不應納入版本控制（`accounts.json` 含密碼雜湊，`line_config.json` 含 API Token）。
 
+網站圖示存於 `storage/favicon.ico`，由管理員在後台「網站 → 首頁外觀」上傳；`/favicon.ico` 對外提供目前圖示，尚未上傳時回傳 204。上傳接受 PNG（轉成多尺寸 ICO）或有效 ICO，最大 1 MiB；系統重置會移除圖示。iPhone 的 `/apple-touch-icon*.png` 由同一個檔案產生，不另外存檔。
+
 **縮圖快取命名規則：**
 - 管理端縮圖：`storage/thumbs/{filename}.thumb.webp`（含原始檔名）
 - 公開縮圖（含浮水印）：`storage/thumbs/pub_{md5(filename)}.webp`（hash 命名，避免中文/特殊字元相容問題）
+- 新照片寫入完成後由 `lifecycle._handle_watched_photo()` 觸發 `_prewarm_thumbs()`（一次一張）；縮圖一律經 `_write_thumb()` 原子寫入。首頁底圖用 `Cache-Control: no-cache` + ETag，網址不加時間戳
 
-**Gallery 設定：**
-- `storage/gallery_config.json` — `{"enabled": true, "watermark_text": "..."}` （預設值定義在 `config.py` 的 `GALLERY_CONFIG_DEFAULTS`）
-- 浮水印文字變更時，呼叫 `_invalidate_public_thumbs()` 刪除所有 `pub_*.webp`；啟動時 `_sync_wm_font_cache()` 比對 `THUMB_DIR/wm_font.marker`，浮水印字型改變也會清快取；`/api/gallery` 回應帶 `wm_version`（`md5(浮水印文字|字型路徑)` 前 8 碼），前端縮圖 URL 帶 `?v={wm_version}` 使瀏覽器快取同步失效
+**公開相簿設定：**
+- `storage/gallery_config.json` — `{"enabled": false, "watermark_text": "..."}` （預設值定義在 `config.py` 的 `GALLERY_CONFIG_DEFAULTS`）
+- 浮水印文字變更時，呼叫 `invalidate_public_thumbs()` 刪除所有 `pub_*.webp`；啟動時 `sync_wm_font_cache()` 比對 `THUMB_DIR/wm_font.marker`，浮水印字型改變也會清快取；`/api/gallery` 回應帶 `wm_version`（`md5(浮水印文字|字型路徑)` 前 8 碼），前端縮圖 URL 帶 `?v={wm_version}` 使瀏覽器快取同步失效
+
+- `storage/gallery_hidden.json` — 不公開的照片檔名；刪除照片時一併移除
+
+- `storage/tunnel_state.json` — 外網連線是否執行中與上次的網址，由 `tunnels.py` 寫入；還原備份時保留目前這台的狀態
+
+**活動統計：**
+- `storage/photo_stats.json` — 各日張數、取件數與版型使用次數；系統重置會清除，刪除照片不會減少已累計的張數
+
+**壞掉的設定檔：**
+- 設定檔一律用 `persistence.read_json(path, valid)` 讀取；讀不出來時使用預設值並登記，後台總覽會顯示警告（`/api/admin/storage-status` 的 `damaged_files`）
+- 原檔留在原處，直到那項設定重新儲存才移到 `storage/damaged/`；不進備份，系統重置會刪除。新增設定檔時要加進 `settings_files._LOADERS`
+
+**系統公告：**
+- `storage/announcement_config.json` — `{"enabled": false, "content": ""}`（預設停用，Markdown 內容最多 800 字）
+- 管理 API 為 `/api/admin/announcement-settings`，公開 API `/api/announcement` 僅回傳經 HTML allowlist sanitizer 清理的 Markdown；訪客關閉後，同一則內容不再顯示，內容改變（`version` 不同）才會再出現；重置系統會清除此設定
 
 ---
 
 ## 程式碼慣例
 
 ### 新增路由
-1. Pydantic 模型定義在 `main.py` 的 `# ==================== Pydantic 模型 ====================` 區塊
-2. 需要認證的路由呼叫 `_require_auth(pb_session)`，回傳 `username`
+1. 路由寫在 `routes/` 對應功能的檔案，用該檔的 `router`；新增檔案時加進 `main.py` 的 `ROUTE_MODULES`。`main.py` 不放功能實作
+2. Pydantic 模型定義在 `schemas.py`；需要認證的路由呼叫 `web.require_auth(pb_session)`，回傳 `username`；僅 admin 用 `web.require_super_admin()`
 3. 管理員路由路徑前綴為 `API_ADMIN_PREFIX`（`/api/admin`），從 config.py import
 4. 回傳型別標註 `Dict[str, Any]` 或具體型別
 
 ### 設定值
-**所有常數必須定義在 `config.py`**，`main.py` 只做 import。不允許在路由函數或業務邏輯中寫死數值。
+**所有常數必須定義在 `config.py`**。不允許在路由函數或業務邏輯中寫死數值。數字、開關與選項類的環境變數用 `config.py` 的 `_env`（`environment.Environment`）讀取：空字串視為沒有設定，錯誤會累積後一次說明。
+
+路由與共用模組以 `from app import config` 後用 `config.NAME` 讀取，不要 `from app.config import NAME`：測試與工具只要替換 `config` 一處就會全部生效。
+
+### 模組之間
+- 跨模組一律 `from app import 模組`，以 `模組.名稱` 使用；會被重新指派的狀態（例如 `app_state.maintenance_active`、`pickup_codes.code_by_file`）用 `from … import 名稱` 會拿到舊值
+- 底線開頭的名稱只在自己的檔案內使用；要給別的模組用就不加底線
+- 共用模組不得 import `routes/`；`routes/` 之間也不互相 import，共用邏輯往上移到 `app/`
+- 不用 `include_router()`：掃描偵測、操作紀錄與掃描清單防呆會走訪 `app.router.routes`，新版 FastAPI 的 `include_router()` 會讓個別路由看不到（見 `main.py`）
+
+### 照片的新增與刪除
+- 相機放入的檔案由 `photo_library.take_in()` 先改成 `new_photo_path()` 的不重複檔名；程式自己寫入 `incoming/` 的檔案也必須用這種「毫秒時間戳_」開頭的檔名，否則會被當成相機照片改名
+- 沒有寫完整的相機照片重試約 30 秒後改名為 `.incomplete`，不發取件碼，列在後台總覽
+- 新增：檔案寫進 `incoming/` 後呼叫 `photo_library.publish(filename)`，由它指派取件碼並通知後台（相機、後台上傳、自拍共用）
+- 刪除：呼叫 `photo_library.delete_photos(paths)`（包含系統重置），縮圖、取件碼與快取一起清；刪不掉的照片保留取件碼並回報檔名。後台的刪除端點之後要呼叫 `realtime.announce_deleted(張數)`，其他管理員的畫面才會更新
 
 ### 圖片處理（Pillow）
 必須用 `run_in_executor` 包裝，避免阻塞 asyncio 事件迴圈：
@@ -117,52 +239,143 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 
 ### Session / Cookie
 - Session 存在記憶體 dict `_sessions`，服務重啟後失效（設計如此）
+- 閒置 8 小時或最長 24 小時失效；只有經認證 HTTP 操作刷新閒置時間，WebSocket 和背景檢查不得刷新
+- 登出、改密碼、刪帳號或 Session 到期須終止相關 WebSocket；廣播前也需檢查 Session
 - Cookie 名稱從 config 的 `SESSION_COOKIE_NAME` 取得
 - `SECURE_COOKIES` 環境變數控制 Secure flag（ngrok HTTPS 環境需設 `true`）
+- 管理端可設定 IP 白名單（`ADMIN_ALLOWED_NETWORKS` 或後台「安全 → 存取限制」，讀值經 `setting("admin_allowed_networks")`）；狀態變更及登入須具備 Cookie 綁定的 CSRF token，若提供 Origin 亦須檢查。非瀏覽器客戶端先呼叫 `/api/auth/csrf`
 
 ---
 
-## 架構決策記錄
+## 架構決策歷史
+
+依日期由新到舊排列；同一天的紀錄也是較新的在上面。新增紀錄時加在表格最上方。
 
 | 日期 | 決策 | 原因 |
 |------|------|------|
-| 2026-06-02 | 移除 compositor.py / printer.py / borders/ | 不需要合成 / 列印功能，直接使用 incoming 原圖 |
-| 2026-06-02 | 移除 2×3/2×4 版型功能 | 簡化流程，不需多版型選片 |
-| 2026-06-02 | PIL 圖片處理改用 run_in_executor | PIL 是 CPU 密集操作，直接在 async 函數呼叫會阻塞整個事件迴圈 |
-| 2026-06-02 | WebSocket ConnectionManager 改用 set | list.remove 是 O(n)；set.discard 是 O(1) |
-| 2026-06-02 | 設定常數集中至 config.py | main.py 中與邏輯無關的純設定值應統一由 config.py 管理 |
-| 2026-06-02 | 密碼雜湊升級 SHA-256 → PBKDF2-HMAC-SHA256 | SHA-256 速度太快，容易被 GPU 暴力破解；PBKDF2 以計算成本防禦彩虹表 |
-| 2026-06-02 | WebSocket 加入 Session 認證 | 未認證的 WS 端點讓任何人都能監聽展場照片的即時拍攝通知 |
-| 2026-06-02 | 取件碼端點加速率限制 | 防止自動化腳本枚舉取件碼竊取照片 |
-| 2026-06-02 | API Docs 預設關閉 | `/api/docs` 向任何知道 URL 的人暴露完整 API 結構 |
-| 2026-06-02 | 改密碼改用 Modal + `type="password"` | 原 `prompt()` 以明碼顯示密碼輸入；改為頁內 Modal，提供密碼遮罩、確認欄位與前端驗證 |
-| 2026-11-11 | `admin` 為最高管理者（`config.py::SUPER_ADMIN_USERNAME`）；改密碼僅限本人，刪帳號僅 admin；改自己密碼後前端跳轉 `/login`，後台 axios 401 攔截器導向登入 | 原本任一管理者可改/刪任何帳號；改密碼會銷毀該帳號 session，前端未跳轉導致後續請求 401 才發現；`/api/admin/accounts` 回傳 `current` / `super_admin` 供前端隱藏無權限按鈕，後端仍為權限判斷依據 |
-| 2026-06-03 | 深/淺色模式用 CSS variables + `data-theme` | 無建置工具環境下最輕量；不依賴 Tailwind dark class purge；全域狀態一個 attribute 搞定 |
-| 2026-06-03 | i18n 用純 JS TRANSLATIONS 物件 | 不引入外部函式庫，維持零建置工具原則；管理頁面文字量不大，物件方案已足夠 |
-| 2026-06-03 | login.html / download.html 移除 Tailwind CDN | 這兩頁邏輯極簡，Tailwind CDN 的額外 JS runtime 不值得；改用純 CSS 同時統一到 frame-corner / vert-label / wa-input 視覺語言 |
-| 2026-06-03 | Gallery 公開照片用 Canvas 渲染而非 `<img>` | `<img src="...">` 在 DOM 暴露圖片 URL，右鍵另存或開發者工具 Elements tab 即可取得；Canvas 不暴露來源 URL，配合 blob URL 立即撤銷（`revokeObjectURL`）讓圖片無法被追蹤 |
-| 2026-06-03 | 公開縮圖加 Server-side 浮水印 | DevTools Network tab 無法被前端 JS 阻擋；加浮水印讓即使技術用戶從 Network tab 下載的也只是低解析度的浮水印版本，降低直接可用性 |
-| 2026-06-03 | 公開縮圖快取改用 MD5 hash 命名 | `THUMB_DIR / f"{filename}.pub.webp"` 當 filename 為中文時，Windows 的 `Path.exists()` 可能回傳不一致結果；改以 `pub_{md5(filename)}.webp` 確保快取路徑永遠是 ASCII，消除 Unicode 路徑相容問題 |
-| 2026-06-03 | Pillow 讀圖改用 BytesIO | `Image.open(unicode_path)` 在部分 Windows 環境（特別是中文路徑）不穩定；改用 `Image.open(io.BytesIO(path.read_bytes()))` 讓 Pillow 只處理 bytes，路徑讀取交給 Python pathlib |
-| 2026-06-03 | Gallery 相片卡片進場動畫：opacity 用 `@keyframes`，transform 用 `transition` | 若對同一屬性同時套用 animation fill-mode 與 hover transition，animation 層疊優先級較高，hover 的 transition 會被覆蓋；將 opacity（revealFade animation）與 transform（CSS transition）分屬不同機制，消除衝突：scale 0.96→1 由 transition 負責，opacity 0→1 由 animation 負責，hover 的 scale+translateY 仍可正常 transition |
-| 2026-06-03 | 刪除/清除照片時同步清除兩種縮圖快取 | `delete_incoming` 和 `clear_incoming` 原本只刪除管理端縮圖（`{filename}.thumb.webp`），遺漏公開縮圖（`pub_{md5}.webp`），導致 `storage/thumbs/` 累積孤兒快取；修正後呼叫 `_pub_thumb_path(filename)` 一併刪除 |
-| 2026-06-03 | `list_incoming` / `get_gallery_list` 的 `stat()` 改為逐項 try/except | 兩個函數原先用 list comprehension 呼叫 `p.stat().st_mtime`，若另一請求在 `iterdir()` 與 `stat()` 之間刪除該檔案，會拋出 `FileNotFoundError` 使整個 API 500；改為逐項 try/except 跳過消失的檔案 |
-| 2026-06-03 | `photo_download_page` 改用 `_get_html()` 快取讀取 `download.html` | 原先每次取件頁面請求都直接 `read_text()` 讀磁碟，未使用與其他頁面一致的記憶體快取；改用 `_get_html("download.html")` 後首次後快取在記憶體，後續請求不再觸碰磁碟 |
-| 2026-06-03 | `_wm_font()` 新增 `msyh.ttc`（微軟正黑體）與 `simsun.ttc`（新細明體）備援 | 原先只嘗試 meiryo（需日文語言支援）與 msgothic；若未安裝日文語言包，浮水印中文字符渲染失敗（顯示方塊）；加入更常見的繁/簡中文字型優先順序 |
-| 2026-11-10 | 浮水印字型變更自動使公開縮圖快取失效（`_sync_wm_font_cache()` + `wm_version` 含字型） | 安裝 CJK 字型後，舊的方塊版 `pub_*.webp` 仍留在快取；後台重存「相同」浮水印文字不會觸發 `_invalidate_public_thumbs()`（僅文字變更才清），所以純中文一直顯示舊圖，加一個數字（文字改變）才重新產生；啟動時比對 `THUMB_DIR/wm_font.marker` 記錄的字型路徑，不同則清快取；`wm_version` 改為 `md5(文字\|字型路徑)`，使瀏覽器 24 小時快取一併失效 |
-| 2026-11-10 | `_wm_font()` 字型清單移至 `config.py::WM_FONT_CANDIDATES`，新增 Linux CJK 字型與 `fc-match` 備援 | Linux 上原清單只剩 DejaVu / Liberation（無 CJK 字形），Windows 路徑不存在，繁中浮水印顯示方塊；清單改為 Windows → Noto Sans CJK → WenQuanYi → Droid Fallback → macOS → 拉丁字型，並以 `fc-match :lang=zh-tw` 補足；結果以 `lru_cache` 快取；Linux 需安裝 `fonts-noto-cjk` 或 `fonts-wqy-zenhei`；更換字型後須重存浮水印文字以觸發 `_invalidate_public_thumbs()` |
+| 2026-12-26 | 後台以 `<body class="booting">` 先顯示載入畫面，`loadAccounts()` 成功或失敗後才顯示；CSS 在 10 秒後一律顯示，出錯時不會卡住 | 使用者提議載入畫面。原本選單先畫出全部頁面，程式執行後才藏起來，子帳號會看到不能用的頁面閃過 |
+| 2026-12-26 | README 只留簡介、快速開始、常見操作與故障排除；細節移到 `docs/`，歷史移到 `CHANGELOG.md` | 使用者同意。README 有 700 多行，同一件事寫在好幾處，互相矛盾也找不到要的內容 |
+| 2026-12-26 | 移除 `ENABLE_API_DOCS` 與 API 文件頁，清單寫在 `docs/api.md` | 使用者同意。文件頁需要外部腳本，會被 CSP 擋下，開啟後也是空白 |
+| 2026-12-26 | 環境變數有錯時一次列出全部並停止啟動；`TRUSTED_PROXY_IPS`、非正式環境的 `PUBLIC_BASE_URL` 等可容忍的錯誤只記警告 | 使用者同意。原本要改一個、重開一次才看到下一個，而且只有程式錯誤的長訊息 |
+| 2026-12-26 | 壞掉的設定檔保留原檔，重新儲存時移到 `storage/damaged/`，並在總覽說明 | 使用者同意。原本默默改用預設值，下一次儲存就蓋掉原檔，無法救回 |
+| 2026-12-26 | 系統日誌與操作紀錄只讀新增的內容，10 分鐘沒有人看就釋放記憶體（`append_log.py`） | 使用者同意。檔案全滿時每次更新要重讀 12 MiB 以上，約 3 秒 |
+| 2026-12-26 | 公開的 `/health/ready` 不顯示剩餘空間；HSTS 預設不含子網域，需要時設 `HSTS_INCLUDE_SUBDOMAINS=true` | 使用者同意。對外不必透露主機資訊；同網域的其他網站可能還在用 HTTP，會被瀏覽器擋住 |
+| 2026-12-26 | 相機照片收入時完整解碼，沒寫完的重試約 30 秒後改名為 `.incomplete` | 使用者同意。原本會發出取件碼，客人領到一半是灰色的照片 |
+| 2026-12-26 | 移除 `pydantic-settings`；Python 低於 3.12 時安裝程式直接說明 | 使用者同意。沒有使用的套件；舊版 Python 會在安裝套件時才出現看不懂的錯誤 |
+| 2026-12-26 | 備份檔期限內可重複下載，加上「完成並刪除」；下載途中不清除，下載結束後重新計算期限 | 使用者同意。原本下載一次就刪除，手機或慢速網路中斷後要整份重做。金鑰仍只在記憶體，逾時一起清除 |
+| 2026-12-26 | 備份建立中的管理操作：執行成功後才停止備份，被拒絕（4xx）時備份繼續；`admin` 以外的帳號不能停止備份。重置、清空照片、上傳還原在驗證通過後先用 `storage_jobs` 停止備份 | 使用者同意。原本 middleware 先取消備份才檢查密碼與內容，打錯密碼也會毀掉備份，子帳號也能停止管理員的備份 |
+| 2026-12-26 | 還原只依 `PendingRestore.deadline` 判斷逾時並記錄原因；空間在進入維護模式前檢查；等進行中的操作超過 15 秒就取消還原並保留已驗證的備份；備份、還原、重置互斥（`storage_jobs.require_idle`） | 使用者同意。原本等待金鑰 30 分鐘就被刪除，與畫面的 60 分鐘不符；等太久仍硬繼續會遺失正在寫入的照片 |
+| 2026-12-26 | 備份驗證清單上限 4 MiB 改為 32 MiB，開始寫入前先檢查 | 使用者同意。照片很多時原本要等整份寫完才失敗。格式不變，舊備份仍可還原 |
+| 2026-12-25 | 模板新增 `visible`（沒有此欄位視為顯示）；順序就是 `templates.json` 的排列順序，不另存欄位。關閉顯示只影響客人的選單，不擋已經開始的合成 | 使用者同意。原本要暫停一個模板只能刪除；客人拍到一半不應該失敗 |
+| 2026-12-25 | 模板編輯器：格子編號改為拍攝順序；數字離開欄位或按 Enter 才檢查；加復原與重做；觸控要先點一下選取相片框才能拖曳，沒選取的地方可捲動頁面 | 使用者同意。原本在手機上無法多選，畫面也常被相片框卡住不能捲動 |
+| 2026-12-25 | 後台照片可看大圖、下載原檔、多選刪除與拖曳上傳；拍攝時間用相機的 EXIF，沒有時改顯示收到時間 | 使用者同意。原本只能看縮圖，要一張一張刪除 |
+| 2026-12-25 | 首頁相簿的照片從縮圖位置連續放大，關閉時縮回原位；裝置設定減少動態效果時直接顯示 | 使用者要求。原本是直接跳出來，不連貫 |
+| 2026-12-25 | 後台每次切換頁面都留下瀏覽紀錄，上一頁回到剛才的頁面；有未儲存的變更先詢問，視窗開著時只關閉視窗 | 使用者同意。原本按上一頁會直接離開後台 |
+| 2026-12-25 | 後台資料讀到之前停用該區塊，失敗時顯示「重試」（`setLoadState()`）；所有按鈕先綁好事件才開始讀取 | 使用者同意。原本讀取失敗時畫面是空白預設值，按儲存會蓋掉真正的設定；字型清單讀得慢時按鈕按了沒反應 |
+| 2026-12-25 | 刪除類視窗預設停在「取消」，按鈕寫明動作與張數；錯誤訊息保留到手動關閉或重做同一個操作，成功訊息幾秒後消失 | 使用者同意。原本預設停在「確定」，誤按 Enter 就會刪除；錯誤訊息來不及看就消失 |
+| 2026-12-25 | 文字、浮水印與模板格數超過上限時拒絕並說明原因（`web.check_length()`、`data-limit`） | 使用者同意。原本默默切掉，使用者不知道內容變了 |
+| 2026-12-25 | 新帳號限 2 到 32 個字，只接受中英文、數字與 `_`、`-`、`.`；改密碼與刪除的帳號不放在網址路徑 | 使用者同意。名稱含 `/` 的舊帳號無法從網址刪除 |
+| 2026-12-25 | 系統設定的名稱與單位寫在 `SYSTEM_SETTING_SPECS`，錯誤訊息直接使用；測試會檢查名稱和畫面一致 | 使用者同意。原本顯示程式內部的欄位名稱與秒數、位元組 |
+| 2026-12-25 | 統一名稱：公開相簿、外網連線（ngrok）／外網連線（Cloudflare）、字型；兩個磁碟門檻改稱「暫停自拍的剩餘空間」與「磁碟空間提醒值」 | 使用者同意。同一件事有好幾個名稱，兩個門檻都叫警戒值 |
+| 2026-12-25 | 一般文字至少 13px、對比至少 4.5:1，客人頁面的按鈕與所有手機輸入框 16px；`#b8c5d6` 只當底色與線條，文字改用 `--text-sub`／`--pb-muted`，主要按鈕改深色字。由 `e2e/test_readability.py` 自動測量 | 使用者同意。原本多處只有 8～12px、對比不到 2:1，手機上看不清楚 |
+| 2026-12-25 | `/api/gallery` 分批回傳並限制次數；首頁每 60 秒更新，點照片放大仍用有浮水印的縮圖；手機直放改成兩欄 | 使用者同意。一次送出所有檔名會隨照片變多而變慢；放大不能繞過浮水印 |
+| 2026-12-25 | 公告帶 `version`，關閉後同一則不再顯示 | 使用者同意。原本每次打開首頁都要再關一次 |
+| 2026-12-25 | 登入失效導向 `/login?reason=expired`，網址的 `#` 保留後台頁面，登入後回到該頁；登入頁與後台共用 `pb-theme`，沒有選過時跟隨裝置 | 使用者同意。原本默默跳回登入頁，看不出是逾時還是服務重開 |
+| 2026-12-25 | 所有頁面以 `pbStore`（`partials/storage.html`）讀寫瀏覽器儲存 | 使用者同意。瀏覽器禁止儲存時，直接用 `localStorage` 會讓整頁停止運作 |
+| 2026-12-25 | 通道操作集中到 `tunnels.py`：停止服務時還在執行就於重開後恢復，手動停止不恢復；意外中斷重試 10 次（約 30 分鐘）後改為總覽警告；進行中的操作未完成前，另一個操作回 409 | 使用者同意。原本斷線或重開後沒人發現，客人就打不開網址；一直重試則會掩蓋真正的問題 |
+| 2026-12-25 | Cloudflare 是否已連線改看 cloudflared 的 `/ready`；後台每 30 秒查 `/api/admin/tunnel/status`，此查詢不延長登入時間 | 使用者同意。程序還在不代表連得上；定時查詢若延長登入，後台就永遠不會自動登出 |
+| 2026-12-25 | LINE 憑證儲存時向 LINE 驗證：無效不儲存，連不到仍儲存並標示尚未驗證。Channel Secret 只能在收到第一則訊息時確認 | 使用者同意。原本填錯也顯示已設定，要等客人反應才知道 |
+| 2026-12-25 | LINE、ngrok、Cloudflare 可在後台清除憑證；由環境變數提供的欄位鎖定並註明來源 | 使用者同意。原本改了後台的值卻不生效，也無法移除已存的憑證 |
+| 2026-12-25 | LINE BOT 只查像取件碼的文字（可含空格、連字號、全形）；一對一的其他訊息回說明，群組不回；沒有外網網址時請客人到現場取件頁；出錯只記錄 | 使用者同意。聊天內容原本也會算成查詢失敗，群組會被洗版 |
+| 2026-12-25 | ngrok 範本的每分鐘上限由 300 提高到 3000 | 使用者同意。同一場地 Wi-Fi 的客人共用一個 IP，原本的額度幾個人就會用完 |
+| 2026-12-25 | 自拍結果頁在平板與電腦顯示成品，手機不顯示；自己的手機先看到下載頁按鈕，共用平板先看到 QR code。手機以 `pb-last-pickup` 記住最近一次取件碼，共用平板不記錄 | 使用者同意。原本重新整理後取件碼就消失；手機放成品會讓這一頁太長，使用者要求不放 |
+| 2026-12-25 | 相簿照片可拖曳調整裁切位置：前端送原圖與 `positions`（每張 [x, y]，0～1），仍由 `composite_service.compose` 裁切 | 使用者同意。規則不變（填滿、不留白），只是讓客人事先看到並選擇裁掉哪一邊 |
+| 2026-12-25 | 張數與版型不符時 `/composite` 回 409、版型已刪除回 404；自拍頁保留已拍的照片並說明要補拍、拿掉或重選 | 使用者同意。後台中途改版型時，客人原本只看到「合成失敗」，重試也不會成功 |
+| 2026-12-25 | 沒有相機功能時仍可從相簿選照片；相機被拒絕時顯示說明與重新開啟，中斷後自動重開；多鏡頭可切換，後鏡頭不翻轉 | 使用者同意。App 內建瀏覽器原本連相簿都不能用 |
+| 2026-12-25 | 下載頁開放長按、右鍵與 Ctrl+S 存照片，並以原圖取代縮圖顯示；首頁相簿的縮圖保護不變 | 使用者同意。這頁的目的就是讓客人拿照片；縮圖只有 480px，長按不能存到縮圖 |
+| 2026-12-25 | 下載頁預先抓的原圖帶 `prefetch=1`，不計入取件；客人按下載後由 `POST /api/photo/{code}/picked` 計入 | 使用者同意。只打開頁面也被算成已取件，統計偏高 |
+| 2026-12-25 | 共用平板的自拍頁有「中 / EN」按鈕，不寫入 `pb-lang`，閒置後恢復預設語言；其他訪客頁面仍無按鈕 | 使用者同意。平板設成中文時，外國客人無法改成英文 |
+| 2026-12-25 | 相機放入的照片立刻改成不重複的檔名；同名舊照片若已被蓋掉，舊取件碼失效 | 使用者同意。相機編號重來時，舊取件碼會領到新客人的照片 |
+| 2026-12-25 | 後台照片與相機照片接受 WebP（下載時同樣移除 EXIF／XMP）；HEIC、RAW、影片只在總覽提示檔名與原因，不轉檔 | 使用者同意。不支援的檔案原本完全沒有提示；轉 HEIC 需要新套件 |
+| 2026-12-25 | 掃描封鎖分成敏感路徑（5 次）與不存在的網址（`SCAN_NOT_FOUND_THRESHOLD`，30 次）；自動索取的圖示不計數；已登入者不受影響；封鎖時顯示說明頁 | 實測兩支 iPhone 自動索取圖示就會讓同一個 Wi-Fi 的所有人被擋 5 分鐘 |
+| 2026-12-25 | 取件連結無效或暫停查詢時直接回傳取件頁（`data-notice`），429 以 `X-Limit-Reason` 標明原因 | 原本是沒有樣式的錯誤頁或 JSON，且把人多與輸入錯誤說成同一件事 |
+| 2026-12-25 | 重置先刪照片再清取件碼，確認視窗列出還原前保留的資料並可一起刪除 | 照片刪不掉時取件碼已經消失；保留資料裡也有客人照片，重置後仍留在磁碟 |
+| 2026-12-25 | 測試以 `PB_TEST_STORAGE_DIR` 使用暫存資料夾，並檢查專案目錄沒有被改動 | 先跑測試再啟動時，測試建立的 admin 帳號密碼沒有人知道，無法登入 |
+| 2026-12-24 | 送出頁面前壓縮並混淆（`page_minify.py`，套件 tdewolff-minify）：移除註解與縮排，JS 變數與函式改成短名稱。預設啟用，不看 `PRODUCTION_MODE`；`RELOAD_ADMIN_HTML=true` 時送出原始碼 | 使用者要求 F12 不要直接看到完整原始碼。伺服器在第一次讀取頁面時處理，任何啟動方式都生效，不需要建置步驟。不用字串加密或打亂流程：會變慢、更難除錯，也擋不住有心人。壓縮失敗時記 WARNING 並送出原內容，頁面不會因此打不開 |
+| 2026-12-22 | 新增瀏覽器測試 `backend/e2e/`（Playwright，CI 的 `browser` 工作），外部網站一律不回應 | 使用者選定。後端測試不會操作畫面，前端壞掉時抓不到 |
+| 2026-12-22 | 所有頁面的 Google Fonts 改由 `partials/web_font.html` 以腳本加入 | 瀏覽器測試發現：字型站沒有回應時，`/`、`/app`、`/pickup`、照片頁會停在空白 |
+| 2026-12-22 | CI 以 `tools/audit_dependencies.py` 檢查 Python 鎖檔與本地 JS 的已知漏洞；axios 由 1.16.1 升到 1.22.0 | 使用者選定。首次執行就查出 axios 1.16.1 有 21 則公告。沒有修正版且不影響本服務的漏洞列在 `ACCEPTED_UNTIL_FIXED`，出現修正版後會重新失敗 |
+| 2026-12-22 | 終端機／journald 的輸出也經過 `Redactor`；LINE 日誌不寫使用者 ID 與取件網址 | 使用者選定。uvicorn 存取紀錄含完整取件網址，看得到 journald 的人就能開啟照片 |
+| 2026-12-22 | 圖片以 `formats=` 限定解碼器；底圖與後台照片加上像素上限；字型核對檔頭 | 使用者選定。Pillow 預設會嘗試所有格式，少用的解碼器只增加攻擊面 |
+| 2026-12-22 | `is_direct_local_request()` 也要求網址主機為 loopback 名稱；`CORS_ORIGINS` 環境變數啟動時驗證並拒絕 `*` | 使用者選定。代理漏加轉送標頭時，外部訪客會被當成本機而繞過 IP 白名單；`*` 搭配 cookie 會讓任何網站讀取後台資料 |
+| 2026-12-22 | Cloudflare 快速通道失敗時看得到原因並自動重試：cloudflared 結束前印出的裸行（沒有時間與等級，例如 `failed to request quick Tunnel`、`status 429`）以 WARNING 寫進系統日誌；啟動失敗的原因留在 `last_error`，admin 在卡片上可展開「cloudflared 最近輸出」（`recent_output()`，Token 以環境變數傳入不會出現）；trycloudflare 暫時拒絕（429、5xx、回應沒有通道 ID）時等 5、10 秒重試，共 3 次，DNS／網路錯誤不重試 | 使用者在伺服器上啟動快速通道拿不到網址，但原本失敗訊息只出現在幾秒就消失的提示，裸行錯誤也只記在 DEBUG，無桌面的伺服器查不到原因；trycloudflare 對同一出口 IP 有限流，重試能解決偶發拒絕 |
+| 2026-12-22 | axios 改放 `templates/vendor/` 隨頁面送出，CSP 移除 `cdn.jsdelivr.net`；Google Fonts 樣式改由腳本加入，不阻擋頁面顯示 | 使用者選定。實測 CDN 連不到時，登入按鈕沒有反應也沒有錯誤訊息 |
+| 2026-12-22 | 總覽在空間低於 `LOW_STORAGE_WARNING_BYTES`（預設 2 GiB）時提醒，判斷集中到 `storage_space.status()` | 使用者選定。原本只有 `/health/ready` 看得到，現場要等到自拍失敗才知道 |
+| 2026-12-22 | 首頁相簿可逐張隱藏，名單存 `gallery_hidden.json`；名單讀不出來時公開相簿回 503 | 使用者選定。客人要求不公開時，原本只能刪照片或關掉整個相簿；名單損壞時寧可不顯示，也不公開已隱藏的照片 |
+| 2026-12-22 | 自拍頁可重拍單張；共用平板以 `?kiosk=1` 啟用閒置返回；顯示隱私告知 | 使用者選定。閒置返回不能套用到客人自己的手機，否則取件碼會在客人存下前消失 |
+| 2026-12-22 | 活動統計存 `photo_stats.json`，由 `photo_library.publish()` 與取件下載記錄；不存取件碼，寫入失敗只記日誌 | 使用者選定。照片刪除後統計仍要保留；統計失敗不能影響拍照與取件 |
+| 2026-12-22 | `main.py`（4,358 行）拆成 `routes/`（17 個檔案）與共用模組；跨模組使用的名稱去掉開頭底線、設定改以 `config.NAME` 讀取。本文件較早的紀錄已換成新名稱 | 使用者要求。單一檔案已難以維護，修改一處容易漏掉其他地方。拆分時比對過路由、OpenAPI 與 middleware 順序，前後完全相同 |
+| 2026-12-22 | `admin.html`（7,333 行）拆成 `templates/admin/` 的頁面、樣式與腳本，伺服器載入時併回一頁 | 使用者要求。送出的內容與拆分前逐位元組相同，沿用 per-request nonce，不需要建置工具，也不增加瀏覽器請求 |
+| 2026-12-22 | 照片的發布與刪除集中到 `photo_library`；系統重置改為逐項步驟清單；啟動、還原、重置共用 LINE 重新載入與快取清除 | 相同步驟原本各寫一份（發布 3 處、刪除 2 處），其中一處漏改就會不一致；功能與訊息不變 |
+| 2026-12-22 | 公開速率限制改為 `PUBLIC_RATE_LIMIT`（預設 300／分／IP、後台可調），取件與自拍頁版型分開計數；猜錯暫停 10→30 次、自拍合成 6→20 次 | 原本 30 次／分由取件頁、縮圖、下載與每張版型圖片共用；同一個場地 Wi-Fi 的客人共用 IP，實測每分鐘第 8 位取件就被擋、6 個版型的自拍頁開第 5 次就失敗。提高後仍無法暴力猜碼：錯誤另計，30 次即暫停 |
+| 2026-12-22 | 後台 WebSocket 斷線會顯示提示，重連後重新載入照片列表；握手被拒時查 `/api/auth/me`（不延長閒置期限），登入已失效就轉到登入頁 | 原本重連後不補抓斷線期間的照片；伺服器重啟後 Session 消失，瀏覽器只拿到 1006，會無止盡重試且畫面沒有任何提示 |
+| 2026-12-22 | 新照片通知集中到 `photo_events.PhotoAnnouncer`，同一檔名只通知一次；watcher 加上 `on_moved` | 上傳路由與 Watchdog 各廣播一次，後台張數重複計算；先寫 `.tmp` 再改名的軟體不會觸發 `on_created`，照片直到重啟才有取件碼 |
+| 2026-12-22 | 系統重置回傳 `ok`／`failed`，部分失敗時不再顯示完成；未登入者被擋下的登入（403／429）每個來源每分鐘只記一筆操作紀錄；GitHub 沒提供 SHA-256 時拒絕安裝 cloudflared；ngrok 程序意外結束時狀態改為未啟動 | 原本這些情況會顯示錯誤的成功狀態，或讓匿名請求把真正的操作紀錄擠掉 |
+| 2026-12-12 | 後台「連線 → Cloudflare Tunnel」：與 ngrok 並列的對外發布方式，快速通道（trycloudflare，免帳號）或具名通道（Token），admin 可從官方 GitHub 下載 cloudflared；與 ngrok 互斥 | 使用者要求可像 ngrok 一樣在網頁設定，且系統要讀到客人真實 IP（不能像修正前的 ngrok 全部是 127.0.0.1）。`cloudflared_manager` 以子程序執行 `cloudflared tunnel --no-autoupdate`，Token 經環境變數 `TUNNEL_TOKEN` 傳入（不在 argv／ps），讀輸出判斷「Registered tunnel connection」、快速通道網址與具名通道下發的 ingress（取公開網域、檢查服務是否指向本機埠）。真實 IP：cloudflared 從 loopback 連入，`X-Forwarded-For` 最後附加客人 IP（Cloudflare 文件、cloudflared issue #1426），所以子程序執行期間 `_is_trusted_proxy()` 信任 loopback，沿用右邊取值；`Cf-Connecting-Ip` 只在可信代理且**沒有** `X-Forwarded-For` 時採用——同機的 ngrok 等轉送者會原樣帶上客人自填的 `Cf-Connecting-Ip`，但一定也帶 `X-Forwarded-For`。`cf-connecting-ip`／`cf-ray` 列入 `DIRECT_LOCAL_PROXY_HEADERS`，經通道的請求不會被當成本機救援。兩個通道同時跑時 QR／Webhook 網址不明確，因此互斥（409）。設定存 `storage/cloudflare_tunnel.json`（列入 `BACKUP_SENSITIVE_FILES`、日誌遮蔽、重置清除；還原後設定變動提示重啟）；下載的執行檔在 `CLOUDFLARED_BIN_DIR`（storage 外），以 GitHub release asset 的 `digest` 驗 SHA-256 |
+| 2026-12-11 | 備份範圍檢查：storage 整個目錄都進備份（縮圖除外），後來新增的功能資料都已包含；補三個缺口：① `ngrok_traffic_policy.yml` 列入 `BACKUP_SENSITIVE_FILES`（不含敏感資料的備份不帶它，還原時沿用伺服器目前的版本）② 還原後若 ngrok 執行中，`_reapply_ngrok_after_restore()` 即時套用還原後的 Traffic Policy，網域／Token 改變則提示重啟 ③ 還原的存取限制會擋住執行還原的連線時，`_keep_access_if_restore_locks_out()` 保留還原前的白名單／信任來源／CORS（比照 `_system_settings_guard()`），其餘照備份 | 使用者要求檢查後來的功能是否漏在備份外。Traffic Policy 可放 basic-auth 帳密、OAuth secret 等明文憑證，與 ngrok Token 同組較一致；執行中的隧道原本會繼續用還原前的規則，後台卻顯示還原後的版本；從別的網路做的備份可能把管理員直接鎖在外面，而還原會清除 Session、結果也看不到。日誌、操作紀錄、初始密碼檔、備份工作目錄刻意在 storage 外（不進備份）；前台／後台深淺色與語系偏好只存在瀏覽器 localStorage；取件猜錯暫停、掃描封鎖等是記憶體暫時狀態。`tests/test_backup_scope.py` 會檢查 config 中所有位於 storage 內的路徑都進備份 |
+| 2026-12-11 | 模板編輯器改為獨立編輯畫面（使用者選方案 A）：模板卡片可改名；編輯器可拖曳／縮放相片框、吸附對齊、對齊／平均分佈／同尺寸、比例鎖定、拍攝順序、預覽合成、更換底圖；沒有透明區的 PNG 也能上傳 | 槽位新增兩個選填欄位：`layer`（`under` 預設，照片墊在模板下；`over` 照片在模板疊上後才貼，給畫在不透明處的框）與 `photo`（第幾張照片，從 1 起算，同號共用一張）。`photo_groups()` 有 `photo` 時以它分組排序，舊資料沒有時沿用 `mirror_rows`，舊模板行為不變；`mirror_rows` 現在只記錄編輯器的「同一列共用一張」選項。0 個框的模板不會出現在客戶端。更換底圖走 `POST /templates/replace-image`（固定路徑才能套用上傳大小限制），尺寸不同時框依比例縮放，`image_version` +1 讓圖片網址換新避開快取 |
+| 2026-12-10 | 後台改為左側選單 + 總覽頁與 15 個單一主題頁面，卡片統一為標題列／內容／動作列，系統參數拆成「防護參數」（安全）與「維運參數」（系統），備份／還原／刪除還原前資料的密碼改用確認視窗 | 使用者反映後台功能越加越多、越來越雜亂。比較過「左側選單 + 總覽」與「上方兩層分頁」，使用者選左側選單：項目變多也不擠，活動當天在總覽一眼看到 ngrok、LINE、自拍狀態。兩組系統參數共用同一支 API，各自儲存時保留另一張卡片尚未儲存的輸入 |
+| 2026-12-10 | 後台「安全 → 操作紀錄」：記錄誰、何時、從哪個 IP 做了哪個後台操作，admin 可篩選、翻頁、下載 CSV | 使用者要求。由最外層（GZip 以內）的 `audit_admin_actions` middleware 統一記錄 `/api/admin`、`/api/auth` 底下的非 GET 請求與 `AUDIT_GET_ROUTES`（下載備份／金鑰／日誌／操作紀錄），不必在每條路由加程式碼；操作名稱查 `AUDIT_ACTION_LABELS`（`tests/test_audit_log.py` 檢查每條後台路由都有名稱，**新增後台路由必須補上名稱或列入 `AUDIT_SKIP_ROUTES`**）。操作者在 `call_next` 之前由 Session 取得（登出、改密碼、還原後 Session 會失效）；登入由路由以 `audit_note(actor=…)` 補上輸入的帳號。路由補充說明用 `audit_note()`，它改的是 contextvar 裡的同一個 dict（BaseHTTPMiddleware 在子工作執行路由，重新 set 傳不回來）。被 middleware 擋下、沒進路由的請求自行比對路由以取得名稱與路徑參數。只記已登入者的成功、401／403 與 5xx（維護 503 除外），其餘 4xx 沒有實際執行；未登入請求只記登入。**不記錄 request body**。檔案 `LOG_DIR/audit.log`（JSON Lines，storage 以外：不進備份、不被還原覆蓋或重置清除，因此不需加入 `_reload_state_after_restore()`），依大小輪替，每筆遞增 id（重啟從檔案最後一筆接續），翻頁游標用 id。來自請求的字串去控制字元並截斷；CSV 對 `= + - @` 開頭加 `'` 防公式注入。僅 `SUPER_ADMIN_USERNAME` 可讀；`settings_cli` 等伺服器端指令不經 HTTP，不會出現在操作紀錄 |
+| 2026-12-10 | 前台深淺色模式：自拍、取件、照片頁共用 `partials/public_theme.html`，預設跟隨裝置、右上角可手動切換（`pb-public-theme`）；首頁維持原本深色設計不切換 | 使用者要求前台加深色模式。首頁本來就是深色底圖＋遮罩＋雪花，淺色版會讓白色雪花與積雪消失，所以不動；三個淺色頁面改用 CSS token。用一份片段＋佔位符而非各頁複製，避免三頁的切換邏輯日後不同步；片段仍是 inline + nonce，不新增靜態 JS 掛載 |
+| 2026-12-10 | 資安檢測 L7、L8：舊 SHA-256 帳號驗證時也跑一次 PBKDF2；登入失敗紀錄 `_failed_logins` 上限 `_FAILED_LOGINS_MAX_ENTRIES`（表滿先清過期，再丟最舊、未達鎖定門檻的紀錄）；公開取件 `GET /api/photo/{code}` 改由 `photo_metadata.plan_clean_photo()` 移除中繼資料後串流 | L7：不存在的帳號早已跑假雜湊，但舊帳號只算 SHA-256，回應時間仍能分辨；帳號名稱可任意填，每小時清理之間沒有上限。L8：相機直接放入的原檔帶機型、序號、GPS，取件下載原樣送出。不重新編碼：JPEG 只重組檔頭（保留 JFIF、ICC、Adobe 與解碼表格，丟棄其他 APPn、COM 與 EOI 後的附加預覽圖），影像資料按位元組串流，畫質不變也不多佔磁碟；原本的 Orientation 另寫成只含該欄位的最小 EXIF，直拍照片不會變橫。PNG 丟 `PHOTO_STRIP_PNG_CHUNKS`。解析失敗改用 Pillow 重新編碼（不帶中繼資料）。`storage/incoming/` 原檔與管理端 `/static/incoming/` 不變。回應為 `StreamingResponse`，不支援 Range |
+| 2026-12-10 | 網頁取件 `/pickup`：訪客輸入取件碼後以 JSON `POST /api/pickup` 查詢，成功跳轉既有 `/download/{code}`；首頁加入口。所有公開取件入口（`/api/pickup`、`/download/{code}`、`/api/photo/{code}`、`/thumb`）改走 `resolve_pickup_code()`：先查「猜錯暫停」→ 既有 `check_code_rate_limit` → `_normalize_pickup_code()` 白名單 → 查表 → 確認檔案在 `INCOMING_DIR` 內；失敗一律同一個 404（格式錯、查無、檔案不在都一樣）並計入 `_pickup_fail_log`，達 `pickup_fail_limit` 即暫停該 IP 的取件查詢 `pickup_block_duration_seconds`（後台系統參數可調）。LINE 的 `lookup_code()` 套同一白名單但不做容錯正規化（輸入會原樣放進網址），行為不變 | 使用者希望不一定要透過 LINE 取件，並擔心輸入框成為資安破口。沒有資料庫，查詢是記憶體 dict，不存在 SQL 注入；實際風險是暴力猜碼（32^6 ≈ 10 億組，但照片數多時單 IP 每分鐘 30 次一天可猜 4 萬組），所以加「只算錯誤」的暫停，正常客人看縮圖／下載不累計；成功查詢不重設計數，避免攻擊者夾帶自己的有效碼。只收 JSON 且有 Origin 時須為本站，避免他站讓訪客瀏覽器代猜而害訪客被暫停。暫停只影響取件、不影響其他頁面；與掃描封鎖一樣是單程序記憶體狀態。共用出口 IP（未設 `TRUSTED_PROXY_IPS` 的獨立 ngrok）時，一人猜錯會讓所有人暫停取件 |
+| 2026-12-09 | 防爬蟲：`/robots.txt` 全站禁止、所有回應加 `X-Robots-Tag`、各頁加 robots meta；ngrok 範本新增「擋掉搜尋引擎與 AI 爬蟲」 | 使用者要求先防爬蟲、會干擾使用的不做（不做 F12 偵測）。noindex 不影響聊天軟體連結預覽，所以取件連結分享照常；ngrok 範本以 `req.user_agent.contains()` 列舉爬蟲名稱（不用 `is_bot`，它會連 LINE／Facebook 預覽一起擋），並排除 `/api/line/` |
+| 2026-12-09 | 後台「連線 → 外網 ngrok」的「ngrok 防護規則」卡片：admin 以 YAML 編輯 ngrok Traffic Policy，啟動 ngrok 時套用、執行中儲存即時更新 | 使用者要求在 ngrok 邊緣加防護（IP 限制、限流、擋掃描）。原始 YAML 存 `storage/ngrok_traffic_policy.yml`（保留註解、重置清除；2026-12-11 起列為高敏感資料，見該列）；`ngrok_policy.parse_policy()` 以 `yaml.safe_load` 解析，只檢查結構（`on_tcp_connect`／`on_http_request`／`on_http_response`、規則 `name`／`expressions`／`actions`、動作 `type`／`config`），拒絕錨點／別名（轉 JSON 會展開）與無法轉 JSON 的值，大小 64 KB、200 條上限；動作細節交給 ngrok，agent 的錯誤原文回傳後台。pyngrok 9 走 agent `/api/endpoints`，`traffic_policy` 以 JSON 物件隨 `connect()` 送出；即時更新用 `PUT /api/endpoints`，agent 會整個取代 endpoint，所以必須帶 name、url、upstream 與建立時的選項（`_tunnel_options`），不帶 `traffic_policy` 即移除。即時更新失敗時檔案仍儲存，提示重新啟動。已儲存的 policy 壞掉時拒絕啟動 ngrok（不默默以無防護上線）。只有 admin 可讀寫（規則可能含管理員 IP），儲存需密碼再確認；救援為 `settings_cli clear-ngrok-policy` + SSH 通道重新啟動 ngrok。`validate` 端點不寫 storage，列入 `BACKUP_GUARD_EXEMPT_PREFIXES` |
+| 2026-12-08 | 登入失敗鎖定改以「帳號＋來源 IP（IPv6 /64）」計算；已登入後的密碼再確認（備份、還原、存取設定、重置、清空照片、改密碼）另用 `auth.CONFIRM_SCOPE` 計數；不存在的帳號也跑一次 PBKDF2 | 只以帳號計算時，任何人每 10 分鐘送 5 次錯誤密碼就能把固定名稱的 admin 一直鎖在外面；再確認打錯也不應連帶鎖住登入 |
+| 2026-12-08 | 只有 admin 能新增帳號與修改 ngrok Token／網域、LINE 憑證；改密碼（自己或 admin 重設他人）都要輸入操作者自己目前的密碼；一鍵重置與清空所有照片需再次輸入密碼 | 一般帳號 session 被盜用時，不能藉此建立後門帳號、換掉外部憑證或直接改掉密碼；無法復原的刪除比照備份還原的再確認 |
+| 2026-12-08 | `X-Forwarded-For` 改從右邊取第一個非可信代理的位址；`TRUSTED_PROXY_IPS` 可寫 CIDR；速率限制與掃描封鎖的 IPv6 計數單位為 /64；LINE Bot 每位使用者每分鐘最多查 10 次取件碼 | 取最左邊的值在代理「附加」模式下可被偽造；一個 IPv6 用戶就有整個 /64 可輪換；LINE 通道原本不經過任何速率限制 |
+| 2026-12-08 | 自拍合成改為邊解碼邊縮小：JPEG 以 `draft()` 依槽位尺寸（`COMPOSITE_SLOT_OVERSAMPLE` 倍）縮小解碼，一次處理一張；單張上限放寬到 1.7 億像素，非 JPEG 上限 2,500 萬像素，單一請求像素總和上限 6 億 | 原本所有照片先完整解碼再合成，0.8 MB 的 5,000 萬像素 JPEG 解碼後約 150 MB，4 張實測約 990 MB，未登入即可把服務打到 OOM；改後同情境約 85 MB。自拍頁本來就在手機端縮到 1600px，正常客人不受影響 |
+| 2026-12-08 | 自拍合成的開放狀態、速率限制與磁碟空間（`min_free_storage_bytes`）改由 `gate_customer_composite` middleware 在讀取上傳內容前檢查 | FastAPI 會先把整個 multipart（最多約 145 MB）收進暫存檔才執行路由，放在路由裡檢查擋不住頻寬與磁碟消耗 |
+| 2026-12-08 | 公開照片集 `GALLERY_CONFIG_DEFAULTS["enabled"]` 預設改為關閉，後台開關旁註明開啟後所有照片（含客人自拍）都會公開 | 照片集開啟時任何人不需取件碼就能看到所有照片的縮圖；營運方實際活動也因隱私考量未開啟。已存在 `gallery_config.json` 的站台維持原設定 |
+| 2026-12-08 | 正式模式下，本機直接連線（`is_direct_local_request()`）且網址主機為 `LOOPBACK_HOSTNAMES`（localhost／127.0.0.1／::1）時，`origin_allowed()` 信任該請求自己的 Origin | 撰寫正式部署指南時發現：`PRODUCTION_MODE=true` 不信任請求自身的網址，經 `ssh -L` 通道開 `http://localhost:8000/admin` 登入會被 Origin 檢查以 403 擋下，文件記載的救援方式在正式環境無效。只限 loopback 主機名稱，避免 DNS rebinding 以任意 Host 借用本機例外；經代理／ngrok 的連線帶轉送標頭，不適用 |
+| 2026-12-08 | 後台「系統 → 系統日誌」：admin 可檢視、篩選、下載伺服器日誌 | 使用者要求（日誌等級已可在後台調整，卻看不到日誌）。原本日誌只到 stderr（systemd 下是 journald，服務帳號讀不到；Windows 在主控台），因此 `log_store.LogStore` 另以 `RotatingFileHandler` 寫 `LOG_DIR/photobooth.log`（預設 `backend/logs`，在 storage 外：不進備份、不被重置清除；2 MiB × 6 份），掛在 root 與 `uvicorn`、`uvicorn.access`（這兩個不往 root 傳遞）。**寫入時**以 `Redactor` 遮蔽 key=value 形式的密碼／Token／Cookie、`Bearer`、已知憑證值（`_log_secret_values()`：環境變數與 LINE／ngrok 設定檔，快取 30 秒，儲存憑證與還原後 `invalidate_secrets()`）與取件碼路徑；讀取時再遮蔽一次。多行訊息後續行縮排，避免偽造紀錄開頭。IP 於讀取時預設遮蔽成 `a.b.x.x`。分頁游標為「最舊一筆時間戳 + 同時間戳中更早的筆數」，持續寫入時翻頁不重複不遺漏。讀取日誌本身的 access log 不寫檔（避免 5 秒自動更新洗版）；下載以 WARNING 記錄操作者。僅 `SUPER_ADMIN_USERNAME` |
+| 2026-12-08 | 後台「安全 → 存取限制」：`ADMIN_ALLOWED_NETWORKS`、`CSRF_TRUSTED_ORIGINS`、`CORS_ORIGINS`、`SCAN_SENSITIVE_PATHS`、`SCAN_NESTED_SENSITIVE_SUFFIXES` 改為可在後台即時調整（B 組，沿用系統參數機制的清單型設定） | 使用者要求。防鎖死：`_system_settings_guard()` 在寫入前檢查目前連線的 IP 仍在白名單內、目前 Origin 仍被信任、掃描清單不會擋到現有路由（路徑參數以 x 代入取樣）；白名單、信任來源與 CORS 變更需重新輸入密碼（`password=True`）。救援通道（使用者部署在無桌面的 Linux 伺服器，只靠本機瀏覽器不夠）：① `python -m app.settings_cli reset-access` 經 SSH 清除白名單／信任網址／CORS，執行中的服務由 `_system_settings_watch_task` 每 5 秒比對設定檔 mtime/size/inode 自動重新載入；② SSH 通道連到服務埠時屬 `is_direct_local_request()`（TCP 來源 loopback 且無 `DIRECT_LOCAL_PROXY_HEADERS` 任一轉送標頭），一律通過白名單；ngrok 與反向代理從本機連入但必帶 `X-Forwarded-For`，因此不適用。CORS 以 `RuntimeCORSMiddleware.is_allowed_origin()` 讀即時設定，後台不接受 `*`。清單型環境變數只要存在（含空字串）即鎖定 |
+| 2026-12-08 | 後台「系統」分頁拆成「安全」（帳號管理、系統參數，之後的 IP 白名單）與「維護」（系統效能、加密備份、還原備份、系統重置），共 6 個分頁 | 使用者選擇：系統分頁卡片過多、太長；按「誰能進入、怎麼防護」與「資料維護」分開。維護分頁沿用 `tab-system` id，舊網址 `#system` 仍開啟維護分頁，另加 `#maintenance` 別名。分頁內卡片對目前帳號全部隱藏時，`updateTabVisibility()` 連分頁按鈕一起隱藏（非 admin 看不到「維護」）；新增只有 admin 可見的卡片時，在 `loadAccounts()` 切換 `hidden` 後會自動套用 |
+| 2026-12-08 | 後台「安全 → 系統參數」：登入／自拍速率限制、掃描偵測三項、磁碟空間警戒值、還原上傳時限、日誌等級改為可在後台即時調整（僅 admin） | 使用者希望不用改環境變數重啟即可調整。規格集中在 `config.py::SYSTEM_SETTING_SPECS`（環境變數名、預設、上下限、後台顯示單位），`runtime_settings.RuntimeSettings` 負責載入、嚴格驗證（拒絕字串數字與布林）、原子寫入 `storage/system_settings.json`；`main.setting(key)` 讀取即時值，`apply_runtime_settings()` 同步日誌等級與 `RestoreManager.window_seconds`。**優先序：環境變數 > 設定檔 > 預設**，有環境變數時後台唯讀（與 LINE／ngrok 一致，方便部署端強制鎖定）。登入速率限制下限 5，避免把自己鎖在外面。設定檔非敏感，隨一般備份備份；還原後於 `_reload_state_after_restore()` 重新載入，系統重置恢復預設。變更以 WARNING 記錄操作者與新舊值。IP 白名單等會影響能否進入後台的設定（B 組）之後可沿用同一機制，但需加上「儲存前確認目前連線仍在名單內、本機一律可進入」的保護 |
+| 2026-12-08 | 備份可取消且建立中受保護；還原上傳加上時限 | 使用者要求：建立中顯示進度並可取消（`DELETE /api/admin/backup/{id}`、`BackupJobManager.cancel_running()`，進度回呼拋出例外中止並刪檔）；建立中其他會改動資料的管理端狀態變更由 `backup_running_guard` middleware 回 409 警告，前端 axios 攔截器以 `confirmAction` 詢問一次，確認後帶 `X-Backup-Cancel-Confirm: 1` 重送，伺服器先取消備份再執行；不影響備份的路徑列在 `BACKUP_GUARD_EXEMPT_PREFIXES`；未登入請求不檢查也不能取消。客戶自拍與 Watchdog 不擋，仍沿用單次讀取雜湊的一致性保證。還原從開始上傳起須在 `BACKUP_RESTORE_WINDOW_SECONDS` 內上傳完備份並送出金鑰，串流中逾時回 408，等待金鑰逾時由每分鐘的 `_backup_housekeeping_task` 刪除（不再只在開啟後台時才清） |
+| 2026-12-08 | 改為「一份備份配一把金鑰」：每次建立備份產生新的隨機金鑰，與 `.pbbak` 一起下載成同名 `.pbkey`；還原需同時上傳同一組的兩個檔案；移除伺服器端金鑰（`BACKUP_ENCRYPTION_KEY`、`BACKUP_KEY_FILE` 與後台金鑰管理） | 使用者希望一把金鑰外流只影響一份備份，且伺服器不長期保存金鑰。分析確認原設計 nonce 不會重複（每檔隨機 salt 經 HKDF 衍生獨立金鑰、檔內計數器），也遠低於 GCM 使用量上限，故不改用 GCM-SIV、格式不變（舊備份配當時的金鑰檔仍可還原）。金鑰只存在記憶體：建立後 30 分鐘內可重複下載金鑰檔、備份檔只能下載一次；還原時金鑰隨上傳的備份保存在記憶體，配錯時保留上傳檔讓管理員重選金鑰 |
+| 2026-12-08 | 後台「系統 → 還原備份」：上傳 `.pbbak` → 背景完整解密驗證並顯示摘要 → 重新輸入密碼確認 → 維護模式還原 | 上傳以 raw body 串流寫到 storage 外（`BACKUP_RESTORE_MAX_UPLOAD_BYTES` 由 `RequestBodyLimitMiddleware` 與端點雙重限制），只接受加密備份；確認後 `restore_maintenance_gate` 讓其他 HTTP 請求回 503（還原狀態與 `/health/live` 例外），WebSocket 以 1012 關閉、等待進行中請求（最多 15 秒）、停止 Watchdog、等縮圖工作，再以 `restore_backup(require_encrypted=True)` 替換；成功後 `_reload_state_after_restore()` 重載所有記憶體快取、帳號與 LINE，清除所有 Session；失敗時 storage 不變、Session 保留。整個目錄改名失敗（Windows 檔案鎖）時重試後逐項搬移並可復原。解壓時超出清單大小立即中止。還原前資料不自動刪除，後台以密碼確認後手動刪除。ngrok 隧道不重啟（2026-12-11 起執行中會即時套用還原後的 Traffic Policy，見該列） |
+| 2026-12-08 | 後台「系統 → 加密備份」：admin 重新輸入密碼後建立 `.pbbak` 加密備份並一次性下載；可選是否含高敏感資料（預設不含） | 使用者希望不用指令即可下載備份，且任何解開、修改或重新壓縮後的檔案都無法還原。採 AES-256-GCM 分段加密（HKDF 每檔獨立金鑰、計數器 nonce、header 與 final 旗標作為 AAD，防截斷／重排），金鑰原本只在 `BACKUP_ENCRYPTION_KEY` 環境變數（之後改為每份備份專屬金鑰，見上）；ZIP 直接串流進加密器，明文不落盤；工作目錄在 storage 外，下載一次即刪除、30 分鐘逾時清除。未暫停 Watchdog：JSON 皆為原子寫入，每檔單次讀取同時雜湊，跨檔案新增照片可由啟動時補發取件碼處理。不含敏感資料的備份還原時沿用目前的帳號與憑證 |
+| 2026-12-07 | 管理後台改為 5 個分頁（照片／活動／首頁／連線／系統），移除 Tailwind CDN 改用頁內 CSS；視覺維持原本的和風樣式 | 長期疊加使後台凌亂，按使用情境重新分組；曾試過較柔和／現代化的改版，使用者偏好原本風格而還原。舊分頁名稱由 `TAB_ALIASES` 相容 |
+| 2026-12-07 | 管理員可在後台上傳或移除 ICO 網站圖示；未設定時 `/favicon.ico` 回傳 204 | 圖示固定儲存於 `storage/favicon.ico`，上傳時驗證 ICO 格式與 1 MiB 大小上限，管理端狀態變更沿用 Session／CSRF／Origin 保護；favicon 是公開資源，系統重置會一併移除 |
+| 2026-12-07 | 系統公告使用獨立 `announcement_config.json`；後台設定開關與最多 800 字 Markdown，首頁顯示可關閉的浮窗 | 公告與 Gallery／首頁標題是不同設定域；Markdown 使用 CommonMark 與表格擴充渲染，公開 API 僅回傳經 HTML allowlist sanitizer 清理的結果；關閉僅存於當次頁面 DOM，重新載入後依管理員設定顯示 |
+| 2026-12-01 | 管理端新增選用 IP/CIDR 白名單、CSRF token 與 Origin 驗證；Session 只由認證 HTTP 操作刷新 | 保護管理介面、避免 WebSocket 背景活動延長閒置期限；公開取件、自拍與 LINE webhook 不套管理端檢查 |
+| 2026-11-21 | 敏感路徑與異常 404 以 HTTP middleware 按來源 IP 計數，達門檻暫時回傳 429 | 此 middleware 套用於所有 HTTP 路徑（頁面、API、靜態資源）；達門檻後同一來源的所有 HTTP 請求均會暫時回傳 429。來源僅透過 `get_client_ip`；Uvicorn 停用代理標頭處理；直接比對敏感清單，巢狀比對僅限設定的精確結尾（預設 `/.env`、`/.git/config`、`/.git/head`），排除已匹配路由、已掛載靜態目錄及 `/.well-known`；一般 404 僅計入未匹配路由。自訂敏感清單不得列入有效路由。記錄和封鎖為單程序記憶體狀態，隨每小時清理任務移除過期項，重啟清空、多 worker 不共用；共用 IP 可能誤封，WebSocket 不受 HTTP middleware 限制；已在處理中的請求不保證中止 |
+| 2026-11-14 | 後台「列印」改為管理員瀏覽器端列印（部分推翻 2026-06-02 移除 printer）：照片卡片的列印按鈕將圖片載入隱藏 `#printArea`，以 `@media print` 僅顯示該圖並呼叫 `window.print()` | 原設計由伺服器直接列印且僅限本機，經 ngrok 的管理員無法使用；使用者決定直接開啟該管理員自己系統的列印視窗；因此移除 `print_service.py`、`print_config.json` 與相關 API，無新增伺服器端點或常數；圖片經已受保護的 `/static/incoming/` 載入，需管理員登入 |
+| 2026-11-14 | 後台「相機拍照」採 USB 網路攝影機模式（Sony USB Streaming / Imaging Edge Webcam、Canon EOS Webcam Utility），以瀏覽器 `getUserMedia` 擷取並推入既有上傳佇列 | digiCamControl 對 Sony 僅支援舊 Wi-Fi API；不引入相機 SDK、後端零新依賴；解析度受 UVC 限制；需 localhost 或 HTTPS。**現行程式狀態：** `Permissions-Policy` 僅 `/app` 設為 `camera=(self)`，`/admin` 目前為 `camera=()`；此列原先記載的 `/admin` 放寬已不符合目前實作。**後台相機拍照功能其後已移除**（commit `9f61109`），本列僅為歷史紀錄 |
+| 2026-11-14 | 槽位偵測過濾邊緣透明區 | 模板外圍透明留白會被誤判為槽位；若透明區碰到影像邊緣且存在內部透明區則捨棄，全部皆碰邊（滿版槽位）則保留；取捨：混合版型中刻意貼邊的槽位會被丟棄，需調整模板 |
+| 2026-11-13 | 合成採「等比例放大填滿槽位、置中裁切」（`ImageOps.fit`），不留白、不變形；`/app` 相簿上傳不在瀏覽器端裁切 | 客戶要求照片直接符合框架；曾試過 `ImageOps.contain`（完整放入、留白）但被否決；相簿照片只在瀏覽器端縮到最長邊 1600px，裁切統一由伺服器處理，避免相機與相簿兩條路徑結果不一致、也避免二次裁切 |
+| 2026-11-13 | 模板支援左右對稱 `mirror_rows`：同一列（垂直重疊超過一半）的槽位共用一張照片；上傳時若每列恰好 2 槽位則自動啟用，後台可勾選/取消 | 客戶版型為左右對稱（4 列 × 2 = 8 槽放 4 張）；`template_service.photo_groups()` 是「需要幾張照片」的唯一依據，`/api/v1/customer/templates` 只回傳每組的代表槽位，`customer_composite` 驗證照片數須等於組數；舊模板無此欄位視為 false，行為不變 |
+| 2026-11-13 | 後台可刪除誤判槽位（確認後立即儲存，至少保留 1 個）；`/app` 新增「從相簿選取照片」（可多選，依序補滿槽位）；相機被拒絕時仍可用相簿 | 偵測可能誤判；使用者不一定能用相機；HTTPS 檢查失敗（非安全環境）時仍整頁顯示提示，不提供相簿上傳 |
+| 2026-11-13 | 合成功能以「選用」形式回歸（部分推翻 2026-06-02 移除 compositor）：模板上傳 + Alpha 槽位偵測 + 客戶自拍頁 `/app` + `/api/v1/customer/*` | 客戶需要自拍並套用版型。破壞性最小設計：**未上傳模板且未開啟 `selfie_config.json` 的 `enabled` 時行為與原本完全相同**；合成結果寫入 `incoming/` 並走既有取件碼、Gallery、縮圖、`protect_static_incoming`，**不新增 `/static/exports`、`/static/qr` 公開路徑**（會繞過取件碼）；偵測用 Pillow + numpy 逐列連續區段 union-find（不引入 OpenCV）；後台沿用 `/api/admin`，僅客戶公開端點使用 `/api/v1/customer`；LINE 沿用「輸入取件碼」流程，**不接受客戶端傳入 LINE userId、不新增 push**；公開端點須通過活動開關、`check_selfie_rate_limit`（IP 維度）、單張 12 MB / 50M 像素上限、`_composite_semaphore` 併發上限；模板 id 由伺服器產生（`tpl_` + 12 hex），路徑經 regex + `relative_to` 驗證；相機控制與列印不在此階段 |
+| 2026-11-13 | `/app` 路徑的 `Permissions-Policy` 為 `camera=(self)`，其餘路徑維持 `camera=()` | `getUserMedia` 需要相機權限，原全站 `camera=()` 會直接封鎖；僅對 `SELFIE_PAGE_ROUTE` 放寬到同源，其餘頁面不變；CSP 未改動（`/app` 與其他公開頁一樣 `style-src` nonce-only） |
 | 2026-11-12 | ngrok 支援自訂網域（`NGROK_DOMAIN` / 後台「自訂網域」→ `ngrok_config.json` 的 `domain`；`POST /api/admin/ngrok/domain`） | 原 `ngrok.connect(port, "http")` 未帶 `domain`，訂閱用戶只能使用隨機免費網域；`ngrok_manager.normalize_domain()` 驗證並去除協定／路徑，`start_tunnel(..., domain=)` 有值才傳給 pyngrok；環境變數優先序高於 JSON，與 token 一致；token 與 domain 共用同一設定檔，儲存任一項須先讀取再合併（`_read_ngrok_config`），不可覆蓋另一欄位 |
-| 2026-06-03 | `_session_cleanup_task` 每小時順帶清理 `_code_request_log` 中的孤兒 IP 鍵 | IP 速率限制 dict 的值（timestamp list）會被清空，但鍵本身（IP 字串）永不移除，造成緩慢的記憶體增長；每小時清理一次所有 window 內無有效記錄的 IP 鍵 |
-| 2026-06-03 | Login form 加 `method="post" action="/api/auth/login"`（CWE-598）| 表單未設 method 屬性時預設為 GET；若 JS 停用，帳號密碼會出現在 URL query string，被 server log / browser history 記錄；加上 method/action 確保即使 JS 停用也走 POST |
-| 2026-06-03 | CSP header 全面強化 | 原 CSP 只設 3 條（frame-ancestors / object-src / base-uri），ZAP 掃出 4 個 Medium 警告：未定義 form-action（無 fallback）、script-src / style-src / 其他資源指令未設（等同允許所有來源）；補上 default-src / script-src / style-src / font-src / img-src / connect-src / form-action |
-| 2026-06-03 | Axios CDN 加 SRI（Subresource Integrity）+ 固定版本 | 直接載入 `npm/axios/dist/axios.min.js` 無版本鎖定，CDN 若被汙染可注入任意 JS；改為 `axios@1.16.1` 並加 `integrity="sha384-..."` + `crossorigin="anonymous"`，瀏覽器驗證 hash 失敗時拒絕執行 |
-| 2026-06-03 | Gallery 設定存入 `gallery_config.json`，不拆散到 `index_text.json` | Gallery 啟用狀態與浮水印文字與首頁文字是不同的功能域；分開檔案讓 reset 時可精確選擇是否清除 gallery 設定 |
-| 2026-06-03 | 浮水印文字變更後呼叫 `_invalidate_public_thumbs()` 清空快取 | 浮水印已 bake 進縮圖 WebP；若不清快取，舊浮水印文字繼續顯示直到永遠（`max-age=86400` 且快取命名只用 filename hash）；強制清除確保下次請求立即重新生成 |
-| 2026-06-03 | `/api/gallery` 加入 `enabled` 欄位；index.html 頁面載入時先 fetch 一次 | 原本 gallery lazy-load 在 scroll 25% 時才觸發；disabled 時 scroll-hint 仍可見，誘導用戶嘗試捲動；提早在 `DOMContentLoaded` 後立即 fetch，disabled 則同步隱藏 scroll-hint 與 gallery-section |
-| 2026-06-03 | 縮圖 URL 帶 `?v={wm_version}` query 使瀏覽器快取失效 | 公開縮圖帶 `Cache-Control: private, max-age=86400`；伺服器端刪除舊快取後，瀏覽器仍會使用已快取的回應長達 24 小時；`wm_version` 是浮水印文字的 MD5 前 8 碼，浮水印一改 URL 就變，瀏覽器視為新資源強制重新 fetch，無需修改 Cache-Control 設定 |
-| 2026-06-03 | `_verify_password()` 改用 `hmac.compare_digest()` | 字串 `==` 比較是 short-circuit，長度或前段不同時提前返回，造成 timing side channel；`hmac.compare_digest` 保證恆定時間比較，消除此攻擊面（CWE-697）；即使 PBKDF2 計算時間已主導整體延遲，此變更代價為零，無理由不採用 |
-| 2026-06-03 | `delete_bg` / `delete_font` 改用 try-except 而非先 exists() 再 unlink() | 先檢查 exists() 再 unlink() 是 TOCTOU 競態（CWE-367）：另一請求可能在兩者之間刪除該檔案，使 unlink 拋出 `FileNotFoundError`；改為直接 unlink 並捕捉 `FileNotFoundError` 才是原子操作的正確寫法；`webp_path.unlink(missing_ok=True)` 同理消除伴生 WebP 的競態 |
-| 2026-06-03 | LINE API 呼叫設定 10 秒 timeout | `MessagingApi.reply_message` 若 LINE 伺服器無回應，預設無 timeout 會讓 worker 永久掛起；10 秒已足夠正常回應，逾時後由 SDK 拋出例外，不影響主事件迴圈（因為 `_handle_text` 不在 async context 中直接等待） |
+| 2026-11-11 | `admin` 為最高管理者（`config.py::SUPER_ADMIN_USERNAME`）；改密碼僅限本人，刪帳號僅 admin；改自己密碼後前端跳轉 `/login`，後台 axios 401 攔截器導向登入 | 原本任一管理者可改/刪任何帳號；改密碼會銷毀該帳號 session，前端未跳轉導致後續請求 401 才發現；`/api/admin/accounts` 回傳 `current` / `super_admin` 供前端隱藏無權限按鈕，後端仍為權限判斷依據 |
+| 2026-11-10 | 浮水印字型變更自動使公開縮圖快取失效（`sync_wm_font_cache()` + `wm_version` 含字型） | 安裝 CJK 字型後，舊的方塊版 `pub_*.webp` 仍留在快取；後台重存「相同」浮水印文字不會觸發 `invalidate_public_thumbs()`（僅文字變更才清），所以純中文一直顯示舊圖，加一個數字（文字改變）才重新產生；啟動時比對 `THUMB_DIR/wm_font.marker` 記錄的字型路徑，不同則清快取；`wm_version` 改為 `md5(文字\|字型路徑)`，使瀏覽器 24 小時快取一併失效 |
+| 2026-11-10 | `_wm_font()` 字型清單移至 `config.py::WM_FONT_CANDIDATES`，新增 Linux CJK 字型與 `fc-match` 備援 | Linux 上原清單只剩 DejaVu / Liberation（無 CJK 字形），Windows 路徑不存在，繁中浮水印顯示方塊；清單改為 Windows → Noto Sans CJK → WenQuanYi → Droid Fallback → macOS → 拉丁字型，並以 `fc-match :lang=zh-tw` 補足；結果以 `lru_cache` 快取；Linux 需安裝 `fonts-noto-cjk` 或 `fonts-wqy-zenhei`；更換字型後須重存浮水印文字以觸發 `invalidate_public_thumbs()` |
+| 2026-06-06 | Login form 移除 `method="post" action="/api/auth/login"`（撤銷 2026-06-03 決策）| 登入由 JS 攔截並以 JSON POST 提交；2026-12-01 起另外要求 CSRF token 和 Origin 驗證，不依賴 CORS 作為唯一防線 |
+| 2026-06-06 | 公開頁面移除 Tailwind Play CDN（admin 的歷史例外已由階段 4 取代） | 當時 `index.html` 先改用 nonce CSS，`admin.html` 暫留 Tailwind CDN 並以 `/admin` 的 `style-src 'unsafe-inline'` 相容；階段 4 已移除 admin CDN、改用本地 CSS，並讓所有路徑統一使用 per-request style nonce。早期模板的 inline `style=""` 亦已改為具名 CSS class。 |
+| 2026-06-06 | 動態 `@font-face` 注入改用預埋 `<style nonce>` + CSSOM 修改（`style-src nonce` 修補的必要手段）| `applyFont()` 原本以 `document.createElement('style')` 動態插入 `@font-face`；移除 `style-src 'unsafe-inline'` 後，動態建立的 `<style>` 元素無 nonce，被 CSP 封鎖；解法：HTML 預埋 `<style id="custom-font-style" nonce="__CSP_NONCE__">` 空元素，JS 改為 `document.getElementById('custom-font-style').textContent = "@font-face{...}"`（CSSOM `.textContent` 操作已通過 nonce 審核的元素，不觸發 CSP 重新驗證）；`element.style.property = value`（CSSOM API）亦不受 CSP style-src 管控，可安全使用 |
+| 2026-06-04 | `download.html` 照片改用 Canvas 渲染；下載按鈕改為 Web Share API 優先；顯示改用縮圖；下載進度條 | 原 `<img src="/api/photo/{code}">` 在 DOM 暴露圖片 URL，右鍵即可另存；改用 Canvas + blob URL（同 Gallery 做法）避免 URL 暴露。**顯示效率**：Canvas 載入 `/api/photo/{code}/thumb`（480px WebP 縮圖，重用 `{filename}.thumb.webp` 快取，無浮水印）；下載時才 fetch 全尺寸原圖。**下載邏輯**：`_fetchWithProgress()` 以 `ReadableStream` reader 逐塊讀取回應並回報進度；有 `Content-Length` 時顯示 `0%→100%` 百分比進度條，無 `Content-Length` 時改為 `dlSweep` shimmer 動畫 + 已接收 bytes；下載完成後進度條短暫停留再淡出；**Web Share API 僅限觸控設備**（`window.matchMedia('(pointer: coarse)').matches`），桌機即使支援 `navigator.canShare` 也跳過，直接 blob URL 下載；AbortError 視為取消；行動裝置（`pointer: coarse`）且無 Web Share 時顯示 `.mobile-hint`。**照片顯示**：改用 `<img src="/api/photo/{code}/thumb">` 直接顯示縮圖（不用 canvas + blob URL）。Canvas 在 iOS Safari 有 `opacity: 0`（來自 `.anim`）與 `.loading` class 覆蓋 `fadeUp` animation 的衝突，導致元素永遠不可見；加上 iOS Safari 的 blob URL → canvas drawImage 不穩定。download 頁 `{code}` 本身即可見，img src 無額外洩漏。防儲存靠：CSS `-webkit-touch-callout: none`（iOS 長按選單）+ `pointer-events: none` + 覆蓋 overlay div + JS contextmenu/dragstart 攔截。body `overflow-x: hidden` 允許垂直捲動。`dl.loadError` 翻譯鍵供 img.onerror 顯示錯誤提示。**縮圖格式**：`/api/photo/{code}/thumb` 依 `Accept` header 自動選格式 — 含 `image/webp` 回 WebP（`.thumb.webp`），否則回 JPEG（`.thumb.jpg`）；iOS 13 等舊版瀏覽器不帶 `image/webp`，故自動降為 JPEG；`generate_thumbnail` 加 `fmt` 參數（預設 `"WEBP"`，向下相容）；刪除/清除照片時兩種縮圖皆清除。**ngrok 攔截**：預覽圖改為 `fetch()` 載入（而非 `<img src="">` 直接載入），請求帶 `ngrok-skip-browser-warning: 1` header 繞過 ngrok free tier 的瀏覽器警告頁（不帶此 header 時 ngrok 對 `<img>` 子資源請求也可能回傳 HTML 警告頁，觸發 `img.onerror`）；同時帶 `Accept: image/webp,...` 或 `Accept: image/jpeg,...`（由 canvas.toDataURL 偵測 WebP 支援度決定）；`_fetchWithProgress` 也加上同樣的 header，確保下載按鈕在 ngrok 環境也能正常取得原圖 |
+| 2026-06-04 | CSP `unsafe-inline` 移除：採用 Nonce 方案 | 備選方案「抽出 .js/.css 靜態檔」須新增 mount 且 JS 與 HTML 緊密耦合，維護負擔大；「靜態 CSP Hash」每次改 inline 內容都要重算 hash，與直接編輯 HTML 的開發流程衝突；Nonce 方案：`add_security_headers` middleware 在 `call_next` 之前生成 `secrets.token_urlsafe(16)` 存入 `request.state.csp_nonce`，路由層呼叫 `apply_nonce(html, nonce)` 替換 `__CSP_NONCE__` 佔位符；4 個 HTML 模板的 `<script>`（無 src）與 `<style>` 標籤均已加 `nonce="__CSP_NONCE__"`；HTML cache 仍有效（快取含佔位符的模板，替換在記憶體進行，開銷遠小於磁碟 I/O） |
+| 2026-06-04 | `style-src` 無法與 Tailwind Play CDN 共用 nonce（已由階段 4 取代） | Tailwind Play CDN（`cdn.tailwindcss.com`）會動態插入沒有 nonce 的 `<style>`；當時因此讓 `/admin` 使用 `style-src 'unsafe-inline'`。階段 4 已移除 admin Tailwind CDN，改用本地 CSS，所有頁面現在皆可使用 per-request style nonce。 |
+| 2026-06-04 | HTML 模板全面移除 inline event handler（attribute 形式），改用 `addEventListener` | inline event handler（`onclick="…"`、`onchange="…"` 等 attribute 形式）屬於「inline script」；在 `script-src` 含有 `nonce-*` 但不含 `unsafe-inline` 的 CSP Level 3 環境下，瀏覽器對這類 attribute event handler **一律封鎖**，且無法為其附加 nonce（nonce 只對 `<script>` 元素本體有效）；0.4.9 nonce 化完成後，所有頁面的互動按鈕功能全部靜默失效（無 console error，僅 handler 不執行）；修正方式：admin.html 22 個 handler 全部移至 `DOMContentLoaded` 的 `addEventListener` 呼叫，動態生成的重試按鈕改用 `data-uid` + 事件委派；index.html 1 個；login.html 的 hover 效果改為 CSS `:hover`；download.html 無 script，無需修改 |
+| 2026-06-04 | `/static/incoming/` 受 `protect_static_incoming` middleware 保護 | 攻擊者可 GET `/api/gallery` 取得所有照片 filename，再直接 GET `/static/incoming/{filename}` 繞過取件碼取得全解析度原圖（浮水印保護完全失效）；middleware 在 auth 失敗時回傳 401，管理員 session 正常通過，不影響後台功能 |
+| 2026-06-04 | 登入端點新增 IP 維度速率限制（`check_login_rate_limit`） | 帳號維度鎖定（5 次 / 10 分鐘）可被「帳號噴灑攻擊」規避（每帳號各試 4 次，無限輪流）；IP 維度限制（預設 10 次 / 分鐘，`LOGIN_RATE_LIMIT` 環境變數可調整）為補充防線；記錄在 `login_request_log` 並隨 `_session_cleanup_task` 每小時清理孤兒鍵 |
+| 2026-06-04 | `get_client_ip()` 改為僅在 `TRUSTED_PROXY_IPS` 命中時才信任 `X-Forwarded-For` | 原實作無條件信任 `X-Forwarded-For`；攻擊者設定任意假 IP 標頭即可規避取件碼與登入的所有速率限制；改為「信任白名單代理 IP」模式，與業界 nginx / haproxy 搭配的標準做法對齊；獨立部署（無反向代理）則完全不信任 |
+| 2026-06-04 | `open_incoming_folder()` 改用 `request.client.host` 做本機判斷 | 原本以 `Host` header 檢查是否為 localhost；`Host` header 是 HTTP 層欄位，用戶端可偽造；透過 ngrok 的外部請求可設 `Host: localhost` 繞過判斷，觸發 `explorer.exe` 開啟資料夾（雖需 admin auth，但資訊洩漏風險）；改用 TCP 連線遠端 IP（`request.client.host`）才能真正確認是本機連線 |
+| 2026-06-04 | 字型上傳改為支援多選批次 | 使用者每次只能選一個字型檔上傳，多字型需重複操作；`upload_font` 後端改為 `files: List[UploadFile]`，逐檔驗證（格式 / 大小），全部成功才一次寫入 metadata，部分失敗時仍儲存成功的字型並以 `errors` 陣列回傳失敗清單；前端 `fontFile` input 加 `multiple` 屬性，`uploadFont()` 改用 `files.forEach(f => formData.append('files', f))` 打包；成功後顯示上傳數量，部分失敗時另以 `alert` 列出失敗檔名與原因 |
+| 2026-06-04 | ngrok 重置、啟動驗證、Token 狀態提示；Gallery 快取重置；pyngrok in-memory 清理；重置後 Gallery UI 不同步 | **Bug 1（重置未清 ngrok）**：`reset_system()` 未清除 `ngrok_config.json` 也未停止隧道；**Fix**：重置最前面加「停止並清除 ngrok 設定」區塊，`stop_tunnel()` → 刪 `NGROK_CONFIG_FILE` → `conf.get_default().auth_token = None`（清 pyngrok in-memory）。**Bug 2（重啟後 Token 輸入框空白）**：`/api/admin/ngrok/status` 不含 token 是否存在的資訊，UI 無法顯示「已儲存」；**Fix**：`get_ngrok_status()` 新增 `has_token` 欄位；`applyNgrokUI()` 加第三參數，非活動狀態時顯示/隱藏 `#ngrokTokenSaved` 徽章；`loadNgrokStatus()` 傳入 `res.data.has_token`；reset handler 補呼叫 `loadNgrokStatus()`。**Bug 3（pyngrok 快取繞過重置）**：pyngrok 自有 token 快取（`~/.ngrok2/ngrok.yml`），重置後不需 token 即可啟動；**Fix 1（API 層）**：`start_ngrok()` 先驗證 `load_ngrok_token() is not None`，None 則 400；**Fix 2（in-memory）**：重置時呼叫 `conf.get_default().auth_token = None` 清除當前進程的快取。**Bug 4（Gallery 快取未重置）**：`reset_system()` 完全未處理 `gallery_config.json`（未刪除），且即使刪了 `gallery_config_cache` 仍持有舊資料，重置後 gallery 設定不變；`invalidate_public_thumbs()` 也未呼叫導致舊浮水印縮圖仍被服務；**Fix**：重置加「重置 Gallery 設定」區塊，刪 `GALLERY_CONFIG_FILE` → `gallery_config_cache = None` → `invalidate_public_thumbs()`。**Bug 5（重置後 Gallery UI 不同步）**：`resetSystem()` JS handler 呼叫了 `loadIncoming`、`loadNgrokStatus`、`loadLineConfig` 等，但漏掉 `loadGallerySettings()`，導致 Gallery 區塊的浮水印文字等設定在 admin UI 仍顯示舊值，必須手動重新整理才能看到正確狀態；**Fix**：在 reset handler 的更新序列加入 `loadGallerySettings()` |
 | 2026-06-04 | 管理員上傳照片用 timestamp 前綴命名 | 上傳檔名可能含中文/空格等不安全字元；以 `{timestamp_ms}_{sanitized_stem}{ext}` 產生安全檔名，並在碰撞時遞增 suffix；比完全隨機 UUID 更容易在磁碟上依時間排序、除錯 |
 | 2026-06-04 | `prependIncomingCard` 加冪等檢查 | 上傳端點廣播 WebSocket 後，Watchdog 在 0.5 秒後也會觸發相同廣播；若不檢查，同一張照片會被插入兩次；加上 `getElementById` 存在檢查，第二次廣播直接 return，不重複插卡 |
 | 2026-06-04 | 上傳進度用右下角懸浮視窗 + 全域佇列 2 線程並發 | 單次多檔選取後拆成獨立請求依序送出；`_drainUploadQueue` 以最多 2 個 async worker 消化全域 `_uploadQueue` 佇列；後端端點改為單檔（`UploadFile`）接收，讓每個請求都有獨立的 `onUploadProgress` 回調，進度條才能逐檔即時更新；懸浮面板（`#uploadFloatPanel`）固定在右下角，列出每張照片的個別進度條、完成打勾（綠）/ 失敗打叉（紅）；3 秒後所有項目完成則自動關閉，✕ 按鈕可手動關閉 |
@@ -171,39 +384,80 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 | 2026-06-04 | `_cancelledUids.clear()` 必須在所有 worker 跑完後才能執行 | **Bug**：`closeUploadPanel()` 原本含 `_cancelledUids.clear()`，導致剛標記的取消 UIDs 立刻被清空；worker 再去檢查 `_cancelledUids.has(uid)` 時得到 false，排隊中的請求全部繼續發送。**Fix**：`_cancelledUids.clear()` 移至 `_scheduleUploadAutoClose()` 計時器回調內（`!upload-bar-active` 確認所有 worker 完全跑完後才清空），`closeUploadPanel()` 本身不再碰這個 Set |
 | 2026-06-04 | 有失敗項目時不自動關閉懸浮上傳面板 | **Bug**：`_scheduleUploadAutoClose()` 只檢查 `.upload-bar-active`（進行中），所有上傳結束後（無論成功或失敗）3 秒必然自動關閉，失敗項目在用戶來不及注意時就消失，導致漏傳照片。**Fix**：`_setUploadError` 在 item div 加上 `data-upload-failed="1"` 屬性；`_scheduleUploadAutoClose` 同時檢查 `[data-upload-failed]`，有任何未處理的失敗時不關閉；用戶按下重傳按鈕（`_retryUpload`）後移除該屬性；手動按 ✕ 仍可強制關閉 |
 | 2026-06-04 | 取件碼改用 `secrets.choice()` 而非 `random.choices()` | `random` 模組使用梅森旋轉演算法，不具密碼學安全性；攻擊者若能觀測足夠多的碼值，可還原內部狀態並預測後續碼；取件碼是照片存取的唯一憑證，必須用 Python 內建 `secrets.choice()` 確保 CSPRNG；`import random` 已移除，`import secrets` 已加入，`_generate_code()` 改為 `"".join(secrets.choice(_CODE_CHARS) for _ in range(length))` |
-| 2026-06-04 | LINE 設定新增環境變數優先序（`LINE_CHANNEL_SECRET` / `LINE_CHANNEL_ACCESS_TOKEN`） | ngrok token 已支援 `NGROK_AUTHTOKEN` env var 覆蓋，但 LINE 憑證只能存 JSON 明文；展場部署時 token 一旦落盤即在 `storage/` 下明文可見；`_load_line_config()` 改為先讀 `LINE_CHANNEL_SECRET` / `LINE_CHANNEL_ACCESS_TOKEN` 環境變數，有設定時直接回傳且不讀檔，fallback 至 JSON；與 ngrok 的設計模式對齊 |
-| 2026-06-04 | `_load_gallery_config()` 加 write-through 記憶體快取 | 公開 `/api/gallery` 是熱點端點（每次訪客進頁面或 Gallery 捲動觸發都呼叫），原始實作每次都做 JSON 磁碟讀取；加 `_gallery_config_cache` 模組級變數，`_load_gallery_config()` 命中快取則直接回傳 `dict(cache)`，miss 時讀磁碟並填充快取；`_save_gallery_config()` 寫入後同步更新快取（write-through），確保快取永遠與磁碟一致；`_invalidate_public_thumbs()` 不需額外清快取，因為總是在 `_save_gallery_config()` 之後呼叫 |
-| 2026-06-04 | `/static/incoming/` 受 `protect_static_incoming` middleware 保護 | 攻擊者可 GET `/api/gallery` 取得所有照片 filename，再直接 GET `/static/incoming/{filename}` 繞過取件碼取得全解析度原圖（浮水印保護完全失效）；middleware 在 auth 失敗時回傳 401，管理員 session 正常通過，不影響後台功能 |
-| 2026-06-04 | 登入端點新增 IP 維度速率限制（`_check_login_rate_limit`） | 帳號維度鎖定（5 次 / 10 分鐘）可被「帳號噴灑攻擊」規避（每帳號各試 4 次，無限輪流）；IP 維度限制（預設 10 次 / 分鐘，`LOGIN_RATE_LIMIT` 環境變數可調整）為補充防線；記錄在 `_login_request_log` 並隨 `_session_cleanup_task` 每小時清理孤兒鍵 |
-| 2026-06-04 | `_get_client_ip()` 改為僅在 `TRUSTED_PROXY_IPS` 命中時才信任 `X-Forwarded-For` | 原實作無條件信任 `X-Forwarded-For`；攻擊者設定任意假 IP 標頭即可規避取件碼與登入的所有速率限制；改為「信任白名單代理 IP」模式，與業界 nginx / haproxy 搭配的標準做法對齊；獨立部署（無反向代理）則完全不信任 |
-| 2026-06-04 | `open_incoming_folder()` 改用 `request.client.host` 做本機判斷 | 原本以 `Host` header 檢查是否為 localhost；`Host` header 是 HTTP 層欄位，用戶端可偽造；透過 ngrok 的外部請求可設 `Host: localhost` 繞過判斷，觸發 `explorer.exe` 開啟資料夾（雖需 admin auth，但資訊洩漏風險）；改用 TCP 連線遠端 IP（`request.client.host`）才能真正確認是本機連線 |
-| 2026-06-04 | `download.html` 照片改用 Canvas 渲染；下載按鈕改為 Web Share API 優先；顯示改用縮圖；下載進度條 | 原 `<img src="/api/photo/{code}">` 在 DOM 暴露圖片 URL，右鍵即可另存；改用 Canvas + blob URL（同 Gallery 做法）避免 URL 暴露。**顯示效率**：Canvas 載入 `/api/photo/{code}/thumb`（480px WebP 縮圖，重用 `{filename}.thumb.webp` 快取，無浮水印）；下載時才 fetch 全尺寸原圖。**下載邏輯**：`_fetchWithProgress()` 以 `ReadableStream` reader 逐塊讀取回應並回報進度；有 `Content-Length` 時顯示 `0%→100%` 百分比進度條，無 `Content-Length` 時改為 `dlSweep` shimmer 動畫 + 已接收 bytes；下載完成後進度條短暫停留再淡出；**Web Share API 僅限觸控設備**（`window.matchMedia('(pointer: coarse)').matches`），桌機即使支援 `navigator.canShare` 也跳過，直接 blob URL 下載；AbortError 視為取消；行動裝置（`pointer: coarse`）且無 Web Share 時顯示 `.mobile-hint`。**照片顯示**：改用 `<img src="/api/photo/{code}/thumb">` 直接顯示縮圖（不用 canvas + blob URL）。Canvas 在 iOS Safari 有 `opacity: 0`（來自 `.anim`）與 `.loading` class 覆蓋 `fadeUp` animation 的衝突，導致元素永遠不可見；加上 iOS Safari 的 blob URL → canvas drawImage 不穩定。download 頁 `{code}` 本身即可見，img src 無額外洩漏。防儲存靠：CSS `-webkit-touch-callout: none`（iOS 長按選單）+ `pointer-events: none` + 覆蓋 overlay div + JS contextmenu/dragstart 攔截。body `overflow-x: hidden` 允許垂直捲動。`dl.loadError` 翻譯鍵供 img.onerror 顯示錯誤提示。**縮圖格式**：`/api/photo/{code}/thumb` 依 `Accept` header 自動選格式 — 含 `image/webp` 回 WebP（`.thumb.webp`），否則回 JPEG（`.thumb.jpg`）；iOS 13 等舊版瀏覽器不帶 `image/webp`，故自動降為 JPEG；`_generate_thumbnail` 加 `fmt` 參數（預設 `"WEBP"`，向下相容）；刪除/清除照片時兩種縮圖皆清除。**ngrok 攔截**：預覽圖改為 `fetch()` 載入（而非 `<img src="">` 直接載入），請求帶 `ngrok-skip-browser-warning: 1` header 繞過 ngrok free tier 的瀏覽器警告頁（不帶此 header 時 ngrok 對 `<img>` 子資源請求也可能回傳 HTML 警告頁，觸發 `img.onerror`）；同時帶 `Accept: image/webp,...` 或 `Accept: image/jpeg,...`（由 canvas.toDataURL 偵測 WebP 支援度決定）；`_fetchWithProgress` 也加上同樣的 header，確保下載按鈕在 ngrok 環境也能正常取得原圖 |
-| 2026-06-04 | 字型上傳改為支援多選批次 | 使用者每次只能選一個字型檔上傳，多字型需重複操作；`upload_font` 後端改為 `files: List[UploadFile]`，逐檔驗證（格式 / 大小），全部成功才一次寫入 metadata，部分失敗時仍儲存成功的字型並以 `errors` 陣列回傳失敗清單；前端 `fontFile` input 加 `multiple` 屬性，`uploadFont()` 改用 `files.forEach(f => formData.append('files', f))` 打包；成功後顯示上傳數量，部分失敗時另以 `alert` 列出失敗檔名與原因 |
-| 2026-06-04 | ngrok 重置、啟動驗證、Token 狀態提示；Gallery 快取重置；pyngrok in-memory 清理；重置後 Gallery UI 不同步 | **Bug 1（重置未清 ngrok）**：`reset_system()` 未清除 `ngrok_config.json` 也未停止隧道；**Fix**：重置最前面加「停止並清除 ngrok 設定」區塊，`stop_tunnel()` → 刪 `NGROK_CONFIG_FILE` → `conf.get_default().auth_token = None`（清 pyngrok in-memory）。**Bug 2（重啟後 Token 輸入框空白）**：`/api/admin/ngrok/status` 不含 token 是否存在的資訊，UI 無法顯示「已儲存」；**Fix**：`get_ngrok_status()` 新增 `has_token` 欄位；`applyNgrokUI()` 加第三參數，非活動狀態時顯示/隱藏 `#ngrokTokenSaved` 徽章；`loadNgrokStatus()` 傳入 `res.data.has_token`；reset handler 補呼叫 `loadNgrokStatus()`。**Bug 3（pyngrok 快取繞過重置）**：pyngrok 自有 token 快取（`~/.ngrok2/ngrok.yml`），重置後不需 token 即可啟動；**Fix 1（API 層）**：`start_ngrok()` 先驗證 `_load_ngrok_token() is not None`，None 則 400；**Fix 2（in-memory）**：重置時呼叫 `conf.get_default().auth_token = None` 清除當前進程的快取。**Bug 4（Gallery 快取未重置）**：`reset_system()` 完全未處理 `gallery_config.json`（未刪除），且即使刪了 `_gallery_config_cache` 仍持有舊資料，重置後 gallery 設定不變；`_invalidate_public_thumbs()` 也未呼叫導致舊浮水印縮圖仍被服務；**Fix**：重置加「重置 Gallery 設定」區塊，刪 `GALLERY_CONFIG_FILE` → `_gallery_config_cache = None` → `_invalidate_public_thumbs()`。**Bug 5（重置後 Gallery UI 不同步）**：`resetSystem()` JS handler 呼叫了 `loadIncoming`、`loadNgrokStatus`、`loadLineConfig` 等，但漏掉 `loadGallerySettings()`，導致 Gallery 區塊的浮水印文字等設定在 admin UI 仍顯示舊值，必須手動重新整理才能看到正確狀態；**Fix**：在 reset handler 的更新序列加入 `loadGallerySettings()` |
-| 2026-06-04 | CSP `unsafe-inline` 移除：採用 Nonce 方案 | 備選方案「抽出 .js/.css 靜態檔」須新增 mount 且 JS 與 HTML 緊密耦合，維護負擔大；「靜態 CSP Hash」每次改 inline 內容都要重算 hash，與直接編輯 HTML 的開發流程衝突；Nonce 方案：`add_security_headers` middleware 在 `call_next` 之前生成 `secrets.token_urlsafe(16)` 存入 `request.state.csp_nonce`，路由層呼叫 `_apply_nonce(html, nonce)` 替換 `__CSP_NONCE__` 佔位符；4 個 HTML 模板的 `<script>`（無 src）與 `<style>` 標籤均已加 `nonce="__CSP_NONCE__"`；HTML cache 仍有效（快取含佔位符的模板，替換在記憶體進行，開銷遠小於磁碟 I/O） |
-| 2026-06-04 | `style-src` 無法移除 `unsafe-inline`（Tailwind Play CDN 根本限制） | Tailwind Play CDN（`cdn.tailwindcss.com`）以 JavaScript 動態插入 `<style>` 元素，無法預先帶 nonce；CSP Level 2 規定：當 `style-src` 含 `nonce-*` 時 `unsafe-inline` 自動被忽略，因此 `style-src 'nonce-{nonce}' 'unsafe-inline'` 也不可行；`<meta property="csp-nonce">` 機制亦測試確認無效；唯一有效方案是 `style-src 'unsafe-inline'`（不含 nonce），Tailwind 動態 style 才能通過；CSS injection 危害遠低於 script injection，為可接受的設計決策 |
-| 2026-06-04 | HTML 模板全面移除 inline event handler（attribute 形式），改用 `addEventListener` | inline event handler（`onclick="…"`、`onchange="…"` 等 attribute 形式）屬於「inline script」；在 `script-src` 含有 `nonce-*` 但不含 `unsafe-inline` 的 CSP Level 3 環境下，瀏覽器對這類 attribute event handler **一律封鎖**，且無法為其附加 nonce（nonce 只對 `<script>` 元素本體有效）；0.4.9 nonce 化完成後，所有頁面的互動按鈕功能全部靜默失效（無 console error，僅 handler 不執行）；修正方式：admin.html 22 個 handler 全部移至 `DOMContentLoaded` 的 `addEventListener` 呼叫，動態生成的重試按鈕改用 `data-uid` + 事件委派；index.html 1 個；login.html 的 hover 效果改為 CSS `:hover`；download.html 無 script，無需修改 |
-| 2026-06-06 | Login form 移除 `method="post" action="/api/auth/login"`（ZAP Anti-CSRF — 撤銷 2026-06-03 決策）| ZAP 將此 form 標記為「缺少 Anti-CSRF Token」；登入動作從未依賴 HTML native submit — JS 以 `e.preventDefault()` 攔截，改用 `axios.post` 送出 `Content-Type: application/json`（非 simple request，瀏覽器自動做 CORS preflight），天然抵抗 CSRF；保留 `method/action` 屬性徒增表單端點暗示；移除後 ZAP Anti-CSRF finding 消失，且無需新增 server-side CSRF token |
-| 2026-06-06 | `index.html` 移除 Tailwind Play CDN；公開頁面 `style-src` 改用 `nonce-{nonce}`；`/admin` 路徑保留 `'unsafe-inline'`（ZAP SRI / 跨域 JS / style-src unsafe-inline 警告）| `cdn.tailwindcss.com` 是 JIT 動態 CDN，每次回應內容不固定，SRI hash 無法計算（ZAP SRI finding）；同時被 ZAP 標記為跨域 JS 來源（cross-domain JS finding）；解法：從 `index.html` 完全移除 Tailwind CDN，所有 utility class 改寫為具名 CSS class 置入 `<style nonce>` 區塊；`admin.html` 保留 Tailwind CDN（後台頁，已驗證身分，遷移成本高）；**Tailwind Play CDN 執行時動態注入無 nonce 的 `<style>` 元素，CSP `style-src nonce` 會封鎖這些注入，導致所有 utility class 失效、layout 崩潰**；解法：`add_security_headers` middleware 根據 `request.url.path` 切換：`/admin` 路徑用 `'unsafe-inline'`（允許 Tailwind CDN 注入），其餘路徑用 `'nonce-{nonce}'`；4 個模板共 111 個 inline `style=""` attribute 全部轉換為具名 CSS class |
-| 2026-06-06 | 動態 `@font-face` 注入改用預埋 `<style nonce>` + CSSOM 修改（`style-src nonce` 修補的必要手段）| `applyFont()` 原本以 `document.createElement('style')` 動態插入 `@font-face`；移除 `style-src 'unsafe-inline'` 後，動態建立的 `<style>` 元素無 nonce，被 CSP 封鎖；解法：HTML 預埋 `<style id="custom-font-style" nonce="__CSP_NONCE__">` 空元素，JS 改為 `document.getElementById('custom-font-style').textContent = "@font-face{...}"`（CSSOM `.textContent` 操作已通過 nonce 審核的元素，不觸發 CSP 重新驗證）；`element.style.property = value`（CSSOM API）亦不受 CSP style-src 管控，可安全使用 |
+| 2026-06-04 | LINE 設定新增環境變數優先序（`LINE_CHANNEL_SECRET` / `LINE_CHANNEL_ACCESS_TOKEN`） | ngrok token 已支援 `NGROK_AUTHTOKEN` env var 覆蓋，但 LINE 憑證只能存 JSON 明文；展場部署時 token 一旦落盤即在 `storage/` 下明文可見；`load_line_config()` 改為先讀 `LINE_CHANNEL_SECRET` / `LINE_CHANNEL_ACCESS_TOKEN` 環境變數，有設定時直接回傳且不讀檔，fallback 至 JSON；與 ngrok 的設計模式對齊 |
+| 2026-06-04 | `load_gallery_config()` 加 write-through 記憶體快取 | 公開 `/api/gallery` 是熱點端點（每次訪客進頁面或 Gallery 捲動觸發都呼叫），原始實作每次都做 JSON 磁碟讀取；加 `gallery_config_cache` 模組級變數，`load_gallery_config()` 命中快取則直接回傳 `dict(cache)`，miss 時讀磁碟並填充快取；`save_gallery_config()` 寫入後同步更新快取（write-through），確保快取永遠與磁碟一致；`invalidate_public_thumbs()` 不需額外清快取，因為總是在 `save_gallery_config()` 之後呼叫 |
+| 2026-06-03 | `_verify_password()` 改用 `hmac.compare_digest()` | 字串 `==` 比較是 short-circuit，長度或前段不同時提前返回，造成 timing side channel；`hmac.compare_digest` 保證恆定時間比較，消除此攻擊面（CWE-697）；即使 PBKDF2 計算時間已主導整體延遲，此變更代價為零，無理由不採用 |
+| 2026-06-03 | `delete_bg` / `delete_font` 改用 try-except 而非先 exists() 再 unlink() | 先檢查 exists() 再 unlink() 是 TOCTOU 競態（CWE-367）：另一請求可能在兩者之間刪除該檔案，使 unlink 拋出 `FileNotFoundError`；改為直接 unlink 並捕捉 `FileNotFoundError` 才是原子操作的正確寫法；`webp_path.unlink(missing_ok=True)` 同理消除伴生 WebP 的競態 |
+| 2026-06-03 | LINE API 呼叫設定 10 秒 timeout | `MessagingApi.reply_message` 若 LINE 伺服器無回應，預設無 timeout 會讓 worker 永久掛起；10 秒已足夠正常回應，逾時後由 SDK 拋出例外，不影響主事件迴圈（因為 `_handle_text` 不在 async context 中直接等待） |
+| 2026-06-03 | Gallery 設定存入 `gallery_config.json`，不拆散到 `index_text.json` | Gallery 啟用狀態與浮水印文字與首頁文字是不同的功能域；分開檔案讓 reset 時可精確選擇是否清除 gallery 設定 |
+| 2026-06-03 | 浮水印文字變更後呼叫 `invalidate_public_thumbs()` 清空快取 | 浮水印已 bake 進縮圖 WebP；若不清快取，舊浮水印文字繼續顯示直到永遠（`max-age=86400` 且快取命名只用 filename hash）；強制清除確保下次請求立即重新生成 |
+| 2026-06-03 | `/api/gallery` 加入 `enabled` 欄位；index.html 頁面載入時先 fetch 一次 | 原本 gallery lazy-load 在 scroll 25% 時才觸發；disabled 時 scroll-hint 仍可見，誘導用戶嘗試捲動；提早在 `DOMContentLoaded` 後立即 fetch，disabled 則同步隱藏 scroll-hint 與 gallery-section |
+| 2026-06-03 | 縮圖 URL 帶 `?v={wm_version}` query 使瀏覽器快取失效 | 公開縮圖帶 `Cache-Control: private, max-age=86400`；伺服器端刪除舊快取後，瀏覽器仍會使用已快取的回應長達 24 小時；`wm_version` 是浮水印文字的 MD5 前 8 碼，浮水印一改 URL 就變，瀏覽器視為新資源強制重新 fetch，無需修改 Cache-Control 設定 |
+| 2026-06-03 | Login form 加 `method="post" action="/api/auth/login"`（CWE-598）| 表單未設 method 屬性時預設為 GET；若 JS 停用，帳號密碼會出現在 URL query string，被 server log / browser history 記錄；加上 method/action 確保即使 JS 停用也走 POST |
+| 2026-06-03 | CSP header 全面強化 | 原 CSP 只設 3 條（frame-ancestors / object-src / base-uri），ZAP 掃出 4 個 Medium 警告：未定義 form-action（無 fallback）、script-src / style-src / 其他資源指令未設（等同允許所有來源）；補上 default-src / script-src / style-src / font-src / img-src / connect-src / form-action |
+| 2026-06-03 | Axios CDN 加 SRI（Subresource Integrity）+ 固定版本 | 直接載入 `npm/axios/dist/axios.min.js` 無版本鎖定，CDN 若被汙染可注入任意 JS；改為 `axios@1.16.1` 並加 `integrity="sha384-..."` + `crossorigin="anonymous"`，瀏覽器驗證 hash 失敗時拒絕執行 |
+| 2026-06-03 | 刪除/清除照片時同步清除兩種縮圖快取 | `delete_incoming` 和 `clear_incoming` 原本只刪除管理端縮圖（`{filename}.thumb.webp`），遺漏公開縮圖（`pub_{md5}.webp`），導致 `storage/thumbs/` 累積孤兒快取；修正後呼叫 `pub_thumb_path(filename)` 一併刪除 |
+| 2026-06-03 | `list_incoming` / `get_gallery_list` 的 `stat()` 改為逐項 try/except | 兩個函數原先用 list comprehension 呼叫 `p.stat().st_mtime`，若另一請求在 `iterdir()` 與 `stat()` 之間刪除該檔案，會拋出 `FileNotFoundError` 使整個 API 500；改為逐項 try/except 跳過消失的檔案 |
+| 2026-06-03 | `photo_download_page` 改用 `get_html()` 快取讀取 `download.html` | 原先每次取件頁面請求都直接 `read_text()` 讀磁碟，未使用與其他頁面一致的記憶體快取；改用 `get_html("download.html")` 後首次後快取在記憶體，後續請求不再觸碰磁碟 |
+| 2026-06-03 | `_wm_font()` 新增 `msyh.ttc`（微軟正黑體）與 `simsun.ttc`（新細明體）備援 | 原先只嘗試 meiryo（需日文語言支援）與 msgothic；若未安裝日文語言包，浮水印中文字符渲染失敗（顯示方塊）；加入更常見的繁/簡中文字型優先順序 |
+| 2026-06-03 | `_session_cleanup_task` 每小時順帶清理 `code_request_log` 中的孤兒 IP 鍵 | IP 速率限制 dict 的值（timestamp list）會被清空，但鍵本身（IP 字串）永不移除，造成緩慢的記憶體增長；每小時清理一次所有 window 內無有效記錄的 IP 鍵 |
+| 2026-06-03 | Gallery 公開照片用 Canvas 渲染而非 `<img>` | `<img src="...">` 在 DOM 暴露圖片 URL，右鍵另存或開發者工具 Elements tab 即可取得；Canvas 不暴露來源 URL，配合 blob URL 立即撤銷（`revokeObjectURL`）讓圖片無法被追蹤 |
+| 2026-06-03 | 公開縮圖加 Server-side 浮水印 | DevTools Network tab 無法被前端 JS 阻擋；加浮水印讓即使技術用戶從 Network tab 下載的也只是低解析度的浮水印版本，降低直接可用性 |
+| 2026-06-03 | 公開縮圖快取改用 MD5 hash 命名 | `THUMB_DIR / f"{filename}.pub.webp"` 當 filename 為中文時，Windows 的 `Path.exists()` 可能回傳不一致結果；改以 `pub_{md5(filename)}.webp` 確保快取路徑永遠是 ASCII，消除 Unicode 路徑相容問題 |
+| 2026-06-03 | Pillow 讀圖改用 BytesIO | `Image.open(unicode_path)` 在部分 Windows 環境（特別是中文路徑）不穩定；改用 `Image.open(io.BytesIO(path.read_bytes()))` 讓 Pillow 只處理 bytes，路徑讀取交給 Python pathlib |
+| 2026-06-03 | Gallery 相片卡片進場動畫：opacity 用 `@keyframes`，transform 用 `transition` | 若對同一屬性同時套用 animation fill-mode 與 hover transition，animation 層疊優先級較高，hover 的 transition 會被覆蓋；將 opacity（revealFade animation）與 transform（CSS transition）分屬不同機制，消除衝突：scale 0.96→1 由 transition 負責，opacity 0→1 由 animation 負責，hover 的 scale+translateY 仍可正常 transition |
+| 2026-06-03 | 深/淺色模式用 CSS variables + `data-theme` | 無建置工具環境下最輕量；不依賴 Tailwind dark class purge；全域狀態一個 attribute 搞定 |
+| 2026-06-03 | i18n 用純 JS TRANSLATIONS 物件 | 不引入外部函式庫，維持零建置工具原則；管理頁面文字量不大，物件方案已足夠 |
+| 2026-06-03 | login.html / download.html 移除 Tailwind CDN | 這兩頁邏輯極簡，Tailwind CDN 的額外 JS runtime 不值得；改用純 CSS 同時統一到 frame-corner / vert-label / wa-input 視覺語言 |
+| 2026-06-02 | 改密碼改用 Modal + `type="password"` | 原 `prompt()` 以明碼顯示密碼輸入；改為頁內 Modal，提供密碼遮罩、確認欄位與前端驗證 |
+| 2026-06-02 | 密碼雜湊升級 SHA-256 → PBKDF2-HMAC-SHA256 | SHA-256 速度太快，容易被 GPU 暴力破解；PBKDF2 以計算成本防禦彩虹表 |
+| 2026-06-02 | WebSocket 加入 Session 認證 | 未認證的 WS 端點讓任何人都能監聽展場照片的即時拍攝通知 |
+| 2026-06-02 | 取件碼端點加速率限制 | 防止自動化腳本枚舉取件碼竊取照片 |
+| 2026-06-02 | API Docs 預設關閉 | `/api/docs` 向任何知道 URL 的人暴露完整 API 結構 |
+| 2026-06-02 | PIL 圖片處理改用 run_in_executor | PIL 是 CPU 密集操作，直接在 async 函數呼叫會阻塞整個事件迴圈 |
+| 2026-06-02 | WebSocket ConnectionManager 改用 set | list.remove 是 O(n)；set.discard 是 O(1) |
+| 2026-06-02 | 設定常數集中至 config.py | main.py 中與邏輯無關的純設定值應統一由 config.py 管理 |
+| 2026-06-02 | 移除 compositor.py / printer.py / borders/ | 不需要合成 / 列印功能，直接使用 incoming 原圖 |
+| 2026-06-02 | 移除 2×3/2×4 版型功能 | 簡化流程，不需多版型選片 |
 
 ---
 
-## 安全性規則（禁止違反）
+## 安全性規則
 
 - **不得**使用 SHA-256 / MD5 / SHA-1 做密碼雜湊；必須用 `_hash_password_pbkdf2()`
-- **不得**在取件碼或照片端點跳過速率限制（`_check_code_rate_limit`）
+- **不得**在取件碼或照片端點跳過速率限制（`check_code_rate_limit`）
+- **不得**讓取件與版型圖片共用同一個計數，或把 `public_rate_limit` 調回單一客人的尺度 — 場地 Wi-Fi 的客人共用一個 IP；防猜碼靠 `_pickup_fail_log` 的錯誤計數
+- **不得**直接 `manager.broadcast` 新照片 — 一律經 `photo_library.publish()`，否則後台會重複計數；日誌不得寫出取件碼
 - **不得**在不驗證路徑的情況下讀取或刪除用戶端提供的 filename
 - **不得**在 WebSocket endpoint 跳過 Session 驗證
-- **不得**在 HTML 模板中直接插入未驗證的用戶輸入（使用 `.strip().upper()` 過濾後的取件碼除外，且只有在查表成功後才插入）
-- **不得**在 `main.py` 中定義新的魔法數字或字串常數 — 必須加到 `config.py`
+- **不得**在 HTML 模板中直接插入未驗證的用戶輸入（經 `_normalize_pickup_code()` 白名單且查表成功的取件碼除外）
+- **不得**讓公開取件下載（`/api/photo/{code}`）改回直接回傳 `incoming/` 原檔 — 必須經 `photo_metadata.plan_clean_photo()` 移除 EXIF／GPS 等中繼資料；新增其他會交出原檔的公開出口時同樣處理
+- **不得**讓公開取件入口繞過 `resolve_pickup_code()`（猜錯暫停、速率限制、格式白名單、同一種 404）；**不得**讓不同失敗原因回傳不同訊息或狀態碼，或在查詢成功時清除錯誤計數；`/api/pickup` 須維持只收 `application/json` 與 Origin 檢查
+- **不得**在 `config.py` 以外定義新的魔法數字或字串常數 — 必須加到 `config.py`；**不得**把功能實作或路由寫回 `main.py`
+- **不得**讓後台備份端點略過 `SUPER_ADMIN_USERNAME` 檢查、密碼再確認或既有 Session／CSRF／Origin 保護；**不得**在後台流程將備份金鑰寫入 `storage/`、備份檔、伺服器磁碟或日誌（伺服器只在記憶體保留，逾時清除；只有 CLI `--encrypt` 會依使用者指定把 `.pbkey` 寫到 storage 外，且拒絕覆蓋）、讓多份備份共用同一把金鑰、在伺服器保留明文備份、或在工作目錄位於 storage 內時建立備份；後台下載的備份必須經 `EncryptingWriter` 加密；新增會改動 storage 的管理端狀態變更路由時，不得加入 `BACKUP_GUARD_EXEMPT_PREFIXES`（建立中的備份必須先警告並取消）
+- **不得**讓後台還原接受未加密 ZIP、在未提供同一組金鑰檔前驗證或還原、略過完整解密驗證或密碼再確認、在維護模式外替換 storage、或在還原後保留舊 Session；**不得**移除還原上傳時限（`BACKUP_RESTORE_WINDOW_SECONDS`）或其背景清除；**不得**自動刪除 `.storage-pre-restore-*`；**不得**讓備份、還原、重置同時執行：會替換或大量改動 storage 的新流程，登記工作前須呼叫 `storage_jobs.require_idle()`，檢查與登記之間不可有 await；新增任何記憶體快取或從 storage 載入的狀態時，必須同步加入 `_reload_state_after_restore()`
+- **不得**移除後台存取設定的防鎖死檢查（`_system_settings_guard()`）或密碼再確認；**不得**放寬 `is_direct_local_request()` 為「TCP 來源是 loopback 即可」——ngrok 與本機反向代理的連線也來自 loopback，必須同時確認沒有轉送標頭；`origin_allowed()` 對本機連線放行自身 Origin 時，不得移除 `LOOPBACK_HOSTNAMES` 主機名稱限制；後台 CORS 不得接受 `*`；網址主機必須是 `LOOPBACK_HOSTNAMES` 的限制也不得移除
+- **不得**在 `get_client_ip()` 讓 `Cf-Connecting-Ip` 優先於 `X-Forwarded-For`，或在連線不是來自可信代理（含執行中的後台通道之 loopback）時採用它；**不得**把 Cloudflare Tunnel Token 放進 cloudflared 的命令列參數（用 `TUNNEL_TOKEN` 環境變數）；後台下載 cloudflared 必須維持官方 GitHub 來源與 SHA-256 驗證，且只有 admin 可執行
+- **不得**讓 ngrok Traffic Policy 端點略過 `SUPER_ADMIN_USERNAME` 檢查或儲存時的密碼再確認；**不得**改用 `yaml.load`／`unsafe_load` 或允許 YAML 錨點別名；已儲存的 policy 無法解析時**不得**略過它直接啟動 ngrok
+- **不得**讓操作紀錄端點略過 `SUPER_ADMIN_USERNAME` 檢查、在紀錄中寫入 request body，或把 `audit.log` 移進 storage（會被備份、還原覆蓋、重置清除）；新增後台路由須在 `AUDIT_ACTION_LABELS` 補操作名稱（中文、英文各一）
+- **不得**讓系統日誌端點略過 `SUPER_ADMIN_USERNAME` 檢查，或移除日誌檔寫入時的 `Redactor` 遮蔽；新增會寫入憑證、Token 或取件碼的日誌時，確認格式能被遮蔽（`key=value` 或已知憑證值），新增憑證來源時加到 `_log_secret_values()`；不得把日誌目錄放進 storage（會進入備份）
+- **不得**移除 `redact_handlers()`，或在日誌寫出取件碼、取件網址與 LINE 使用者 ID — journald 不受後台權限保護
+- **不得**讓後台系統參數略過 `SUPER_ADMIN_USERNAME` 檢查、上下限驗證或環境變數優先序；新增可在後台調整的設定時，規格加到 `SYSTEM_SETTING_SPECS`，讀值一律經 `setting()`，不得在模組層級把值複製成常數（否則無法即時生效）
+- **不得**讓網站圖示上傳繞過管理端 Session／CSRF／Origin 保護或圖片格式與大小驗證；`/favicon.ico` 僅在 `storage/favicon.ico` 存在時公開回傳，否則回傳 204
 - **不得**在公開 Gallery 端點改回 `<img src="...">` 渲染 — 必須維持 Canvas + blob URL 模式
 - **不得**對公開縮圖端點（`/api/gallery/thumb/{filename}`）加上 Auth 保護後省略浮水印 — 浮水印是防止 DevTools 直接取圖的最後防線
-- **不得**直接傳 `Path` 物件給 `Image.open()` — 必須改用 `io.BytesIO(path.read_bytes())`
+- **不得**直接傳 `Path` 物件給 `Image.open()` — 必須改用 `io.BytesIO(path.read_bytes())`；開啟使用者上傳的圖片時要用 `formats=` 限定格式，並在解碼前檢查像素數（`photo_metadata.open_image()`）
+- **不得**把 `{exc}` 直接放進後台回應 — `OSError` 會帶出伺服器路徑，用 `errors.public_error()`，完整內容寫日誌
+- **不得**在頁面 `<head>` 用 `<link>` 或 `@import` 載入外部資源 — 對方沒有回應時頁面會停在空白；字型經 `partials/web_font.html` 加入
 - **不得**縮減 `add_security_headers` 中的 CSP 指令 — 若需新增外部資源來源（CDN、字型服務），應將其加入對應指令白名單，而非移除限制
-- **不得**移除 `axios@1.16.1` script tag 的 `integrity` 屬性，或將 CDN URL 改回無版本形式（`npm/axios/dist/axios.min.js`）；升級 axios 版本時必須同步更新 URL 和 hash
-- **不得**在 login form 加回 `method="post"` 或 `action="..."` 屬性 — 登入以 `application/json` axios POST 提交，天然抵抗 CSRF；method/action 屬性增加攻擊面暗示（已於 2026-06-06 ZAP 修補中移除）
-- **不得**在 `update_gallery_settings` 移除 `_invalidate_public_thumbs()` 呼叫 — 浮水印已 bake 進縮圖，不清快取舊浮水印永不消失
+- **不得**把 axios 或其他腳本改回從外部 CDN 載入，或在 `script-src` 加入外部來源 — 場地網路連不到 CDN 時會無法登入
+- **不得**讓公開相簿在 `gallery_hidden.json` 讀取失敗時當成「沒有隱藏的照片」— 必須回 503；新增其他公開列出照片的端點時，同樣要排除隱藏的照片
+- **不得**讓 `/app` 在沒有 `?kiosk=1` 時自動清除畫面 — 客人自己的手機要保留取件碼
+- **不得**在 `photo_stats.json` 寫入取件碼，或讓統計失敗影響拍照與取件；照片來源（自拍、版型）由 `photo_library.publish()` 的參數傳入
+- **不得**在 login form 加回 `method="post"` 或 `action="..."` 屬性 — 登入由 axios JSON POST 提交，並以 CSRF token 和 Origin 驗證保護。
+- **不得**在管理端狀態變更、登入或 WebSocket 移除 CSRF／Origin／IP 白名單或 Session 檢查；新的管理路由應納入既有管理端保護範圍。
+- **不得**在 `update_gallery_settings` 移除 `invalidate_public_thumbs()` 呼叫 — 浮水印已 bake 進縮圖，不清快取舊浮水印永不消失
+- **不得**將公告 Markdown 原文直接插入 HTML；公告必須經 Markdown renderer 與 HTML tag／attribute／protocol allowlist sanitizer 後才可插入首頁 DOM，管理 API 需維持 800 字限制及既有 Session／CSRF／Origin 保護
 - **不得**在 `loadPhotoToCanvas` 移除 `?v={wm_version}` query — 這是唯一能繞過瀏覽器 24 小時快取使浮水印變更即時生效的機制
 - **不得**在 `_verify_password()` 將 `hmac.compare_digest()` 改回 `==` 字串比較 — `==` 有 short-circuit timing side channel（CWE-697），`hmac.compare_digest` 是正確的恆定時間比較方式
 - **不得**在 `delete_bg` / `delete_font` 中恢復先 `.exists()` 再 `.unlink()` 的模式 — 必須直接 `.unlink()` 並捕捉 `FileNotFoundError`，以消除 TOCTOU 競態（CWE-367）
@@ -211,25 +465,38 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 - **不得**將 `upload_font` 端點改回接受單一 `UploadFile` — 已改為 `List[UploadFile]` 支援多字型批次上傳；前端 `fontFile` 的 `multiple` 屬性與 `uploadFont()` 中的 `files.forEach(f => formData.append('files', f))` 對應此行為；改回單檔會破壞多選功能
 - **不得**將 `upload_incoming` 端點改回接受 `List[UploadFile]` — 並發由前端 `_drainUploadQueue` 的全域佇列控制，單檔端點才能讓每個 HTTP 請求有獨立的 `onUploadProgress` 回調；多檔合批上傳會導致進度條只能顯示整批進度
 - **不得**將 `_generate_code()` 改回使用 `random.choices()` — `random` 為偽亂數，攻擊者可從足夠樣本推算後續碼值；必須使用 `secrets.choice()` 確保密碼學安全性（CSPRNG）
-- **不得**在 `_load_gallery_config()` 移除快取機制 — 此函數是公開 `/api/gallery` 熱點路徑，快取消除了每次請求的磁碟 I/O；修改 gallery 設定時必須透過 `_save_gallery_config()` 寫入以同步更新快取，不可繞過直接寫檔
+- **不得**在 `load_gallery_config()` 移除快取機制 — 此函數是公開 `/api/gallery` 熱點路徑，快取消除了每次請求的磁碟 I/O；修改 gallery 設定時必須透過 `save_gallery_config()` 寫入以同步更新快取，不可繞過直接寫檔
 - **不得**移除 `protect_static_incoming` middleware — 此 middleware 是防止「/api/gallery 枚舉檔名 → /static/incoming/ 直接下載全解析度照片」攻擊鏈的關鍵；移除後攻擊者不需任何取件碼即可取得所有照片原檔
-- **不得**在 `_get_client_ip()` 恢復無條件信任 `X-Forwarded-For` 的寫法 — 此 header 可被任何用戶端偽造；必須透過 `TRUSTED_PROXY_IPS` 環境變數明確設定可信代理後才信任；否則攻擊者可輪換假 IP 規避所有速率限制
-- **不得**在 `login()` 端點移除 `_check_login_rate_limit(client_ip)` 呼叫 — 帳號維度的鎖定（`is_account_locked`）無法防止帳號噴灑攻擊（攻擊者輪流嘗試大量帳號各試 4 次，永遠不觸發鎖定）；IP 維度速率限制是必要的補充防線
+- **不得**在 `get_client_ip()` 恢復無條件信任 `X-Forwarded-For` 的寫法 — 此 header 可被任何用戶端偽造；必須透過 `TRUSTED_PROXY_IPS` 環境變數明確設定可信代理後才信任；否則攻擊者可輪換假 IP 規避所有速率限制
+- **不得**啟用 Uvicorn 代理標頭處理或允許其他上游任意改寫 ASGI client 後再依 `get_client_ip()` 判斷來源 — 啟動使用 `--no-proxy-headers`；可信代理必須覆寫或附加真實來源（不可原樣轉送），並正確設定 `TRUSTED_PROXY_IPS`；取值必須維持從右邊往左
+- **不得**把敏感路徑與不存在的網址合併計數，或讓瀏覽器自動索取的圖示計入掃描 — 場地 Wi-Fi 的客人共用一個 IP，幾支 iPhone 就會讓全場被封鎖
+- **不得**沿用相機原檔名發取件碼 — 相機編號會重來，後面的照片蓋掉前面的，前一位客人的取件碼就會領到別人的照片
+- **不得**讓掃描偵測繞過既有來源 IP 白名單、CSP、`protect_static_incoming`、WebSocket 認證或既有速率限制；新增巢狀判定須維持精確後綴與已匹配路由、靜態掛載及 `/.well-known` 的例外，並保持過期紀錄與封鎖的背景清理
+- **不得**在 `login()` 端點移除 `check_login_rate_limit(client_ip)` 呼叫 — 帳號維度的鎖定（`is_account_locked`）無法防止帳號噴灑攻擊（攻擊者輪流嘗試大量帳號各試 4 次，永遠不觸發鎖定）；IP 維度速率限制是必要的補充防線
 - **不得**恢復 `admin/admin` 預設密碼 — 新安裝必須使用 `PB_INITIAL_ADMIN_PASSWORD`（至少 12 字元）或由 `secrets.token_urlsafe()` 產生一次性密碼；舊的 `admin/admin` 帳號在啟動時必須輪替
+- **不得**把隨機產生的初次 admin 密碼交給 `logging`（日誌檔 `backend/logs/photobooth.log` 會保存並在後台顯示）— 只寫入 `INITIAL_ADMIN_PASSWORD_FILE`（0600），寫入失敗時才直接 `print` 到 stderr；admin 改密碼後須刪除該檔
 - **不得**在 `open_incoming_folder()` 恢復使用 `Host` header 做本機檢查 — `Host` header 是用戶端可控制的 HTTP 標頭；透過 ngrok 的請求可偽造 `Host: localhost` 通過檢查；必須改用 `request.client.host`（TCP 連線來源 IP）
 - **不得**移除 `change_password` / `delete_account` 路由的權限檢查 — 改密碼僅限本人或 `SUPER_ADMIN_USERNAME`；刪帳號僅 `SUPER_ADMIN_USERNAME`，且該帳號不可被刪（`auth.delete_account` 亦拒絕）；僅隱藏前端按鈕不足以防護
-- **不得**在 `script-src` 中重新加入 `'unsafe-inline'` — nonce 已替代 `unsafe-inline`，重新加入使 XSS 攻擊者可注入任意 script；`style-src` 的 `'unsafe-inline'` 僅允許存在於 `/admin` 路徑（Tailwind Play CDN 動態注入 `<style>` 的必要條件），**不得**擴展到 `/`、`/login`、`/download/` 等公開路徑
+- **不得**在任何路徑的 `script-src` 或 `style-src` 中加入 `'unsafe-inline'` — 全站均使用 per-request nonce；admin 的 Tailwind CDN 例外已移除
 - **不得**在任何 HTML 模板中新增無 `nonce` 屬性的 `<script>` 標籤（無 `src`）— 缺少 nonce 的 inline script 會被 `script-src 'nonce-...'` 阻擋，造成 JS 功能中斷
-- **不得**對 `_apply_nonce(html, nonce)` 傳入靜態或可預測的 nonce 字串 — nonce 必須來自 `request.state.csp_nonce`（每請求由 `secrets.token_urlsafe(16)` 生成），重用或可預測的 nonce 使 CSP nonce 保護失效
+- **不得**對 `apply_nonce(html, nonce)` 傳入靜態或可預測的 nonce 字串 — nonce 必須來自 `request.state.csp_nonce`（每請求由 `secrets.token_urlsafe(16)` 生成），重用或可預測的 nonce 使 CSP nonce 保護失效
 - **不得**在 HTML 模板中使用 attribute 形式的 inline event handler（`onclick="…"`、`onchange="…"`、`onmouseover="…"` 等）— CSP Level 3 `script-src 'nonce-*'` 會封鎖所有 attribute event handler（nonce 對 `<script>` 元素有效，對 HTML attribute 無效）；所有事件綁定必須在 `<script nonce="__CSP_NONCE__">` 區塊內以 `addEventListener` 完成；動態生成的元素（如重試按鈕）改用 `data-*` 屬性 + 事件委派（event delegation）
 - **不得**將 `download.html` 下載按鈕改回 `<a href="/api/photo/{code}?dl=1">` — 需透過 JS handler（Web Share API 優先，fallback 為 blob URL）才能在支援 Web Share 的行動瀏覽器（iOS Safari 15+ / Android Chrome 86+）觸發分享選單，讓用戶直接存入相簿；改回 `<a>` 會導致行動端只能下載至檔案管理員
-- **不得**將 `/api/photo/{code}/thumb` 端點改為回傳公開縮圖（`_generate_public_thumbnail`）— 取件頁用戶持有合法取件碼，預覽不應有浮水印；公開縮圖（含浮水印）僅供 Gallery 展示頁；兩個端點的快取路徑分別為 `{filename}.thumb.webp`（無浮水印）和 `pub_{md5}.webp`（含浮水印）
+- **不得**將 `/api/photo/{code}/thumb` 端點改為回傳公開縮圖（`generate_public_thumbnail`）— 取件頁用戶持有合法取件碼，預覽不應有浮水印；公開縮圖（含浮水印）僅供 Gallery 展示頁；兩個端點的快取路徑分別為 `{filename}.thumb.webp`（無浮水印）和 `pub_{md5}.webp`（含浮水印）
 - **不得**移除 `window.matchMedia('(pointer: coarse)').matches` 的 Web Share 前置判斷 — Chrome on Windows 11 支援 `navigator.canShare`，若只判斷 `canShare` 桌機用戶點下載會跳出分享選單而非直接下載；`pointer: coarse` 才是可靠的觸控設備判斷
-- **不得**在 `download.html` 的照片顯示改回 `<canvas>` + blob URL 方案 — `.anim` class 的靜態 `opacity: 0` 與 `.photo-wrap.loading` 的 animation 覆蓋造成元素永久不可見；iOS Safari blob URL → drawImage 亦不穩定；`<img>` + `-webkit-touch-callout: none` + overlay 方案在所有行動瀏覽器均可靠運作
-- **不得**在 `download.html` 的 `<img class="photo-img">` 移除 `-webkit-touch-callout: none` CSS 規則 — 這是阻止 iOS Safari 長按「儲存影像」選單的關鍵；移除後 iOS 用戶可長按直接儲存圖片
+- **不得**在 `download.html` 的照片顯示改回 `<canvas>`，或加回遮罩、`-webkit-touch-callout: none`、右鍵攔截 — 客人必須能長按或按右鍵儲存照片；原圖載入後要取代縮圖（480px），否則長按會存到縮圖
 - **不得**將 `serve_photo_thumb` 改回固定回傳 WebP — iOS 13 及以下的 Safari 不支援 WebP，`Accept` header 中不含 `image/webp`；移除判斷後舊版 iOS 完全無法顯示取件頁照片；必須保留 `if "image/webp" in accept` 邏輯以自動降格為 JPEG
 - **不得**在 `download.html` 的預覽圖載入改回直接 `<img src="/api/photo/{code}/thumb">` — ngrok free tier 對 `<img>` 子資源請求可能回傳 HTML 警告頁，觸發 `onerror`；必須改用 `fetch()` 並帶 `ngrok-skip-browser-warning: 1` header，收到回應後確認 content-type 以 `image/` 開頭才建立 blob URL 並設為 img.src
 - **不得**在 `delete_incoming` / `clear_incoming` 只清除 `.thumb.webp` — 現在 `serve_photo_thumb` 也會產生 `.thumb.jpg`；兩種縮圖快取必須一起清除，否則舊縮圖殘留 `storage/thumbs/`
+- **不得**在 `customer_composite` 移除活動開關檢查、`check_selfie_rate_limit`、單張大小上限或 `_composite_semaphore` — 該端點無認證且為 CPU 密集操作，這些是唯一的資源濫用防線
+- **不得**為合成結果新增公開靜態目錄（`/static/exports`、`/static/qr` 等）— 結果必須寫入 `incoming/` 並以取件碼交付，否則繞過取件碼機制
+- **不得**讓客戶端傳入 LINE userId 觸發 push — 任何人可填他人 ID 濫用 bot；LINE 交付維持「客戶輸入取件碼」流程
+- **不得**繞過 `template_service.photo_groups()` 自行以槽位數計算所需照片數 — 槽位的 `photo` 欄位（或舊資料的 `mirror_rows`）決定幾個框共用一張照片；前後端與 `customer_composite` 必須一致
+- **不得**在 `/app` 相簿上傳於瀏覽器端依槽位比例裁切 — 裁切（`ImageOps.fit`）只在 `composite_service.compose` 進行；客人調整的位置以 `positions` 送出，預覽用 `object-fit: cover` 與 `object-position`，兩者算法相同
+- **不得**在共用平板模式（`?kiosk=1`）保存取件碼或顯示離開自拍頁的連結 — 下一位客人會看到前一位的照片
+- **不得**將 `Permissions-Policy: camera=(self)` 擴展到 `/app` 以外的路徑；目前 middleware 只對 `/app` 放行同源相機，其餘路徑（包括 `/admin`）為 `camera=()`
+- **不得**把列印改回由伺服器直接驅動印表機（子程序 / `os.startfile`）— 目前列印為管理員瀏覽器端 `window.print()`，經 ngrok 遠端也能用，且無伺服器端攻擊面；列印圖片僅透過受 `protect_static_incoming` 保護的 `/static/incoming/` 載入
+- **不得**在模板槽位偵測移除邊緣透明區過濾（與影像邊緣相連、且存在內部透明區時捨棄），否則模板外圍透明區會被誤判為槽位
 - **不得**在 HTML 模板中使用 `style=""` inline attribute — `style-src 'nonce-*'` 封鎖所有 `style=""` HTML attribute；所有樣式必須以具名 CSS class 形式置入 `<style nonce="__CSP_NONCE__">` 區塊；CSSOM API（`element.style.property = value`）不受此限，可安全使用
 - **不得**在任何 HTML 模板新增無 `nonce="__CSP_NONCE__"` 屬性的 `<style>` 元素 — 缺少 nonce 的 `<style>` 會被 `style-src 'nonce-*'` 封鎖，造成樣式失效；動態注入 CSS 改用預埋空 `<style id="..." nonce="__CSP_NONCE__">` + CSSOM `.textContent` 方式
 - **不得**將原本 `style="display:none"` inline attribute 移至 CSS 規則後，仍以 `element.style.display = ''`（空字串）顯示元素 — 空字串只清除 inline style，CSS 規則 `display:none` 仍生效，元素永遠不可見；正確寫法：`element.style.display = 'block'`（或 `'inline'`、`'flex'` 視元素而定）；同理，以 `element.style.display === 'none'` 判斷元素可見性時，若初始狀態由 CSS 而非 inline 控制，應改用 `getComputedStyle(element).display === 'none'`
@@ -240,23 +507,23 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 
 ### 新增管理員功能
 ```python
-# 1. 若需要新的 request body，在 Pydantic 模型區塊加 BaseModel
+# 1. 若需要新的 request body，在 schemas.py 加 BaseModel
 class MyRequest(BaseModel):
     field: str
 
-# 2. 路由加 auth 驗證
-@app.post(f"{API_ADMIN_PREFIX}/my-endpoint", tags=["MyTag"])
-async def my_endpoint(request: MyRequest, pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, str]:
-    _require_auth(pb_session)
+# 2. 在 routes/ 對應檔案加路由與 auth 驗證（router = APIRouter()）
+@router.post(f"{config.API_ADMIN_PREFIX}/my-endpoint", tags=["MyTag"])
+async def my_endpoint(request: schemas.MyRequest, pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, str]:
+    web.require_auth(pb_session)
     # ... 業務邏輯
     return {"message": "成功"}
 ```
 
 ### 新增公開端點（含速率限制）
 ```python
-@app.get("/api/public-thing/{code}", tags=["Public"])
+@router.get("/api/public-thing/{code}", tags=["Public"])
 async def public_thing(code: str, request: Request) -> ...:
-    if not _check_code_rate_limit(_get_client_ip(request)):
+    if not rate_limits.check_code_rate_limit(request_security.get_client_ip(request)):
         raise HTTPException(status_code=429, detail="請求過於頻繁，請稍後再試")
     # ...
 ```
@@ -268,34 +535,37 @@ async def public_thing(code: str, request: Request) -> ...:
 
 ## 前端修改
 
-`templates/` 下的 HTML 是純靜態檔案，Tailwind 和 Axios 從 CDN 載入。沒有建置流程，直接編輯 HTML 即可。
+`templates/` 下的 HTML 是純靜態檔案，第三方 JS 放在 `templates/vendor/`。沒有建置流程，直接編輯檔案即可。
+
+除後台外，樣式和翻譯物件留在各頁 HTML。後台拆在 `templates/admin/`：
+
+- `admin.html` 以單獨一行的標記引用檔案：HTML 寫 `<!-- __PB_INCLUDE__ admin/pages/photos.html -->`，`<style>`／`<script>` 內寫 `/* __PB_INCLUDE__ admin/js/photos.js */`。`web.get_html()` 載入時直接換成檔案內容，瀏覽器收到的仍是單一頁面
+- 所有 `js/*.js` 併在同一個 `<script nonce>` 裡、共用同一個範圍，不是獨立模組：不要寫 `import`／`export`，也不要重複宣告同名函式（測試會檢查）；`const`／`let` 要在使用它的頂層程式之前引用，`init.js` 維持最後
+- 新增檔案要在 `admin.html` 加一行引用（測試會檢查每個檔案剛好引用一次）；翻譯放 `js/i18n.js`，zh-TW 與 en 都要加
+- 測試或工具要讀後台內容時用 `web.get_html("admin.html")`，直接讀檔只會看到外殼
 
 修改前端後，若伺服器已啟動，需設 `RELOAD_ADMIN_HTML=true` 或重啟伺服器（預設會快取 HTML）。
 
-### Axios CDN SRI
+瀏覽器收到的是 `page_minify.py` 壓縮混淆後的版本，用 `RELOAD_ADMIN_HTML=true` 啟動才會看到原始碼。因此：
 
-`login.html` 與 `admin.html` 的 axios `<script>` tag 已鎖定版本與 integrity hash：
+- 每段 `<script>` 會被包進一個函式：不同 `<script>` 之間要共用的東西必須明確寫到 `window`，也不能用函式名稱字串（`fn.name`、`window['名稱']`）找函式
+- 第三方 JS 原樣保留；新增替換標記時沿用 `__PB_` 開頭的註解，否則會被當成一般註解刪掉
+- `tests/` 比對原始碼，`e2e/` 測試壓縮版；修改前端後兩個都要跑
+- 混淆不是安全機制：頁面裡不得放密碼、金鑰或只靠前端擋的權限
 
-```html
-<script src="https://cdn.jsdelivr.net/npm/axios@1.16.1/dist/axios.min.js"
-        integrity="sha384-LEhCeSYMzzIZgXNDqOnt039uBFADh2Yf9gaWTpae2Da9UHXEkW6C95emO9aEKIlp"
-        crossorigin="anonymous"></script>
-```
+### 本地第三方 JS
 
-升級 axios 時必須同步更新兩個 HTML 的 URL 和 hash。計算新 hash 的方式：
+`login.html`、`admin.html` 用 `/* __PB_INCLUDE__ vendor/axios-1.22.0.min.js */` 把 axios 併進頁面，不從 CDN 載入：場地網路擋住或連不到 CDN 時，登入頁會完全沒有反應。
 
-```bash
-curl -s https://cdn.jsdelivr.net/npm/axios@X.Y.Z/dist/axios.min.js | \
-  openssl dgst -sha384 -binary | openssl base64 -A
-```
+升級 axios：從 npm 官方套件取出 `dist/axios.min.js`，確認套件的 integrity，刪掉結尾的 `sourceMappingURL` 註解，以含版本號的檔名放進 `templates/vendor/`，再更新兩個 HTML 的引用並刪除舊檔，最後執行瀏覽器測試。檔名必須是「套件名稱-版本.js」，漏洞檢查靠它判斷版本。
 
 ### CSP 外部資源白名單
 
-目前 `add_security_headers`（`main.py`）CSP 允許的外部來源：
+目前 `add_security_headers`（`middleware.py`）CSP 允許的外部來源：
 
 | 指令 | 允許來源 |
 |------|---------|
-| `script-src` | `cdn.jsdelivr.net`、`cdn.tailwindcss.com` |
+| `script-src` | 無（只允許本站與 nonce） |
 | `style-src` | `fonts.googleapis.com` |
 | `font-src` | `fonts.gstatic.com` |
 
@@ -303,41 +573,34 @@ curl -s https://cdn.jsdelivr.net/npm/axios@X.Y.Z/dist/axios.min.js | \
 
 ---
 
-## CSP Nonce — `script-src` 移除 `unsafe-inline`；`style-src` 按路徑分流（✅ 完成）
+### CSP Nonce
 
-**目標**：移除 `script-src 'unsafe-inline'`（XSS）；在不破壞 admin.html Tailwind CDN 的前提下，盡量限縮 `style-src 'unsafe-inline'` 的範圍。  
-**方案**：script-src 全路徑 nonce；style-src 按 `request.url.path` 分流：
+**目標**：script-src 與 style-src 均使用 per-request nonce，不使用 `'unsafe-inline'`。
+**方案**：所有路徑共用相同的 CSP nonce 策略：
 
 | 路徑 | `style-src` |
 |------|------------|
-| `/admin` | `'unsafe-inline' https://fonts.googleapis.com`（Tailwind Play CDN 動態注入 `<style>` 的必要條件）|
-| 其餘路徑 | `'nonce-{nonce}' https://fonts.googleapis.com`（嚴格 nonce）|
+| 所有頁面 | `'nonce-{nonce}' https://fonts.googleapis.com` |
 
-> **Tailwind Play CDN 根本限制**：Tailwind Play CDN 在瀏覽器中執行時，掃描 DOM class list 並以 JavaScript 動態 `document.head.appendChild(style)` 注入 CSS。這些 `<style>` 元素沒有 nonce，`style-src 'nonce-*'` 會封鎖全部注入，所有 utility class（`flex`、`p-4`、`min-h-screen` 等）失效，layout 完全崩潰。唯一解法是保留 `'unsafe-inline'`，或將 admin.html 完全遷離 Tailwind CDN（成本過高）。
+> `admin.html` 不載入 Tailwind CDN；所需的 layout、typography 和 preflight 樣式由本地 `<style nonce="__CSP_NONCE__">` 提供。編輯或新增動態 class 時，須同步維護該 stylesheet。
 
-> **script-src `unsafe-inline` 移除**（0.4.9）：per-request nonce（`secrets.token_urlsafe(16)`）存入 `request.state.csp_nonce`，路由層呼叫 `_apply_nonce(html, nonce)` 替換 `__CSP_NONCE__` 佔位符，所有無 src 的 `<script>` 標籤加 nonce 屬性，attribute event handler 全數移除改用 `addEventListener`。
+> **script-src `unsafe-inline` 移除**（0.4.9）：per-request nonce（`secrets.token_urlsafe(16)`）存入 `request.state.csp_nonce`，路由層呼叫 `apply_nonce(html, nonce)` 替換 `__CSP_NONCE__` 佔位符，所有無 src 的 `<script>` 標籤加 nonce 屬性，attribute event handler 全數移除改用 `addEventListener`。
 >
-> **style-src 公開路徑 nonce 化**（0.5.x ZAP 修補）：`index.html` 移除 Tailwind Play CDN，所有 4 個模板的 111 個 `style=""` inline attribute 轉換為具名 CSS class 置入 `<style nonce>` 區塊；動態 `@font-face` 注入改用預埋空 `<style id="custom-font-style" nonce>` + CSSOM `.textContent`；middleware 對非 `/admin` 路徑改用 `'nonce-{nonce}'`。
+> **style-src nonce**：目前 6 個頁面模板（`index.html`、`app.html`、`admin.html`、`login.html`、`download.html`、`pickup.html`）均使用 per-request nonce，且不含 `style=""` attribute。動態 `@font-face` 注入使用預埋空 `<style id="custom-font-style" nonce>` + CSSOM `.textContent`。
 
-### Phase 1：後端 Nonce 基礎設施（`main.py`）
+#### Phase 1：後端 Nonce 基礎設施（`middleware.py`、`web.py`）
 
 在 `add_security_headers` middleware 中，於 `call_next` **之前**生成 nonce 並存入 `request.state`：
 
 ```python
-@app.middleware("http")
 async def add_security_headers(request: Request, call_next):
     nonce = secrets.token_urlsafe(16)
     request.state.csp_nonce = nonce
     response = await call_next(request)
-    # /admin keeps unsafe-inline for Tailwind Play CDN; all other paths use nonce
-    if request.url.path == "/admin":
-        style_src = "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
-    else:
-        style_src = f"style-src 'self' 'nonce-{nonce}' https://fonts.googleapis.com; "
     response.headers["Content-Security-Policy"] = (
         "default-src 'self'; "
-        f"script-src 'self' 'nonce-{nonce}' https://cdn.jsdelivr.net https://cdn.tailwindcss.com; "
-        f"{style_src}"
+        f"script-src 'self' 'nonce-{nonce}'; "
+        f"style-src 'self' 'nonce-{nonce}' https://fonts.googleapis.com; "
         "font-src 'self' https://fonts.gstatic.com; "
         "img-src 'self' data: blob:; "
         "connect-src 'self'; "
@@ -350,37 +613,30 @@ async def add_security_headers(request: Request, call_next):
     return response
 ```
 
-新增 helper function（置於 `_html_cache` 附近）：
+`web.py` 的 helper：
 
 ```python
-def _apply_nonce(html: str, nonce: str) -> str:
+def apply_nonce(html: str, nonce: str) -> str:
     return html.replace("__CSP_NONCE__", nonce)
 ```
 
-更新所有頁面路由，於回傳前注入 nonce（`download.html` 需同時處理 `{code}` 替換）：
+頁面路由（`routes/pages.py`、`routes/pickup.py`）於回傳前注入 nonce，`get_html`／`apply_nonce` 來自 `web.py`（`download.html` 需同時處理 `{code}` 替換）：
 
 ```python
-@app.get("/", response_class=HTMLResponse, tags=["Pages"])
-async def get_index(request: Request) -> str:
-    return _apply_nonce(_get_html("index.html"), request.state.csp_nonce)
-
-@app.get("/login", response_class=HTMLResponse, tags=["Pages"])
+# routes/pages.py：router = APIRouter()
+@router.get("/login", response_class=HTMLResponse, tags=["Pages"])
 async def get_login_page(request: Request) -> str:
-    return _apply_nonce(_get_html("login.html"), request.state.csp_nonce)
-
-@app.get("/admin", response_class=HTMLResponse, tags=["Pages"])
-async def get_admin_page(request: Request, pb_session: Optional[str] = Cookie(default=None)) -> Response:
-    if not auth.validate_session(pb_session):
-        return RedirectResponse(url="/login", status_code=302)
-    return HTMLResponse(_apply_nonce(_get_html("admin.html"), request.state.csp_nonce))
+    return web.apply_nonce(web.with_public_theme(web.get_html("login.html")), request.state.csp_nonce)
 
 # download 路由：先 replace nonce，再 replace code
-html = _apply_nonce(_get_html("download.html"), request.state.csp_nonce).replace("{code}", code)
+html = web.apply_nonce(web.get_html("download.html"), request.state.csp_nonce).replace("{code}", code)
 ```
 
 > **注意**：`_html_cache` 快取的是含 `__CSP_NONCE__` 佔位符的模板字串，每次請求的字串替換開銷遠小於磁碟 I/O，快取機制不受影響。
 
-### Phase 2：HTML 模板標記（4 個 template 檔案）
+#### Phase 2：HTML 模板標記（目前 6 個頁面模板）
+
+頁面模板為 `index.html`、`app.html`、`admin.html`、`login.html`、`download.html`、`pickup.html`。所有頁面均使用 `style-src 'nonce-{nonce}'`；相機權限僅由 `Permissions-Policy` 對 `/app` 放行。
 
 所有**無 `src` 屬性**的 `<script>` 加上 `nonce="__CSP_NONCE__"`（受 script-src nonce 強制驗證）；  
 `<style>` 標籤同樣加上 `nonce="__CSP_NONCE__"`（受 style-src nonce 強制驗證）；  
@@ -388,74 +644,67 @@ html = _apply_nonce(_get_html("download.html"), request.state.csp_nonce).replace
 **所有 attribute 形式的 inline event handler（`onclick=`、`onchange=` 等）必須移除**，改為在 `<script nonce>` 區塊以 `addEventListener` 綁定（CSP Level 3 的 nonce 只對 `<script>` 元素有效，attribute handler 同樣被封鎖）：
 
 ```html
-<!-- Before -->
-<script>tailwind.config = { darkMode: 'class' }</script>
-<style> ... </style>
-<script> /* 主 JS */ </script>
-
-<!-- After -->
-<script nonce="__CSP_NONCE__">tailwind.config = { darkMode: 'class' }</script>
+<!-- All inline scripts and styles use the per-response nonce. -->
 <style nonce="__CSP_NONCE__"> ... </style>
 <script nonce="__CSP_NONCE__"> /* 主 JS */ </script>
 ```
 
-帶 `src` 的**外部 CDN script**（Axios、Tailwind）**不需加 nonce**，已由 domain 白名單覆蓋：
+第三方 JS 同樣以 `__PB_INCLUDE__` 併進帶 nonce 的 `<script>`，沒有外部腳本。
 
-```html
-<!-- 不需修改 -->
-<script src="https://cdn.jsdelivr.net/npm/axios@1.16.1/dist/axios.min.js"
-        integrity="sha384-..." crossorigin="anonymous"></script>
-<script src="https://cdn.tailwindcss.com"></script>
-```
-
-### 驗收標準
+#### 驗收標準
 
 - 瀏覽器 Console 無任何 CSP 違規訊息（`Content Security Policy` 開頭的錯誤）
-- 所有頁面功能正常：admin 4-tab、上傳、Gallery、WebSocket 推播
+- 所有頁面功能正常：admin 各頁（活動現場／網站／連線／安全／系統 5 組）、上傳、Gallery、WebSocket 推播
 - `curl -I http://localhost:8000/` 的 `Content-Security-Policy` 響應標頭：`script-src` **不含** `unsafe-inline`；`style-src` **含** `nonce-*`，**不含** `unsafe-inline`
-- `curl -I http://localhost:8000/admin` 的 `Content-Security-Policy` 響應標頭：`script-src` **不含** `unsafe-inline`；`style-src` **含** `unsafe-inline`（/admin 路徑 Tailwind CDN 允許）
+- `curl -I http://localhost:8000/admin` 的 `Content-Security-Policy` 響應標頭：`script-src` 與 `style-src` 均含 `nonce-*`，且均**不含** `unsafe-inline`
 
-### 不應採用的替代方案
+#### 不應採用的替代方案
 
 | 方案 | 捨棄原因 |
 |------|---------|
-| 抽出為外部 `.js` / `.css` 靜態檔 | 需新增 `StaticFiles` mount 且 JS/CSS 與 HTML 緊密耦合，維護負擔大 |
+| 讓瀏覽器另外下載 `.js` / `.css` 靜態檔 | 需新增 `StaticFiles` mount 與版本控管；後台雖拆成多個檔案，仍在伺服器併成一頁送出 |
 | CSP Hash（`sha256-...`）靜態計算 | 每次修改 inline script 都須手動重算 hash，與直接編輯 HTML 的開發流程衝突 |
-| 保留 Tailwind CDN + `style-src 'unsafe-inline'` | CSS injection 風險雖低於 script injection，但 ZAP 仍評為 Medium；已改用移除 Tailwind CDN + nonce 方案消除此警告 |
-| `<meta property="csp-nonce">` 讓 Tailwind CDN 讀取 nonce | Tailwind Play CDN 不支援此機制（測試確認無效），此方案已被排除 |
+| 使用 Tailwind Play CDN | 動態注入的 style 無 per-request nonce；admin 已改用本地 CSS，不再需要放寬 CSP |
+| `<meta property="csp-nonce">` 讓 Tailwind CDN 讀取 nonce | Tailwind Play CDN 不支援此機制（測試確認無效）；admin 已移除 CDN |
 
 ---
 
-## 深/淺色模式
+### 深色與淺色模式
 
-**admin.html：已完整實作** | login.html / download.html / index.html：尚未擴展
+**admin.html：已完整實作** | **app.html / pickup.html / download.html：前台共用片段** | index.html：本身即為深色設計，不切換 | login.html：尚未擴展
 
-### 設計決策
+#### admin.html
 - CSS 自訂屬性（variables）方案：在 `:root` 定義 `--wa-cream`、`--wa-gray`、`--wa-light`、`--bg-card`、`--bg-input`、`--border`、`--text-main`、`--shadow-sm` 等 token；深色模式套用 `[data-theme="dark"]` selector 覆寫
-- 偏好以 `localStorage.getItem('pb-theme')` 持久化（`"light"` / `"dark"`，預設 `"light"`）
-- `html` 元素加 `data-theme="light"` 初始屬性；JS 啟動時讀 localStorage 覆寫
-
-### 規則
+- 偏好以 `pbStore` 的 `pb-theme` 持久化（`"light"` / `"dark"`），沒有選過時跟隨裝置；登入頁以 `<html data-theme-key="pb-theme">` 共用同一個設定
 - 切換按鈕（`.btn-icon`）放在 admin header 右上角，登出按鈕左側
-- 不引入額外函式庫；`document.documentElement.setAttribute('data-theme', theme)` 套用
-- Tailwind CDN 版本設定 `darkMode: 'class'`，但實際顏色全部走 CSS variables，Tailwind 只負責 layout utilities
 
-### 擴展到其他頁面
-複製 `:root` / `[data-theme="dark"]` token block 與 `toggleTheme()` 函數到目標頁面即可。login / download 目前無需 dark mode。
+#### 前台（自拍 `/app`、取件 `/pickup`、照片 `/download/{code}`）
+- 共用片段 `templates/partials/public_theme.html`：頁面 `<head>` 放 `<!-- __PB_PUBLIC_THEME__ -->`（`config.PUBLIC_THEME_PLACEHOLDER`），路由以 `with_public_theme()` 換成片段後再 `apply_nonce()`；片段內的 `<style>`／`<script>` 也用 `__CSP_NONCE__`
+- 預設跟隨裝置 `prefers-color-scheme`；右上角固定按鈕手動切換，存在 `localStorage('pb-public-theme')`（與後台 `pb-theme` 分開，避免後台預設的 light 蓋掉訪客裝置設定）；選回與裝置相同的模式時刪除記錄，回到跟隨裝置
+- 片段在 `<head>` 同步執行，頁面畫出前就設定 `data-theme`，避免閃白；同時更新 `color-scheme` 與 `theme-color`
+- 頁面樣式只用 token：`--pb-bg`、`--pb-ink`（RGB 三值，寫成 `rgba(var(--pb-ink), a)`）、`--pb-on-ink`、`--pb-surface`、`--pb-input-bg`、`--pb-muted`、`--pb-error`／`--pb-error-rgb`、`--pb-shadow`；wa-blue 裝飾色兩種模式相同
+- QR code 維持白底黑碼（掃描可靠度），相機預覽底色固定深色
+- 首頁（底圖 + 深色遮罩 + 雪花，照片集也是深底）本來就是深色，不插入片段；若日後做淺色版，雪花與積雪顏色需一起調整
+
+#### 規則
+- 讀寫瀏覽器儲存一律用 `pbStore.get/set/remove`，不直接用 `localStorage`
+- 小字用 `--text-sub`（後台）或 `--pb-muted`（前台），警告與錯誤用 `--warn-text`、`--danger-text`、`--pb-error`；不用 `#b8c5d6` 當文字顏色
+- 不引入額外函式庫；`document.documentElement.setAttribute('data-theme', theme)` 套用
+- 顏色與 layout 均由頁面內 CSS variables 和具名 class 管理，不載入 Tailwind CDN
 
 ---
 
-## 多語系 i18n
+### 多語系 i18n
 
-**全頁面已完整實作**（admin / login / index / download）
+**全頁面已完整實作**（admin / login / index / app / download）
 
-### 設計決策
+#### 設計決策
 - 純 JS 方案：在 HTML `<script>` 中定義 `const TRANSLATIONS = { 'zh-TW': {...}, 'en': {...} }`
 - 以 `data-i18n="key"` 屬性標記需翻譯的靜態元素；`t(key)` 函數取值，`applyLang(lang)` 統一刷新
 - 支援語言：**正體中文（zh-TW）** 和 **英文（en）**
-- 語言切換按鈕（`.btn-icon`）僅在 **admin.html** header 右上角，供管理員手動切換
+- 語言切換按鈕在 **admin.html** header 右上角（`.btn-icon`，供管理員切換），以及共用平板的自拍頁左上角（`#btn-lang`）
 
-#### 語言偵測優先序（login / index / download）
+##### 語言偵測優先序（login / index / download）
 ```
 localStorage('pb-lang')          ← 有值（管理員在 admin 切換過）則直接使用
          ↓ 否則
@@ -463,27 +712,49 @@ navigator.language               ← zh 開頭 → 'zh-TW'；其餘 → 'en'
 ```
 偵測結果會寫回 `localStorage`，之後該裝置的所有頁面保持一致語系。
 
-### 規則
-- 翻譯物件在各 HTML 的 `<script>` 區塊，不用外部 JSON 或 i18n 函式庫
+#### 規則
+- 翻譯物件在各 HTML 的 `<script>` 區塊（後台在 `admin/js/i18n.js`），不用外部 JSON 或 i18n 函式庫
 - 動態產生的 DOM（renderIncomingCard、renderAccounts 等）需在產生時呼叫 `t(key)` 取當前語系字串
 - `config.py` 不需改動（後端 message 字串語言由前端決定是否顯示）
 - login / index / download 的 `applyLang` 為簡化版（純 `textContent` 賦值），無需處理 placeholder / optgroup
-- download.html 額外支援 `data-i18n-alt` 屬性（用於 `<img alt>`）
-- login / index / download **不得**加回手動切換按鈕（設計決策：這三頁是訪客頁面，語言應自動符合裝置設定）
+- app.html / download.html 額外支援 `data-i18n-alt` 屬性（用於 `<img alt>`）
+- login / index / pickup / download 與客人手機上的 `/app` **不得**加回手動切換按鈕；只有共用平板（`/app?kiosk=1`）有（設計決策：訪客頁面的語言應自動符合裝置設定，共用平板無法代表每位客人）
 
 ---
 
-## 前端視覺語言（共用設計元素）
+### 前端視覺語言
 
 以下元件在 admin / login / download 頁面保持一致，新增頁面或修改前端時應遵循：
 
 | 元件 | 說明 |
 |------|------|
-| `.frame-corner` | 四個角的裝飾線框；`position: absolute`，用 `::before` / `::after` 繪製 L 型 |
-| `.vert-label` | 垂直排列的裝飾文字；`writing-mode: vertical-rl`，字重 300，低對比 |
+| `.frame-corner` | 四個角的裝飾線框（login / download）；`position: absolute`，用 `::before` / `::after` 繪製 L 型 |
+| `.vert-label` | 垂直排列的裝飾文字（login / download）；`writing-mode: vertical-rl`，字重 300，低對比 |
 | Noto Sans JP | 字重引入 100 / 200 / 300 / 400；標題用 100，一般文字用 300 |
 | `fadeUp` animation | `.anim .d1`–`.d5` 依序延遲淡入；admin 各區塊使用 |
-| 色調 | `#b8c5d6`（wa-blue）為主強調色；主文字 `#2b2b2b`；背景 `#f5f5f0` |
+| 色調 | `#b8c5d6`（wa-blue）為主強調色（底色與線條，不當文字顏色）；主文字 `#2b2b2b`；背景 `#f5f5f0` |
+
+窄螢幕可隱藏裝飾，避免壓住內容。
+
+### 管理後台版面
+
+後台是「左側選單 + 一次顯示一頁」（每頁一個檔案 `admin/pages/<id>.html`，行為在 `admin/js/`）：選單分 5 組（活動現場／網站／連線／安全／系統），每個 `<section class="admin-page" id="page-<id>">` 只放同一件事的卡片，網址 `#<id>`。手機（≤760px）側欄變成頂部列，選單改用 `#navSelect` 下拉。新增功能時：
+
+- **放哪裡**：先找既有頁面；真的是新主題才新增頁面，同時在側欄對應分類的 `.nav-section` 內加 `.nav-item`，並在 `#navSelect` 的 `<option>` 與 `nav.<id>` 翻譯各加一筆。舊網址別名放在 `PAGE_ALIASES`（例如 `#system` → `#perf`）。
+- **卡片結構**：`.wa-card` > `.card-head`（`.card-title-group` 內含 `.card-title`；`.card-desc` 只放動態狀態或數量，例如連線狀態、照片張數，**頁面標題與卡片標題下不放說明文字**，必要提醒寫在卡片內容裡；右側可放狀態或按鈕）> 內容 `px-5 pb-5`。儲存按鈕所在的列加 `.card-actions`：會靠右、主要按鈕排最後，並自動顯示「有 N 項變更尚未儲存」（來自 `trackFormGroup` 追蹤的欄位）。
+- **權限**：只有 admin 能用的卡片預設加 `hidden`，在 `loadAccounts()` 依權限切換；整頁卡片都隱藏時，選單項目會自動隱藏（`updateNavVisibility()`）。
+- **需要密碼的操作**一律在按下後用 `confirmAction(message, { requirePassword: true })` 跳視窗，不要在卡片裡放密碼欄位。
+- **確認視窗**：`confirmAction(message, { accept, danger, cancel, extra })`；`accept` 寫明動作（「刪除 6 張照片」，不寫「確定」），刪除類加 `danger: true`，會預設停在「取消」。
+- **訊息**：成功操作都用 `showToast(文字)`；失敗用 `showToast(t('err.…') + errorText(err), 'error')`，不要自己讀 `err.response`。複製一律用 `copyText(文字, 元素)`，瀏覽器不支援時會選取該元素。
+- **讀取設定**：在 `LOAD_BLOCKS` 登記重新讀取的函式與要停用的區塊，讀完呼叫 `setLoadState(key, 'ready')`，失敗呼叫 `'failed'`。`init.js` 先綁事件、最後才讀取，新增的事件不要放在讀取之後。
+- **字數上限**：欄位加 `data-limit="N"`（儲存時會去掉前後空白的再加 `data-limit-trim`）與 `data-limit-save="<按鈕 id>"`，會顯示字數並在超過時停用按鈕；不要用 `maxlength` 默默切掉。後端同時用 `web.check_length()`。
+- **上傳**：照片與圖片用 `enqueueUploads(files, url, onDone)` 顯示進度；其他上傳用 `trackTransfer(request)` 包起來，關閉分頁前才會提醒。
+- **整頁視窗**：新增 `<dialog>` 時在 `closeOpenDialog()`（`navigation.js`）登記，按上一頁才會只關閉視窗。
+- **模板編輯器的復原**：改動 `_ed` 的相片框或名稱後要呼叫 `_edChanged()`，由 `_edCommit()` 存成一步；直接改資料不呼叫，復原會跳過那次修改。
+- **模板編輯器的觸控**：只有已選取的相片框與控點設 `touch-action: none`；整個畫布都設會讓手機無法捲動頁面。
+- **輪詢**（效能、日誌）只在該頁顯示時進行：用 `isPageActive('<id>')` 判斷，切頁時由 `onPageShown()` 觸發。
+- **總覽**從各頁已載入的資料彙整（`setOverview({...})`），不要為總覽另外打 API；唯一例外是 `/api/admin/storage-status`（沒有其他頁面載入這項資料）。
+- **手機版（≤760px）**：按鈕文字一律不換行；按鈕至少 44px 高、輸入框 16px 字（iPhone 點進去才不會放大畫面）；確認與改密碼視窗維持畫面置中（使用者不要底部彈出）。新增按鈕列時加上對應 class：標題列右側按鈕群 `.card-head-actions`（換到標題下方一排等寬）、一排按鈕 `.btn-row`（等寬平分）、單獨一顆 `.m-full`（撐滿）、文字＋按鈕並排 `.m-stack`（改上下排）、標籤＋欄位 `.field-row`（標籤在上）、兩欄表單 `.m-one-col`。`.card-actions` 在手機上會自動平分。改完用 375／390 寬截圖確認。
 
 ---
 
@@ -491,6 +762,6 @@ navigator.language               ← zh 開頭 → 'zh-TW'；其餘 → 'en'
 
 - **不需要** migrations — 沒有資料庫，所有資料存在 JSON 文件
 - **不需要** 安裝 bcrypt / argon2 — 已用 Python 內建 `hashlib.pbkdf2_hmac`
-- **不需要** 前端建置工具 — Tailwind 透過 CDN 載入
-- **不需要** Docker — 設計為 Windows 單機直接執行
+- **不需要** 前端建置工具 — 直接維護 HTML、CSS 與 JavaScript；後台的檔案由 `web.get_html()` 併成一頁
+- **不需要** Docker — 設計為單機（Windows / Linux）直接執行
 - **不需要** i18n 函式庫（i18next 等）— 純 JS 翻譯物件即可

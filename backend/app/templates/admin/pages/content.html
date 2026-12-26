@@ -1,0 +1,112 @@
+    <section id="page-content" class="admin-page" data-page="content" data-group="site">
+        <!-- ▸ 首頁文字 -->
+        <div id="indexTextCard" class="wa-card">
+            <div class="card-head">
+                <div class="card-title-group">
+                    <span class="card-title" data-i18n="idxtext.title">首頁文字</span>
+                </div>
+            </div>
+            <div>
+                <div class="px-5 pb-5 space-y-3">
+                    <div class="pt-4 space-y-3">
+                        <div>
+                            <label class="block text-xs text-sub font-light mb-1" data-i18n="idxtext.main">主標題</label>
+                            <input type="text" id="idxMainTitle" data-limit="30" data-limit-trim data-limit-save="saveIndexTextBtn" class="wa-input">
+                        </div>
+                        <div>
+                            <label class="block text-xs text-sub font-light mb-1" data-i18n="idxtext.sub">副標題</label>
+                            <input type="text" id="idxSubtitle" data-limit="30" data-limit-trim data-limit-save="saveIndexTextBtn" class="wa-input">
+                        </div>
+                        <div>
+                            <label class="block text-xs text-sub font-light mb-1" data-i18n="idxtext.middle">中段文字</label>
+                            <input type="text" id="idxMiddleText" data-limit="60" data-limit-trim data-limit-save="saveIndexTextBtn" class="wa-input">
+                        </div>
+                        <div>
+                            <label class="block text-xs text-sub font-light mb-1" data-i18n="idxtext.font">字型</label>
+                            <select id="idxFont" class="wa-select">
+                                <optgroup label="Google Fonts">
+                                    <option value="Noto Sans JP">Noto Sans JP — 現代無襯線</option>
+                                    <option value="Noto Serif JP">Noto Serif JP — 典雅有襯線</option>
+                                    <option value="M PLUS Rounded 1c">M PLUS Rounded 1c — 圓體</option>
+                                    <option value="Zen Kaku Gothic New">Zen Kaku Gothic New — 方形現代</option>
+                                    <option value="Shippori Mincho">Shippori Mincho — 傳統明朝</option>
+                                </optgroup>
+                                <optgroup id="customFontOptgroup" data-i18n-optgroup="idxtext.customFontGroup">自訂字型</optgroup>
+                            </select>
+                        </div>
+                        <div>
+                            <label for="idxSnowEffect" class="block text-xs text-sub font-light mb-1" data-i18n="idxtext.snow">聖誕雪花特效</label>
+                            <select id="idxSnowEffect" class="wa-select">
+                                <option value="auto" data-i18n="idxtext.snowAuto">自動（12/1～1/6 顯示）</option>
+                                <option value="on" data-i18n="idxtext.snowOn">一律開啟</option>
+                                <option value="off" data-i18n="idxtext.snowOff">關閉</option>
+                            </select>
+                        </div>
+                        <div class="flex items-center gap-2 card-actions">
+                            <button id="saveIndexTextBtn" class="btn-primary" data-i18n="btn.saveApply">儲存並套用</button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- ▸ 系統公告 -->
+        <div id="announcementCard" class="wa-card">
+            <div class="card-head">
+                <div class="card-title-group">
+                    <span class="card-title" data-i18n="announcement.title">系統公告</span>
+                </div>
+            </div>
+            <div class="px-5 pb-5 space-y-4">
+                <div class="flex items-center justify-between gap-4 pt-4">
+                    <label for="announcementEnabled" class="text-sm font-light text-wa-gray" data-i18n="announcement.enable">顯示公告</label>
+                    <label class="toggle-switch">
+                        <input type="checkbox" id="announcementEnabled">
+                        <span class="toggle-slider"></span>
+                    </label>
+                </div>
+                <div class="space-y-1.5">
+                    <label for="announcementContent" class="block text-xs text-sub font-light" data-i18n="announcement.content">公告內容（Markdown）</label>
+                    <textarea id="announcementContent" class="wa-input w-full" rows="6" data-limit="800" data-limit-save="saveAnnouncementBtn"
+                              data-i18n="announcement.placeholder"
+                              placeholder="輸入公告，可使用 Markdown 語法"></textarea>
+                    <span class="block text-xs text-sub font-light" data-i18n="announcement.hint">支援 CommonMark 與表格等擴充格式。</span>
+                </div>
+                <div class="flex items-center gap-3 card-actions">
+                    <button id="saveAnnouncementBtn" class="btn-primary" data-i18n="btn.saveApply">儲存並套用</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- ▸ 公開相簿 -->
+        <div id="galleryCard" class="wa-card">
+            <div class="card-head">
+                <div class="card-title-group">
+                    <span class="card-title" data-i18n="gallery.title">公開相簿</span>
+                </div>
+            </div>
+            <div>
+                <div class="px-5 pb-5 space-y-4">
+                    <div class="flex items-center justify-between pt-4">
+                        <div>
+                            <span class="text-sm font-light text-wa-gray" data-i18n="gallery.enable">在首頁顯示公開相簿</span>
+                            <span class="block text-xs text-sub font-light mt-0.5" data-i18n="gallery.enableHint">開啟後所有照片（含客人自拍）都會以浮水印縮圖公開在首頁，任何人都看得到；請先向來賓告知。個別照片可在「照片」頁設為不公開。</span>
+                        </div>
+                        <label class="toggle-switch">
+                            <input type="checkbox" id="galleryEnabled">
+                            <span class="toggle-slider"></span>
+                        </label>
+                    </div>
+                    <div class="space-y-1.5">
+                        <label class="text-xs text-sub font-light" data-i18n="gallery.watermark">浮水印文字</label>
+                        <input id="galleryWatermark" type="text" class="wa-input w-full" data-limit="40" data-limit-trim data-limit-save="saveGalleryBtn"
+                               placeholder="風嶺拍貼機">
+                        <span class="block text-xs text-sub font-light" data-i18n="gallery.watermarkHint">顯示在公開相簿的縮圖上</span>
+                    </div>
+                    <div class="flex items-center gap-3 card-actions">
+                        <button id="saveGalleryBtn" class="btn-primary" data-i18n="btn.saveApply">儲存並套用</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </section>

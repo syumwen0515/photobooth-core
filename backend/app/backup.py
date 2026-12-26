@@ -1,0 +1,603 @@
+import argparse
+import hashlib
+import json
+import os
+import secrets
+import shutil
+import stat
+import tempfile
+import time
+import zipfile
+from datetime import datetime, timezone
+from pathlib import Path, PurePosixPath
+from typing import Any, BinaryIO, Callable, Optional
+
+from app.backup_crypto import (
+    BackupKeyError,
+    EncryptingWriter,
+    decrypt_file,
+    is_encrypted_file,
+    new_backup_key,
+)
+from app.config import BACKUP_KEY_FILE_EXTENSION, BACKUP_SENSITIVE_FILES, STORAGE_DIR
+from app.persistence import DAMAGED_DIR_NAME
+
+_MANIFEST_PATH = ".photobooth-backup/manifest.json"
+_FORMAT_VERSION = 1
+_CHUNK_SIZE = 1024 * 1024
+# 每個檔案約 150～200 bytes，足夠十幾萬個檔案；建立時先檢查，還原時用來擋下異常的清單
+_MAX_MANIFEST_BYTES = 32 * 1024 * 1024
+_RESTORE_SPACE_MARGIN_BYTES = 64 * 1024 * 1024
+_ZIP64_THRESHOLD_BYTES = 1024 * 1024 * 1024
+_SWAP_RETRIES = 5
+_SWAP_RETRY_DELAY_SECONDS = 0.5
+
+
+def restore_location_problem(storage_dir: Path = STORAGE_DIR) -> str | None:
+    """還原需要在 storage 的上一層建立暫存並把 storage 整個換掉；做不到時回傳原因，可以時回傳 None。"""
+    storage_dir = storage_dir.resolve()
+    parent = storage_dir.parent
+    if storage_dir.exists() and os.path.ismount(storage_dir):
+        return (
+            f"{storage_dir} 是掛載點，無法整個替換，還原會失敗。"
+            "請改為掛載上一層目錄，再讓 storage 指向其中的子目錄（見 deploy/README.md 2.3 節）"
+        )
+    if not parent.is_dir() or not os.access(parent, os.W_OK | os.X_OK):
+        return (
+            f"服務帳號無法寫入 storage 的上一層目錄 {parent}，備份還原會失敗。"
+            "請把 storage 放在服務帳號可寫的目錄中（見 deploy/README.md 2.3 節）"
+        )
+    return None
+
+
+def format_size(size: int) -> str:
+    value = float(size)
+    for unit in ("B", "KB", "MB", "GB"):
+        if value < 1024:
+            break
+        value /= 1024
+    else:
+        unit = "TB"
+    return f"{value:.0f} {unit}" if unit == "B" else f"{value:.1f} {unit}"
+
+
+def space_problem(directory: Path, required: int, action: str) -> str | None:
+    """空間不足時回傳寫明需要與剩餘容量的說明。"""
+    free = shutil.disk_usage(directory).free
+    if free >= required:
+        return None
+    return f"磁碟空間不足，{action}：需要約 {format_size(required)}，目前剩下 {format_size(free)}"
+
+
+def restore_space_needed(archive_size: int, content_size: int) -> int:
+    """還原時還要多少空間：解密後的 ZIP 與解壓後的檔案會同時存在。
+
+    上傳的備份檔與目前的 storage（還原後只是改名保留）已經佔用空間，不需要再計算。
+    """
+    return archive_size + content_size + _RESTORE_SPACE_MARGIN_BYTES
+
+
+def upload_space_problem(archive_size: int, work_dir: Path, storage_dir: Path, margin: int) -> str | None:
+    """上傳前檢查：備份檔、驗證與還原時的解密檔、解壓後的檔案，大小都和備份檔差不多。"""
+    storage_parent = storage_dir.resolve().parent
+    if os.stat(work_dir).st_dev == os.stat(storage_parent).st_dev:
+        return space_problem(storage_parent, archive_size * 3 + margin, "無法還原這份備份")
+    return (
+        space_problem(work_dir, archive_size * 2 + margin, "無法上傳這份備份")
+        or space_problem(storage_parent, archive_size * 2 + margin, "無法還原這份備份")
+    )
+
+
+def _is_within(path: Path, parent: Path) -> bool:
+    try:
+        path.relative_to(parent)
+        return True
+    except ValueError:
+        return False
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        while chunk := source.read(_CHUNK_SIZE):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+ProgressCallback = Callable[[int, int], None]
+
+
+def collect_backup_files(storage_dir: Path = STORAGE_DIR, include_sensitive: bool = True) -> tuple[list[Path], list[str]]:
+    """列出要備份的檔案，回傳 (檔案清單, 因不含敏感資料而排除的相對路徑)。"""
+    storage_dir = storage_dir.resolve()
+    if not storage_dir.is_dir():
+        raise ValueError("找不到 storage 資料目錄")
+    paths = list(storage_dir.rglob("*"))
+    if any(path.is_symlink() for path in paths):
+        raise ValueError("storage 含有 symbolic link，請先檢查後再備份")
+    files = []
+    excluded = []
+    for path in sorted(paths):
+        if not path.is_file():
+            continue
+        relative = path.relative_to(storage_dir)
+        name = relative.as_posix()
+        if "thumbs" in relative.parts or relative.parts[0] == DAMAGED_DIR_NAME or name == _MANIFEST_PATH or path.suffix == ".tmp":
+            continue
+        if not include_sensitive and name in BACKUP_SENSITIVE_FILES:
+            excluded.append(name)
+            continue
+        _validate_member(zipfile.ZipInfo(name))
+        files.append(path)
+    return files, excluded
+
+
+def _total_size(files: list[Path]) -> int:
+    total = 0
+    for path in files:
+        try:
+            total += path.stat().st_size
+        except FileNotFoundError:
+            pass
+    return total
+
+
+def _encode_manifest(records: dict[str, Any], excluded: list[str], include_sensitive: bool) -> tuple[dict[str, Any], bytes]:
+    manifest: dict[str, Any] = {
+        "format_version": _FORMAT_VERSION,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "includes_sensitive": include_sensitive,
+        "excluded_sensitive": excluded,
+        "files": records,
+    }
+    return manifest, json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8")
+
+
+def _check_file_count(storage_dir: Path, files: list[Path], excluded: list[str], include_sensitive: bool) -> None:
+    """驗證清單太大時無法還原：開始寫入前就先用同樣長度的內容算出大小。"""
+    record = {"size": 10 ** 12, "sha256": "0" * 64}
+    records = {path.relative_to(storage_dir).as_posix(): record for path in files}
+    if len(_encode_manifest(records, excluded, include_sensitive)[1]) > _MAX_MANIFEST_BYTES:
+        raise ValueError(f"檔案太多（{len(files)} 個），超過一份備份的上限；請先把部分照片移到其他地方或刪除，再建立備份")
+
+
+def _write_archive(
+    sink: BinaryIO,
+    storage_dir: Path,
+    files: list[Path],
+    excluded: list[str],
+    include_sensitive: bool,
+    progress: Optional[ProgressCallback] = None,
+) -> dict[str, Any]:
+    """以單次讀取同時寫入 ZIP 與計算 SHA-256，避免檔案在兩次讀取間改變造成清單不符。"""
+    total = _total_size(files)
+    done = 0
+    records: dict[str, Any] = {}
+    with zipfile.ZipFile(sink, "w", compression=zipfile.ZIP_STORED) as archive:
+        for path in files:
+            name = path.relative_to(storage_dir).as_posix()
+            try:
+                source = path.open("rb")
+            except FileNotFoundError:
+                continue  # 備份期間被刪除的照片直接略過
+            with source:
+                stat_result = os.fstat(source.fileno())
+                info = zipfile.ZipInfo(
+                    name, date_time=time.localtime(stat_result.st_mtime)[:6],
+                )
+                info.compress_type = zipfile.ZIP_STORED
+                digest = hashlib.sha256()
+                size = 0
+                with archive.open(info, "w", force_zip64=stat_result.st_size > _ZIP64_THRESHOLD_BYTES) as output:
+                    while chunk := source.read(_CHUNK_SIZE):
+                        output.write(chunk)
+                        digest.update(chunk)
+                        size += len(chunk)
+                        done += len(chunk)
+                        if progress:
+                            progress(done, max(total, done))
+            records[name] = {"size": size, "sha256": digest.hexdigest()}
+        manifest, manifest_bytes = _encode_manifest(records, excluded, include_sensitive)
+        archive.writestr(_MANIFEST_PATH, manifest_bytes)
+    return manifest
+
+
+def create_backup(
+    destination: Path,
+    storage_dir: Path = STORAGE_DIR,
+    *,
+    encryption_key: Optional[bytes] = None,
+    include_sensitive: bool = True,
+    progress: Optional[ProgressCallback] = None,
+) -> Path:
+    """建立備份。提供 encryption_key 時輸出 AES-256-GCM 串流加密檔，明文不落盤。"""
+    storage_dir = storage_dir.resolve()
+    destination = destination.resolve()
+    if not storage_dir.is_dir():
+        raise ValueError("找不到 storage 資料目錄")
+    if _is_within(destination, storage_dir):
+        raise ValueError("備份檔必須儲存在 storage 目錄之外")
+    files, excluded = collect_backup_files(storage_dir, include_sensitive)
+    _check_file_count(storage_dir, files, excluded, include_sensitive)
+
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temporary_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            dir=destination.parent,
+            prefix=f".{destination.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as temporary_file:
+            temporary_path = Path(temporary_file.name)
+            os.chmod(temporary_path, 0o600)
+            if encryption_key is None:
+                _write_archive(temporary_file, storage_dir, files, excluded, include_sensitive, progress)
+            else:
+                with EncryptingWriter(temporary_file, encryption_key) as writer:
+                    _write_archive(writer, storage_dir, files, excluded, include_sensitive, progress)
+            temporary_file.flush()
+            os.fsync(temporary_file.fileno())
+        os.replace(temporary_path, destination)
+    finally:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
+    return destination
+
+
+# Windows 上「\\」是路徑分隔、「:」代表磁碟機或資料流；在 Linux 是合法檔名（例如相機的 IMG 12:30.jpg）
+_RESERVED_NAME_CHARS = "\\:" if os.name == "nt" else ""
+
+
+def _validate_member(info: zipfile.ZipInfo) -> PurePosixPath:
+    name = info.filename
+    path = PurePosixPath(name)
+    raw_parts = name.split("/")
+    mode = info.external_attr >> 16
+    if (
+        info.is_dir()
+        or not name
+        or any(char in name for char in _RESERVED_NAME_CHARS)
+        or "\x00" in name
+        or path.is_absolute()
+        or any(part in ("", ".", "..") for part in raw_parts)
+        or (mode and stat.S_ISLNK(mode))
+    ):
+        raise ValueError(f"備份包含不安全的路徑: {name!r}")
+    return path
+
+
+def _read_manifest(archive: zipfile.ZipFile) -> dict[str, Any]:
+    try:
+        info = archive.getinfo(_MANIFEST_PATH)
+    except KeyError as exc:
+        raise ValueError("備份缺少驗證清單") from exc
+    if info.file_size > _MAX_MANIFEST_BYTES:
+        raise ValueError("備份驗證清單過大")
+    try:
+        manifest = json.loads(archive.read(info).decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError, OSError) as exc:
+        raise ValueError("備份驗證清單格式錯誤") from exc
+    if (
+        not isinstance(manifest, dict)
+        or manifest.get("format_version") != _FORMAT_VERSION
+        or not isinstance(manifest.get("files"), dict)
+    ):
+        raise ValueError("不支援的備份格式")
+    return manifest
+
+
+def restore_backup(
+    archive_path: Path,
+    storage_dir: Path = STORAGE_DIR,
+    *,
+    encryption_key: Optional[bytes] = None,
+    require_encrypted: bool = False,
+) -> Path | None:
+    """驗證並還原備份；加密備份會先完整解密驗證，任何修改都會在替換 storage 前被拒絕。"""
+    storage_dir = storage_dir.resolve()
+    archive_path = archive_path.resolve()
+    if _is_within(archive_path, storage_dir):
+        raise ValueError("備份檔必須位於 storage 目錄之外")
+    if not archive_path.is_file():
+        raise ValueError("找不到備份檔")
+    if not is_encrypted_file(archive_path):
+        if require_encrypted:
+            raise ValueError("只接受由後台或 --encrypt 建立的加密備份（.pbbak）")
+        return _restore_archive(archive_path, storage_dir)
+    if encryption_key is None:
+        raise BackupKeyError("這是加密備份，需要提供建立備份時一起產生的金鑰檔")
+    if problem := restore_location_problem(storage_dir):
+        raise ValueError(problem)
+
+    storage_dir.parent.mkdir(parents=True, exist_ok=True)
+    encrypted_size = archive_path.stat().st_size
+    if problem := space_problem(storage_dir.parent, restore_space_needed(encrypted_size, encrypted_size), "無法安全還原"):
+        raise ValueError(problem)
+    decrypted = storage_dir.parent / f".{storage_dir.name}-restore-{secrets.token_hex(8)}.zip"
+    try:
+        decrypt_file(archive_path, decrypted, encryption_key)
+        return _restore_archive(decrypted, storage_dir)
+    finally:
+        decrypted.unlink(missing_ok=True)
+
+
+def _validate_archive(archive: zipfile.ZipFile) -> tuple[dict[str, zipfile.ZipInfo], dict[str, Any], set[str]]:
+    """檢查路徑安全、重複項目與驗證清單一致性（不解壓縮）。"""
+    members: dict[str, zipfile.ZipInfo] = {}
+    for info in archive.infolist():
+        _validate_member(info)
+        if info.filename in members:
+            raise ValueError(f"備份包含重複檔案: {info.filename}")
+        members[info.filename] = info
+    manifest = _read_manifest(archive)
+    expected_files = manifest["files"]
+    archive_files = set(members) - {_MANIFEST_PATH}
+    if archive_files != set(expected_files):
+        raise ValueError("備份檔案清單與驗證清單不符")
+    for name in archive_files:
+        record = expected_files[name]
+        if (
+            not isinstance(record, dict)
+            or not isinstance(record.get("size"), int)
+            or record["size"] != members[name].file_size
+            or not isinstance(record.get("sha256"), str)
+        ):
+            raise ValueError(f"備份檔案中繼資料錯誤: {name}")
+    return members, manifest, archive_files
+
+
+def summarize_manifest(manifest: dict[str, Any]) -> dict[str, Any]:
+    files = manifest["files"]
+    photos = [name for name in files if name.startswith("incoming/")]
+    return {
+        "created_at": manifest.get("created_at") if isinstance(manifest.get("created_at"), str) else None,
+        "file_count": len(files),
+        "photo_count": len(photos),
+        "total_bytes": sum(record["size"] for record in files.values()),
+        "includes_sensitive": manifest.get("includes_sensitive") is not False,
+        "sensitive_files": sorted(name for name in files if name in BACKUP_SENSITIVE_FILES),
+    }
+
+
+def inspect_backup(archive_path: Path, encryption_key: bytes, work_dir: Path) -> dict[str, Any]:
+    """完整解密並驗證加密備份，回傳摘要；不改動 storage。只接受加密備份。"""
+    archive_path = archive_path.resolve()
+    if not is_encrypted_file(archive_path):
+        raise ValueError("只接受由後台或 --encrypt 建立的加密備份（.pbbak）")
+    work_dir.mkdir(parents=True, exist_ok=True)
+    if problem := space_problem(work_dir, archive_path.stat().st_size + _RESTORE_SPACE_MARGIN_BYTES, "無法驗證備份"):
+        raise ValueError(problem)
+    decrypted = work_dir / f".inspect-{secrets.token_hex(8)}.zip"
+    try:
+        decrypt_file(archive_path, decrypted, encryption_key)
+        try:
+            with zipfile.ZipFile(decrypted, "r") as archive:
+                _, manifest, _ = _validate_archive(archive)
+        except zipfile.BadZipFile as exc:
+            raise ValueError("備份內容格式錯誤") from exc
+        return summarize_manifest(manifest)
+    finally:
+        decrypted.unlink(missing_ok=True)
+
+
+def _replace_with_retry(source: Path, destination: Path) -> None:
+    # Windows 上防毒軟體或剛關閉的檔案控制代碼可能短暫鎖住目錄
+    for attempt in range(_SWAP_RETRIES):
+        try:
+            os.replace(source, destination)
+            return
+        except PermissionError:
+            if attempt == _SWAP_RETRIES - 1:
+                raise
+            time.sleep(_SWAP_RETRY_DELAY_SECONDS)
+
+
+def _swap_entries(storage_dir: Path, new_dir: Path, previous_dir: Path) -> None:
+    """逐項搬移：整個 storage 目錄無法改名時（Windows 上仍有開啟的檔案）使用，失敗時復原。"""
+    previous_dir.mkdir()
+    moved_out: list[str] = []
+    moved_in: list[str] = []
+    try:
+        for entry in sorted(storage_dir.iterdir()):
+            _replace_with_retry(entry, previous_dir / entry.name)
+            moved_out.append(entry.name)
+        for entry in sorted(new_dir.iterdir()):
+            _replace_with_retry(entry, storage_dir / entry.name)
+            moved_in.append(entry.name)
+    except Exception:
+        for name in reversed(moved_in):
+            os.replace(storage_dir / name, new_dir / name)
+        for name in reversed(moved_out):
+            os.replace(previous_dir / name, storage_dir / name)
+        previous_dir.rmdir()
+        raise
+
+
+def _swap_storage(storage_dir: Path, new_dir: Path, previous_dir: Path) -> bool:
+    """以 new_dir 取代 storage_dir，原資料移到 previous_dir；回傳是否有保留舊資料。"""
+    if not storage_dir.exists():
+        _replace_with_retry(new_dir, storage_dir)
+        return False
+    try:
+        _replace_with_retry(storage_dir, previous_dir)
+    except PermissionError:
+        _swap_entries(storage_dir, new_dir, previous_dir)
+        return True
+    try:
+        _replace_with_retry(new_dir, storage_dir)
+    except Exception:
+        os.replace(previous_dir, storage_dir)
+        raise
+    return True
+
+
+def pre_restore_prefix(storage_dir: Path = STORAGE_DIR) -> str:
+    return f".{storage_dir.resolve().name}-pre-restore-"
+
+
+def list_pre_restore_dirs(storage_dir: Path = STORAGE_DIR) -> list[dict[str, Any]]:
+    storage_dir = storage_dir.resolve()
+    prefix = pre_restore_prefix(storage_dir)
+    results = []
+    if not storage_dir.parent.is_dir():
+        return results
+    for entry in sorted(storage_dir.parent.iterdir()):
+        if not entry.name.startswith(prefix) or entry.is_symlink() or not entry.is_dir():
+            continue
+        size = 0
+        files = 0
+        for path in entry.rglob("*"):
+            if path.is_file() and not path.is_symlink():
+                files += 1
+                size += path.stat().st_size
+        results.append({
+            "name": entry.name,
+            "modified_at": entry.stat().st_mtime,
+            "file_count": files,
+            "total_bytes": size,
+        })
+    return results
+
+
+def delete_pre_restore_dir(name: str, storage_dir: Path = STORAGE_DIR) -> None:
+    storage_dir = storage_dir.resolve()
+    prefix = pre_restore_prefix(storage_dir)
+    if (
+        not name.startswith(prefix)
+        or any(character in name for character in ("/", "\\", "\x00"))
+        or name in (".", "..")
+    ):
+        raise ValueError("無效的還原前資料名稱")
+    target = storage_dir.parent / name
+    if target.is_symlink() or not target.is_dir() or target.resolve().parent != storage_dir.parent:
+        raise ValueError("找不到還原前資料")
+    shutil.rmtree(target)
+
+
+def _restore_archive(archive_path: Path, storage_dir: Path) -> Path | None:
+    storage_dir.parent.mkdir(parents=True, exist_ok=True)
+    if problem := restore_location_problem(storage_dir):
+        raise ValueError(problem)
+    temporary_dir = Path(tempfile.mkdtemp(prefix=f".{storage_dir.name}-restore-", dir=storage_dir.parent))
+    previous_dir = storage_dir.parent / (
+        f".{storage_dir.name}-pre-restore-{datetime.now().strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(4)}"
+    )
+    try:
+        with zipfile.ZipFile(archive_path, "r") as archive:
+            members, manifest, archive_files = _validate_archive(archive)
+            expected_files = manifest["files"]
+            total_size = sum(members[name].file_size for name in archive_files)
+            if problem := space_problem(storage_dir.parent, total_size + _RESTORE_SPACE_MARGIN_BYTES, "無法安全還原"):
+                raise ValueError(problem)
+
+            for name in sorted(archive_files):
+                record = expected_files[name]
+                info = members[name]
+                destination = temporary_dir.joinpath(*PurePosixPath(name).parts)
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                digest = hashlib.sha256()
+                with archive.open(info, "r") as source, destination.open("xb") as output:
+                    size = 0
+                    while chunk := source.read(_CHUNK_SIZE):
+                        size += len(chunk)
+                        if size > record["size"]:
+                            # 實際內容比清單宣告的大（例如壓縮炸彈）：立即中止，不再寫入
+                            raise ValueError(f"備份檔案大小不符: {name}")
+                        output.write(chunk)
+                        digest.update(chunk)
+                os.chmod(destination, 0o600)
+                if size != record["size"] or digest.hexdigest() != record["sha256"]:
+                    raise ValueError(f"備份檔案驗證失敗: {name}")
+
+        if manifest.get("includes_sensitive") is False:
+            # 備份不含帳號與憑證：沿用目前伺服器上的版本，避免還原後無法登入
+            for name in BACKUP_SENSITIVE_FILES:
+                if name in archive_files:
+                    continue
+                current = storage_dir / name
+                if current.is_file() and not current.is_symlink():
+                    shutil.copy2(current, temporary_dir / name)
+                    os.chmod(temporary_dir / name, 0o600)
+
+        old_moved = _swap_storage(storage_dir, temporary_dir, previous_dir)
+        return previous_dir if old_moved else None
+    finally:
+        if temporary_dir.exists():
+            shutil.rmtree(temporary_dir)
+
+
+def load_key_file(path: Path) -> bytes:
+    from app.backup_keys import parse_key_file
+
+    try:
+        content = Path(path).read_bytes()
+    except OSError as exc:
+        raise BackupKeyError(f"無法讀取金鑰檔: {exc}") from exc
+    return parse_key_file(content)[0]
+
+
+def default_key_path(destination: Path) -> Path:
+    return Path(destination).with_suffix(BACKUP_KEY_FILE_EXTENSION)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="安全備份或還原拍貼機 storage 資料")
+    subparsers = parser.add_subparsers(dest="command", required=True)
+    create_parser = subparsers.add_parser("create", help="建立備份")
+    create_parser.add_argument("destination", type=Path, help="備份輸出路徑（必須在 storage 外）")
+    create_parser.add_argument(
+        "--encrypt", action="store_true",
+        help="以這份備份專屬的新金鑰加密（AES-256-GCM），金鑰另存為 .pbkey 金鑰檔",
+    )
+    create_parser.add_argument(
+        "--key-out", type=Path, default=None,
+        help="金鑰檔輸出路徑（預設為備份檔同名的 .pbkey）；請與備份檔分開保存",
+    )
+    create_parser.add_argument(
+        "--exclude-sensitive", action="store_true",
+        help="不包含帳號密碼雜湊、LINE 憑證、ngrok 設定（含 Traffic Policy）與 Cloudflare Tunnel Token",
+    )
+    restore_parser = subparsers.add_parser("restore", help="還原備份（自動辨識加密備份）")
+    restore_parser.add_argument("archive", type=Path, help="備份 ZIP 或 .pbbak 加密備份")
+    restore_parser.add_argument("--key", type=Path, default=None, help="加密備份的 .pbkey 金鑰檔")
+    args = parser.parse_args()
+
+    try:
+        if args.command == "create":
+            if args.encrypt:
+                from app.backup_keys import build_key_file, save_new_key_file
+
+                key = new_backup_key()
+                key_path = (args.key_out or default_key_path(args.destination)).resolve()
+                if key_path == Path(args.destination).resolve():
+                    raise ValueError("金鑰檔不可與備份檔同一路徑")
+                # 先寫金鑰檔（拒絕覆蓋），避免產生無法還原的備份
+                save_new_key_file(key_path, build_key_file(key, backup_file=Path(args.destination).name))
+                try:
+                    result = create_backup(
+                        args.destination, STORAGE_DIR, encryption_key=key,
+                        include_sensitive=not args.exclude_sensitive,
+                    )
+                except BaseException:
+                    key_path.unlink(missing_ok=True)
+                    raise
+                print(f"備份完成: {result}")
+                print(f"金鑰檔: {key_path}（請與備份檔分開保存，遺失就無法還原這份備份）")
+            else:
+                result = create_backup(args.destination, STORAGE_DIR, include_sensitive=not args.exclude_sensitive)
+                print(f"備份完成: {result}")
+        else:
+            key = load_key_file(args.key) if args.key else None
+            previous = restore_backup(args.archive, STORAGE_DIR, encryption_key=key)
+            print("還原完成。")
+            if previous:
+                print(f"原 storage 已保留於: {previous}")
+                print("確認服務正常後，請自行安全移除這份舊資料。")
+    except (OSError, ValueError, zipfile.BadZipFile) as exc:
+        parser.exit(1, f"錯誤: {exc}\n")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,134 @@
+name: Tests
+
+on:
+  # 開發分支的更新由 pull_request 檢查；push 只在合併後跑，同一次更新不會檢查兩遍
+  push:
+    branches: [main, production-readiness/hardening]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ['3.12', '3.14']
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: backend/requirements-dev.lock.txt
+      - name: Install locked dependencies
+        run: python -m pip install --require-hashes -r backend/requirements-dev.lock.txt
+      - name: Run backend tests
+        working-directory: backend
+        run: python -m pytest -q tests
+
+  browser:
+    # 實際開啟瀏覽器操作登入、後台、自拍與取件
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: backend/requirements-e2e.lock.txt
+      - name: Install locked dependencies
+        run: python -m pip install --require-hashes -r backend/requirements-e2e.lock.txt
+      - name: Install Chromium
+        run: python -m playwright install --with-deps chromium
+      - name: Run browser tests
+        working-directory: backend
+        run: python -m pytest -q e2e
+
+  windows-service-template:
+    # 依 deploy/README.md 的 Windows 步驟：真正的 embeddable Python → first_run_setup.bat → deploy/start-service.ps1
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: start-service.ps1 refuses to start without python\
+        shell: powershell
+        run: |
+          # The child is expected to fail and write to stderr; don't let that stop this step.
+          $ErrorActionPreference = 'Continue'
+          powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File deploy\start-service.ps1 *> missing.log
+          if ($LASTEXITCODE -eq 0) { throw 'start-service.ps1 should fail when python\python.exe is missing' }
+          if (-not (Select-String -Path missing.log -Pattern 'first_run_setup.bat' -Quiet)) { Get-Content missing.log; throw 'missing first_run_setup.bat hint' }
+          exit 0
+      - name: Download Windows embeddable Python
+        shell: powershell
+        run: |
+          Invoke-WebRequest -UseBasicParsing https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip -OutFile py.zip
+          Expand-Archive py.zip -DestinationPath python
+      - name: start.bat explains a failed installation and stops
+        shell: powershell
+        timeout-minutes: 5
+        run: |
+          # The embeddable Python has no pip yet, so the installation must fail here
+          $ErrorActionPreference = 'Continue'
+          cmd /c "start.bat < nul > failed.log 2>&1"
+          if ($LASTEXITCODE -ne 1) { Get-Content failed.log; throw "start.bat should exit with 1, got $LASTEXITCODE" }
+          foreach ($text in 'Package installation failed', 'first_run_setup.bat') {
+            if (-not (Select-String -Path failed.log -SimpleMatch $text -Quiet)) { Get-Content failed.log; throw "missing hint: $text" }
+          }
+          if (Test-Path 'python\.requirements-installed') { throw 'a failed installation must not be marked as done' }
+          exit 0
+      - name: first_run_setup.bat (answer N, keep data)
+        shell: cmd
+        timeout-minutes: 10
+        env:
+          PB_SETUP_CLEAR_DATA: N
+        run: first_run_setup.bat < nul
+      - name: first_run_setup.bat (answer Y, clear data)
+        shell: powershell
+        timeout-minutes: 10
+        env:
+          PB_SETUP_CLEAR_DATA: Y
+        run: |
+          # Seed every settings file and photo folder; all of them must be gone afterwards
+          $storage = 'backend\storage'
+          foreach ($dir in 'incoming', 'thumbs', 'fonts', 'templates', 'bg', 'damaged') { New-Item -ItemType Directory -Force "$storage\$dir" | Out-Null }
+          $files = @('line_config.json', 'ngrok_config.json', 'accounts.json', 'gallery_config.json', 'index_text.json',
+            'fonts_meta.json', 'announcement_config.json', 'selfie_config.json', 'templates.json', 'system_settings.json',
+            'cloudflare_tunnel.json', 'tunnel_state.json', 'gallery_hidden.json', 'photo_stats.json', 'ngrok_traffic_policy.yml', 'favicon.ico',
+            'bg\bg.jpg', 'bg\bg.webp', 'incoming\a.jpg', 'incoming\b.jpeg', 'incoming\c.png', 'incoming\d.webp', 'incoming\e.heic',
+            'thumbs\t.webp', 'fonts\f.ttf', 'templates\t.png', 'damaged\line_config-1.json')
+          foreach ($name in $files) { Set-Content "$storage\$name" 'old data' }
+          Set-Content "$storage\photo_codes.json" '{"a.jpg": "ABCDEF"}'
+          cmd /c "first_run_setup.bat < nul"
+          if ($LASTEXITCODE -ne 0) { throw "first_run_setup.bat failed: $LASTEXITCODE" }
+          $left = @($files | Where-Object { Test-Path "$storage\$_" })
+          if ($left.Count) { throw "not cleared: $($left -join ', ')" }
+          if ((Get-Content "$storage\photo_codes.json" -Raw) -ne '{}') { throw 'photo_codes.json was not reset' }
+      - name: Run deploy\start-service.ps1 and probe health
+        shell: powershell
+        env:
+          PORT: '8765'
+          PB_INITIAL_ADMIN_PASSWORD: ci-only-password-not-secret
+        run: |
+          $p = Start-Process powershell -PassThru -RedirectStandardOutput svc-out.log -RedirectStandardError svc-err.log `
+            -ArgumentList '-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File','deploy\start-service.ps1'
+          $ready = $false
+          for ($i = 0; $i -lt 60 -and -not $p.HasExited; $i++) {
+            Start-Sleep -Seconds 2
+            try {
+              if ((Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8765/health/ready -TimeoutSec 5).StatusCode -eq 200) { $ready = $true; break }
+            } catch {}
+          }
+          $listen = @(Get-NetTCPConnection -LocalPort 8765 -State Listen -ErrorAction SilentlyContinue)
+          $listen | Format-Table LocalAddress, LocalPort, OwningProcess
+          if (-not $p.HasExited) { taskkill /T /F /PID $p.Id | Out-Null }
+          Get-Content svc-err.log -Tail 40
+          if (-not $ready) { throw 'service did not become ready on 127.0.0.1:8765' }
+          if ($listen.Count -eq 0 -or @($listen | Where-Object LocalAddress -ne '127.0.0.1').Count) { throw 'service must listen on 127.0.0.1 only' }
+          exit 0

@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="robots" content="noindex, nofollow, noarchive, noimageindex">
+    <title>風嶺拍貼機 — 請稍後再試</title>
+    <!-- __PB_INCLUDE__ partials/storage.html -->
+    <!-- __PB_INCLUDE__ partials/web_font.html -->
+    <!-- __PB_PUBLIC_THEME__ -->
+    <style nonce="__CSP_NONCE__">
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body {
+            font-family: 'Noto Sans JP', sans-serif;
+            min-height: 100svh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 1rem;
+            background: var(--pb-bg);
+            overflow-x: hidden;
+        }
+
+        .frame-corner { position: absolute; width: 24px; height: 24px; }
+        .frame-corner::before,
+        .frame-corner::after { content: ''; position: absolute; background: rgba(184, 197, 214, 0.45); }
+        .frame-corner::before { width: 100%; height: 1px; top: 0; left: 0; }
+        .frame-corner::after  { width: 1px; height: 100%; top: 0; left: 0; }
+        .frame-corner.tl { top: 0; left: 0; }
+        .frame-corner.tr { transform: rotate(90deg);  top: 0; right: 0; }
+        .frame-corner.bl { transform: rotate(270deg); bottom: 0; left: 0; }
+        .frame-corner.br { transform: rotate(180deg); bottom: 0; right: 0; }
+        .frame-wrapper { position: fixed; inset: 20px; pointer-events: none; z-index: 5; }
+
+        .vert-label {
+            writing-mode: vertical-rl;
+            text-orientation: mixed;
+            font-size: 0.58rem;
+            font-weight: 300;
+            letter-spacing: 0.3em;
+            color: rgba(184, 197, 214, 0.6);
+        }
+        .side-left  { position: fixed; left: 20px; top: 50%; transform: translateY(-50%); pointer-events: none; z-index: 5; }
+        .side-right { position: fixed; right: 20px; top: 50%; transform: translateY(-50%); pointer-events: none; z-index: 5; }
+
+        .pk-card { width: 100%; max-width: 320px; display: flex; flex-direction: column; gap: 22px; position: relative; z-index: 6; }
+        .deco-top-row { display: flex; align-items: center; gap: 12px; justify-content: center; }
+        .deco-line    { width: 36px; height: 1px; background: rgba(184,197,214,0.45); }
+        .deco-diamond { width: 5px; height: 5px; border: 1px solid rgba(184,197,214,0.6); transform: rotate(45deg); }
+
+        .pk-title { text-align: center; font-size: 1rem; font-weight: 300; letter-spacing: 0.35em; text-indent: 0.35em; color: rgba(var(--pb-ink), 0.78); }
+        .pk-desc  { text-align: center; font-size: 0.875rem; font-weight: 300; letter-spacing: 0.06em; line-height: 1.8; color: var(--pb-muted); }
+
+        .bk-wait { text-align: center; font-size: 1.6rem; font-weight: 200; letter-spacing: 0.08em; font-variant-numeric: tabular-nums; color: rgba(var(--pb-ink), 0.8); }
+        .btn-submit {
+            display: block;
+            width: 100%;
+            padding: 12px 0;
+            font-size: 1rem;
+            font-weight: 300;
+            letter-spacing: 0.14em;
+            text-indent: 0.14em;
+            text-align: center;
+            border: 1px solid rgba(var(--pb-ink), 0.18);
+            color: rgba(var(--pb-ink), 0.85);
+            border-radius: 2px;
+            transition: all 0.3s ease;
+            font-family: 'Noto Sans JP', sans-serif;
+            background: none;
+            cursor: pointer;
+            -webkit-appearance: none;
+            appearance: none;
+        }
+        .btn-submit:hover { border-color: rgba(var(--pb-ink), 0.4); color: rgba(var(--pb-ink), 0.88); background: rgba(var(--pb-ink), 0.04); }
+        .pk-back { text-align: center; }
+        .pk-back a { font-size: 0.6rem; letter-spacing: 0.2em; color: var(--pb-muted); text-decoration: none; border-bottom: 1px solid rgba(125,138,160,0.3); padding-bottom: 2px; }
+        .pk-back a:hover { color: rgba(var(--pb-ink), 0.7); }
+
+        .bottom-label { position: fixed; bottom: 20px; left: 0; right: 0; text-align: center; pointer-events: none; z-index: 4; }
+        .bottom-text  { font-size: 0.52rem; letter-spacing: 0.28em; color: rgba(184,197,214,0.5); font-weight: 300; }
+
+        @keyframes fadeUp {
+            from { opacity: 0; transform: translateY(14px); }
+            to   { opacity: 1; transform: translateY(0); }
+        }
+        .anim { animation: fadeUp 0.9s ease forwards; opacity: 0; }
+        .d1 { animation-delay: 0.1s; }
+        .d2 { animation-delay: 0.3s; }
+        .d3 { animation-delay: 0.5s; }
+        @media (max-width: 480px) { .side-left, .side-right { display: none; } }
+    </style>
+</head>
+<body>
+
+<div class="frame-wrapper">
+    <div class="frame-corner tl"></div>
+    <div class="frame-corner tr"></div>
+    <div class="frame-corner bl"></div>
+    <div class="frame-corner br"></div>
+</div>
+<div class="side-left"><span class="vert-label" >PHOTOBOOTH</span></div>
+<div class="side-right"><span class="vert-label">風嶺 · CCIT</span></div>
+
+<main class="pk-card">
+    <div class="deco-top-row">
+        <div class="deco-line"></div>
+        <div class="deco-diamond"></div>
+        <div class="deco-line"></div>
+    </div>
+    <div>
+        <h1 class="pk-title" data-i18n="bk.title">請稍後再試</h1>
+        <p class="pk-desc" data-i18n="bk.desc">這個網路剛才有太多異常的網址請求，所以暫停服務一下。照片不受影響，時間到就能繼續使用。</p>
+    </div>
+    <p id="bk-wait" class="bk-wait" role="timer" data-seconds="{seconds}"></p>
+    <button id="bk-retry" class="btn-submit" type="button" data-i18n="bk.retry">重新整理</button>
+    <p class="pk-desc" data-i18n="bk.other">急著使用的話，可以先改用手機的行動網路開啟。</p>
+</main>
+
+<div class="bottom-label">
+    <span class="bottom-text">風嶺拍貼機 · PHOTOBOOTH SYSTEM</span>
+</div>
+
+<script nonce="__CSP_NONCE__">
+    const TRANSLATIONS = {
+        'zh-TW': {
+            'bk.title': '請稍後再試',
+            'bk.desc':  '這個網路剛才有太多異常的網址請求，所以暫停服務一下。照片不受影響，時間到就能繼續使用。',
+            'bk.retry': '重新整理',
+            'bk.other': '急著使用的話，可以先改用手機的行動網路開啟。',
+            'bk.wait':  '還要等 {0} 分 {1} 秒',
+        },
+        'en': {
+            'bk.title': 'Please try again later',
+            'bk.desc':  'There were too many unusual requests from this network, so it is paused for a moment. Your photos are safe and you can continue when the time is up.',
+            'bk.retry': 'Reload',
+            'bk.other': 'In a hurry? Switch to your mobile data and open this page again.',
+            'bk.wait':  '{0} min {1} s left',
+        }
+    };
+    let _lang = pbStore.get('pb-lang');
+    if (!TRANSLATIONS[_lang]) _lang = (navigator.language || '').toLowerCase().startsWith('zh') ? 'zh-TW' : 'en';
+    document.documentElement.lang = _lang;
+    document.querySelectorAll('[data-i18n]').forEach(function (el) { el.textContent = TRANSLATIONS[_lang][el.dataset.i18n]; });
+
+    var wait = document.getElementById('bk-wait');
+    var endsAt = Date.now() + parseInt(wait.dataset.seconds, 10) * 1000;
+    function tick() {
+        var left = Math.max(0, Math.ceil((endsAt - Date.now()) / 1000));
+        wait.textContent = TRANSLATIONS[_lang]['bk.wait']
+            .replace('{0}', String(Math.floor(left / 60))).replace('{1}', String(left % 60));
+        if (left === 0) window.location.reload();
+        else setTimeout(tick, 1000);
+    }
+    tick();
+    document.getElementById('bk-retry').addEventListener('click', function () { window.location.reload(); });
+</script>
+</body>
+</html>

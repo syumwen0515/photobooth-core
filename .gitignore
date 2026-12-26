@@ -8,7 +8,14 @@ __pycache__/
 *.pyd
 
 # 使用者資料與執行期設定（不進版控）
-backend/storage/
+# 不加結尾斜線：正式部署時 backend/storage 是符號連結（deploy/README.md 2.3）
+backend/storage
+backend/.storage-pre-restore-*/
+*.photobooth-backup.zip
+backend/backup_work/
+# 後台下載的 cloudflared 執行檔
+backend/bin/
+*.pbbak
 
 # 環境變數設定檔
 .env
@@ -27,3 +34,7 @@ env/
 # OS
 Thumbs.db
 .DS_Store
+*.pbkey
+
+# 系統日誌檔與隨機初次 admin 密碼檔（LOG_DIR）
+backend/logs/

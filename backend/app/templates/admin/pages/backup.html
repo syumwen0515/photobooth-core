@@ -1,0 +1,108 @@
+    <section id="page-backup" class="admin-page" data-page="backup" data-group="system">
+        <!-- ▸ 加密備份（僅 admin 可見） -->
+        <div id="backupCard" class="wa-card hidden">
+            <div class="card-head">
+                <div class="card-title-group">
+                    <span class="card-title" data-i18n="backup.title">加密備份</span>
+                </div>
+            </div>
+            <div>
+                <div class="px-5 pb-5 space-y-4">
+                    <div class="pt-4 space-y-3">
+                        <p class="text-xs text-sub font-light" data-i18n="backup.intro">備份包含所有照片、取件碼、模板、字型與網站設定（不含縮圖快取）。每份備份都用一把新產生的專屬金鑰加密（AES-256-GCM），伺服器不保存金鑰；只有同一組的備份檔與金鑰檔才能還原，檔案被修改、解壓縮後重新壓縮都會無法還原。</p>
+                        <div id="backupForm" class="space-y-3">
+                            <div class="flex items-center justify-between">
+                                <div>
+                                    <span class="text-sm font-light text-wa-gray" data-i18n="backup.includeSensitive">包含高敏感資料</span>
+                                    <span class="block text-xs text-sub font-light mt-0.5" data-i18n="backup.includeSensitiveHint">帳號密碼雜湊、LINE 憑證、ngrok token、網域與 Traffic Policy、Cloudflare Tunnel Token。不包含時，還原會沿用伺服器目前的帳號與憑證。</span>
+                                </div>
+                                <label class="toggle-switch">
+                                    <input type="checkbox" id="backupIncludeSensitive">
+                                    <span class="toggle-slider"></span>
+                                </label>
+                            </div>
+                            <button id="backupCreateBtn" class="btn-primary m-full" data-i18n="backup.create">建立備份</button>
+                        </div>
+                        <div id="backupProgress" class="hidden space-y-1">
+                            <div class="progress-track"><div id="backupProgressFill" class="progress-fill"></div></div>
+                            <p id="backupProgressText" class="text-xs text-sub font-light"></p>
+                            <p class="text-xs text-sub font-light" data-i18n="backup.runningHint">備份建立期間若執行會改動資料的操作（上傳、刪除、儲存設定、重置等），系統會先提醒；確認後會停止這份備份。子帳號要等備份完成後才能修改。</p>
+                            <button id="backupCancelBtn" class="btn-secondary m-full" data-i18n="backup.cancel">取消備份</button>
+                        </div>
+                        <div id="backupReady" class="hidden space-y-2">
+                            <p id="backupReadyText" class="text-xs text-wa-gray font-light"></p>
+                            <div class="flex flex-wrap items-center gap-3 btn-row">
+                                <button id="backupKeyDownloadBtn" class="btn-secondary" data-i18n="backup.downloadKey">① 下載金鑰檔</button>
+                                <button id="backupDownloadBtn" class="btn-secondary" data-i18n="backup.download">② 下載備份檔</button>
+                            </div>
+                            <button id="backupDeleteBtn" class="btn-danger m-full" data-i18n="backup.delete">完成並刪除</button>
+                        </div>
+                        <p class="text-xs text-danger font-light" data-i18n="backup.keyWarning">每份備份都有專屬的金鑰檔（.pbkey），還原時兩個檔案缺一不可，而且必須是同一組。請把金鑰檔與備份檔分開保存：遺失金鑰檔就無法還原那份備份；兩個放在一起的話，拿到的人就能解開備份。</p>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- ▸ 還原備份（僅 admin 可見） -->
+        <div id="restoreCard" class="wa-card hidden">
+            <div class="card-head">
+                <div class="card-title-group">
+                    <span class="card-title" data-i18n="restore.title">還原備份</span>
+                </div>
+            </div>
+            <div>
+                <div class="px-5 pb-5 space-y-4">
+                    <div class="pt-4 space-y-3">
+                        <p class="text-xs text-sub font-light" data-i18n="restore.intro">只接受本系統建立的 .pbbak 加密備份，並且需要建立備份時一起下載的 .pbkey 金鑰檔。上傳後會先完整解密驗證，確認內容後才會還原。還原會取代目前所有照片與設定，期間網站暫停服務，完成後所有人都需要重新登入。目前的資料會保留在伺服器上，可在下方手動刪除。</p>
+                        <div id="restoreLastResult" class="hidden rounded-lg px-4 py-3 text-xs font-light space-y-1"></div>
+
+                        <p id="restoreExpired" class="hidden rounded-lg px-4 py-3 text-xs text-danger font-light reset-warning-box"></p>
+
+                        <div id="restoreUploadForm" class="space-y-3">
+                            <p id="restoreWindowHint" class="text-xs text-sub font-light"></p>
+                            <label class="block text-xs text-sub font-light" for="restoreFile" data-i18n="restore.backupFileLabel">備份檔（.pbbak）</label>
+                            <input type="file" id="restoreFile" class="wa-input">
+                            <label class="block text-xs text-sub font-light" for="restoreKeyFile" data-i18n="restore.keyFileLabel">同一組的金鑰檔（.pbkey）</label>
+                            <input type="file" id="restoreKeyFile" class="wa-input">
+                            <button id="restoreUploadBtn" class="btn-secondary m-full" data-i18n="restore.upload">上傳並驗證</button>
+                        </div>
+                        <div id="restoreKeyRetry" class="hidden space-y-3">
+                            <div class="rounded-lg px-4 py-3 space-y-1 reset-warning-box">
+                                <p id="restoreKeyRetryText" class="text-xs font-medium text-danger"></p>
+                                <p id="restoreKeyRetryError" class="text-xs text-danger font-light"></p>
+                                <p id="restoreKeyDeadline" class="text-xs text-danger font-light"></p>
+                            </div>
+                            <input type="file" id="restoreRetryKeyFile" class="wa-input">
+                            <div class="flex items-center gap-3 btn-row">
+                                <button id="restoreRetryKeyBtn" class="btn-secondary" data-i18n="restore.verifyWithKey">用這個金鑰檔驗證</button>
+                                <button id="restoreRetryCancelBtn" class="btn-secondary" data-i18n="restore.cancel">取消</button>
+                            </div>
+                        </div>
+                        <div id="restoreProgress" class="hidden space-y-1">
+                            <div class="progress-track"><div id="restoreProgressFill" class="progress-fill"></div></div>
+                            <p id="restoreProgressText" class="text-xs text-sub font-light"></p>
+                        </div>
+
+                        <div id="restoreVerified" class="hidden space-y-3">
+                            <div class="rounded-lg px-4 py-3 space-y-1 reset-warning-box">
+                                <p class="text-xs font-medium text-danger" data-i18n="restore.verified">備份驗證通過，內容如下：</p>
+                                <ul id="restoreSummary" class="text-xs text-danger font-light space-y-0.5 list-disc list-inside"></ul>
+                                <p id="restoreSensitiveNote" class="text-xs text-danger font-light pt-1"></p>
+                                <p id="restoreSpace" class="text-xs text-danger font-light pt-1"></p>
+                                <p id="restoreConfirmDeadline" class="text-xs text-danger font-light pt-1"></p>
+                            </div>
+                            <div class="flex items-center gap-3 btn-row">
+                                <button id="restoreConfirmBtn" class="btn-danger" data-i18n="restore.confirm">確認還原</button>
+                                <button id="restoreCancelBtn" class="btn-secondary" data-i18n="restore.cancel">取消</button>
+                            </div>
+                        </div>
+
+                        <div class="space-y-2 pt-2">
+                            <p class="text-xs text-sub font-light" data-i18n="restore.previousTitle">還原前保留的資料</p>
+                            <div id="restorePreviousList" class="space-y-2"></div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </section>

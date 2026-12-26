@@ -1,0 +1,49 @@
+import atexit
+import os
+import shutil
+import tempfile
+from pathlib import Path
+
+import pytest
+
+BACKEND = Path(__file__).resolve().parents[1]
+# app.config 一載入就決定資料夾位置並建立帳號檔，所以必須在 import app 之前改到暫存資料夾
+_test_root = Path(tempfile.mkdtemp(prefix="photobooth-tests-")).resolve()
+atexit.register(shutil.rmtree, _test_root, ignore_errors=True)
+os.environ["PB_TEST_STORAGE_DIR"] = str(_test_root / "storage")
+os.environ["LOG_DIR"] = str(_test_root / "logs")
+os.environ["BACKUP_WORK_DIR"] = str(_test_root / "backup_work")
+# 測試比對的是原始碼；送給瀏覽器的壓縮版由 test_page_minify.py 與 e2e/ 檢查
+os.environ["RELOAD_ADMIN_HTML"] = "true"
+
+from app import auth, photo_stats  # noqa: E402
+
+
+def _project_data() -> dict:
+    """專案目錄裡的執行期資料：檔案路徑 → (大小, 修改時間)。"""
+    return {
+        path: (path.stat().st_size, path.stat().st_mtime_ns)
+        for name in ("storage", "logs", "backup_work")
+        for path in (BACKEND / name).rglob("*") if path.is_file()
+    } | {BACKEND / name: None for name in ("storage", "logs", "backup_work") if (BACKEND / name).exists()}
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _project_data_untouched():
+    """測試不得在專案目錄留下帳號、照片或日誌：留下的隨機密碼帳號會讓之後的正式啟動無法登入。"""
+    before = _project_data()
+    yield
+    assert _project_data() == before, "測試改動了專案目錄裡的 storage、logs 或 backup_work"
+
+
+@pytest.fixture(autouse=True)
+def _isolated_initial_password_file(tmp_path, monkeypatch):
+    """每個測試各自使用自己的初次 admin 密碼檔。"""
+    monkeypatch.setattr(auth, "INITIAL_ADMIN_PASSWORD_FILE", tmp_path / "initial-admin-password.txt")
+
+
+@pytest.fixture(autouse=True)
+def _isolated_photo_stats(monkeypatch):
+    """測試拍的照片不計入其他測試看到的活動統計。"""
+    monkeypatch.setattr(photo_stats, "_cache", photo_stats._empty())
+    monkeypatch.setattr(photo_stats, "_save", lambda: None)

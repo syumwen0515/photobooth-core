@@ -1,0 +1,40 @@
+    <section id="page-reset" class="admin-page" data-page="reset" data-group="system">
+        <!-- ▸ 系統重置 -->
+        <div id="resetCard" class="wa-card reset-card hidden">
+            <div class="card-head">
+                <div class="card-title-group">
+                    <span class="card-title card-title-danger" data-i18n="reset.title">系統重置</span>
+                </div>
+            </div>
+            <div>
+                <div class="px-5 pb-5 space-y-4">
+                    <div class="pt-4 space-y-3">
+                        <div class="rounded-lg px-4 py-3 space-y-1 reset-warning-box">
+                            <p class="text-xs font-medium text-danger" data-i18n="reset.warning">重置將清除以下所有資料：</p>
+                            <ul class="text-xs text-danger font-light space-y-0.5 list-disc list-inside">
+                                <li data-i18n="reset.item1">LINE BOT 設定（Channel Secret / Access Token）</li>
+                                <li data-i18n="reset.item2">所有拍攝照片與取件碼</li>
+                                <li data-i18n="reset.item3">首頁底圖</li>
+                                <li data-i18n="reset.item4">首頁文字設定</li>
+                                <li data-i18n="reset.item5">系統公告設定</li>
+                                <li data-i18n="reset.item6">網站圖示</li>
+                                <li data-i18n="reset.item7">ngrok 與 Cloudflare Tunnel 設定</li>
+                                <li data-i18n="reset.item8">公開相簿設定</li>
+                                <li data-i18n="reset.item9">自拍活動設定與所有模板</li>
+                                <li data-i18n="reset.item10">所有自訂字型</li>
+                                <li data-i18n="reset.item12">活動統計</li>
+                                <li data-i18n="reset.item11">系統參數（恢復預設值）</li>
+                            </ul>
+                            <p class="text-xs text-danger font-light pt-1" data-i18n="reset.note">帳號資料不受影響。此操作無法復原。</p>
+                        </div>
+                        <div id="resetResult" class="hidden rounded-lg px-4 py-3 text-xs font-light space-y-1"></div>
+                        <button id="resetBtn"
+                                class="btn-danger m-full"
+                                data-i18n="reset.btn">
+                            執行重置
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </section>

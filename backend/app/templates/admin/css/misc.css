@@ -1,0 +1,37 @@
+        /* Modal */
+        #pwModal       { background: rgba(0,0,0,0.25); backdrop-filter: blur(4px); }
+        .modal-panel   { background: var(--bg-card); border-color: var(--border) !important; }
+
+        /* System reset card */
+        .reset-card    { background: var(--bg-card); border: 1px solid rgba(248,113,113,0.2); border-radius: 0.75rem; overflow: hidden; box-shadow: var(--shadow-sm); }
+        .reset-warning-box     { background: rgba(248,113,113,0.06); border: 1px solid rgba(248,113,113,0.15); }
+        #resetResult           { background: var(--wa-cream); border: 1px solid var(--border); color: var(--text-main); }
+        .perf-stat { border: 1px solid var(--border); padding: 0.5rem 0.75rem; }
+
+        /* Incoming card (JS-rendered) */
+        .inc-card-bg    { background: var(--bg-card); border-color: var(--border) !important; }
+        .inc-thumb-bg   { background: var(--wa-light); }
+        .inc-code-bg    { background: var(--wa-cream); }
+
+        /* Upload progress items (JS-rendered) */
+        .upload-item-row  { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
+        .upload-item-name { color: var(--text-main); flex: 1; min-width: 0; }
+        .progress-track   { height: 2px; background: var(--wa-light); border-radius: 9999px; overflow: hidden; }
+        .progress-fill    { width: 0%; height: 100%; background: #b8c5d6; border-radius: 9999px; transition: width 0.1s ease; }
+
+        /* Font list (JS-rendered) */
+        .font-name { color: var(--text-main); }
+
+        /* Upload float panel */
+        #uploadFloatPanel   { display: none; }
+        .upload-panel-inner { border-radius: 0.6rem; box-shadow: 0 8px 30px rgba(0,0,0,0.15); overflow: visible; }
+        .upload-panel-hdr   { border-bottom: 1px solid var(--border); }
+        #uploadPanelCloseBtn {
+            font-size: 0.8125rem; color: var(--text-sub); background: none; border: none;
+            cursor: pointer; opacity: 0.8; padding: 0 2px; transition: opacity 0.15s;
+        }
+        #uploadFloatList    { padding: 0.75rem 1rem; max-height: 220px; overflow-y: auto; }
+
+        .selfie-idle-input { width: 8rem; }
+        #selfiePrivacy { resize: vertical; white-space: pre-wrap; }
+        .kiosk-link { overflow-wrap: anywhere; }

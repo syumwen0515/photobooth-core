@@ -3,9 +3,11 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="robots" content="noindex, nofollow, noarchive, noimageindex">
     <title>風嶺拍貼機 — 照片取件</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@100;200;300;400&display=swap">
+    <!-- __PB_INCLUDE__ partials/storage.html -->
+    <!-- __PB_INCLUDE__ partials/web_font.html -->
+    <!-- __PB_PUBLIC_THEME__ -->
     <style nonce="__CSP_NONCE__">
         * { box-sizing: border-box; margin: 0; padding: 0; }
         body {
@@ -15,7 +17,7 @@
             align-items: center;
             justify-content: center;
             padding: 1rem;
-            background: #f5f5f0;
+            background: var(--pb-bg);
             overflow-x: hidden;
         }
 
@@ -51,30 +53,16 @@
             position: relative;
             border-radius: 4px;
             overflow: hidden;
-            box-shadow: 0 4px 24px rgba(0,0,0,0.12);
+            box-shadow: 0 4px 24px var(--pb-shadow);
             min-height: 200px;
-            background: rgba(43, 43, 43, 0.04);
+            background: rgba(var(--pb-ink), 0.04);
         }
 
-        /* Photo image — pointer-events: none so overlay intercepts all touches */
+        /* 客人的照片：可以長按、按右鍵儲存（首頁相簿的縮圖才需要保護） */
         .photo-img {
             width: 100%;
             display: block;
             border-radius: 4px;
-            user-select: none;
-            -webkit-user-select: none;
-            pointer-events: none;
-            /* iOS Safari: disables the long-press "Save Image" callout */
-            -webkit-touch-callout: none;
-        }
-
-        /* Transparent overlay — intercepts right-click, long-press, drag */
-        .photo-overlay {
-            position: absolute;
-            inset: 0;
-            z-index: 2;
-            -webkit-user-select: none;
-            user-select: none;
         }
 
         /* Error state */
@@ -84,9 +72,9 @@
             display: none;
             align-items: center;
             justify-content: center;
-            font-size: 0.58rem;
-            letter-spacing: 0.18em;
-            color: rgba(184, 197, 214, 0.65);
+            font-size: 0.875rem;
+            letter-spacing: 0.06em;
+            color: var(--pb-muted);
             font-weight: 300;
             z-index: 3;
         }
@@ -95,14 +83,14 @@
             display: block;
             width: 100%;
             padding: 12px 0;
-            font-size: 0.72rem;
+            font-size: 1rem;
             font-weight: 300;
-            letter-spacing: 0.22em;
-            text-indent: 0.22em;
+            letter-spacing: 0.14em;
+            text-indent: 0.14em;
             text-align: center;
             text-decoration: none;
-            border: 1px solid rgba(43, 43, 43, 0.18);
-            color: rgba(43, 43, 43, 0.6);
+            border: 1px solid rgba(var(--pb-ink), 0.18);
+            color: rgba(var(--pb-ink), 0.85);
             border-radius: 2px;
             transition: all 0.3s ease;
             font-family: 'Noto Sans JP', sans-serif;
@@ -112,9 +100,9 @@
             appearance: none;
         }
         .btn-download:hover {
-            border-color: rgba(43, 43, 43, 0.4);
-            color: rgba(43, 43, 43, 0.88);
-            background: rgba(43, 43, 43, 0.04);
+            border-color: rgba(var(--pb-ink), 0.4);
+            color: rgba(var(--pb-ink), 0.88);
+            background: rgba(var(--pb-ink), 0.04);
         }
         .btn-download:active { transform: scale(0.98); }
         .btn-download:disabled {
@@ -130,14 +118,14 @@
         .dl-progress-bar {
             width: 100%;
             height: 2px;
-            background: rgba(43, 43, 43, 0.07);
+            background: rgba(var(--pb-ink), 0.07);
             border-radius: 1px;
             overflow: hidden;
         }
         .dl-progress-fill {
             height: 100%;
             width: 0%;
-            background: rgba(43, 43, 43, 0.38);
+            background: rgba(var(--pb-ink), 0.38);
             border-radius: 1px;
             transition: width 0.12s ease;
         }
@@ -150,35 +138,32 @@
             transition: none;
             background: linear-gradient(
                 90deg,
-                rgba(43,43,43,0.04) 0%,
-                rgba(43,43,43,0.32) 50%,
-                rgba(43,43,43,0.04) 100%
+                rgba(var(--pb-ink), 0.04) 0%,
+                rgba(var(--pb-ink), 0.32) 50%,
+                rgba(var(--pb-ink), 0.04) 100%
             );
             background-size: 200% 100%;
             animation: dlSweep 1.4s ease infinite;
         }
         .dl-progress-text {
-            font-size: 0.5rem;
-            letter-spacing: 0.22em;
-            color: rgba(184, 197, 214, 0.75);
+            font-size: 0.8125rem;
+            letter-spacing: 0.1em;
+            color: var(--pb-muted);
             text-align: center;
             display: block;
             margin-top: 5px;
         }
 
-        /* Mobile hint — only shown on touch devices without Web Share API */
+        /* 手機儲存說明，依裝置顯示 */
         .mobile-hint {
-            font-size: 0.55rem;
-            letter-spacing: 0.12em;
-            color: rgba(184, 197, 214, 0.7);
+            font-size: 0.85rem;
+            color: rgba(var(--pb-ink), 0.75);
             text-align: center;
             line-height: 1.7;
-            display: none;
             padding: 0 4px;
         }
-        @media (pointer: coarse) {
-            .mobile-hint { display: block; }
-        }
+        .dl-next { display: flex; justify-content: center; gap: 28px; }
+        .dl-next a { display: flex; align-items: center; min-height: 44px; font-size: 0.85rem; color: rgba(var(--pb-ink), 0.75); text-underline-offset: 4px; }
 
         @keyframes fadeUp {
             from { opacity: 0; transform: translateY(14px); }
@@ -202,12 +187,15 @@
         .deco-diamond { width: 5px; height: 5px; border: 1px solid rgba(184,197,214,0.6); transform: rotate(45deg); }
         .dl-actions   { display: flex; flex-direction: column; gap: 12px; }
         .code-row     { display: flex; align-items: center; justify-content: center; gap: 10px; }
-        .code-label   { font-size: 0.6rem; letter-spacing: 0.2em; color: rgba(184,197,214,0.65); font-weight: 300; }
-        .code-value   { font-family: monospace; font-size: 1.1rem; font-weight: 400; letter-spacing: 0.25em; color: rgba(43,43,43,0.75); user-select: all; }
+        .code-label   { font-size: 0.875rem; letter-spacing: 0.14em; color: var(--pb-muted); font-weight: 300; }
+        .code-value   { font-family: monospace; font-size: 1.1rem; font-weight: 400; letter-spacing: 0.25em; color: rgba(var(--pb-ink), 0.85); user-select: all; }
 
         /* ── Footer ── */
         .bottom-label { position: fixed; bottom: 20px; left: 0; right: 0; text-align: center; pointer-events: none; z-index: 10; }
         .bottom-text  { font-size: 0.52rem; letter-spacing: 0.28em; color: rgba(184,197,214,0.5); font-weight: 300; }
+
+        .dl-error { display: none; font-size: 0.875rem; letter-spacing: 0.04em; color: var(--pb-error); text-align: center; font-weight: 400; }
+        @media (max-width: 480px) { .side-left, .side-right { display: none; } }
     </style>
 </head>
 <body>
@@ -243,9 +231,7 @@
         <img id="photo-img"
              class="photo-img"
              data-i18n-alt="dl.photoAlt"
-             alt="您的照片"
-             draggable="false">
-        <div class="photo-overlay"></div>
+             alt="您的照片">
         <div id="photo-error" class="photo-error" data-i18n="dl.loadError">照片載入失敗，請重新整理</div>
     </div>
 
@@ -262,7 +248,12 @@
             </div>
             <span id="dl-progress-text" class="dl-progress-text"></span>
         </div>
-        <p class="mobile-hint" id="mobile-hint" data-i18n="dl.mobileHint">下載後請至「檔案」App 長按照片，選擇「加入照片圖庫」</p>
+        <p id="dl-error" class="dl-error" role="alert" data-i18n="dl.failed">下載失敗，請再試一次</p>
+        <p class="mobile-hint" id="mobile-hint" hidden></p>
+        <p class="dl-next">
+            <a href="/pickup" data-i18n="dl.another">輸入其他取件碼</a>
+            <a href="/" data-i18n="dl.home">回首頁</a>
+        </p>
     </div>
 
 </div>
@@ -282,26 +273,38 @@
             'dl.photoAlt':   '您的照片',
             'dl.code':       '取件碼',
             'dl.btn':        '下載照片',
-            'dl.mobileHint': '下載後請至「檔案」App 長按照片，選擇「加入照片圖庫」',
+            'dl.hintIos':    '也可以長按上方照片，選「儲存到照片」',
+            'dl.hintAndroid': '也可以長按上方照片儲存',
+            'dl.hintAndroidFiles': '照片會存到「下載」資料夾，也可以長按上方照片儲存',
+            'dl.another':    '輸入其他取件碼',
+            'dl.home':       '回首頁',
             'dl.loadError':  '照片載入失敗，請重新整理',
+            'dl.failed':     '下載失敗，請再試一次',
+            'dl.saveReady':  '照片已備妥，點此存到相簿',
         },
         'en': {
             'dl.vertLabel':  'Photo Pickup · PHOTO PICKUP',
             'dl.photoAlt':   'Your photo',
             'dl.code':       'Pickup Code',
             'dl.btn':        'Download Photo',
-            'dl.mobileHint': 'After downloading, long-press the photo in your Files app and choose "Save to Photos".',
+            'dl.hintIos':    'You can also press and hold the photo above and choose "Save to Photos".',
+            'dl.hintAndroid': 'You can also press and hold the photo above to save it.',
+            'dl.hintAndroidFiles': 'The photo is saved to your Downloads folder. You can also press and hold the photo above.',
+            'dl.another':    'Enter another code',
+            'dl.home':       'Home',
             'dl.loadError':  'Failed to load photo, please refresh',
+            'dl.failed':     'Download failed, please try again',
+            'dl.saveReady':  'Photo ready, tap to save',
         }
     };
     const _browserLang = (navigator.language || '').toLowerCase().startsWith('zh') ? 'zh-TW' : 'en';
-    let _lang = localStorage.getItem('pb-lang') || _browserLang;
+    let _lang = pbStore.get('pb-lang') || _browserLang;
     function t(key) {
         return (TRANSLATIONS[_lang] || TRANSLATIONS['zh-TW'])[key] || key;
     }
     function applyLang(lang) {
         _lang = lang;
-        localStorage.setItem('pb-lang', lang);
+        pbStore.set('pb-lang', lang);
         document.documentElement.lang = lang;
         document.querySelectorAll('[data-i18n]').forEach(function (el) {
             el.textContent = t(el.dataset.i18n);
@@ -311,6 +314,8 @@
         });
     }
     applyLang(_lang);
+
+    var _showingOriginal = false;
 
     /* ── Load preview image via fetch (adds ngrok-skip-browser-warning to bypass ngrok interstitial) ── */
     (function () {
@@ -337,24 +342,20 @@
             return r.blob();
         })
         .then(function (blob) {
+            if (_showingOriginal) return;
             var url = URL.createObjectURL(blob);
             img.onload  = function () { URL.revokeObjectURL(url); };
             img.onerror = function () { URL.revokeObjectURL(url); errEl.style.display = 'flex'; };
             img.src = url;
         })
-        .catch(function () { errEl.style.display = 'flex'; });
+        .catch(function () { if (!_showingOriginal) errEl.style.display = 'flex'; });
     })();
 
-    /* ── Anti-save protections ── */
-    document.addEventListener('contextmenu', function (e) {
-        if (e.target.closest && e.target.closest('.photo-wrap')) e.preventDefault();
-    });
-    document.addEventListener('dragstart', function (e) {
-        if (e.target.closest && e.target.closest('.photo-wrap')) e.preventDefault();
-    });
+    /* Ctrl+S／⌘S 存的是照片，不是整個網頁 */
     document.addEventListener('keydown', function (e) {
-        var ctrl = e.ctrlKey || e.metaKey;
-        if (ctrl && ['s', 'u', 'p'].includes(e.key.toLowerCase())) e.preventDefault();
+        if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 's') return;
+        e.preventDefault();
+        document.getElementById('btn-dl').click();
     });
 
     /* ── Download helpers ── */
@@ -384,12 +385,97 @@
     }
 
     /* ── Download button — always fetches full-resolution original ── */
+    /* iPhone／Android「存到相簿」靠 Web Share API（分享選單 → 儲存影像）。
+       iOS 只在點擊後短時間內允許 navigator.share()；若先等原圖下載完才呼叫，
+       下載一慢就會被拒（NotAllowedError），以前會退回 <a download> → 存到「檔案」。
+       因此頁面載入時就先背景下載原圖，點擊時立刻開分享選單；
+       萬一仍被拒，按鈕改成「存到相簿」讓使用者再點一次（新的點擊、照片已就緒）。 */
+    var _canShareFiles = (function () {
+        try {
+            return window.matchMedia('(pointer: coarse)').matches && !!navigator.canShare &&
+                navigator.canShare({ files: [new File([new Blob(['x'], { type: 'image/jpeg' })], 'x.jpg', { type: 'image/jpeg' })] });
+        } catch (e) { return false; }
+    })();
+    var _photoFile = null;      /* 已下載好的原圖 File */
+    var _photoPromise = null;   /* 進行中的下載 */
+    var _onProgress = null;     /* 使用者按下按鈕後才顯示進度 */
+
+    function _loadPhoto() {
+        if (_photoFile) return Promise.resolve(_photoFile);
+        if (_photoPromise) return _photoPromise;
+        _photoPromise = _fetchWithProgress('/api/photo/{code}?dl=1&prefetch=1', function (ratio, received) {
+            if (_onProgress) _onProgress(ratio, received);
+        }).then(function (blob) {
+            var extMap = { 'image/png': 'png', 'image/gif': 'gif', 'image/webp': 'webp' };
+            var type = (blob.type || 'image/jpeg').split(';')[0].trim();
+            var filename = 'photo_{code}.' + (extMap[type] || 'jpg');
+            _photoFile = new File([blob], filename, { type: type });
+            return _photoFile;
+        }).catch(function (err) {
+            _photoPromise = null;   /* 失敗可重試 */
+            throw err;
+        });
+        return _photoPromise;
+    }
+    /* 原圖到了就換掉縮圖，長按或按右鍵存到的才是原圖；網址不回收，因為儲存時瀏覽器會再讀一次 */
+    _loadPhoto().then(function (file) {
+        var img = document.getElementById('photo-img');
+        var url = URL.createObjectURL(file);
+        var full = new Image();
+        full.onload = function () {
+            _showingOriginal = true;
+            img.onload = img.onerror = null;
+            img.src = url;
+            document.getElementById('photo-error').style.display = 'none';
+        };
+        full.src = url;
+    }).catch(function () {});
+
+    /* 頁面先抓的原圖不算取件，客人按下載後才計入統計 */
+    function _markPicked() {
+        fetch('/api/photo/{code}/picked', {
+            method: 'POST', keepalive: true, headers: { 'ngrok-skip-browser-warning': '1' }
+        }).catch(function () {});
+    }
+
+    function _saveViaDownload(file) {
+        var url = URL.createObjectURL(file);
+        var a = document.createElement('a');
+        a.href = url;
+        a.download = file.name;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(function () { URL.revokeObjectURL(url); }, 5000);
+    }
+
     document.getElementById('btn-dl').addEventListener('click', async function () {
         var btn  = this;
-        var orig = btn.textContent;
         var wrap  = document.getElementById('dl-progress-wrap');
         var fill  = document.getElementById('dl-progress-fill');
         var label = document.getElementById('dl-progress-text');
+        document.getElementById('dl-error').style.display = 'none';
+
+        function restoreBtn() {
+            btn.dataset.i18n = 'dl.btn';
+            btn.textContent = t('dl.btn');
+            btn.disabled = false;
+        }
+
+        /* 照片已就緒：在這次點擊內直接開分享選單，不經過任何 await */
+        if (_canShareFiles && _photoFile) {
+            _markPicked();
+            try {
+                await navigator.share({ files: [_photoFile] });
+                restoreBtn();
+            } catch (err) {
+                if (err && err.name === 'AbortError') { restoreBtn(); return; }  /* 使用者取消 */
+                if (err && err.name === 'NotAllowedError') { restoreBtn(); return; }
+                _saveViaDownload(_photoFile);  /* 分享選單無法使用時才退回下載 */
+                restoreBtn();
+            }
+            return;
+        }
 
         function setProgress(ratio, received) {
             if (ratio < 0) {
@@ -402,7 +488,6 @@
                 label.textContent = pct + '%';
             }
         }
-
         function resetProgress(delay) {
             setTimeout(function () {
                 wrap.style.display = 'none';
@@ -418,61 +503,55 @@
         fill.style.width = '0%';
         label.textContent = '0%';
         wrap.style.display = 'block';
+        _onProgress = setProgress;
 
+        var file;
         try {
-            var blob = await _fetchWithProgress('/api/photo/{code}?dl=1', setProgress);
-
-            /* Show 100% briefly */
-            fill.classList.remove('indeterminate');
-            fill.style.width = '100%';
-            label.textContent = '100%';
-
-            var extMap = { 'image/png': 'png', 'image/gif': 'gif', 'image/webp': 'webp' };
-            var ext  = extMap[blob.type] || 'jpg';
-            var filename = 'photo_{code}.' + ext;
-
-            /* Web Share API — mobile only (pointer: coarse); desktop goes straight to blob download */
-            var shared = false;
-            var isTouchDevice = window.matchMedia('(pointer: coarse)').matches;
-            if (isTouchDevice && navigator.canShare) {
-                var file = new File([blob], filename, { type: blob.type });
-                if (navigator.canShare({ files: [file] })) {
-                    resetProgress(600);
-                    btn.textContent = orig;
-                    btn.disabled = false;
-                    try {
-                        await navigator.share({ files: [file] });
-                        shared = true;
-                    } catch (err) {
-                        shared = (err.name === 'AbortError'); /* cancelled = handled */
-                    }
-                }
-            }
-            if (shared) return;
-
-            /* Fallback: trigger browser download via blob URL */
-            var url = URL.createObjectURL(blob);
-            var a = document.createElement('a');
-            a.href = url;
-            a.download = filename;
-            document.body.appendChild(a);
-            a.click();
-            document.body.removeChild(a);
-            setTimeout(function () { URL.revokeObjectURL(url); }, 5000);
-            resetProgress(800);
-
+            file = await _loadPhoto();
         } catch (err) {
+            _onProgress = null;
             wrap.style.display = 'none';
-        } finally {
-            btn.textContent = orig;
-            btn.disabled = false;
+            document.getElementById('dl-error').style.display = 'block';
+            restoreBtn();
+            return;
+        }
+        _onProgress = null;
+        _markPicked();
+        fill.classList.remove('indeterminate');
+        fill.style.width = '100%';
+        label.textContent = '100%';
+        resetProgress(600);
+
+        if (!_canShareFiles) {
+            _saveViaDownload(file);
+            restoreBtn();
+            return;
+        }
+        try {
+            await navigator.share({ files: [file] });
+            restoreBtn();
+        } catch (err) {
+            if (err && err.name === 'AbortError') { restoreBtn(); return; }
+            if (err && err.name === 'NotAllowedError') {
+                /* 等下載太久，iOS 不再視為使用者點擊：請使用者再點一次（照片已就緒，會立刻開分享選單） */
+                btn.dataset.i18n = 'dl.saveReady';
+                btn.textContent = t('dl.saveReady');
+                btn.disabled = false;
+                return;
+            }
+            _saveViaDownload(file);
+            restoreBtn();
         }
     });
 
-    /* ── Hide mobile hint when Web Share API is available ── */
+    /* ── 手機儲存說明 ── */
     (function () {
+        if (!window.matchMedia('(pointer: coarse)').matches) return;
+        var ios = /iPhone|iPad|iPod|Mac/.test(navigator.userAgent);   /* iPad 會自稱 Mac；Mac 沒有觸控，走不到這裡 */
         var hint = document.getElementById('mobile-hint');
-        if (hint && navigator.canShare) hint.style.display = 'none';
+        hint.dataset.i18n = ios ? 'dl.hintIos' : _canShareFiles ? 'dl.hintAndroid' : 'dl.hintAndroidFiles';
+        hint.textContent = t(hint.dataset.i18n);
+        hint.hidden = false;
     })();
 </script>
 </body>

@@ -2,15 +2,17 @@ import time
 import asyncio
 import logging
 from pathlib import Path
+from typing import Awaitable, Callable, Optional
+
 from watchdog.observers import Observer
-from watchdog.events import FileSystemEventHandler, FileCreatedEvent
+from watchdog.events import FileSystemEventHandler, FileCreatedEvent, FileMovedEvent
 
 from app.config import (
     SUPPORTED_IMAGE_FORMATS,
+    UNSUPPORTED_MEDIA_FORMATS,
     WATCHER_STABILITY_INTERVAL,
     WATCHER_STABILITY_CHECKS,
     WATCHER_STABILITY_TIMEOUT,
-    WS_MESSAGE_TYPE_NEW_INCOMING,
 )
 
 logger = logging.getLogger(__name__)
@@ -40,66 +42,68 @@ async def _wait_for_stable_file(filepath: Path) -> bool:
 
 
 class PhotoHandler(FileSystemEventHandler):
-    """監聽 incoming 資料夾，偵測到新照片時產生取件碼並透過 WebSocket 通知前端。"""
+    """監聽 incoming 資料夾，新照片寫入完成後交給 on_photo 處理。"""
 
-    def __init__(self, manager, loop: asyncio.AbstractEventLoop, code_assigner=None):
-        self.manager = manager
+    def __init__(
+        self, on_photo: Callable[[str], Awaitable[None]], loop: asyncio.AbstractEventLoop,
+        on_unsupported: Optional[Callable[[str], Awaitable[None]]] = None,
+    ):
+        self.on_photo = on_photo
         self.loop = loop
-        self.code_assigner = code_assigner  # callable: filename -> code str
+        self.on_unsupported = on_unsupported
 
     def on_created(self, event: FileCreatedEvent) -> None:
-        if event.is_directory:
-            return
+        if not event.is_directory:
+            self._handle_new_file(Path(event.src_path))
 
-        filepath = Path(event.src_path)
+    def on_moved(self, event: FileMovedEvent) -> None:
+        """相機或同步軟體常先寫暫存檔（例如 .tmp）再改名成 .jpg，只有改名事件會帶最後的檔名。"""
+        if not event.is_directory:
+            self._handle_new_file(Path(event.dest_path))
+
+    def _handle_new_file(self, filepath: Path) -> None:
         filename = filepath.name
-
-        if not any(filename.lower().endswith(fmt) for fmt in SUPPORTED_IMAGE_FORMATS):
+        if self.on_unsupported and filepath.suffix.lower() in UNSUPPORTED_MEDIA_FORMATS:
+            logger.warning(f"⚠ 相機資料夾出現不支援的檔案: {filename}")
+            asyncio.run_coroutine_threadsafe(self.on_unsupported(filename), self.loop)
+            return
+        if not filename.lower().endswith(SUPPORTED_IMAGE_FORMATS):
             return
 
         logger.info(f"📸 偵測到新照片: {filename}")
 
         asyncio.run_coroutine_threadsafe(
-            self._delayed_broadcast(str(filepath)),
+            self._process_when_stable(filepath),
             self.loop,
         )
 
-    async def _delayed_broadcast(self, filename: str) -> None:
-        filepath = Path(filename)
+    async def _process_when_stable(self, filepath: Path) -> None:
         if not await _wait_for_stable_file(filepath):
             logger.warning(f"照片檔案未完成寫入或已消失，略過推播: {filepath.name}")
             return
         try:
-            code = self.code_assigner(filepath.name) if self.code_assigner else None
-            await self.manager.broadcast({
-                "type": WS_MESSAGE_TYPE_NEW_INCOMING,
-                "filename": filepath.name,
-                "url": f"/static/incoming/{filepath.name}",
-                "code": code,
-                "timestamp": time.time(),
-            })
-            if code:
-                logger.info(f"🎫 取件碼已指派: {filename} → {code}")
+            await self.on_photo(filepath.name)
         except Exception as e:
-            logger.error(f"WebSocket 廣播失敗: {e}")
+            logger.error(f"新照片處理失敗: {filepath.name}: {e}")
 
 
 def start_watcher(
     incoming_dir: str | Path,
-    manager,
+    on_photo: Callable[[str], Awaitable[None]],
     loop: asyncio.AbstractEventLoop,
-    code_assigner=None,
+    on_unsupported: Optional[Callable[[str], Awaitable[None]]] = None,
 ) -> Observer:
     """
     啟動資料夾監聽服務。
 
     Args:
         incoming_dir: 相片來源資料夾
-        manager: WebSocket 連接管理器
+        on_photo: async callable (filename)，照片寫入完成後呼叫
         loop: FastAPI 的 asyncio event loop
+        on_unsupported: async callable (filename)，出現看得出是照片但不能使用的檔案時呼叫
     """
     incoming_dir = Path(incoming_dir)
-    event_handler = PhotoHandler(manager, loop, code_assigner=code_assigner)
+    event_handler = PhotoHandler(on_photo, loop, on_unsupported)
     observer = Observer()
     observer.schedule(event_handler, path=str(incoming_dir), recursive=False)
     observer.start()

@@ -1,0 +1,43 @@
+    <section id="page-logs" class="admin-page" data-page="logs" data-group="system">
+        <!-- ▸ 系統日誌（僅 admin 可見） -->
+        <div id="logsCard" class="wa-card hidden">
+            <div class="card-head">
+                <div class="card-title-group">
+                    <span class="card-title" data-i18n="logs.title">系統日誌</span>
+                </div>
+            </div>
+            <div>
+                <div class="px-5 pb-5 space-y-3">
+                    <p class="text-xs text-sub font-light pt-4" data-i18n="logs.intro">密碼、Token、Cookie、LINE／ngrok／Cloudflare 憑證與網址中的取件碼一律以 *** 遮蔽。記錄的詳細程度由「系統 → 維運參數」的日誌等級決定。</p>
+                    <div class="logs-toolbar">
+                        <select id="logsLevel" class="wa-select" aria-label="level">
+                            <option value="DEBUG" data-i18n="logs.levelAll">全部等級</option>
+                            <option value="INFO">INFO+</option>
+                            <option value="WARNING">WARNING+</option>
+                            <option value="ERROR">ERROR+</option>
+                        </select>
+                        <input type="search" id="logsQuery" class="wa-input logs-query" maxlength="100" data-i18n-placeholder="logs.search" placeholder="搜尋文字">
+                        <label class="logs-check text-xs text-wa-gray font-light">
+                            <input type="checkbox" id="logsHideIps" checked>
+                            <span data-i18n="logs.hideIps">遮蔽 IP</span>
+                        </label>
+                        <label class="logs-check text-xs text-wa-gray font-light">
+                            <input type="checkbox" id="logsAutoRefresh">
+                            <span data-i18n="logs.autoRefresh">每 5 秒更新</span>
+                        </label>
+                    </div>
+                    <div class="flex flex-wrap items-center gap-3 btn-row">
+                        <button id="logsRefreshBtn" class="btn-secondary" data-i18n="logs.refresh">重新整理</button>
+                        <button id="logsDownloadBtn" class="btn-secondary" data-i18n="logs.download">下載日誌</button>
+                        <span id="logsInfo" class="text-xs text-sub font-light"></span>
+                    </div>
+                    <div id="logsViewer" class="logs-viewer" role="log" aria-live="off" tabindex="0">
+                        <button id="logsMoreBtn" class="logs-more hidden" data-i18n="logs.more">載入更早的紀錄</button>
+                        <div id="logsEntries"></div>
+                        <p id="logsEmpty" class="logs-empty hidden" data-i18n="logs.empty">沒有符合條件的紀錄</p>
+                    </div>
+                    <p class="text-xs text-sub font-light" data-i18n="logs.hint">下載內容套用目前的等級、搜尋與遮蔽 IP 條件。日誌檔放在 storage 以外，不會被備份或系統重置清除，超過上限會自動輪替刪除最舊的部分。</p>
+                </div>
+            </div>
+        </div>
+    </section>

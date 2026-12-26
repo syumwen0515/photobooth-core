@@ -1,0 +1,33 @@
+    <section id="page-accounts" class="admin-page" data-page="accounts" data-group="security">
+        <!-- ▸ 帳號管理 -->
+        <div id="accountsCard" class="wa-card">
+            <div class="card-head">
+                <div class="card-title-group">
+                    <span class="card-title" data-i18n="accounts.title">帳號管理</span>
+                </div>
+            </div>
+            <div>
+                <div class="px-5 pb-5 space-y-3">
+                    <div class="pt-4 space-y-3">
+                        <div id="accountsList" class="space-y-2"></div>
+                        <div id="addAccountSection" class="space-y-3 pt-2 hidden">
+                            <p class="text-xs text-sub font-light" data-i18n="accounts.addTitle">新增子帳號</p>
+                            <div class="grid grid-cols-2 gap-3 m-one-col">
+                                <div>
+                                    <label for="newUsername" class="block text-xs text-sub font-light mb-1" data-i18n="accounts.username">帳號</label>
+                                    <input type="text" id="newUsername" class="wa-input" autocomplete="off" autocapitalize="none" aria-describedby="newUsernameRule">
+                                    <span id="newUsernameRule" class="block text-xs text-sub font-light mt-1" data-i18n="accounts.nameRule">帳號名稱需要 2 到 32 個字，只能使用中文、英文、數字、底線（_）、連字號（-）與點（.）</span>
+                                </div>
+                                <div>
+                                    <label for="newPassword" class="block text-xs text-sub font-light mb-1" data-i18n="accounts.password">密碼</label>
+                                    <input type="password" id="newPassword" class="wa-input" autocomplete="new-password" aria-describedby="newPasswordRule">
+                                    <span id="newPasswordRule" class="block text-xs text-sub font-light mt-1" data-i18n="accounts.passwordRule">至少 12 個字元</span>
+                                </div>
+                            </div>
+                            <button id="addAccountBtn" class="btn-primary m-full" data-i18n="accounts.add">新增子帳號</button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </section>

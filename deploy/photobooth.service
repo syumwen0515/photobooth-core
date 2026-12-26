@@ -1,0 +1,20 @@
+[Unit]
+Description=PhotoBooth Core
+After=network.target
+
+[Service]
+Type=simple
+User=photobooth
+Group=photobooth
+WorkingDirectory=/opt/photobooth-core/backend
+EnvironmentFile=/etc/photobooth-core/environment
+Environment=WEB_CONCURRENCY=1
+ExecStart=/opt/photobooth-core/.venv/bin/python -m uvicorn app.main:app --no-proxy-headers --workers 1 --host 127.0.0.1 --port 8000
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
