@@ -67,7 +67,8 @@ async def update_system_settings(
             raise HTTPException(status_code=400, detail="變更後台存取限制需要輸入目前的密碼")
         await web.confirm_password(username, body.password)
     try:
-        changed = app_state.runtime_settings.update(body.values, check=_system_settings_guard(request, body.values))
+        async with web.sensitive_change(pb_session):
+            changed = app_state.runtime_settings.update(body.values, check=_system_settings_guard(request, body.values))
     except SettingsValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     app_state.apply_runtime_settings()

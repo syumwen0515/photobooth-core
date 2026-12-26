@@ -35,3 +35,11 @@
         .selfie-idle-input { width: 8rem; }
         #selfiePrivacy { resize: vertical; white-space: pre-wrap; }
         .kiosk-link { overflow-wrap: anywhere; }
+        /* 兩步驟驗證 */
+        #mfaForm       { max-height: calc(100dvh - 2rem); overflow-y: auto; }
+        .mfa-actions   { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.5rem; }
+        .mfa-qr        { display: block; width: 216px; height: 216px; margin: 0 auto; border-radius: 4px; image-rendering: pixelated; }
+        .mfa-key       { font-family: monospace; color: var(--text-main); overflow-wrap: anywhere; user-select: all; }
+        .mfa-codes     { display: grid; grid-template-columns: 1fr 1fr; gap: 0.375rem 1rem; list-style: none; padding: 0; margin: 0; font: 400 0.9375rem/1.6 monospace; color: var(--text-main); }
+        .mfa-toggle    { margin-top: 0.5rem; }
+        #mfaDownloadBtn { justify-content: center; }

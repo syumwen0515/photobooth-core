@@ -7,7 +7,7 @@ import logging
 import os
 from typing import Any, Dict, List, Optional
 
-from app import config
+from app import config, ngrok_policy
 from app.audit_log import AuditLog
 from app.backup_jobs import BackupJobManager
 from app.log_store import LogStore, Redactor, redact_handlers
@@ -19,7 +19,7 @@ logger = logging.getLogger(__name__)
 
 
 def _log_secret_values() -> List[str]:
-    """日誌中要遮蔽的已知憑證值（環境變數與 storage 中的 LINE／ngrok 設定）。不得在此寫日誌。"""
+    """日誌中要遮蔽的已知憑證值（環境變數與 storage 中的 LINE、ngrok、Cloudflare 設定）。不得在此寫日誌。"""
     values = [os.getenv(name, "") for name in (
         "NGROK_AUTHTOKEN", "NGROK_AUTH_TOKEN", "LINE_CHANNEL_SECRET", "LINE_CHANNEL_ACCESS_TOKEN",
         "PB_INITIAL_ADMIN_PASSWORD", "CLOUDFLARE_TUNNEL_TOKEN",
@@ -33,6 +33,10 @@ def _log_secret_values() -> List[str]:
             continue
         if isinstance(cfg, dict):
             values.extend(str(cfg.get(key) or "") for key in keys)
+    try:
+        values.extend(ngrok_policy.secret_values(ngrok_policy.load_policy_text(config.NGROK_TRAFFIC_POLICY_FILE)))
+    except (OSError, ValueError):
+        pass
     return [value.strip() for value in values if value and value.strip()]
 
 

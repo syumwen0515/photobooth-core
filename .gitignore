@@ -13,6 +13,9 @@ backend/storage
 backend/.storage-pre-restore-*/
 *.photobooth-backup.zip
 backend/backup_work/
+# 兩步驟驗證的主金鑰與設定授權碼（MFA_SECRETS_DIR）
+backend/.photobooth-secrets/
+
 # 後台下載的 cloudflared 執行檔
 backend/bin/
 *.pbbak

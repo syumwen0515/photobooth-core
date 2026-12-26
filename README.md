@@ -36,7 +36,15 @@ cd photobooth-core
 
 1. 開啟 <http://localhost:8000/admin>，帳號是 `admin`。
 2. 密碼在 `backend/logs/initial-admin-password.txt`，改密碼後這個檔案會自動刪除。也可以在第一次啟動前用 `PB_INITIAL_ADMIN_PASSWORD` 指定（至少 12 個字元）。
-3. 登入後請立刻到「安全 → 帳號」改密碼。
+3. 第一次登入要設定兩步驟驗證：準備手機的驗證器 App（Google Authenticator、Microsoft Authenticator 等），在主機的 `backend` 資料夾執行下面的指令，把顯示的授權碼輸入登入頁，再掃描 QR code。
+
+   ```bash
+   ../.venv/bin/python -m app.settings_cli mfa-setup-code     # Linux
+   ..\python\python.exe -m app.settings_cli mfa-setup-code     # Windows
+   ```
+
+4. 把 10 組復原碼離線保存。手機遺失時要用它登入。
+5. 登入後請立刻到「安全 → 帳號」改密碼。
 
 首頁是 <http://localhost:8000>，自拍頁是 <http://localhost:8000/app>。
 
@@ -51,6 +59,7 @@ cd photobooth-core
 | 用 LINE 取件 | 在「連線 → LINE BOT」填入憑證，再把畫面上的 Webhook 網址貼到 LINE Developers |
 | 備份與還原 | 在「系統 → 備份與還原」。備份檔和金鑰檔要分開保存，少一個就無法還原 |
 | 更改連接埠 | Linux：`PORT=8080 ./start.sh`；Windows：`set "PORT=8080" && start.bat` |
+| 手機遺失或更換 | 用復原碼登入，再到「安全 → 帳號 → 更換手機」。復原碼也遺失時見[重設方式](deploy/README.md#手機與復原碼都遺失) |
 | 被擋在後台外 | 在伺服器上執行 `python -m app.settings_cli reset-access`，見[救援方式](docs/configuration.md#被擋在後台外時的救援) |
 
 照片不會自動刪除，取件碼也不會過期。活動前請先決定要保留多久，並告知客人拍攝目的、公開範圍與聯絡方式。

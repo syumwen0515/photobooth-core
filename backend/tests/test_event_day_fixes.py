@@ -45,6 +45,7 @@ def client(tmp_path, monkeypatch):
     scan_guard._scan_request_log.clear()
     scan_guard._scan_blocked_until.clear()
     monkeypatch.setattr(auth, "validate_session", lambda token, touch=True: "admin")
+    monkeypatch.setattr(auth, "session_identity", lambda token: auth.Identity("admin", "id", 1))
     with patch.dict(app_state.runtime_settings._values, {"min_free_storage_bytes": 0}):
         client = TestClient(main.app)
         client.headers["X-CSRF-Token"] = client.get("/api/auth/csrf").json()["token"]

@@ -178,8 +178,9 @@ async def reset_system(
     username = web.require_super_admin(pb_session, "僅 admin 可重置系統")
     # 重置會刪除所有照片、模板與設定且無法復原：再次確認密碼
     await web.confirm_password(username, body.password if body else None)
-    storage_jobs.require_idle(request)
-    app_state.reset_active = True
+    async with web.sensitive_change(pb_session):
+        storage_jobs.require_idle(request)
+        app_state.reset_active = True
     try:
         return await _run_reset(username, body.delete_previous if body else [])
     finally:

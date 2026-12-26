@@ -66,11 +66,13 @@ async def get_index(request: Request) -> str:
         raise HTTPException(status_code=404, detail="頁面不存在")
 
 
+def _with_qr_library(html: str) -> str:
+    return html.replace(config.QR_CODE_GENERATOR_PLACEHOLDER, web.get_html("vendor/qrcode-generator-1.4.4.js"))
+
+
 @router.get(config.SELFIE_PAGE_ROUTE, response_class=HTMLResponse, tags=["Pages"])
 async def get_selfie_page(request: Request) -> str:
-    html = web.with_public_theme(web.get_html("app.html")).replace(
-        config.QR_CODE_GENERATOR_PLACEHOLDER, web.get_html("vendor/qrcode-generator-1.4.4.js")
-    )
+    html = _with_qr_library(web.with_public_theme(web.get_html("app.html")))
     return web.apply_nonce(html, request.state.csp_nonce)
 
 
@@ -79,10 +81,10 @@ async def get_login_page(
     request: Request,
     pb_session: Optional[str] = Cookie(default=None),
 ) -> Response:
-    if auth.validate_session(pb_session):
+    if auth.signed_in_user(pb_session):  # 帳號資料讀不到時仍顯示登入頁，送出後會說明原因
         return RedirectResponse(url="/admin", status_code=302)
     try:
-        return HTMLResponse(web.apply_nonce(web.with_public_theme(web.get_html("login.html")), request.state.csp_nonce))
+        return HTMLResponse(web.apply_nonce(_with_qr_library(web.with_public_theme(web.get_html("login.html"))), request.state.csp_nonce))
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail="頁面不存在")
 
@@ -93,6 +95,6 @@ async def get_admin_page(request: Request, pb_session: Optional[str] = Cookie(de
         # 帶著舊的登入 Cookie：曾經登入過，登入頁要說明為什麼得重新登入。網址的 # 由瀏覽器保留
         return RedirectResponse(url="/login?reason=expired" if pb_session else "/login", status_code=302)
     try:
-        return HTMLResponse(web.apply_nonce(web.get_html("admin.html"), request.state.csp_nonce))
+        return HTMLResponse(web.apply_nonce(_with_qr_library(web.get_html("admin.html")), request.state.csp_nonce))
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail="頁面不存在")

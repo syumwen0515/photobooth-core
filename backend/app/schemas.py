@@ -28,6 +28,24 @@ class ChangePasswordRequest(BaseModel):
     current_password: str = Field(min_length=1, max_length=config.BACKUP_PASSWORD_MAX_LENGTH)
 
 
+class CodeRequest(BaseModel):
+    code: str = Field(min_length=1, max_length=64)
+
+
+class SecondFactorRequest(BaseModel):
+    """驗證碼或復原碼擇一。"""
+    code: str = Field(default="", max_length=64)
+    recovery_code: str = Field(default="", max_length=64)
+
+
+class MfaConfirmRequest(SecondFactorRequest):
+    password: str = Field(min_length=1, max_length=config.BACKUP_PASSWORD_MAX_LENGTH)
+
+
+class MfaResetRequest(MfaConfirmRequest):
+    username: str
+
+
 class SystemSettingsUpdateRequest(BaseModel):
     # 值保留原始 JSON 型別，由 RuntimeSettings 嚴格驗證（不接受 "10" 或 true 當作整數）；null 代表恢復預設
     values: Dict[str, Any]

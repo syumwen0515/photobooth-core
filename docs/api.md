@@ -2,6 +2,8 @@
 
 服務不提供線上的 API 文件頁（`/api/docs`），完整清單以這份文件為準。會改變資料的管理端請求需要登入與 CSRF token，做法見[安全性設計](security.md#管理-api-的-csrf-防護)。
 
+欄位格式錯誤時回 `422`，`detail` 是清單，每一項只有 `type`、`loc`（欄位位置）與 `msg`（原因），不含送出的內容；自訂或不認得的錯誤類型一律顯示 `invalid`。
+
 ## 系統
 | 方法 | 端點 | 說明 |
 |------|------|------|
@@ -47,9 +49,27 @@
 | 方法 | 端點 | 說明 |
 |------|------|------|
 | GET | `/api/auth/csrf` | 取得綁定目前 Cookie 的 CSRF token，登入前及登入後需各取一次 |
-| POST | `/api/auth/login` | 登入 |
+| POST | `/api/auth/login` | 核對密碼。`mfa` 為 `null` 時已經登入；為 `code` 或 `setup_code` 時還沒有登入，要完成下面的步驟 |
 | POST | `/api/auth/logout` | 登出 |
 | GET | `/api/auth/me` | 取得目前登入帳號 |
+| GET | `/api/auth/mfa/stage` | 登入進行到哪一步：`code`、`setup_code`、`setup` 或 `null`（重新整理頁面時使用）|
+| POST | `/api/auth/mfa/verify` | 送出 `code`（6 位數字）或 `recovery_code`，正確才會登入 |
+| POST | `/api/auth/mfa/cancel` | 放棄這次登入 |
+| POST | `/api/auth/mfa/setup-code` | `admin` 首次設定：以主機產生的設定授權碼換取設定專用憑證 |
+| POST | `/api/auth/mfa/setup` | 取得要加入驗證器的金鑰與 `otpauth` 網址（需設定專用憑證）|
+| POST | `/api/auth/mfa/setup/confirm` | 以新驗證器的 `code` 完成設定並登入，回傳 10 組復原碼（只顯示這一次）|
+
+密碼正確後的憑證放在 `pb_mfa` Cookie（HttpOnly、5 分鐘；設定專用憑證 15 分鐘），只能用於上面這些端點，不能呼叫其他後台 API。第二步失敗時，回應的 `reason` 說明原因，例如 `wrong_code`、`used_code`、`paused`、`expired`。
+
+## 兩步驟驗證
+| 方法 | 端點 | 說明 |
+|------|------|------|
+| GET | `/api/admin/mfa` | 自己的狀態、剩餘復原碼數量與安全提醒（`admin` 另可看到主金鑰是否有問題）|
+| POST | `/api/admin/mfa/enroll` | 開始開啟或更換手機，取得新的金鑰。需要密碼；已開啟時還需要驗證碼或復原碼 |
+| POST | `/api/admin/mfa/enroll/confirm` | 以新手機的 `code` 確認，回傳新的復原碼；這個帳號其他的登入全部失效 |
+| POST | `/api/admin/mfa/recovery-codes` | 重新產生復原碼（需要密碼與驗證碼或復原碼）|
+| POST | `/api/admin/mfa/disable` | 子帳號關閉自己的兩步驟驗證；`admin` 不能關閉 |
+| POST | `/api/admin/mfa/reset` | `admin` 重設子帳號（需要自己的密碼與驗證碼或復原碼）|
 
 ## 帳號管理
 | 方法 | 端點 | 說明 |

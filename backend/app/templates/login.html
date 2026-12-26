@@ -98,7 +98,7 @@
         .btn-login:active { transform: scale(0.98); }
         .btn-login:disabled { opacity: 0.45; cursor: not-allowed; transform: none; }
 
-        .wa-back-link {
+        .wa-back-link, .form-link {
             display: inline-flex; align-items: center; min-height: 44px;
             font-size: 0.875rem;
             letter-spacing: 0.08em;
@@ -107,7 +107,7 @@
             text-decoration: none;
             transition: opacity 0.2s;
         }
-        .wa-back-link:hover { opacity: 0.7; }
+        .wa-back-link:hover, .form-link:hover { opacity: 0.7; }
 
         @keyframes fadeUp {
             from { opacity: 0; transform: translateY(14px); }
@@ -156,6 +156,14 @@
             .login-form { gap: 10px; }
             .pb-theme-toggle { top: 14px; right: 14px; }
         }
+        .form-hint { font-size: 0.875rem; line-height: 1.6; color: rgba(var(--pb-ink), 0.85); font-weight: 300; }
+        .form-hint code, .setup-key { display: block; margin-top: 6px; font: 400 0.875rem/1.6 monospace; overflow-wrap: anywhere; user-select: all; }
+        .setup-qr { display: block; width: 216px; height: 216px; margin: 0 auto; border-radius: 3px; image-rendering: pixelated; }
+        .code-list { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 12px; list-style: none; font: 400 1rem/1.6 monospace; color: rgb(var(--pb-ink)); }
+        .form-links { display: flex; flex-wrap: wrap; justify-content: space-between; column-gap: 16px; }
+        .form-links button { border: 0; background: none; cursor: pointer; font-family: inherit; }
+        .saved-row { display: flex; align-items: center; gap: 10px; min-height: 44px; font-size: 0.875rem; color: rgba(var(--pb-ink), 0.85); }
+        .saved-row input { width: 20px; height: 20px; }
         @media (max-width: 480px) { .side-left, .side-right { display: none; } }
     </style>
 </head>
@@ -217,10 +225,50 @@
         </div>
 
         <p id="errorMsg" class="error-msg" role="alert" hidden></p>
-
         <div class="anim d4 submit-row">
             <button type="submit" id="loginBtn" class="btn-login" data-i18n="login.btn">登入</button>
         </div>
+    </form>
+
+    <!-- 第二步：同一時間只顯示一個表單 -->
+    <form id="codeForm" class="login-form" autocomplete="off" hidden>
+        <div>
+            <label for="secondCode" id="secondCodeLabel" class="form-label" data-i18n="mfa.code">驗證碼</label>
+            <input type="text" id="secondCode" class="wa-input" required maxlength="64" aria-describedby="secondCodeHint">
+        </div>
+        <p id="secondCodeHint" class="form-hint"></p>
+        <div class="submit-row"><button type="submit" class="btn-login" data-i18n="mfa.verify">確認</button></div>
+        <div class="form-links">
+            <button type="button" id="recoveryToggle" class="form-link"></button>
+            <button type="button" class="form-link mfa-cancel" data-i18n="mfa.cancel">改用其他帳號</button>
+        </div>
+    </form>
+    <form id="setupCodeForm" class="login-form" autocomplete="off" hidden>
+        <p class="form-hint"><span data-i18n="mfa.setupCodeHint"></span><code>python -m app.settings_cli mfa-setup-code</code></p>
+        <div>
+            <label for="setupCode" class="form-label" data-i18n="mfa.setupCode">設定授權碼</label>
+            <input type="text" id="setupCode" class="wa-input" required maxlength="64" autocapitalize="characters" spellcheck="false">
+        </div>
+        <div class="submit-row"><button type="submit" class="btn-login" data-i18n="mfa.next">下一步</button></div>
+        <div class="form-links"><button type="button" class="form-link mfa-cancel" data-i18n="mfa.cancel">改用其他帳號</button></div>
+    </form>
+    <form id="enrollForm" class="login-form" autocomplete="off" hidden>
+        <p class="form-hint" data-i18n="mfa.scan"></p>
+        <canvas id="setupQr" class="setup-qr" role="img" aria-label="QR code"></canvas>
+        <p class="form-hint"><span data-i18n="mfa.manual"></span><span id="setupKey" class="setup-key"></span></p>
+        <div>
+            <label for="enrollCode" class="form-label" data-i18n="mfa.code">驗證碼</label>
+            <input type="text" id="enrollCode" class="wa-input" required maxlength="64" inputmode="numeric" autocomplete="one-time-code">
+        </div>
+        <div class="submit-row"><button type="submit" class="btn-login" data-i18n="mfa.enable">開啟兩步驟驗證</button></div>
+        <div class="form-links"><button type="button" class="form-link mfa-cancel" data-i18n="mfa.cancel">改用其他帳號</button></div>
+    </form>
+    <form id="recoveryForm" class="login-form" hidden>
+        <p class="form-hint" data-i18n="mfa.saveCodes"></p>
+        <ul id="recoveryList" class="code-list"></ul>
+        <button type="button" id="recoveryDownload" class="btn-login" data-i18n="mfa.download">下載復原碼</button>
+        <label class="saved-row"><input type="checkbox" id="recoverySaved" required><span data-i18n="mfa.saved">我已經保存復原碼</span></label>
+        <div class="submit-row"><button type="submit" class="btn-login" data-i18n="mfa.continue">進入後台</button></div>
     </form>
 
     <div class="anim d4 back-row">
@@ -236,7 +284,9 @@
     </span>
 </div>
 
+<script nonce="__CSP_NONCE__">__QR_CODE_GENERATOR__</script>
 <script nonce="__CSP_NONCE__">
+/* __PB_INCLUDE__ partials/mfa_setup.js */
     /* ── i18n ── */
     const TRANSLATIONS = {
         'zh-TW': {
@@ -257,6 +307,35 @@
             'login.server':   '伺服器暫時無法登入，請稍後再試',
             'login.expired':  '登入已過期，或服務重新啟動過。請重新登入，會回到剛才的頁面',
             'login.password.changed': '密碼已變更，請用新密碼登入',
+            'login.mfa.off': '兩步驟驗證已關閉，請重新登入',
+            'mfa.code': '驗證碼',
+            'mfa.codeHint': '輸入手機驗證器顯示的 6 位數字',
+            'mfa.recovery': '復原碼',
+            'mfa.recoveryHint': '輸入一組還沒用過的復原碼',
+            'mfa.useRecovery': '改用復原碼',
+            'mfa.useCode': '改用驗證碼',
+            'mfa.verify': '確認',
+            'mfa.cancel': '改用其他帳號',
+            'mfa.setupCode': '設定授權碼',
+            'mfa.setupCodeHint': 'admin 需要先設定兩步驟驗證。請在主機的 backend 資料夾，以執行服務的帳號執行這個指令，取得設定授權碼：',
+            'mfa.next': '下一步',
+            'mfa.scan': '用手機的驗證器 App 掃描，再輸入它顯示的 6 位數字',
+            'mfa.manual': '無法掃描時，手動輸入這組金鑰',
+            'mfa.enable': '開啟兩步驟驗證',
+            'mfa.saveCodes': '請保存這些復原碼。手機遺失時，每一組可以登入一次；離開這一頁後不會再顯示。',
+            'mfa.download': '下載復原碼',
+            'mfa.saved': '我已經保存復原碼',
+            'mfa.continue': '進入後台',
+            'mfa.fileTitle': '拍貼機後台復原碼（每組只能使用一次）',
+            'mfa.err.wrong_code': '驗證碼錯誤，請再試一次',
+            'mfa.err.used_code': '這組驗證碼已經使用過，請等待驗證器產生新的驗證碼',
+            'mfa.err.paused': '錯誤次數過多，已暫停驗證，請稍後再試',
+            'mfa.err.clock': '主機時間可能不正確。請改用復原碼，並檢查主機時間',
+            'mfa.err.totp_unavailable': '驗證碼功能暫時停用。請改用復原碼，並檢查系統日誌',
+            'mfa.err.expired': '登入已逾時，請重新輸入密碼',
+            'mfa.err.setup_expired': '設定已逾時，請重新開始',
+            'mfa.err.no_setup_code': '沒有有效的設定授權碼，請在主機上重新產生',
+            'mfa.err.already_enabled': '兩步驟驗證已經開啟，請重新登入',
         },
         'en': {
             'vert.login':     'Admin · LOGIN',
@@ -276,6 +355,35 @@
             'login.server':   'The server cannot sign you in right now. Please try again later.',
             'login.expired':  'Your session expired or the server restarted. Sign in again to return to where you were.',
             'login.password.changed': 'Password changed. Sign in with your new password.',
+            'login.mfa.off': 'Two-step verification is off. Please sign in again.',
+            'mfa.code': 'Verification code',
+            'mfa.codeHint': 'Enter the 6 digits shown in your authenticator app',
+            'mfa.recovery': 'Recovery code',
+            'mfa.recoveryHint': 'Enter a recovery code you have not used yet',
+            'mfa.useRecovery': 'Use a recovery code',
+            'mfa.useCode': 'Use an authenticator code',
+            'mfa.verify': 'Verify',
+            'mfa.cancel': 'Use another account',
+            'mfa.setupCode': 'Setup code',
+            'mfa.setupCodeHint': 'admin must set up two-step verification first. In the backend folder on the server, run this command as the service account to get a setup code:',
+            'mfa.next': 'Next',
+            'mfa.scan': 'Scan this with your authenticator app, then enter the 6 digits it shows',
+            'mfa.manual': 'Cannot scan? Enter this key manually',
+            'mfa.enable': 'Turn on two-step verification',
+            'mfa.saveCodes': 'Save these recovery codes. Each one signs you in once if you lose your phone. They will not be shown again after you leave this page.',
+            'mfa.download': 'Download codes',
+            'mfa.saved': 'I have saved the recovery codes',
+            'mfa.continue': 'Go to admin',
+            'mfa.fileTitle': 'Photobooth admin recovery codes (each works once)',
+            'mfa.err.wrong_code': 'Wrong code. Please try again.',
+            'mfa.err.used_code': 'This code was already used. Wait for your authenticator to show a new one.',
+            'mfa.err.paused': 'Too many wrong codes. Verification is paused; try again later.',
+            'mfa.err.clock': 'The server clock may be wrong. Use a recovery code and check the server time.',
+            'mfa.err.totp_unavailable': 'Authenticator codes are unavailable. Use a recovery code and check the system log.',
+            'mfa.err.expired': 'Sign-in timed out. Enter your password again.',
+            'mfa.err.setup_expired': 'Setup timed out. Please start again.',
+            'mfa.err.no_setup_code': 'There is no valid setup code. Create a new one on the server.',
+            'mfa.err.already_enabled': 'Two-step verification is already on. Sign in again.',
         }
     };
     const _browserLang = (navigator.language || '').toLowerCase().startsWith('zh') ? 'zh-TW' : 'en';
@@ -294,7 +402,7 @@
     applyLang(_lang);
 
     /* 被登出的原因 */
-    const NOTICES = { expired: 'login.expired', password: 'login.password.changed' };
+    const NOTICES = { expired: 'login.expired', password: 'login.password.changed', mfa: 'login.mfa.off' };
     const noticeKey = NOTICES[new URLSearchParams(location.search).get('reason')];
     if (noticeKey) {
         document.getElementById('loginNotice').textContent = t(noticeKey);
@@ -312,50 +420,137 @@
     pwToggle.setAttribute('aria-label', t('login.showPw'));
     pwToggle.addEventListener('click', () => { showPassword(pwInput.type === 'password'); pwInput.focus(); });
 
-    /* ── Login form ── */
+    /* ── 登入步驟 ── */
+    const FORMS = { password: 'loginForm', code: 'codeForm', setup_code: 'setupCodeForm', setup: 'enrollForm', recovery: 'recoveryForm' };
+    const errMsg = document.getElementById('errorMsg');
+    let usingRecovery = false;
+
+    function showError(key) {
+        errMsg.textContent = key ? t(key) : '';
+        errMsg.hidden = !key;
+    }
+
+    function showStep(stage) {
+        Object.values(FORMS).forEach(id => { document.getElementById(id).hidden = id !== FORMS[stage]; });
+        const form = document.getElementById(FORMS[stage]);
+        form.querySelector('.submit-row').before(errMsg);
+        document.getElementById('loginNotice').hidden = true;
+        showError('');
+        if (stage === 'code') useRecovery(false);
+        form.querySelector('input').focus();
+    }
+
+    function useRecovery(recovery) {
+        usingRecovery = recovery;
+        const input = document.getElementById('secondCode');
+        input.value = '';
+        input.inputMode = recovery ? 'text' : 'numeric';
+        input.autocomplete = recovery ? 'off' : 'one-time-code';
+        document.getElementById('secondCodeLabel').textContent = t(recovery ? 'mfa.recovery' : 'mfa.code');
+        document.getElementById('secondCodeHint').textContent = t(recovery ? 'mfa.recoveryHint' : 'mfa.codeHint');
+        document.getElementById('recoveryToggle').textContent = t(recovery ? 'mfa.useCode' : 'mfa.useRecovery');
+    }
+
+    async function post(path, body = {}) {
+        const csrf = await axios.get('/api/auth/csrf');
+        return (await axios.post(path, body, { headers: { 'X-CSRF-Token': csrf.data.token } })).data;
+    }
+
     function loginErrorKey(err) {
         const status = err.response?.status;
         if (!status) return 'login.network';
+        if (mfaReasonKey(err)) return mfaReasonKey(err);
         if (status === 401) return 'login.credentials';
         if (status === 429) return 'login.tooMany';
         if (status === 403) return String(err.response.data?.detail).includes('CSRF') ? 'login.cookie' : 'login.forbidden';
         return status === 422 ? 'login.credentials' : 'login.server';
     }
 
-    document.getElementById('loginForm').addEventListener('submit', async (e) => {
-        e.preventDefault();
-        const btn      = document.getElementById('loginBtn');
-        const errMsg   = document.getElementById('errorMsg');
-        const username = document.getElementById('username').value.trim();
-
-        btn.disabled    = true;
-        btn.textContent = t('login.loading');
-        errMsg.hidden   = true;
-        showPassword(false);
-
-        let error = null;
+    /* 瀏覽器不收 Cookie 時，直接進後台只會默默回到這一頁 */
+    async function enterAdmin(hash) {
         try {
-            const csrf = await axios.get('/api/auth/csrf');
-            await axios.post('/api/auth/login', { username, password: pwInput.value }, {
-                headers: { 'X-CSRF-Token': csrf.data.token }
-            });
-            /* 瀏覽器不收 Cookie 時，直接進後台只會默默回到這一頁 */
-            await axios.get('/api/auth/me').catch(err => {
-                if (err.response?.status === 401) error = 'login.cookie';
-            });
+            await axios.get('/api/auth/me');
         } catch (err) {
-            error = loginErrorKey(err);
+            if (err.response?.status === 401) { showError('login.cookie'); return; }
         }
-        if (!error) {
-            /* 網址的 # 是登入前的後台頁面 */
-            window.location.href = '/admin' + (/^#[a-z]+$/.test(location.hash) ? location.hash : '');
-            return;
-        }
-        errMsg.textContent = t(error);
-        errMsg.hidden   = false;
-        btn.disabled    = false;
-        btn.textContent = t('login.btn');
+        /* 網址的 # 是登入前的後台頁面 */
+        window.location.href = '/admin' + (hash || (/^#[a-z]+$/.test(location.hash) ? location.hash : ''));
+    }
+
+    async function loadSetup() {
+        const setup = await post('/api/auth/mfa/setup');
+        drawAuthenticatorQr(document.getElementById('setupQr'), setup.uri);
+        document.getElementById('setupKey').textContent = setup.secret;
+        showStep('setup');
+    }
+
+    function onSubmit(formId, busyKey, action) {
+        document.getElementById(formId).addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const btn = e.target.querySelector('button[type="submit"]');
+            btn.disabled = true;
+            btn.textContent = t(busyKey);
+            showError('');
+            try {
+                await action();
+            } catch (err) {
+                const expired = err.response?.data?.reason === 'expired';
+                if (expired) showStep('password');
+                showError(loginErrorKey(err));
+            } finally {
+                btn.disabled = false;
+                btn.textContent = t(btn.dataset.i18n);
+            }
+        });
+    }
+
+    const value = id => document.getElementById(id).value.trim();
+
+    onSubmit('loginForm', 'login.loading', async () => {
+        showPassword(false);
+        const result = await post('/api/auth/login', { username: value('username'), password: pwInput.value });
+        if (!result.mfa) { await enterAdmin(); return; }
+        /* 瀏覽器不收 Cookie 時，下一步一定會失敗，現在就說明 */
+        const { stage } = (await axios.get('/api/auth/mfa/stage')).data;
+        if (stage !== result.mfa) { showError('login.cookie'); return; }
+        pwInput.value = '';
+        showStep(result.mfa);
     });
+    onSubmit('codeForm', 'login.loading', async () => {
+        const code = value('secondCode');
+        const result = await post('/api/auth/mfa/verify', usingRecovery ? { recovery_code: code } : { code });
+        /* 用復原碼登入通常是手機不見了：直接到可以更換手機的地方 */
+        await enterAdmin(result.used_recovery_code ? '#accounts' : '');
+    });
+    onSubmit('setupCodeForm', 'login.loading', async () => {
+        await post('/api/auth/mfa/setup-code', { code: value('setupCode') });
+        await loadSetup();
+    });
+    onSubmit('enrollForm', 'login.loading', async () => {
+        const result = await post('/api/auth/mfa/setup/confirm', { code: value('enrollCode') });
+        showRecoveryCodes(document.getElementById('recoveryList'), result.recovery_codes);
+        showStep('recovery');
+    });
+    onSubmit('recoveryForm', 'login.loading', () => enterAdmin());
+
+    document.getElementById('recoveryToggle').addEventListener('click', () => {
+        useRecovery(!usingRecovery);
+        showError('');
+        document.getElementById('secondCode').focus();
+    });
+    document.getElementById('recoveryDownload').addEventListener('click', () => {
+        saveRecoveryCodes(document.getElementById('recoveryList'), t('mfa.fileTitle'));
+    });
+    document.querySelectorAll('.mfa-cancel').forEach(button => button.addEventListener('click', async () => {
+        await post('/api/auth/mfa/cancel').catch(() => {});
+        showStep('password');
+    }));
+
+    /* 登入到一半重新整理時，回到同一步 */
+    axios.get('/api/auth/mfa/stage').then(async ({ data }) => {
+        if (data.stage === 'setup') await loadSetup();
+        else if (data.stage) showStep(data.stage);
+    }).catch(() => {});
     window.addEventListener('pageshow', (event) => { if (event.persisted) location.reload(); });
 </script>
 </body>

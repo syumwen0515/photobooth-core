@@ -1,4 +1,5 @@
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -10,8 +11,9 @@ import time
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from typing import Any, BinaryIO, Callable, Optional
+from typing import Any, BinaryIO, Callable, Collection, Iterator, Optional
 
+from app import account_lock, auth, config, mfa_accounts, private_dir
 from app.backup_crypto import (
     BackupKeyError,
     EncryptingWriter,
@@ -20,7 +22,7 @@ from app.backup_crypto import (
     new_backup_key,
 )
 from app.config import BACKUP_KEY_FILE_EXTENSION, BACKUP_SENSITIVE_FILES, STORAGE_DIR
-from app.persistence import DAMAGED_DIR_NAME
+from app.persistence import DAMAGED_DIR_NAME, atomic_write_json
 
 _MANIFEST_PATH = ".photobooth-backup/manifest.json"
 _FORMAT_VERSION = 1
@@ -475,6 +477,66 @@ def delete_pre_restore_dir(name: str, storage_dir: Path = STORAGE_DIR) -> None:
     shutil.rmtree(target)
 
 
+def _keep_current_sensitive_files(storage_dir: Path, temporary_dir: Path, archive_files: Collection[str]) -> None:
+    """備份不含帳號與憑證：沿用目前伺服器上的版本，避免還原後無法登入。
+
+    必須持有帳號鎖：改帳號與後台儲存憑證都在同一個鎖內，複製到替換完成之間才不會漏掉別人剛寫入的內容。
+    """
+    for name in BACKUP_SENSITIVE_FILES:
+        current = storage_dir / name
+        if name not in archive_files and current.is_file() and not current.is_symlink():
+            shutil.copy2(current, temporary_dir / name)
+            os.chmod(temporary_dir / name, 0o600)
+
+
+@contextlib.contextmanager
+def _accounts_locked(storage_dir: Path) -> Iterator[None]:
+    """讀取目前的帳號到替換完成之間，不可有其他程序改帳號；取不到鎖就不還原。
+
+    受保護資料夾還不存在時（在新主機上先還原、再啟動服務）沒有帳號鎖可用，改為擋住服務建立這個資料夾。
+    """
+    if not private_dir.exists():
+        with account_lock.hold_creation():
+            if not private_dir.exists():
+                _require_unused_accounts(storage_dir / config.ACCOUNTS_FILE.name)
+                yield
+                return
+    with account_lock.hold():
+        yield
+
+
+def _require_unused_accounts(accounts_file: Path) -> None:
+    """帳號已由有鎖的版本使用過，卻找不到資料夾：多半是指令沒有帶上服務的 MFA_SECRETS_DIR，服務用的是另一個鎖。"""
+    try:
+        used = any(account.get("user_id") for account in auth.parse_accounts(accounts_file.read_bytes()))
+    except FileNotFoundError:
+        return
+    except (OSError, auth.AccountsUnavailableError):
+        used = True  # 無法判斷時不當成新主機
+    if used:
+        raise private_dir.PrivateDirError(
+            "找不到受保護資料夾，但這台主機已經有帳號資料。請確認指令與服務使用相同的 MFA_SECRETS_DIR；"
+            "資料夾確實已遺失時，先啟動一次服務讓它重新建立，停止服務後再還原"
+        )
+
+
+def _merge_accounts(current_file: Path, restored_file: Path) -> None:
+    """還原舊備份不能關閉現在的 MFA，也不能讓以前的登入或設定授權碼重新生效。"""
+    if private_dir.exists():
+        mfa_accounts.delete_setup_code()
+    if not restored_file.is_file():
+        return
+    try:
+        restored = auth.parse_accounts(restored_file.read_bytes())
+    except auth.AccountsUnavailableError:
+        return  # 原樣放回，之後載入時會拒絕登入並說明原因
+    try:
+        current = auth.parse_accounts(current_file.read_bytes())
+    except (OSError, auth.AccountsUnavailableError):
+        current = []  # 目前的帳號檔遺失或損壞，正是需要還原的情況
+    atomic_write_json(restored_file, auth.merge_restored_accounts(current, restored))
+
+
 def _restore_archive(archive_path: Path, storage_dir: Path) -> Path | None:
     storage_dir.parent.mkdir(parents=True, exist_ok=True)
     if problem := restore_location_problem(storage_dir):
@@ -510,17 +572,14 @@ def _restore_archive(archive_path: Path, storage_dir: Path) -> Path | None:
                 if size != record["size"] or digest.hexdigest() != record["sha256"]:
                     raise ValueError(f"備份檔案驗證失敗: {name}")
 
-        if manifest.get("includes_sensitive") is False:
-            # 備份不含帳號與憑證：沿用目前伺服器上的版本，避免還原後無法登入
-            for name in BACKUP_SENSITIVE_FILES:
-                if name in archive_files:
-                    continue
-                current = storage_dir / name
-                if current.is_file() and not current.is_symlink():
-                    shutil.copy2(current, temporary_dir / name)
-                    os.chmod(temporary_dir / name, 0o600)
-
-        old_moved = _swap_storage(storage_dir, temporary_dir, previous_dir)
+        try:
+            with _accounts_locked(storage_dir):
+                if manifest.get("includes_sensitive") is False:
+                    _keep_current_sensitive_files(storage_dir, temporary_dir, archive_files)
+                _merge_accounts(storage_dir / config.ACCOUNTS_FILE.name, temporary_dir / config.ACCOUNTS_FILE.name)
+                old_moved = _swap_storage(storage_dir, temporary_dir, previous_dir)
+        except (private_dir.PrivateDirError, account_lock.AccountLockError) as exc:
+            raise ValueError(f"無法安全更新帳號資料，沒有還原：{exc}") from exc
         return previous_dir if old_moved else None
     finally:
         if temporary_dir.exists():

@@ -8,9 +8,11 @@ ngrok Traffic Policy（後台可編輯的 YAML）
 """
 from __future__ import annotations
 
+import functools
 import json
+import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterator, List, Optional
 
 import yaml
 
@@ -134,6 +136,30 @@ def load_policy_text(path: Path = NGROK_TRAFFIC_POLICY_FILE) -> str:
 def load_policy(path: Path = NGROK_TRAFFIC_POLICY_FILE) -> Optional[Dict[str, Any]]:
     """讀取已儲存的 policy；檔案被手動改壞時拋出 PolicyValidationError。"""
     return parse_policy(load_policy_text(path))
+
+
+_SECRET_KEY = re.compile(r"(?i)credential|secret|password|token|authorization|api[_-]?key")
+
+
+def _secrets_in(value: Any, named_secret: bool = False) -> Iterator[str]:
+    if isinstance(value, dict):
+        for key, item in value.items():
+            yield from _secrets_in(item, bool(_SECRET_KEY.search(str(key))))
+    elif isinstance(value, list):
+        for item in value:
+            yield from _secrets_in(item, named_secret and not isinstance(item, dict))
+    elif named_secret and isinstance(value, str):
+        yield value
+        yield value.partition(":")[2]  # basic-auth 的「帳號:密碼」
+
+
+@functools.lru_cache(maxsize=1)
+def secret_values(text: str) -> List[str]:
+    """規則裡的密碼與金鑰（例如 basic-auth 的 credentials），供日誌與錯誤訊息遮蔽。"""
+    try:
+        return [value.strip() for value in _secrets_in(parse_policy(text)) if value.strip()]
+    except PolicyValidationError:
+        return []  # 格式不正確的規則不會送給 ngrok
 
 
 def save_policy_text(text: str, path: Path = NGROK_TRAFFIC_POLICY_FILE) -> Optional[Dict[str, Any]]:

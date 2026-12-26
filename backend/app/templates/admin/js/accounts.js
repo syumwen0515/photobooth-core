@@ -69,7 +69,7 @@
                 if (currentPage() === 'overview') refreshOverview();
             }
             updateLogsPolling();
-            renderAccounts(res.data.accounts, res.data.current, res.data.super_admin);
+            renderAccounts(res.data.accounts, res.data.current, res.data.super_admin, res.data.mfa_enabled || []);
             updatePerfPolling();
         } catch (err) {
             setLoadState('accounts', 'failed');
@@ -78,7 +78,7 @@
         document.body.classList.remove('booting');
     }
 
-    function renderAccounts(accounts, current, superAdmin) {
+    function renderAccounts(accounts, current, superAdmin, mfaEnabled) {
         const isSuper = current === superAdmin;
         const el = document.getElementById('accountsList');
         // 只有 admin 能新增帳號（伺服器端同樣限制）
@@ -94,6 +94,12 @@
             nameSpan.className = 'text-sm font-light';
             nameSpan.style.color = 'var(--text-main)';
             nameSpan.textContent = u;
+            if (mfaEnabled.includes(u)) {
+                const badge = document.createElement('span');
+                badge.className = 'sys-badge';
+                badge.textContent = t('mfa.badge');
+                nameSpan.appendChild(badge);
+            }
 
             const btnGroup = document.createElement('div');
             btnGroup.className = 'flex items-center gap-2';
@@ -110,6 +116,13 @@
             delBtn.textContent = t('accounts.delete');
             delBtn.addEventListener('click', () => deleteAccount(u));
 
+            if (isSuper && u !== superAdmin && mfaEnabled.includes(u)) {
+                const resetBtn = document.createElement('button');
+                resetBtn.className = 'btn-secondary account-action';
+                resetBtn.textContent = t('mfa.reset');
+                resetBtn.addEventListener('click', () => openMfaDialog('reset', u));
+                btnGroup.appendChild(resetBtn);
+            }
             if (isSuper || u === current) btnGroup.appendChild(pwBtn);
             if (isSuper && u !== superAdmin) btnGroup.appendChild(delBtn);
             row.appendChild(nameSpan);

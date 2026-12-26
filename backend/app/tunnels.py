@@ -13,7 +13,7 @@ import threading
 import time
 from typing import Any, Dict, Optional
 
-from app import cloudflared_manager, config, connection_settings, ngrok_manager, ngrok_policy
+from app import app_state, cloudflared_manager, config, connection_settings, ngrok_manager, ngrok_policy
 from app.persistence import atomic_write_json
 
 logger = logging.getLogger(__name__)
@@ -322,6 +322,6 @@ def status() -> Dict[str, Any]:
         "attempt": _attempts,
         "max_attempts": len(config.TUNNEL_RETRY_DELAYS_SECONDS),
         "retry_in": max(0, round(next_retry_at - time.monotonic())) if state == "retrying" and next_retry_at else None,
-        "last_error": _last_error,
+        "last_error": app_state.log_redactor.hide_known_secrets(_last_error) if _last_error else None,
         "checked_at": time.time(),
     }

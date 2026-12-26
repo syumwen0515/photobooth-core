@@ -6,7 +6,7 @@ from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Cookie, HTTPException, Request
 
-from app import config, connection_settings, ngrok_manager, ngrok_policy, schemas, tunnels, web
+from app import app_state, auth_errors, config, connection_settings, ngrok_manager, ngrok_policy, schemas, tunnels, web
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -36,7 +36,10 @@ async def save_ngrok_domain(request: schemas.NgrokDomainRequest, pb_session: Opt
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     try:
-        connection_settings.save_ngrok_domain(domain)
+        async with web.sensitive_change(pb_session):
+            connection_settings.save_ngrok_domain(domain)
+    except auth_errors.HANDLED:
+        raise
     except Exception as e:
         logger.error(f"ngrok 自訂網域儲存失敗: {e}")
         raise HTTPException(status_code=500, detail="自訂網域儲存失敗")
@@ -51,8 +54,11 @@ async def save_ngrok_token(request: schemas.NgrokTokenRequest, pb_session: Optio
     if not request.auth_token.strip():
         raise HTTPException(status_code=400, detail="Auth Token 不得為空")
     try:
-        connection_settings.save_ngrok_token(request.auth_token.strip())
+        async with web.sensitive_change(pb_session):
+            connection_settings.save_ngrok_token(request.auth_token.strip())
         return {"message": "ngrok Auth Token 已儲存"}
+    except auth_errors.HANDLED:
+        raise
     except Exception as e:
         logger.error(f"ngrok token 儲存失敗: {e}")
         raise HTTPException(status_code=500, detail="Token 儲存失敗")
@@ -65,7 +71,8 @@ async def clear_ngrok_config(pb_session: Optional[str] = Cookie(default=None)) -
     if tunnels.in_use(tunnels.NGROK):
         raise HTTPException(status_code=409, detail="請先停止 ngrok 再清除憑證")
     try:
-        connection_settings.clear_ngrok_config()
+        async with web.sensitive_change(pb_session):
+            connection_settings.clear_ngrok_config()
     except OSError as e:
         logger.error(f"ngrok 憑證清除失敗: {e}")
         raise HTTPException(status_code=500, detail="ngrok 憑證清除失敗")
@@ -121,7 +128,9 @@ async def save_ngrok_traffic_policy(request: schemas.NgrokTrafficPolicySaveReque
         raise HTTPException(status_code=400, detail=str(e))
     await web.confirm_password(username, request.password)
     try:
-        ngrok_policy.save_policy_text(request.yaml, config.NGROK_TRAFFIC_POLICY_FILE)
+        async with web.sensitive_change(pb_session):
+            ngrok_policy.save_policy_text(request.yaml, config.NGROK_TRAFFIC_POLICY_FILE)
+            app_state.log_redactor.invalidate_secrets()
     except OSError as e:
         logger.error(f"ngrok Traffic Policy 儲存失敗: {e}")
         raise HTTPException(status_code=500, detail="Traffic Policy 儲存失敗")
@@ -137,7 +146,7 @@ async def save_ngrok_traffic_policy(request: schemas.NgrokTrafficPolicySaveReque
             await loop.run_in_executor(None, ngrok_manager.update_traffic_policy, policy)
             applied = True
         except RuntimeError as e:
-            applied, apply_error = False, str(e)
+            applied, apply_error = False, app_state.log_redactor.hide_known_secrets(str(e))
             logger.warning(f"⚠ ngrok Traffic Policy 即時更新失敗，下次啟動時套用: {e}")
     if applied is True:
         message = "已儲存，並已套用到執行中的 ngrok"

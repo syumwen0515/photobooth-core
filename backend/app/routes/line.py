@@ -8,7 +8,7 @@ from typing import Any, Dict, Optional
 from fastapi import APIRouter, Cookie, HTTPException, Request
 from fastapi.responses import Response
 
-from app import config, connection_settings, line_bot, schemas, web
+from app import auth_errors, config, connection_settings, line_bot, schemas, web
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -44,8 +44,11 @@ async def save_line_config(request: schemas.LineConfigRequest, pb_session: Optio
     if result["state"] == "invalid":
         raise HTTPException(status_code=400, detail=result["detail"])
     try:
-        connection_settings.save_line_config(secret, token)
-        connection_settings.init_line_bot({"channel_secret": secret, "channel_access_token": token})
+        async with web.sensitive_change(pb_session):
+            connection_settings.save_line_config(secret, token)
+            connection_settings.init_line_bot({"channel_secret": secret, "channel_access_token": token})
+    except auth_errors.HANDLED:
+        raise
     except Exception as e:
         logger.error(f"LINE BOT 設定儲存失敗: {e}")
         raise HTTPException(status_code=500, detail="LINE BOT 設定儲存失敗")
@@ -66,7 +69,8 @@ async def clear_line_config(pb_session: Optional[str] = Cookie(default=None)) ->
     """清除後台儲存的憑證並停用 LINE BOT；憑證由環境變數提供時會繼續使用。"""
     web.require_super_admin(pb_session, "僅 admin 可修改 LINE BOT 設定")
     try:
-        connection_settings.clear_line_config()
+        async with web.sensitive_change(pb_session):
+            connection_settings.clear_line_config()
     except OSError as e:
         logger.error(f"LINE 憑證清除失敗: {e}")
         raise HTTPException(status_code=500, detail="LINE 憑證清除失敗")

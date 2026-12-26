@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from fastapi import Request
 
 from app import (
-    app_state, auth, backup, cloudflared_manager, config, connection_settings, errors, lifecycle,
+    app_state, auth, backup, cloudflared_manager, config, connection_settings, errors, lifecycle, mfa_limits, mfa_tickets,
     ngrok_manager, ngrok_policy, persistence, photo_library, photo_stats, pickup_codes, realtime, request_security,
     settings_files, site_settings, template_store, thumbnails, tunnels,
 )
@@ -46,8 +46,18 @@ def _ensure_storage_dirs() -> None:
         directory.mkdir(parents=True, exist_ok=True)
 
 
+def _load_accounts() -> List[str]:
+    """補齊舊備份缺少的帳號欄位。會等待帳號鎖，也可能需要計算密碼雜湊，不可在事件迴圈中直接呼叫。"""
+    try:
+        auth.init(config.ACCOUNTS_FILE)
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("帳號資料載入失敗")
+        return [f"帳號資料載入失敗: {errors.public_error(exc)}"]
+    return []
+
+
 def _reload_state_after_restore() -> List[str]:
-    """storage 被替換後，重新載入所有記憶體快取與設定；回傳非致命警告。"""
+    """storage 被替換後，重新載入所有記憶體快取與設定（帳號另由 _load_accounts 載入）；回傳非致命警告。"""
     warnings: List[str] = []
     _ensure_storage_dirs()
     persistence.clear_damaged()
@@ -75,14 +85,11 @@ def _reload_state_after_restore() -> List[str]:
     except Exception as exc:  # noqa: BLE001
         logger.exception("浮水印快取同步失敗")
         warnings.append(f"浮水印快取同步失敗: {errors.public_error(exc)}")
-    try:
-        auth.init(config.ACCOUNTS_FILE)
-    except Exception as exc:  # noqa: BLE001
-        logger.exception("帳號資料載入失敗")
-        warnings.append(f"帳號資料載入失敗: {errors.public_error(exc)}")
     # 帳號可能已改變：所有人重新登入
     auth._sessions.clear()
     auth._failed_logins.clear()
+    mfa_tickets.clear()
+    mfa_limits.clear()
     connection_settings.reload_line_bot()
     settings_files.check()
     tunnels.save()  # 備份當時的通道狀態不適用於現在：維持還原前正在執行（或沒有執行）的通道
@@ -168,7 +175,8 @@ async def run_restore(pending, encryption_key: bytes, username: str, request: Op
             backup.restore_backup, pending.path, config.STORAGE_DIR,
             encryption_key=encryption_key, require_encrypted=True,
         ))
-        result["warnings"] = _reload_state_after_restore()
+        result["warnings"] = await loop.run_in_executor(None, _load_accounts)
+        result["warnings"] += _reload_state_after_restore()
         result["warnings"] += _keep_access_if_restore_locks_out(request, previous_access)
         result["warnings"] += await _reapply_ngrok_after_restore(previous_ngrok)
         if cloudflared_manager.is_running() and connection_settings.cloudflare_settings() != previous_cloudflare:
