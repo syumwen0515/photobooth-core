@@ -100,6 +100,12 @@ def test_recovery_code_leads_to_replacing_the_phone(new_page, server, tmp_path):
     _password(page)
     fill_second_factor(page, {"recovery_code": admin.recovery_codes.pop()})
     page.wait_for_selector("#page-accounts:visible")
+    page.route("**/api/admin/mfa", lambda route: route.fulfill(status=503, json={"detail": ""}))
+    page.reload(wait_until="domcontentloaded")
+    retry = page.locator('.load-error[data-load="mfa"] button')
+    expect(retry).to_be_visible()  # 讀不到狀態時要說明並能重試
+    page.unroute("**/api/admin/mfa")
+    retry.click()
     expect(page.locator("#mfaStatus")).to_contain_text("9")
     expect(page.locator("#mfaDisableBtn")).to_be_hidden()  # admin 不能關閉
     page.click("#mfaEnrollBtn")
@@ -114,6 +120,16 @@ def test_recovery_code_leads_to_replacing_the_phone(new_page, server, tmp_path):
     secret, old = page.inner_text("#mfaKey").replace(" ", ""), admin.recovery_codes
     assert secret != admin.secret
     page.fill("#mfaNewCode", totp(secret))
+
+    def slow_reply(route):
+        # 伺服器已經換掉復原碼，回覆還沒到：這時關掉視窗就永遠看不到新的復原碼
+        response = route.fetch()
+        page.keyboard.press("Escape")
+        page.mouse.click(5, 5)
+        expect(page.locator("#mfaCancelBtn")).to_be_disabled()
+        route.fulfill(response=response)
+
+    page.route("**/api/admin/mfa/enroll/confirm", slow_reply)
     page.click("#mfaSubmitBtn")
     expect(page.locator("#mfaCodes li")).to_have_count(10)
     page.keyboard.press("Escape")

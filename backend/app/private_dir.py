@@ -17,8 +17,6 @@ WINDOWS = os.name == "nt"
 if WINDOWS:
     from app import windows_acl
 
-_MAX_FILE_BYTES = 64 * 1024
-_TEMP_PREFIX = ".new-"
 # os.open 的旗標：O_NOFOLLOW 讓最後一段是符號連結時直接失敗；Windows 沒有這些旗標，改為開啟前後各檢查一次
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 _CLOEXEC = getattr(os, "O_CLOEXEC", 0)
@@ -180,14 +178,14 @@ def read_file(name: str, label: str) -> Optional[bytes]:
             os.close(fd)
             raise
         with os.fdopen(fd, "rb") as source:
-            content = source.read(_MAX_FILE_BYTES + 1)
-        if len(content) > _MAX_FILE_BYTES:
+            content = source.read(config.MFA_SECRET_FILE_MAX_BYTES + 1)
+        if len(content) > config.MFA_SECRET_FILE_MAX_BYTES:
             raise PrivateDirError(f"{label}的大小不正確")
         return content
 
 
 def _write_temp(content: bytes, dir_fd: Optional[int]) -> str:
-    name = f"{_TEMP_PREFIX}{secrets.token_hex(8)}"
+    name = f"{config.MFA_TEMP_FILE_PREFIX}{secrets.token_hex(8)}"
     fd = _open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, dir_fd)
     try:
         with os.fdopen(fd, "wb") as target:
@@ -262,7 +260,7 @@ def remove_leftovers() -> None:
     with _opened_dir() as dir_fd:
         try:
             for name in os.listdir(path() if dir_fd is None else dir_fd):
-                if name.startswith(_TEMP_PREFIX):
+                if name.startswith(config.MFA_TEMP_FILE_PREFIX):
                     _unlink(name, dir_fd)
         except OSError as exc:
             raise PrivateDirError(f"無法清除受保護資料夾裡的暫存檔（{exc.strerror or exc}）") from exc

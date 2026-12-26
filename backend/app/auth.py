@@ -20,6 +20,8 @@ from typing import Any, Dict, Iterator, NamedTuple, Optional
 
 from app import account_lock, mfa_codes, private_dir
 from app.config import (
+    ACCOUNT_FILE_RETRIES,
+    ACCOUNT_FILE_RETRY_SECONDS,
     ACCOUNT_NAME_PATTERN,
     ACCOUNT_PASSWORD_MIN_LENGTH,
     INITIAL_ADMIN_PASSWORD,
@@ -44,8 +46,6 @@ _FAILED_LOGINS_MAX_ENTRIES = 10_000
 
 _PBKDF2_ITERATIONS = 260_000
 _DUMMY_SALT = secrets.token_hex(16)
-_FILE_RETRIES = 50 if os.name == "nt" else 1  # Windows：檔案正被另一個程序讀取或替換時稍等再試
-_FILE_RETRY_SECONDS = 0.02
 
 
 class AccountsUnavailableError(RuntimeError):
@@ -170,14 +170,14 @@ def _stamp(info: os.stat_result) -> tuple:
 
 def _read_accounts_file() -> tuple:
     """回傳 (檔案戳記, 帳號)。檔案整份替換，所以從同一個開啟的檔案取得的戳記與內容一定相符。"""
-    for attempt in range(_FILE_RETRIES):
+    for attempt in range(ACCOUNT_FILE_RETRIES):
         try:
             with open(_ACCOUNTS_FILE, "rb") as source:
                 return _stamp(os.fstat(source.fileno())), parse_accounts(source.read())
         except PermissionError:
-            if attempt == _FILE_RETRIES - 1:
+            if attempt == ACCOUNT_FILE_RETRIES - 1:
                 raise
-            time.sleep(_FILE_RETRY_SECONDS)
+            time.sleep(ACCOUNT_FILE_RETRY_SECONDS)
     raise AssertionError("unreachable")
 
 
@@ -224,14 +224,14 @@ def _save_accounts(accounts: list) -> None:
         if not account.get("user_id"):
             account["user_id"] = secrets.token_hex(16)
         account.setdefault("auth_version", 1)
-    for attempt in range(_FILE_RETRIES):
+    for attempt in range(ACCOUNT_FILE_RETRIES):
         try:
             atomic_write_json(_ACCOUNTS_FILE, accounts)
             break
         except PermissionError:
-            if attempt == _FILE_RETRIES - 1:
+            if attempt == ACCOUNT_FILE_RETRIES - 1:
                 raise
-            time.sleep(_FILE_RETRY_SECONDS)
+            time.sleep(ACCOUNT_FILE_RETRY_SECONDS)
     _snapshot = None
 
 

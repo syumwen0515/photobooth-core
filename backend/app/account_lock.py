@@ -31,7 +31,6 @@ else:
     def _unlock(fd: int) -> None:
         fcntl.flock(fd, fcntl.LOCK_UN)
 
-_POLL_SECONDS = 0.02
 _process_lock = threading.Lock()
 
 
@@ -54,7 +53,7 @@ def acquire(timeout: Optional[float] = None) -> int:
             except OSError:
                 if time.monotonic() >= deadline:
                     raise AccountLockError("帳號資料正在被其他程式使用，請稍後再試") from None
-                time.sleep(_POLL_SECONDS)
+                time.sleep(config.ACCOUNT_LOCK_POLL_SECONDS)
     except BaseException:
         if fd is not None:
             os.close(fd)

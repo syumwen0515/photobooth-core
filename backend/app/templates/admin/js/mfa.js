@@ -9,8 +9,10 @@
         try {
             _mfa = (await axios.get(MFA_API)).data;
         } catch (_) {
-            return;  // 登入失效由 accounts.js 處理；其他錯誤保留上一次的狀態
+            setLoadState('mfa', 'failed');
+            return;
         }
+        setLoadState('mfa', 'ready');
         renderMfa();
         setOverview({ mfa: _mfa });
     }
@@ -86,9 +88,10 @@
         loadMfa();
     }
 
-    // 復原碼只顯示一次：不能因為按到背景或 Esc 就關掉
+    // 復原碼只顯示一次：等待伺服器回覆或正在顯示時，不能因為取消、按到背景或 Esc 就關掉
     function dismissMfaDialog() {
-        if (_mfaDialog && _mfaDialog.step !== 'codes') closeMfaDialog();
+        const busy = document.getElementById('mfaSubmitBtn').disabled;
+        if (_mfaDialog && !busy && _mfaDialog.step !== 'codes') closeMfaDialog();
     }
 
     function showNewRecoveryCodes(codes) {
@@ -147,7 +150,7 @@
         document.getElementById('mfaEnrollBtn').addEventListener('click', () => openMfaDialog('enroll'));
         document.getElementById('mfaRegenerateBtn').addEventListener('click', () => openMfaDialog('regenerate'));
         document.getElementById('mfaDisableBtn').addEventListener('click', () => openMfaDialog('disable'));
-        document.getElementById('mfaCancelBtn').addEventListener('click', closeMfaDialog);
+        document.getElementById('mfaCancelBtn').addEventListener('click', dismissMfaDialog);
         document.getElementById('mfaRecoveryToggle').addEventListener('click', () => {
             setMfaRecovery(!_mfaDialog.recovery);
             document.getElementById('mfaSecond').focus();
@@ -163,7 +166,8 @@
             event.preventDefault();
             const button = document.getElementById('mfaSubmitBtn');
             if (button.disabled) return;
-            button.disabled = true;
+            const cancel = document.getElementById('mfaCancelBtn');
+            button.disabled = cancel.disabled = true;
             button.textContent = t('loading');
             showMfaError('');
             try {
@@ -172,7 +176,7 @@
                 if (err.response?.data?.reason === 'setup_expired') openMfaDialog('enroll');
                 showMfaError(mfaReasonKey(err) ? t(mfaReasonKey(err)) : errorText(err));
             } finally {
-                button.disabled = false;
+                button.disabled = cancel.disabled = false;
                 if (_mfaDialog) button.textContent = mfaSubmitText();
             }
         });

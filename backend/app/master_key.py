@@ -20,9 +20,6 @@ from app import account_lock, config, private_dir
 logger = logging.getLogger(__name__)
 
 _LABEL = "MFA 主金鑰"
-_FORMAT_VERSION = 1
-_KEY_BYTES = 32
-_NONCE_BYTES = 12
 
 
 class MasterKeyError(RuntimeError):
@@ -57,8 +54,8 @@ def prepare() -> None:
             private_dir.remove_leftovers()
             if private_dir.read_file(config.MFA_KEY_FILE_NAME, _LABEL) is None:
                 content = json.dumps({
-                    "version": _FORMAT_VERSION, "key_id": secrets.token_hex(8),
-                    "key": _b64(secrets.token_bytes(_KEY_BYTES)), "created_at": int(time.time()),
+                    "version": config.MFA_KEY_FORMAT_VERSION, "key_id": secrets.token_hex(8),
+                    "key": _b64(secrets.token_bytes(config.MFA_KEY_BYTES)), "created_at": int(time.time()),
                 }).encode("ascii")
                 if private_dir.create_file(config.MFA_KEY_FILE_NAME, content, _LABEL):
                     logger.info("✓ 已建立 MFA 主金鑰")
@@ -81,7 +78,7 @@ def _load() -> _MasterKey:
     try:
         data = json.loads(raw)
         key, key_id = _unb64(data["key"]), data["key_id"]
-        if data["version"] != _FORMAT_VERSION or len(key) != _KEY_BYTES or not isinstance(key_id, str) or not key_id:
+        if data["version"] != config.MFA_KEY_FORMAT_VERSION or len(key) != config.MFA_KEY_BYTES or not isinstance(key_id, str) or not key_id:
             raise ValueError
     except (ValueError, KeyError, TypeError, binascii.Error) as exc:
         raise MasterKeyError(f"{_LABEL}的內容已損壞") from exc
@@ -103,9 +100,9 @@ def startup_problem() -> Optional[str]:
 
 def encrypt(plaintext: bytes, user_id: str) -> Dict[str, Any]:
     master = _load()
-    nonce = secrets.token_bytes(_NONCE_BYTES)
+    nonce = secrets.token_bytes(config.MFA_KEY_NONCE_BYTES)
     return {
-        "version": _FORMAT_VERSION, "key_id": master.key_id, "nonce": _b64(nonce),
+        "version": config.MFA_KEY_FORMAT_VERSION, "key_id": master.key_id, "nonce": _b64(nonce),
         "data": _b64(AESGCM(master.key).encrypt(nonce, plaintext, _bound_to(user_id))),
     }
 
@@ -113,7 +110,7 @@ def encrypt(plaintext: bytes, user_id: str) -> Dict[str, Any]:
 def decrypt(box: Dict[str, Any], user_id: str) -> bytes:
     master = _load()
     try:
-        if box["version"] != _FORMAT_VERSION:
+        if box["version"] != config.MFA_KEY_FORMAT_VERSION:
             raise ValueError
         if box["key_id"] != master.key_id:
             raise MasterKeyError("驗證器金鑰是以另一把主金鑰加密（例如從別台主機還原的備份）")
@@ -124,4 +121,4 @@ def decrypt(box: Dict[str, Any], user_id: str) -> bytes:
 
 def _bound_to(user_id: str) -> bytes:
     """附加驗證資料：密文搬到別的帳號底下就解不開。"""
-    return f"photobooth-mfa-totp:v{_FORMAT_VERSION}:{user_id}".encode("utf-8")
+    return f"photobooth-mfa-totp:v{config.MFA_KEY_FORMAT_VERSION}:{user_id}".encode("utf-8")

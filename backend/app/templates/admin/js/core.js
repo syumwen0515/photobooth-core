@@ -214,6 +214,7 @@
         cloudflare: [() => loadCloudflareStatus(), '#cloudflareCard .cf-admin-row'],
         line: [() => loadLineConfig(), '#lineCard > :last-child'],
         systemSettings: [() => loadSystemSettings(), '#systemSettingsCard > :last-child, #opsSettingsCard > :last-child, #accessSettingsCard > :last-child'],
+        mfa: [() => loadMfa(), '#mfaCard > :last-child'],
         accounts: [() => loadAccounts(), '.admin-page'],
     };
 

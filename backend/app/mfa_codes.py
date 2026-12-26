@@ -11,12 +11,6 @@ from urllib.parse import quote, urlencode
 
 from app import config
 
-TOTP_PERIOD_SECONDS = 30
-_TOTP_DIGITS = 6
-_TOTP_SECRET_BYTES = 20  # 160 位元，與 HMAC-SHA1 的輸出一樣長
-_HASH_VERSION = 1
-_HASH_BYTES = 32
-_SALT_BYTES = 16
 _TOTP_FORMAT = re.compile(r"[0-9]{6}")
 _CODE_CHARS = frozenset(config.MFA_CODE_ALPHABET)
 
@@ -24,7 +18,7 @@ _CODE_CHARS = frozenset(config.MFA_CODE_ALPHABET)
 # ── TOTP ────────────────────────────────────────────────────
 
 def new_totp_secret() -> bytes:
-    return secrets.token_bytes(_TOTP_SECRET_BYTES)
+    return secrets.token_bytes(config.MFA_TOTP_SECRET_BYTES)
 
 
 def secret_text(secret: bytes) -> str:
@@ -34,20 +28,20 @@ def secret_text(secret: bytes) -> str:
 def otpauth_uri(secret: bytes, username: str) -> str:
     query = urlencode({
         "secret": secret_text(secret), "issuer": config.MFA_ISSUER,
-        "algorithm": "SHA1", "digits": _TOTP_DIGITS, "period": TOTP_PERIOD_SECONDS,
+        "algorithm": "SHA1", "digits": config.MFA_TOTP_DIGITS, "period": config.MFA_TOTP_PERIOD_SECONDS,
     })
     return f"otpauth://totp/{quote(config.MFA_ISSUER)}:{quote(username)}?{query}"
 
 
 def time_step(now: float) -> int:
-    return int(now // TOTP_PERIOD_SECONDS)
+    return int(now // config.MFA_TOTP_PERIOD_SECONDS)
 
 
 def totp_at(secret: bytes, step: int) -> str:
     digest = hmac.new(secret, struct.pack(">Q", step), hashlib.sha1).digest()
     offset = digest[-1] & 0x0F
     number = struct.unpack(">I", digest[offset:offset + 4])[0] & 0x7FFFFFFF
-    return str(number % 10 ** _TOTP_DIGITS).zfill(_TOTP_DIGITS)
+    return str(number % 10 ** config.MFA_TOTP_DIGITS).zfill(config.MFA_TOTP_DIGITS)
 
 
 def normalize_totp(text: str) -> Optional[str]:
@@ -92,15 +86,15 @@ def normalize_code(text: str, length: int) -> Optional[str]:
 
 
 def _hash(code: str, salt: bytes, iterations: int) -> bytes:
-    return hashlib.pbkdf2_hmac("sha256", code.encode("ascii"), salt, iterations, _HASH_BYTES)
+    return hashlib.pbkdf2_hmac("sha256", code.encode("ascii"), salt, iterations, config.MFA_CODE_HASH_BYTES)
 
 
 def hash_code(code: str) -> Dict[str, Any]:
     """只能在背景執行緒呼叫：每次約 0.1 秒。"""
-    salt = secrets.token_bytes(_SALT_BYTES)
+    salt = secrets.token_bytes(config.MFA_CODE_SALT_BYTES)
     iterations = config.MFA_CODE_HASH_ITERATIONS
     return {
-        "version": _HASH_VERSION, "iterations": iterations,
+        "version": config.MFA_CODE_HASH_VERSION, "iterations": iterations,
         "salt": salt.hex(), "hash": _hash(code, salt, iterations).hex(),
     }
 
@@ -121,14 +115,14 @@ def matching_index(code: str, records: List[Dict[str, Any]]) -> Optional[int]:
 
 
 def valid_hash_record(record: Any) -> bool:
-    if not isinstance(record, dict) or record.get("version") != _HASH_VERSION:
+    if not isinstance(record, dict) or record.get("version") != config.MFA_CODE_HASH_VERSION:
         return False
     iterations = record.get("iterations")
     try:
         return (
             type(iterations) is int and config.MFA_CODE_HASH_ITERATIONS <= iterations <= 10_000_000
-            and len(bytes.fromhex(record["salt"])) == _SALT_BYTES
-            and len(bytes.fromhex(record["hash"])) == _HASH_BYTES
+            and len(bytes.fromhex(record["salt"])) == config.MFA_CODE_SALT_BYTES
+            and len(bytes.fromhex(record["hash"])) == config.MFA_CODE_HASH_BYTES
         )
     except (KeyError, TypeError, ValueError):
         return False
