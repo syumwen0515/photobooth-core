@@ -128,7 +128,7 @@ PB_INITIAL_ADMIN_PASSWORD=請換成一組長密碼
 # LINE_CHANNEL_ACCESS_TOKEN=...
 ```
 
-`PRODUCTION_MODE=true` 時啟動會檢查：`SECURE_COOKIES=true`、`PUBLIC_BASE_URL` 是不含路徑的 `https://` 網址、`WEB_CONCURRENCY=1`，不符合就**拒絕啟動**；備份工作目錄無法使用也會拒絕啟動。它不會檢查 TLS 憑證或實際連通性，也看不到命令列的 `--workers`，這些要自己確認。
+`PRODUCTION_MODE=true` 時啟動會檢查：`SECURE_COOKIES=true`、`PUBLIC_BASE_URL` 是不含路徑的 `https://` 網址、`WEB_CONCURRENCY=1`，不符合就**拒絕啟動**，並一次列出所有問題；備份工作目錄無法使用也會拒絕啟動。它不會檢查 TLS 憑證或實際連通性，也看不到命令列的 `--workers`，這些要自己確認。
 
 **哪些變數不要放進這個檔**：見[第 5 節](#5-哪些設定放環境變數哪些在後台調)。後台可以調的參數一旦寫進環境變數，就會被鎖成唯讀。
 
@@ -257,7 +257,7 @@ ngrok 不會覆寫 `X-Forwarded-For`，而是把客人真實 IP **附加在最�
 
 - 只有 admin 能檢視與修改，儲存要再輸入密碼；伺服器會先檢查結構（階段、規則、動作），動作細節由 ngrok 判斷，ngrok 拒絕時後台會顯示原因（部分動作可能需要付費方案）。
 - 啟動 ngrok 時套用；ngrok 執行中儲存會呼叫 agent API 即時替換，失敗時檔案仍會儲存，停止再啟動 ngrok 即可。
-- 規則存在 `storage/ngrok_traffic_policy.yml`（保留註解，會進一般備份）；系統重置會清除。
+- 規則存在 `storage/ngrok_traffic_policy.yml`（保留註解）。它屬於高敏感資料，備份預設不包含，建立時勾選才會加入；系統重置會清除。
 - B2 由你自己啟動 ngrok，這裡的設定不會套用，請改用 `ngrok http ... --traffic-policy-file=<檔案>`。
 - **規則寫錯被擋在外面**：SSH 執行 `sudo -u photobooth ../.venv/bin/python -m app.settings_cli clear-ngrok-policy`，再用下方的 SSH 通道進後台停止、重新啟動 ngrok。
 
@@ -265,7 +265,7 @@ ngrok 不會覆寫 `X-Forwarded-For`，而是把客人真實 IP **附加在最�
 
 網域要先交給 Cloudflare 管理（免費方案即可）。在 Cloudflare 後台 Zero Trust → Networks → Tunnels 建立一個通道（類型 Cloudflared），Public Hostname 填 `photo.example.com`、服務填 `http://localhost:8000`，並把 `PUBLIC_BASE_URL` 設成 `https://photo.example.com`。有兩種跑法：
 
-**C1. 由後台啟動（最簡單）**：先在伺服器安裝 cloudflared（Debian／Ubuntu 依 [Cloudflare 套件庫說明](https://pkg.cloudflare.com/) `apt install cloudflared`），或設定 `CLOUDFLARED_BIN_DIR` 為服務帳號可寫的目錄（例如 `/var/lib/photobooth/bin`）後在後台按「下載 cloudflared」（預設的 `backend/bin` 在正式部署是 root 所有，服務帳號寫不進去）。再把 Cloudflare 畫面上的安裝指令（或其中的 Token）貼到後台「連線 → Cloudflare Tunnel」，或設定環境變數 `CLOUDFLARE_TUNNEL_TOKEN`，按啟動。公開網域可留空，服務會從 cloudflared 收到的設定取得；若 Cloudflare 那邊的服務不是指向這台的 `http://localhost:<埠>`，後台會提醒。服務停止時通道還在執行，重啟後會自動恢復；手動停止的不會。後台也有「快速通道」（`trycloudflare.com` 隨機網址，不需帳號），只適合測試。
+**C1. 由後台啟動（最簡單）**：先在伺服器安裝 cloudflared（Debian／Ubuntu 依 [Cloudflare 套件庫說明](https://pkg.cloudflare.com/) `apt install cloudflared`），或設定 `CLOUDFLARED_BIN_DIR` 為服務帳號可寫的目錄（例如 `/var/lib/photobooth/bin`）後在後台按「下載 cloudflared」（預設的 `backend/bin` 在正式部署是 root 所有，服務帳號寫不進去）。再把 Cloudflare 畫面上的安裝指令（或其中的 Token）貼到後台「連線 → 外網連線（Cloudflare）」，或設定環境變數 `CLOUDFLARE_TUNNEL_TOKEN`，按啟動。公開網域可留空，服務會從 cloudflared 收到的設定取得；若 Cloudflare 那邊的服務不是指向這台的 `http://localhost:<埠>`，後台會提醒。服務停止時通道還在執行，重啟後會自動恢復；手動停止的不會。後台也有「快速通道」（`trycloudflare.com` 隨機網址，不需帳號），只適合測試。
 
 **C2. cloudflared 自己當系統服務（建議無人看管的伺服器使用）**：`sudo cloudflared service install <Token>`，通道跟著開機自動起來；後台卡片會顯示未啟動，這是正常的，網址改由 `PUBLIC_BASE_URL` 產生。
 
@@ -301,7 +301,7 @@ curl -s -o /dev/null -w '%{http_code}\n' https://photo.example.com/health/live
 - [ ] 完成第 3 節的 `X-Forwarded-For` 實測。
 - [ ] 用手機行動網路（不是伺服器本機或 SSH 通道）登入後台，打開「安全 → 存取限制」：「目前的連線 IP」應該是手機的對外 IP，而且**不能**出現「在伺服器本機或經 SSH 通道直接連線」。出現的話，代表代理沒有帶轉送標頭，外部訪客會繞過 IP 白名單，請先修正代理設定。
 - [ ] 建立一份加密備份，並在另一台測試機實際還原過一次。
-- [ ] `systemctl restart photobooth` 後服務自己回來（方式 B1 記得重啟隧道）。
+- [ ] `systemctl restart photobooth` 後服務自己回來；由後台啟動的通道（B1、C1）也會自動恢復。
 - [ ] 回歸測試（需開發依賴）：`cd backend && ../.venv/bin/python -m pip install --require-hashes -r requirements-dev.lock.txt && ../.venv/bin/python -m pytest -q tests`。建議在測試機或 CI 跑，正式機不必裝開發依賴。
 - [ ] 若開放客人自拍或公開相簿，已公告拍攝目的、公開範圍、保存期限、刪除方式與聯絡窗口。照片不會自動刪除，需自訂保留期限與人工清理流程。
 
@@ -313,14 +313,14 @@ curl -s -o /dev/null -w '%{http_code}\n' https://photo.example.com/health/live
 
 | 類別 | 變數 | 在哪裡改 | 生效 |
 |---|---|---|---|
-| 只能用環境變數 | `PRODUCTION_MODE`、`SECURE_COOKIES`、`PUBLIC_BASE_URL`、`WEB_CONCURRENCY`、`TRUSTED_PROXY_IPS`、`PB_INITIAL_ADMIN_PASSWORD`（只在建立 admin 時用）、`PB_INITIAL_ADMIN_PASSWORD_FILE` | 環境變數檔 | 重啟服務 |
+| 只能用環境變數 | `PRODUCTION_MODE`、`SECURE_COOKIES`、`PUBLIC_BASE_URL`、`HSTS_INCLUDE_SUBDOMAINS`、`WEB_CONCURRENCY`、`TRUSTED_PROXY_IPS`、`PB_INITIAL_ADMIN_PASSWORD`（只在建立 admin 時用）、`PB_INITIAL_ADMIN_PASSWORD_FILE` | 環境變數檔 | 重啟服務 |
 | 只能用環境變數（路徑與上限） | `LOG_DIR`、`LOG_FILE_ENABLED`、`LOG_FILE_MAX_BYTES`、`LOG_FILE_BACKUP_COUNT`、`BACKUP_WORK_DIR`、`BACKUP_RESTORE_MAX_UPLOAD_BYTES`；埠號改 unit 的 `--port` | 環境變數檔／unit | 重啟服務 |
-| 正式環境保持預設 | `ENABLE_API_DOCS=false`、`RELOAD_ADMIN_HTML=false` | — | — |
+| 正式環境保持預設 | `RELOAD_ADMIN_HTML=false` | — | — |
 | 憑證（兩邊都可，環境變數優先） | `NGROK_AUTHTOKEN`、`NGROK_DOMAIN`、`CLOUDFLARE_TUNNEL_TOKEN`、`CLOUDFLARE_TUNNEL_HOSTNAME`、`LINE_CHANNEL_SECRET`、`LINE_CHANNEL_ACCESS_TOKEN` | 建議環境變數檔；或後台「連線 → 外網連線（ngrok）」「Cloudflare Tunnel」「LINE BOT」 | 重啟／下次啟動隧道 |
 | 後台「安全 → 防護參數」／「系統 → 維運參數」 | `LOGIN_RATE_LIMIT`、`SELFIE_RATE_LIMIT`、`PUBLIC_RATE_LIMIT`、`PICKUP_FAIL_LIMIT`、`PICKUP_FAIL_WINDOW_SECONDS`、`PICKUP_BLOCK_DURATION_SECONDS`、`SCAN_DETECT_WINDOW_SECONDS`、`SCAN_BLOCK_THRESHOLD`、`SCAN_NOT_FOUND_THRESHOLD`、`SCAN_BLOCK_DURATION_SECONDS`／`MIN_FREE_STORAGE_BYTES`、`LOW_STORAGE_WARNING_BYTES`、`BACKUP_RESTORE_WINDOW_SECONDS`、`LOG_LEVEL` | 後台 | 立即 |
 | 後台「安全 → 存取限制」 | `ADMIN_ALLOWED_NETWORKS`、`CSRF_TRUSTED_ORIGINS`、`CORS_ORIGINS`、`SCAN_SENSITIVE_PATHS`、`SCAN_NESTED_SENSITIVE_SUFFIXES` | 後台（白名單、信任網址、CORS 需重新輸入密碼） | 立即 |
 
-後台設定存在 `backend/storage/system_settings.json`，會隨備份一起備份與還原。每個變數的預設值與說明見[主 README 的環境變數表](../README.md#環境變數)。
+後台設定存在 `backend/storage/system_settings.json`，會隨備份一起備份與還原。每個變數的預設值與說明見[環境變數表](../docs/configuration.md#環境變數)。
 
 ---
 
@@ -392,7 +392,7 @@ sudo systemctl start photobooth
 - 還原（同樣先停服務）：`sudo -u photobooth ../.venv/bin/python -m app.backup restore <檔案.pbbak> --key <檔案.pbkey>`。原 storage 會保留在 `/var/lib/photobooth/data/.storage-pre-restore-*`。
 - 排程腳本任何一步失敗都要告警，並確保最後一定會把服務啟動回來。
 
-更細的備份格式與限制見[主 README 的備份與還原](../README.md#備份與還原)。
+更細的備份格式與限制見[備份與還原](../docs/backup.md)。
 
 ---
 
@@ -410,7 +410,7 @@ sudo systemctl start photobooth
    ```
 
 3. 看一下新版 `deploy/photobooth.service` 與本文件是否有變動；有的話同步到 `/etc/systemd/system/` 並 `sudo systemctl daemon-reload`。
-4. `sudo systemctl restart photobooth`，確認 `curl -s http://127.0.0.1:8000/health/ready` 回 200，並看 `sudo journalctl -u photobooth -n 50` 沒有錯誤；出現「無法壓縮混淆」代表步驟 2 的套件沒有更新。方式 B1 記得重新啟動隧道。
+4. `sudo systemctl restart photobooth`，確認 `curl -s http://127.0.0.1:8000/health/ready` 回 200，並看 `sudo journalctl -u photobooth -n 50` 沒有錯誤；出現「無法壓縮混淆」代表步驟 2 的套件沒有更新。由後台啟動的通道（B1、C1）會自動恢復。
 5. 重啟後所有 Session 失效，大家需重新登入（這是正常的）。
 
 出問題時 `git checkout` 回舊版本、重新安裝依賴並重啟；資料格式有變動時，用步驟 1 的備份還原。
@@ -419,7 +419,7 @@ sudo systemctl start photobooth
 
 ## 9. 監控
 
-- 從可信的監控主機輪詢 `/health/live`（程序活著）與 `/health/ready`（storage 可寫、剩餘空間 ≥ `MIN_FREE_STORAGE_BYTES`、Watchdog 與背景工作正常；任一失敗回 503）。空間低於這個值時客人自拍會暫停，相機照片仍會寫入；低於 `LOW_STORAGE_WARNING_BYTES` 時後台總覽會先提醒。
+- 從可信的監控主機輪詢 `/health/live`（程序活著）與 `/health/ready`（storage 可寫、剩餘空間 ≥ `MIN_FREE_STORAGE_BYTES`、Watchdog 與背景工作正常；任一失敗回 503）。回應只列出各項是否正常，**不含剩餘空間**；要監看容量請直接量測磁碟，或由後台總覽查看。空間低於這個值時客人自拍會暫停，相機照片仍會寫入；低於 `LOW_STORAGE_WARNING_BYTES` 時後台總覽會先提醒。
 - 告警條件：非 200、連線失敗、短時間內反覆重啟（`systemctl show photobooth -p NRestarts`）、storage 磁碟空間不足。
 - 服務輸出到 journald 的內容已遮蔽取件碼與 LINE 使用者 ID，但 nginx 自己的 access log 仍含完整取件網址，請限制讀取權限，或對 `/download/` 與 `/api/photo/` 關閉 `access_log`。
 - journald 的保留與空間上限由系統管理員設定（`/etc/systemd/journald.conf`）。應用程式自己的日誌檔總量上限約 12 MiB，在 storage 外、不會被備份。
@@ -431,7 +431,7 @@ sudo systemctl start photobooth
 
 Windows 範本尚未在實際的 Windows 服務環境驗證過，正式使用前請先在目標機器完整演練。
 
-1. 依 `first_run_setup.bat` 的提示把 Windows embeddable Python 解壓到 `python\`，執行 `first_run_setup.bat` 安裝依賴（新機器選 N 保留資料，或 Y 清空）。
+1. 依 `first_run_setup.bat` 的提示把 Windows embeddable Python 解壓到 `python\`，執行 `first_run_setup.bat` 安裝依賴（新機器選 Y；要保留原有資料選 N）。
 2. 為服務帳號設定[第 2.4 節](#24-環境變數檔)的環境變數（系統內容 → 環境變數，或服務監督器的設定），不要寫進指令碼。
 3. [`start-service.ps1`](start-service.ps1) 是非互動式啟動範本（單一 worker、只聽 `127.0.0.1`、埠讀 `PORT`），交給 Windows 服務監督器（例如 NSSM 或工作排程器）執行，並設定自動重啟、受限帳號與 stdout/stderr 輪替。依系統政策設定 PowerShell 執行原則。
 4. 不要用互動式的 `start.bat` 當正式服務（它聽 `0.0.0.0`）。

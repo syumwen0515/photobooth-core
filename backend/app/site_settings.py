@@ -1,7 +1,7 @@
 """網站內容的設定讀寫：公開相簿、公告、自拍活動、首頁文字與自訂字型。"""
 
-import json
 import logging
+from pathlib import Path
 from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Set
 from urllib.parse import urlsplit
 
@@ -9,18 +9,34 @@ import bleach
 from markdown_it import MarkdownIt
 
 from app import config
-from app.persistence import atomic_write_json
+from app.persistence import atomic_write_json, read_json
 
 logger = logging.getLogger(__name__)
 
 
+def _is_dict(data: Any) -> bool:
+    return isinstance(data, dict)
+
+
+def _load_saved(path: Path, defaults: Dict[str, Any]) -> Dict[str, Any]:
+    """讀取設定檔並補上預設值；檔案損壞或讀不到時使用預設值（損壞的原檔由 persistence 保留並提醒）。"""
+    try:
+        saved = read_json(path, _is_dict) or {}
+    except OSError as exc:
+        logger.error("設定檔 %s 無法讀取，暫時使用預設值: %s", path.name, exc)
+        saved = {}
+    return {**defaults, **{key: value for key, value in saved.items() if key in defaults}}
+
+
+def _valid_fonts(data: Any) -> bool:
+    return isinstance(data, list) and all(
+        isinstance(font, dict) and all(isinstance(font.get(key), str) for key in ("family", "filename", "format"))
+        for font in data
+    )
+
+
 def load_fonts_meta() -> List[Dict]:
-    if config.FONTS_META_FILE.exists():
-        try:
-            return json.loads(config.FONTS_META_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            pass
-    return []
+    return read_json(config.FONTS_META_FILE, _valid_fonts) or []
 
 
 def save_fonts_meta(fonts: List[Dict]) -> None:
@@ -40,14 +56,7 @@ def load_gallery_config() -> Dict[str, Any]:
     global gallery_config_cache
     if gallery_config_cache is not None:
         return dict(gallery_config_cache)
-    if config.GALLERY_CONFIG_FILE.exists():
-        try:
-            saved = json.loads(config.GALLERY_CONFIG_FILE.read_text(encoding="utf-8"))
-            gallery_config_cache = {**config.GALLERY_CONFIG_DEFAULTS, **{k: v for k, v in saved.items() if k in config.GALLERY_CONFIG_DEFAULTS}}
-            return dict(gallery_config_cache)
-        except Exception:
-            pass
-    gallery_config_cache = dict(config.GALLERY_CONFIG_DEFAULTS)
+    gallery_config_cache = _load_saved(config.GALLERY_CONFIG_FILE, config.GALLERY_CONFIG_DEFAULTS)
     return dict(gallery_config_cache)
 
 
@@ -65,12 +74,10 @@ def load_gallery_hidden() -> FrozenSet[str]:
     """讀不出清單時拋出例外：寧可公開相簿暫時打不開，也不把管理員隱藏的照片公開出去。"""
     global gallery_hidden_cache
     if gallery_hidden_cache is None:
-        names: Any = []
-        if config.GALLERY_HIDDEN_FILE.exists():
-            names = json.loads(config.GALLERY_HIDDEN_FILE.read_text(encoding="utf-8"))
-            if not isinstance(names, list):
-                raise RuntimeError("公開相簿隱藏清單格式錯誤")
-        gallery_hidden_cache = {str(name) for name in names}
+        names = read_json(config.GALLERY_HIDDEN_FILE, lambda data: isinstance(data, list))
+        if names is None and config.GALLERY_HIDDEN_FILE.exists():
+            raise RuntimeError("公開相簿隱藏清單損壞，請從備份還原")
+        gallery_hidden_cache = {str(name) for name in names or []}
     return frozenset(gallery_hidden_cache)
 
 
@@ -107,34 +114,29 @@ _ANNOUNCEMENT_HTML_TAGS = {
 }
 
 
+def _valid_announcement(data: Any) -> bool:
+    if not isinstance(data, dict):
+        return False
+    content = data.get("content", "")
+    return (
+        type(data.get("enabled", False)) is bool
+        and isinstance(content, str) and len(content) <= config.MAX_ANNOUNCEMENT_TEXT_LENGTH
+    )
+
+
 def load_announcement_config() -> Dict[str, Any]:
     global announcement_config_cache
     if announcement_config_cache is not None:
         return dict(announcement_config_cache)
 
     try:
-        raw = config.ANNOUNCEMENT_CONFIG_FILE.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        announcement_config_cache = dict(config.ANNOUNCEMENT_CONFIG_DEFAULTS)
-        return dict(announcement_config_cache)
+        saved = read_json(config.ANNOUNCEMENT_CONFIG_FILE, _valid_announcement) or {}
     except OSError as exc:
         logger.exception("讀取系統公告設定失敗")
         raise RuntimeError("讀取系統公告設定失敗") from exc
-
-    try:
-        saved = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        logger.exception("系統公告設定檔格式錯誤")
-        raise RuntimeError("系統公告設定檔格式錯誤") from exc
-    if not isinstance(saved, dict):
-        raise RuntimeError("系統公告設定檔格式錯誤")
-
-    enabled = saved.get("enabled", config.ANNOUNCEMENT_CONFIG_DEFAULTS["enabled"])
-    content = saved.get("content", config.ANNOUNCEMENT_CONFIG_DEFAULTS["content"])
-    if type(enabled) is not bool or not isinstance(content, str) or len(content) > config.MAX_ANNOUNCEMENT_TEXT_LENGTH:
-        raise RuntimeError("系統公告設定檔內容無效")
-
-    announcement_config_cache = {"enabled": enabled, "content": content}
+    announcement_config_cache = {
+        key: saved.get(key, default) for key, default in config.ANNOUNCEMENT_CONFIG_DEFAULTS.items()
+    }
     return dict(announcement_config_cache)
 
 
@@ -181,14 +183,7 @@ selfie_config_cache: Optional[Dict[str, Any]] = None
 def load_selfie_config() -> Dict[str, Any]:
     global selfie_config_cache
     if selfie_config_cache is None:
-        cfg = dict(config.SELFIE_CONFIG_DEFAULTS)
-        if config.SELFIE_CONFIG_FILE.exists():
-            try:
-                saved = json.loads(config.SELFIE_CONFIG_FILE.read_text(encoding="utf-8"))
-                cfg.update({k: v for k, v in saved.items() if k in config.SELFIE_CONFIG_DEFAULTS})
-            except Exception:
-                pass
-        selfie_config_cache = cfg
+        selfie_config_cache = _load_saved(config.SELFIE_CONFIG_FILE, config.SELFIE_CONFIG_DEFAULTS)
     return dict(selfie_config_cache)
 
 
@@ -199,20 +194,18 @@ def save_selfie_config(data: Dict[str, Any]) -> None:
 
 
 def load_index_text() -> Dict[str, Any]:
-    if config.INDEX_TEXT_FILE.exists():
-        try:
-            saved = json.loads(config.INDEX_TEXT_FILE.read_text(encoding="utf-8"))
-            result: Dict[str, Any] = {**config.INDEX_TEXT_DEFAULTS, **{k: v for k, v in saved.items() if k in config.INDEX_TEXT_DEFAULTS}}
-        except Exception:
-            result = dict(config.INDEX_TEXT_DEFAULTS)
-    else:
-        result = dict(config.INDEX_TEXT_DEFAULTS)
+    result = _load_saved(config.INDEX_TEXT_FILE, config.INDEX_TEXT_DEFAULTS)
+    try:
+        fonts = load_fonts_meta()
+    except OSError as exc:
+        logger.error("字型清單無法讀取，暫時使用預設字型: %s", exc)
+        fonts = []
 
     font = result.get("font", config.INDEX_TEXT_DEFAULTS["font"])
     if font in config.GOOGLE_FONTS:
         result["font_source"] = "google"
     else:
-        font_info = next((f for f in load_fonts_meta() if f["family"] == font), None)
+        font_info = next((f for f in fonts if f["family"] == font), None)
         if font_info:
             result["font_source"] = "custom"
             result["font_file"]   = f"{config.STATIC_FONTS_ROUTE}/{font_info['filename']}"

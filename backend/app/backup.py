@@ -20,6 +20,7 @@ from app.backup_crypto import (
     new_backup_key,
 )
 from app.config import BACKUP_KEY_FILE_EXTENSION, BACKUP_SENSITIVE_FILES, STORAGE_DIR
+from app.persistence import DAMAGED_DIR_NAME
 
 _MANIFEST_PATH = ".photobooth-backup/manifest.json"
 _FORMAT_VERSION = 1
@@ -121,7 +122,7 @@ def collect_backup_files(storage_dir: Path = STORAGE_DIR, include_sensitive: boo
             continue
         relative = path.relative_to(storage_dir)
         name = relative.as_posix()
-        if "thumbs" in relative.parts or name == _MANIFEST_PATH or path.suffix == ".tmp":
+        if "thumbs" in relative.parts or relative.parts[0] == DAMAGED_DIR_NAME or name == _MANIFEST_PATH or path.suffix == ".tmp":
             continue
         if not include_sensitive and name in BACKUP_SENSITIVE_FILES:
             excluded.append(name)

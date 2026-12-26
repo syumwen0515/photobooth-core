@@ -1,7 +1,9 @@
 name: Tests
 
 on:
+  # 開發分支的更新由 pull_request 檢查；push 只在合併後跑，同一次更新不會檢查兩遍
   push:
+    branches: [main, production-readiness/hardening]
   pull_request:
   workflow_dispatch:
 
@@ -68,6 +70,19 @@ jobs:
         run: |
           Invoke-WebRequest -UseBasicParsing https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip -OutFile py.zip
           Expand-Archive py.zip -DestinationPath python
+      - name: start.bat explains a failed installation and stops
+        shell: powershell
+        timeout-minutes: 5
+        run: |
+          # The embeddable Python has no pip yet, so the installation must fail here
+          $ErrorActionPreference = 'Continue'
+          cmd /c "start.bat < nul > failed.log 2>&1"
+          if ($LASTEXITCODE -ne 1) { Get-Content failed.log; throw "start.bat should exit with 1, got $LASTEXITCODE" }
+          foreach ($text in 'Package installation failed', 'first_run_setup.bat') {
+            if (-not (Select-String -Path failed.log -SimpleMatch $text -Quiet)) { Get-Content failed.log; throw "missing hint: $text" }
+          }
+          if (Test-Path 'python\.requirements-installed') { throw 'a failed installation must not be marked as done' }
+          exit 0
       - name: first_run_setup.bat (answer N, keep data)
         shell: cmd
         timeout-minutes: 10
@@ -82,12 +97,12 @@ jobs:
         run: |
           # Seed every settings file and photo folder; all of them must be gone afterwards
           $storage = 'backend\storage'
-          foreach ($dir in 'incoming', 'thumbs', 'fonts', 'templates', 'bg') { New-Item -ItemType Directory -Force "$storage\$dir" | Out-Null }
+          foreach ($dir in 'incoming', 'thumbs', 'fonts', 'templates', 'bg', 'damaged') { New-Item -ItemType Directory -Force "$storage\$dir" | Out-Null }
           $files = @('line_config.json', 'ngrok_config.json', 'accounts.json', 'gallery_config.json', 'index_text.json',
             'fonts_meta.json', 'announcement_config.json', 'selfie_config.json', 'templates.json', 'system_settings.json',
             'cloudflare_tunnel.json', 'tunnel_state.json', 'gallery_hidden.json', 'photo_stats.json', 'ngrok_traffic_policy.yml', 'favicon.ico',
             'bg\bg.jpg', 'bg\bg.webp', 'incoming\a.jpg', 'incoming\b.jpeg', 'incoming\c.png', 'incoming\d.webp', 'incoming\e.heic',
-            'thumbs\t.webp', 'fonts\f.ttf', 'templates\t.png')
+            'thumbs\t.webp', 'fonts\f.ttf', 'templates\t.png', 'damaged\line_config-1.json')
           foreach ($name in $files) { Set-Content "$storage\$name" 'old data' }
           Set-Content "$storage\photo_codes.json" '{"a.jpg": "ABCDEF"}'
           cmd /c "first_run_setup.bat < nul"

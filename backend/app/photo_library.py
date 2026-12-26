@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-from app import config, errors, photo_stats, pickup_codes, realtime, site_settings, thumbnails
+from app import config, errors, photo_metadata, photo_stats, pickup_codes, realtime, site_settings, thumbnails
 
 logger = logging.getLogger(__name__)
 
@@ -49,9 +49,14 @@ def _clean_stem(stem: str) -> str:
     return re.sub(r"[^\w\-]", "", stem)[:config.INCOMING_STEM_MAX_LENGTH] or "photo"
 
 
+def is_system_name(filename: str) -> bool:
+    """系統自己寫入或已改過名的照片。"""
+    return re.match(config.INCOMING_NAME_PATTERN, filename) is not None
+
+
 def received_at(path: Path) -> float:
     """系統收到照片的時間（epoch 秒）：檔名開頭的毫秒時間戳；沒有改名成功的相機檔案用修改時間。"""
-    if re.match(config.INCOMING_NAME_PATTERN, path.name):
+    if is_system_name(path.name):
         return int(path.name[:13]) / 1000
     return path.stat().st_mtime
 
@@ -84,8 +89,8 @@ async def take_in(filename: str) -> Optional[str]:
     相機的編號會重來（IMG_0001.jpg），留著原檔名時後面的照片會蓋掉前面的，前一位客人的取件碼
     就會領到別人的照片。
     """
-    if re.match(config.INCOMING_NAME_PATTERN, filename):
-        return filename  # 系統自己寫入或已改過名的照片
+    if is_system_name(filename):
+        return filename
     for attempt in range(config.INCOMING_RENAME_ATTEMPTS):
         if attempt:
             await asyncio.sleep(config.INCOMING_RENAME_RETRY_SECONDS)
@@ -99,23 +104,49 @@ async def take_in(filename: str) -> Optional[str]:
     return filename
 
 
+async def wait_until_readable(filename: str) -> bool:
+    """相機放入的照片要能完整讀取才收；傳到一半停住時多等一下，仍不完整就改成 .incomplete 並回傳 False。
+
+    改名後會出現在總覽的「無法使用的檔案」，不會發出取件碼；之後重新傳入同一張即可正常收下。
+    """
+    path = config.INCOMING_DIR / filename
+    loop = asyncio.get_running_loop()
+    for attempt in range(config.INCOMING_READ_ATTEMPTS):
+        if attempt:
+            await asyncio.sleep(config.INCOMING_READ_RETRY_SECONDS)
+        try:
+            content = await loop.run_in_executor(None, path.read_bytes)
+            await loop.run_in_executor(None, photo_metadata.validate_photo, content)
+            return True
+        except FileNotFoundError:
+            return False
+        except (OSError, ValueError) as exc:
+            error = exc
+    logger.warning("照片不完整或無法讀取，不發出取件碼: %s（%s）", filename, error)
+    try:
+        path.replace(path.with_suffix(config.INCOMPLETE_PHOTO_EXTENSION))
+    except OSError as exc:
+        logger.warning("不完整的照片無法改名: %s（%s）", filename, exc)
+    return False
+
+
 def take_in_existing() -> None:
     """啟動或還原後，處理服務停止期間放入、尚未有取件碼的照片。"""
     try:
-        assigned = 0
+        names = []
         for name in scan_incoming_names():
             if name in pickup_codes.code_by_file:
                 continue
-            if not re.match(config.INCOMING_NAME_PATTERN, name):
+            if not is_system_name(name):
                 try:
                     name = _rename_to_unique(name)
                 except OSError as exc:
                     logger.warning("照片無法改名，沿用相機檔名: %s（%s）", name, exc)
-            pickup_codes.assign_code(name)
-            photo_stats.record_capture(name, "camera")
-            assigned += 1
-        if assigned:
-            logger.info(f"✓ 已為 {assigned} 張現有照片補發取件碼")
+            names.append(name)
+        if names:
+            pickup_codes.assign_codes(names)
+            photo_stats.record_captures(names, "camera")
+            logger.info(f"✓ 已為 {len(names)} 張現有照片補發取件碼")
     except Exception as e:
         logger.error("補發取件碼失敗，停止啟動以避免取件碼遺失: %s", e)
         raise RuntimeError("無法為現有照片安全補發取件碼") from e

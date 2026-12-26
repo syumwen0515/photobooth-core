@@ -4,13 +4,12 @@
 所以統計反映整場活動，而不是目前剩下的照片。寫入失敗只記日誌，不影響拍攝與取件。
 """
 
-import json
 import logging
 from datetime import datetime
-from typing import Any, Dict, Iterable, Optional
+from typing import Any, Dict, Iterable, Optional, Sequence
 
 from app import config, template_store
-from app.persistence import atomic_write_json
+from app.persistence import atomic_write_json, read_json, set_damaged_aside
 
 logger = logging.getLogger(__name__)
 
@@ -34,22 +33,25 @@ def _valid(data: Any) -> bool:
 def _load() -> Dict[str, Any]:
     global _cache
     if _cache is None:
-        data: Any = None
-        if config.PHOTO_STATS_FILE.exists():
-            try:
-                data = json.loads(config.PHOTO_STATS_FILE.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                data = None
-            if not _valid(data):
-                logger.error("活動統計檔無法讀取，重新開始計算")
-                data = None
+        try:
+            data = read_json(config.PHOTO_STATS_FILE, _valid)
+        except OSError as exc:
+            logger.error("活動統計無法讀取，這次不計入: %s", exc)
+            return _empty()  # 不快取：檔案還在，之後再讀
         _cache = data or _empty()
         if data is None:
+            try:
+                set_damaged_aside(config.PHOTO_STATS_FILE, keep_warning=True)  # 沒有設定頁可以重新儲存，提醒到重新啟動為止
+            except OSError as exc:
+                logger.error("損壞的活動統計無法保留，暫不寫入新的統計: %s", exc)
+                return _cache
             _save()  # 固定「開始統計」的時間
     return _cache
 
 
 def _save() -> None:
+    if _cache is None:
+        return
     try:
         atomic_write_json(config.PHOTO_STATS_FILE, _cache, indent=None)
     except OSError as exc:
@@ -73,15 +75,22 @@ def reset() -> None:
 
 
 def record_capture(filename: str, source: str, template: Optional[Dict[str, Any]] = None) -> None:
+    record_captures([filename], source, template)
+
+
+def record_captures(filenames: Sequence[str], source: str, template: Optional[Dict[str, Any]] = None) -> None:
+    """同一個來源的多張照片一起計入，只寫入一次。"""
+    if not filenames:
+        return
     data = _load()
     day = datetime.now().date().isoformat()
     counts = data["days"].setdefault(day, {})
-    counts[source] = counts.get(source, 0) + 1
-    data["pending"][filename] = day
+    counts[source] = counts.get(source, 0) + len(filenames)
+    data["pending"].update({filename: day for filename in filenames})
     if template:
         entry = data["templates"].setdefault(template["id"], {"count": 0})
         entry["name"] = template["name"]
-        entry["count"] += 1
+        entry["count"] += len(filenames)
     _save()
 
 

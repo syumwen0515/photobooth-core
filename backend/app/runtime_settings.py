@@ -10,7 +10,6 @@
 from __future__ import annotations
 
 import ipaddress
-import json
 import logging
 import os
 import threading
@@ -18,7 +17,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Mapping, Optional
 
 from app.origins import normalize_origin
-from app.persistence import atomic_write_json
+from app.persistence import atomic_write_json, read_json
 
 logger = logging.getLogger(__name__)
 
@@ -180,21 +179,26 @@ class RuntimeSettings:
         """設定檔被外部修改（例如在伺服器上執行 python -m app.settings_cli）時重新載入；回傳是否重新載入。"""
         if self._signature() == self._file_signature:
             return False
-        self.load()
+        self.load(keep_if_damaged=True)
         return True
 
-    def load(self) -> None:
-        """從設定檔重新載入（啟動時與備份還原後呼叫）。"""
+    def load(self, keep_if_damaged: bool = False) -> None:
+        """從設定檔重新載入（啟動時與備份還原後呼叫）。
+
+        keep_if_damaged：執行中檔案被改壞（或正在寫入）時沿用目前的值，IP 白名單等限制才不會突然消失。
+        """
         signature = self._signature()
         stored: Dict[str, Any] = {}
-        raw: Any = {}
-        if self._path.exists():
-            try:
-                raw = json.loads(self._path.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                logger.warning("系統參數設定檔無法讀取，使用預設值")
-                raw = {}
-        if not isinstance(raw, dict):
+        try:
+            raw = read_json(self._path, lambda data: isinstance(data, dict))
+        except OSError as exc:
+            logger.error("系統參數設定檔無法讀取，使用預設值: %s", exc)
+            raw = None
+        if raw is None:
+            if keep_if_damaged and signature is not None:
+                with self._lock:
+                    self._file_signature = signature
+                return
             raw = {}
         for key, value in raw.items():
             try:

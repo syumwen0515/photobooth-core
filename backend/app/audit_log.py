@@ -9,13 +9,17 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
+import sys
 import threading
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, Iterator, List, Mapping, NamedTuple, Optional, Tuple
+
+from app.append_log import AppendOnlyFiles
 
 RESULTS = ("ok", "denied", "failed")
 TEXT_MAX_LENGTH = 200
@@ -41,13 +45,36 @@ def clean_detail(detail: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     return result
 
 
+class _Line(NamedTuple):
+    """檔案中的一筆紀錄：保留原始內容，要顯示時才解析，避免大量紀錄佔用過多記憶體。"""
+    id: int
+    actor: str
+    raw: bytes
+
+    def entry(self) -> Dict[str, Any]:
+        return json.loads(self.raw)
+
+
+def _parse_lines(chunk: bytes, lines: List[_Line]) -> None:
+    for raw in chunk.split(b"\n"):
+        try:
+            entry = json.loads(raw)
+        except ValueError:  # 含空行與無法解碼的內容
+            continue
+        if isinstance(entry, dict) and isinstance(entry.get("id"), int):
+            lines.append(_Line(entry["id"], sys.intern(str(entry.get("actor") or "")), raw))
+
+
 class AuditLog:
-    def __init__(self, directory: Path, filename: str, max_bytes: int, backup_count: int):
+    def __init__(self, directory: Path, filename: str, max_bytes: int, backup_count: int,
+                 english_actions: Optional[Mapping[Tuple[str, str], str]] = None):
         self.directory = Path(directory)
         self.path = self.directory / filename
         self.max_bytes = max_bytes
         self.backup_count = backup_count
+        self._english_actions = english_actions or {}  # (方法, 路由) → 英文名稱；讀取時補上，舊紀錄也看得到
         self._lock = threading.Lock()
+        self._reader: AppendOnlyFiles[_Line] = AppendOnlyFiles(_parse_lines)
         self._next_id: Optional[int] = None
         self.error: Optional[str] = None
 
@@ -141,69 +168,60 @@ class AuditLog:
                 return None
 
     # ── 讀取 ──
-    def _entries(self) -> List[Dict[str, Any]]:
-        entries: List[Dict[str, Any]] = []
-        with self._lock:
-            paths = self.files()
-            contents = []
-            for path in paths:
-                try:
-                    contents.append(path.read_text(encoding="utf-8", errors="replace"))
-                except OSError:
-                    continue
-        for content in contents:
-            for line in content.splitlines():
-                try:
-                    entry = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(entry, dict) and isinstance(entry.get("id"), int):
-                    entries.append(entry)
-        return entries
+    def _lines(self) -> List[_Line]:
+        """由舊到新的所有紀錄；只讀取上次之後新增的內容。"""
+        with self._reader.lock:
+            return [line for lines in self._reader.items(self.files, self._lock) for line in lines]
 
     @staticmethod
-    def _matches(entry: Dict[str, Any], actor: str, result: str, needle: str) -> bool:
-        if actor and entry.get("actor") != actor:
-            return False
+    def _matches(entry: Dict[str, Any], result: str, needle: str) -> bool:
         if result and entry.get("result") != result:
             return False
         if needle:
-            haystack = " ".join(str(entry.get(k, "")) for k in ("actor", "ip", "action", "path", "status"))
+            haystack = " ".join(str(entry.get(k, "")) for k in ("actor", "ip", "action", "action_en", "path", "status"))
             haystack += " " + json.dumps(entry.get("detail") or {}, ensure_ascii=False)
             if needle not in haystack.lower():
                 return False
         return True
 
-    def filtered(self, *, actor: str = "", result: str = "", query: str = "") -> List[Dict[str, Any]]:
-        return self._filter(self._entries(), actor, result, query)
-
-    def _filter(self, entries: List[Dict[str, Any]], actor: str, result: str, query: str) -> List[Dict[str, Any]]:
+    def _filter(self, lines: Iterable[_Line], actor: str, result: str, query: str) -> Iterator[Dict[str, Any]]:
         needle = query.strip().lower()
-        return [e for e in entries if self._matches(e, actor, result, needle)]
+        for line in lines:
+            if actor and line.actor != actor:
+                continue
+            entry = line.entry()
+            entry["action_en"] = self._english_actions.get((entry.get("method"), entry.get("route")), entry.get("action"))
+            if self._matches(entry, result, needle):
+                yield entry
+
+    def filtered(self, *, actor: str = "", result: str = "", query: str = "") -> List[Dict[str, Any]]:
+        return list(self._filter(self._lines(), actor, result, query))
 
     def read(self, *, actor: str = "", result: str = "", query: str = "",
              limit: int = 100, before_id: Optional[int] = None) -> Dict[str, Any]:
         """最新的在前；before_id 為目前畫面最舊一筆的 id，回傳比它更早的 limit 筆。"""
-        all_entries = self._entries()
-        entries = self._filter(all_entries, actor, result, query)
-        if before_id is not None:
-            entries = [e for e in entries if e["id"] < before_id]
-        page = list(reversed(entries[-limit:])) if limit > 0 else list(reversed(entries))
-        has_more = len(entries) > len(page)
-        actors = sorted({str(e.get("actor", "")) for e in all_entries if e.get("actor")})
+        lines = self._lines()
+        older = (line for line in reversed(lines) if before_id is None or line.id < before_id)
+        matching = self._filter(older, actor, result, query)
+        page = list(itertools.islice(matching, max(limit, 1)))
+        has_more = next(matching, None) is not None
         return {
             "entries": page,
             "has_more": has_more,
             "next_before_id": page[-1]["id"] if page and has_more else None,
-            "actors": actors,
+            "actors": sorted({line.actor for line in lines if line.actor}),
         }
 
+    def release_idle(self, seconds: float) -> None:
+        self._reader.release_idle(seconds)
+
     def export_csv_rows(self, *, actor: str = "", result: str = "", query: str = "") -> Iterable[List[str]]:
-        yield ["id", "time", "actor", "ip", "action", "method", "path", "status", "result", "detail"]
+        yield ["id", "time", "actor", "ip", "action", "method", "path", "status", "result", "detail", "action_en"]
         for e in self.filtered(actor=actor, result=result, query=query):
             yield [
                 str(e.get("id", "")), str(e.get("time", "")), str(e.get("actor", "")), str(e.get("ip", "")),
                 str(e.get("action", "")), str(e.get("method", "")), str(e.get("path", "")),
                 str(e.get("status", "")), str(e.get("result", "")),
                 json.dumps(e.get("detail") or {}, ensure_ascii=False) if e.get("detail") else "",
+                str(e.get("action_en", "")),
             ]

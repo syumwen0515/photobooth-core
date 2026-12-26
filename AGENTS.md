@@ -2,7 +2,9 @@
 
 本文件供 AI 代理（Claude Code 等）在此專案工作時參考。說明如何執行專案、程式碼慣例、架構決策，以及禁止事項。
 
-一般安裝、功能與 API 請先看 [`README.md`](README.md)；正式服務部署範本見 [`deploy/README.md`](deploy/README.md)。
+安裝與常見操作請先看 [`README.md`](README.md)；正式服務部署見 [`deploy/README.md`](deploy/README.md)；API、設定、備份、安全性與功能細節在 [`docs/`](docs/)。
+
+文件分工：README 只放簡介、快速開始、常見操作與故障排除，細節寫進 `docs/` 對應的檔案，完成的改變寫進 [`CHANGELOG.md`](CHANGELOG.md)，決定的原因寫進本文件的決策表。同一件事只寫在一個地方，其他地方用連結。新增或修改 API、環境變數時，同步更新 `docs/api.md`、`docs/configuration.md`（`tests/test_docs.py` 會檢查）。
 
 ## 目錄
 
@@ -46,10 +48,10 @@
 cd /path/to/photobooth-core
 ./start.sh
 
-# Linux 開發模式（自動重載 + 開放 API 文件）
+# Linux 開發模式（自動重載 + 送出未壓縮的頁面）
 source .venv/bin/activate
 cd backend
-ENABLE_API_DOCS=true RELOAD_ADMIN_HTML=true python -m uvicorn app.main:app --no-proxy-headers --reload --host 0.0.0.0 --port 8000
+RELOAD_ADMIN_HTML=true python -m uvicorn app.main:app --no-proxy-headers --reload --host 0.0.0.0 --port 8000
 ```
 
 ```powershell
@@ -57,8 +59,8 @@ ENABLE_API_DOCS=true RELOAD_ADMIN_HTML=true python -m uvicorn app.main:app --no-
 cd backend
 ..\python\python.exe -m uvicorn app.main:app --no-proxy-headers --host 0.0.0.0 --port 8000
 
-# 開發模式（自動重載 + 開放 API 文件）
-$env:ENABLE_API_DOCS="true"; $env:RELOAD_ADMIN_HTML="true"
+# 開發模式（自動重載 + 送出未壓縮的頁面）
+$env:RELOAD_ADMIN_HTML="true"
 ..\python\python.exe -m uvicorn app.main:app --no-proxy-headers --reload --host 0.0.0.0 --port 8000
 
 # 生產部署（敏感 Token 透過環境變數注入，不落盤）
@@ -90,6 +92,7 @@ python -m compileall -q app && echo OK
 backend/app/
 ├── main.py          ← 只負責組裝：建立 app、掛 middleware、靜態目錄與 routes/ 的路由
 ├── config.py        ← 所有常數與環境變數的唯一來源
+├── environment.py   ← 讀取環境變數：收集所有錯誤後一次列出（ConfigurationError），可容忍的錯誤放進警告
 ├── routes/          ← API 與頁面路由，一個功能一個檔案（每個檔案提供 router）
 │   ├── pages.py  live.py  system.py        ← 頁面／WebSocket／狀態與健康檢查
 │   ├── accounts.py  settings.py  logs.py  reset.py  backups.py  ← 後台帳號、參數、日誌、重置、備份還原
@@ -140,7 +143,9 @@ backend/app/
 ├── storage_jobs.py  ← 備份、還原、重置一次只執行一個的檢查，以及確認後停止備份
 ├── restore_jobs.py  ← 後台上傳、驗證待還原備份的狀態管理
 ├── restore_flow.py  ← 後台還原流程：維護模式、替換 storage、重新載入狀態
-├── persistence.py   ← JSON 原子寫入
+├── persistence.py   ← JSON 原子寫入；讀不出來的設定檔記錄在 damaged_files()，原檔保留到重新儲存
+├── settings_files.py ← 啟動與還原後讀過每個設定檔，找出壞掉的檔案
+├── append_log.py    ← 只增不改的紀錄檔增量讀取（系統日誌與操作紀錄共用，閒置後釋放記憶體）
 ├── log_store.py     ← 系統日誌檔：寫入前遮蔽敏感值、輪替、後台篩選／分頁／匯出
 ├── audit_log.py     ← 後台操作紀錄（JSON Lines、輪替、id 游標分頁、CSV 匯出）
 ├── request_limits.py ← HTTP request body 限制
@@ -180,9 +185,13 @@ backend/app/
 **活動統計：**
 - `storage/photo_stats.json` — 各日張數、取件數與版型使用次數；系統重置會清除，刪除照片不會減少已累計的張數
 
+**壞掉的設定檔：**
+- 設定檔一律用 `persistence.read_json(path, valid)` 讀取；讀不出來時使用預設值並登記，後台總覽會顯示警告（`/api/admin/storage-status` 的 `damaged_files`）
+- 原檔留在原處，直到那項設定重新儲存才移到 `storage/damaged/`；不進備份，系統重置會刪除。新增設定檔時要加進 `settings_files._LOADERS`
+
 **系統公告：**
 - `storage/announcement_config.json` — `{"enabled": false, "content": ""}`（預設停用，Markdown 內容最多 800 字）
-- 管理 API 為 `/api/admin/announcement-settings`，公開 API `/api/announcement` 僅回傳經 HTML allowlist sanitizer 清理的 Markdown；首頁關閉按鈕只在本次頁面載入期間隱藏，重置系統會清除此設定
+- 管理 API 為 `/api/admin/announcement-settings`，公開 API `/api/announcement` 僅回傳經 HTML allowlist sanitizer 清理的 Markdown；訪客關閉後，同一則內容不再顯示，內容改變（`version` 不同）才會再出現；重置系統會清除此設定
 
 ---
 
@@ -195,7 +204,7 @@ backend/app/
 4. 回傳型別標註 `Dict[str, Any]` 或具體型別
 
 ### 設定值
-**所有常數必須定義在 `config.py`**。不允許在路由函數或業務邏輯中寫死數值。
+**所有常數必須定義在 `config.py`**。不允許在路由函數或業務邏輯中寫死數值。數字、開關與選項類的環境變數用 `config.py` 的 `_env`（`environment.Environment`）讀取：空字串視為沒有設定，錯誤會累積後一次說明。
 
 路由與共用模組以 `from app import config` 後用 `config.NAME` 讀取，不要 `from app.config import NAME`：測試與工具只要替換 `config` 一處就會全部生效。
 
@@ -207,6 +216,7 @@ backend/app/
 
 ### 照片的新增與刪除
 - 相機放入的檔案由 `photo_library.take_in()` 先改成 `new_photo_path()` 的不重複檔名；程式自己寫入 `incoming/` 的檔案也必須用這種「毫秒時間戳_」開頭的檔名，否則會被當成相機照片改名
+- 沒有寫完整的相機照片重試約 30 秒後改名為 `.incomplete`，不發取件碼，列在後台總覽
 - 新增：檔案寫進 `incoming/` 後呼叫 `photo_library.publish(filename)`，由它指派取件碼並通知後台（相機、後台上傳、自拍共用）
 - 刪除：呼叫 `photo_library.delete_photos(paths)`（包含系統重置），縮圖、取件碼與快取一起清；刪不掉的照片保留取件碼並回報檔名。後台的刪除端點之後要呼叫 `realtime.announce_deleted(張數)`，其他管理員的畫面才會更新
 
@@ -243,6 +253,14 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 
 | 日期 | 決策 | 原因 |
 |------|------|------|
+| 2026-12-26 | README 只留簡介、快速開始、常見操作與故障排除；細節移到 `docs/`，歷史移到 `CHANGELOG.md` | 使用者同意。README 有 700 多行，同一件事寫在好幾處，互相矛盾也找不到要的內容 |
+| 2026-12-26 | 移除 `ENABLE_API_DOCS` 與 API 文件頁，清單寫在 `docs/api.md` | 使用者同意。文件頁需要外部腳本，會被 CSP 擋下，開啟後也是空白 |
+| 2026-12-26 | 環境變數有錯時一次列出全部並停止啟動；`TRUSTED_PROXY_IPS`、非正式環境的 `PUBLIC_BASE_URL` 等可容忍的錯誤只記警告 | 使用者同意。原本要改一個、重開一次才看到下一個，而且只有程式錯誤的長訊息 |
+| 2026-12-26 | 壞掉的設定檔保留原檔，重新儲存時移到 `storage/damaged/`，並在總覽說明 | 使用者同意。原本默默改用預設值，下一次儲存就蓋掉原檔，無法救回 |
+| 2026-12-26 | 系統日誌與操作紀錄只讀新增的內容，10 分鐘沒有人看就釋放記憶體（`append_log.py`） | 使用者同意。檔案全滿時每次更新要重讀 12 MiB 以上，約 3 秒 |
+| 2026-12-26 | 公開的 `/health/ready` 不顯示剩餘空間；HSTS 預設不含子網域，需要時設 `HSTS_INCLUDE_SUBDOMAINS=true` | 使用者同意。對外不必透露主機資訊；同網域的其他網站可能還在用 HTTP，會被瀏覽器擋住 |
+| 2026-12-26 | 相機照片收入時完整解碼，沒寫完的重試約 30 秒後改名為 `.incomplete` | 使用者同意。原本會發出取件碼，客人領到一半是灰色的照片 |
+| 2026-12-26 | 移除 `pydantic-settings`；Python 低於 3.12 時安裝程式直接說明 | 使用者同意。沒有使用的套件；舊版 Python 會在安裝套件時才出現看不懂的錯誤 |
 | 2026-12-26 | 備份檔期限內可重複下載，加上「完成並刪除」；下載途中不清除，下載結束後重新計算期限 | 使用者同意。原本下載一次就刪除，手機或慢速網路中斷後要整份重做。金鑰仍只在記憶體，逾時一起清除 |
 | 2026-12-26 | 備份建立中的管理操作：執行成功後才停止備份，被拒絕（4xx）時備份繼續；`admin` 以外的帳號不能停止備份。重置、清空照片、上傳還原在驗證通過後先用 `storage_jobs` 停止備份 | 使用者同意。原本 middleware 先取消備份才檢查密碼與內容，打錯密碼也會毀掉備份，子帳號也能停止管理員的備份 |
 | 2026-12-26 | 還原只依 `PendingRestore.deadline` 判斷逾時並記錄原因；空間在進入維護模式前檢查；等進行中的操作超過 15 秒就取消還原並保留已驗證的備份；備份、還原、重置互斥（`storage_jobs.require_idle`） | 使用者同意。原本等待金鑰 30 分鐘就被刪除，與畫面的 60 分鐘不符；等太久仍硬繼續會遺失正在寫入的照片 |
@@ -420,7 +438,7 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 - **不得**移除後台存取設定的防鎖死檢查（`_system_settings_guard()`）或密碼再確認；**不得**放寬 `is_direct_local_request()` 為「TCP 來源是 loopback 即可」——ngrok 與本機反向代理的連線也來自 loopback，必須同時確認沒有轉送標頭；`origin_allowed()` 對本機連線放行自身 Origin 時，不得移除 `LOOPBACK_HOSTNAMES` 主機名稱限制；後台 CORS 不得接受 `*`；網址主機必須是 `LOOPBACK_HOSTNAMES` 的限制也不得移除
 - **不得**在 `get_client_ip()` 讓 `Cf-Connecting-Ip` 優先於 `X-Forwarded-For`，或在連線不是來自可信代理（含執行中的後台通道之 loopback）時採用它；**不得**把 Cloudflare Tunnel Token 放進 cloudflared 的命令列參數（用 `TUNNEL_TOKEN` 環境變數）；後台下載 cloudflared 必須維持官方 GitHub 來源與 SHA-256 驗證，且只有 admin 可執行
 - **不得**讓 ngrok Traffic Policy 端點略過 `SUPER_ADMIN_USERNAME` 檢查或儲存時的密碼再確認；**不得**改用 `yaml.load`／`unsafe_load` 或允許 YAML 錨點別名；已儲存的 policy 無法解析時**不得**略過它直接啟動 ngrok
-- **不得**讓操作紀錄端點略過 `SUPER_ADMIN_USERNAME` 檢查、在紀錄中寫入 request body，或把 `audit.log` 移進 storage（會被備份、還原覆蓋、重置清除）；新增後台路由須在 `AUDIT_ACTION_LABELS` 補操作名稱
+- **不得**讓操作紀錄端點略過 `SUPER_ADMIN_USERNAME` 檢查、在紀錄中寫入 request body，或把 `audit.log` 移進 storage（會被備份、還原覆蓋、重置清除）；新增後台路由須在 `AUDIT_ACTION_LABELS` 補操作名稱（中文、英文各一）
 - **不得**讓系統日誌端點略過 `SUPER_ADMIN_USERNAME` 檢查，或移除日誌檔寫入時的 `Redactor` 遮蔽；新增會寫入憑證、Token 或取件碼的日誌時，確認格式能被遮蔽（`key=value` 或已知憑證值），新增憑證來源時加到 `_log_secret_values()`；不得把日誌目錄放進 storage（會進入備份）
 - **不得**移除 `redact_handlers()`，或在日誌寫出取件碼、取件網址與 LINE 使用者 ID — journald 不受後台權限保護
 - **不得**讓後台系統參數略過 `SUPER_ADMIN_USERNAME` 檢查、上下限驗證或環境變數優先序；新增可在後台調整的設定時，規格加到 `SYSTEM_SETTING_SPECS`，讀值一律經 `setting()`，不得在模組層級把值複製成常數（否則無法即時生效）
@@ -574,7 +592,6 @@ async def public_thing(code: str, request: Request) -> ...:
 在 `add_security_headers` middleware 中，於 `call_next` **之前**生成 nonce 並存入 `request.state`：
 
 ```python
-@app.middleware("http")
 async def add_security_headers(request: Request, call_next):
     nonce = secrets.token_urlsafe(16)
     request.state.csp_nonce = nonce
@@ -605,22 +622,13 @@ def apply_nonce(html: str, nonce: str) -> str:
 頁面路由（`routes/pages.py`、`routes/pickup.py`）於回傳前注入 nonce，`get_html`／`apply_nonce` 來自 `web.py`（`download.html` 需同時處理 `{code}` 替換）：
 
 ```python
-@app.get("/", response_class=HTMLResponse, tags=["Pages"])
-async def get_index(request: Request) -> str:
-    return apply_nonce(get_html("index.html"), request.state.csp_nonce)
-
-@app.get("/login", response_class=HTMLResponse, tags=["Pages"])
+# routes/pages.py：router = APIRouter()
+@router.get("/login", response_class=HTMLResponse, tags=["Pages"])
 async def get_login_page(request: Request) -> str:
-    return apply_nonce(get_html("login.html"), request.state.csp_nonce)
-
-@app.get("/admin", response_class=HTMLResponse, tags=["Pages"])
-async def get_admin_page(request: Request, pb_session: Optional[str] = Cookie(default=None)) -> Response:
-    if not auth.validate_session(pb_session):
-        return RedirectResponse(url="/login", status_code=302)
-    return HTMLResponse(apply_nonce(get_html("admin.html"), request.state.csp_nonce))
+    return web.apply_nonce(web.with_public_theme(web.get_html("login.html")), request.state.csp_nonce)
 
 # download 路由：先 replace nonce，再 replace code
-html = apply_nonce(get_html("download.html"), request.state.csp_nonce).replace("{code}", code)
+html = web.apply_nonce(web.get_html("download.html"), request.state.csp_nonce).replace("{code}", code)
 ```
 
 > **注意**：`_html_cache` 快取的是含 `__CSP_NONCE__` 佔位符的模板字串，每次請求的字串替換開銷遠小於磁碟 I/O，快取機制不受影響。

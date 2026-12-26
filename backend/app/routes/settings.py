@@ -2,7 +2,7 @@
 
 import logging
 import re
-from typing import Any, Callable, Dict, List, Mapping, Optional
+from typing import Any, Callable, Collection, Dict, List, Mapping, Optional
 
 from fastapi import APIRouter, Cookie, FastAPI, HTTPException, Request
 from starlette.routing import Mount
@@ -28,11 +28,14 @@ def _scan_route_samples(app: FastAPI) -> List[str]:
     return samples
 
 
-def _system_settings_guard(request: Request) -> Callable[[Mapping[str, Any]], None]:
-    """儲存前檢查：不能讓目前這個連線被擋在後台外，也不能讓掃描清單擋到現有網址。"""
+def _system_settings_guard(request: Request, changed: Collection[str]) -> Callable[[Mapping[str, Any]], None]:
+    """儲存前檢查：不能讓目前這個連線被擋在後台外、掃描清單擋到現有網址，或空間提醒晚於暫停自拍。"""
     def check(values: Mapping[str, Any]) -> None:
         if problem := request_security.access_lockout_problem(request, values):
             raise SettingsValidationError(problem)
+        storage_keys = ("min_free_storage_bytes", "low_storage_warning_bytes")
+        if any(key in changed for key in storage_keys) and values[storage_keys[0]] > values[storage_keys[1]]:
+            raise SettingsValidationError("「磁碟空間提醒值」不能小於「暫停自拍的剩餘空間」，否則自拍已經暫停才會提醒")
         samples = _scan_route_samples(request.app)
         for sample in samples:
             if scan_guard.is_sensitive_scan_path(sample, list(values["scan_sensitive_paths"])):
@@ -64,7 +67,7 @@ async def update_system_settings(
             raise HTTPException(status_code=400, detail="變更後台存取限制需要輸入目前的密碼")
         await web.confirm_password(username, body.password)
     try:
-        changed = app_state.runtime_settings.update(body.values, check=_system_settings_guard(request))
+        changed = app_state.runtime_settings.update(body.values, check=_system_settings_guard(request, body.values))
     except SettingsValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     app_state.apply_runtime_settings()

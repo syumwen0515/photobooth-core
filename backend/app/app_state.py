@@ -53,6 +53,7 @@ if config.LOG_FILE_ENABLED:
 # ── 後台操作紀錄（安全 → 操作紀錄）：與系統日誌同放在 LOG_DIR，不進備份、不被重置清除 ──
 audit_log = AuditLog(
     config.LOG_DIR, config.AUDIT_LOG_FILE_NAME, config.AUDIT_LOG_MAX_BYTES, config.AUDIT_LOG_BACKUP_COUNT,
+    english_actions={key: english for key, (_, english) in config.AUDIT_ACTION_LABELS.items()},
 )
 # 每個請求一份可變的 dict：路由用 audit_note() 補充操作者（登入）或說明，middleware 寫入時一併記錄。
 # BaseHTTPMiddleware 在子工作執行路由，contextvar 本身的重新設定傳不回來，所以改內容而不換物件。

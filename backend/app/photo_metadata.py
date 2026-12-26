@@ -268,12 +268,18 @@ def open_image(content: bytes, formats: Tuple[str, ...]) -> Image.Image:
 
 
 def validate_photo(content: bytes) -> None:
-    """上傳前確認內容真的是可讀的照片（副檔名正確但內容不是照片時，取件會失敗）。"""
+    """收照片前完整讀取一次，確認真的是照片而且沒有缺少後半段（否則客人取件時才發現打不開）。"""
     with open_image(content, PHOTO_IMAGE_FORMATS) as img:
         try:
             img.verify()
         except Exception as exc:
             raise ValueError("檔案不是有效的 JPG／PNG／WebP 照片") from exc
+    with open_image(content, PHOTO_IMAGE_FORMATS) as img:  # verify() 之後必須重新開啟
+        try:
+            img.draft("RGB", (img.width // 8, img.height // 8))  # JPEG 縮小解碼省記憶體，仍會讀完整個檔案
+            img.load()
+        except Exception as exc:
+            raise ValueError("照片檔案不完整，請重新傳送這張照片") from exc
 
 
 def _reencode_without_metadata(path: Path) -> bytes:

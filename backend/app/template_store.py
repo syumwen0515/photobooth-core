@@ -1,7 +1,5 @@
 """自拍模板的中繼資料與檔案位置。"""
 
-import json
-import logging
 import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -9,9 +7,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import HTTPException
 
 from app import config
-from app.persistence import atomic_write_json
-
-logger = logging.getLogger(__name__)
+from app.persistence import atomic_write_json, read_json
 
 templates_cache: Optional[Dict[str, Dict[str, Any]]] = None
 _TEMPLATE_ID_RE = re.compile(rf"^{re.escape(config.TEMPLATE_ID_PREFIX)}[0-9a-f]{{12}}$")
@@ -23,16 +19,17 @@ def clear_cache() -> None:
     templates_cache = None
 
 
+def _valid(data: Any) -> bool:
+    return isinstance(data, dict) and all(
+        isinstance(tpl, dict) and isinstance(tpl.get("name"), str) and isinstance(tpl.get("slots"), list)
+        for tpl in data.values()
+    )
+
+
 def load_templates() -> Dict[str, Dict[str, Any]]:
     global templates_cache
     if templates_cache is None:
-        loaded: Dict[str, Dict[str, Any]] = {}
-        if config.TEMPLATES_META_FILE.exists():
-            try:
-                loaded = json.loads(config.TEMPLATES_META_FILE.read_text(encoding="utf-8"))
-            except Exception as e:
-                logger.warning(f"⚠️ 模板資料讀取失敗: {e}")
-        templates_cache = loaded
+        templates_cache = read_json(config.TEMPLATES_META_FILE, _valid) or {}
     return templates_cache
 
 

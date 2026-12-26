@@ -7,7 +7,7 @@ import math
 import secrets
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from fastapi import HTTPException, Request
 
@@ -158,22 +158,35 @@ def save_photo_codes() -> None:
     atomic_write_json(config.PHOTO_CODES_FILE, code_by_file, indent=None)
 
 
-def assign_code(filename: str) -> str:
-    if filename in code_by_file:
-        return code_by_file[filename]
+def _unused_code() -> str:
     for length in (6,) * 20 + (8,) * 20:
         code = _generate_code(length)
         if code not in code_to_file:
-            code_by_file[filename] = code
-            code_to_file[code] = filename
-            try:
-                save_photo_codes()
-            except Exception:
-                code_by_file.pop(filename, None)
-                code_to_file.pop(code, None)
-                raise
             return code
     raise RuntimeError("無法產生唯一取件碼")
+
+
+def assign_codes(filenames: Iterable[str]) -> None:
+    """為還沒有取件碼的照片指派取件碼，全部只寫入一次；寫入失敗時一個都不保留。"""
+    added: Dict[str, str] = {}
+    try:
+        for filename in filenames:
+            if filename not in code_by_file:
+                code = _unused_code()
+                added[filename] = code_by_file[filename] = code
+                code_to_file[code] = filename
+        if added:
+            save_photo_codes()
+    except Exception:
+        for filename, code in added.items():
+            code_by_file.pop(filename, None)
+            code_to_file.pop(code, None)
+        raise
+
+
+def assign_code(filename: str) -> str:
+    assign_codes([filename])
+    return code_by_file[filename]
 
 
 def lookup_code(code: str) -> Optional[str]:

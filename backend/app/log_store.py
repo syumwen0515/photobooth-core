@@ -13,14 +13,18 @@
 
 from __future__ import annotations
 
+import contextlib
 import ipaddress
+import itertools
 import logging
 import re
 import threading
 import time
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
-from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Callable, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
+
+from app.append_log import AppendOnlyFiles
 
 LEVEL_ORDER = {"DEBUG": 10, "INFO": 20, "WARNING": 30, "ERROR": 40, "CRITICAL": 50}
 REDACTED = "***"
@@ -58,6 +62,7 @@ class Redactor:
         self._secrets_provider = secrets_provider
         self._secrets_cache: List[str] = []
         self._secrets_loaded_at: Optional[float] = None
+        self._secrets_version = 0
         self._secrets_lock = threading.Lock()
 
     def invalidate_secrets(self) -> None:
@@ -77,11 +82,18 @@ class Redactor:
             except Exception:
                 values = set()
             # 長的先換，避免短值先換掉長值的一部分
-            self._secrets_cache = sorted(
-                (v for v in values if len(v) >= MIN_SECRET_LENGTH), key=len, reverse=True,
-            )
+            secrets = sorted((v for v in values if len(v) >= MIN_SECRET_LENGTH), key=lambda v: (-len(v), v))
+            if secrets != self._secrets_cache:
+                self._secrets_cache = secrets
+                self._secrets_version += 1
             self._secrets_loaded_at = now
             return self._secrets_cache
+
+    def secrets_version(self) -> int:
+        """已知憑證每次改變就會增加；已遮蔽過的文字只在版本相同時可以重複使用。"""
+        self._known_secrets()
+        with self._secrets_lock:
+            return self._secrets_version
 
     def redact(self, text: str) -> str:
         for secret in self._known_secrets():
@@ -175,6 +187,47 @@ class _SkipAccessPaths(logging.Filter):
         return True
 
 
+class _Record:
+    """日誌檔的一筆紀錄；遮蔽後的文字在第一次需要時才產生並保留。"""
+    __slots__ = ("ts", "level", "raw", "_version", "_redacted", "_masked")
+
+    def __init__(self, ts: str, level: str, raw: str):
+        self.ts = ts
+        self.level = level
+        self.raw = raw
+        self._version = -1
+        self._redacted = ""
+        self._masked: Optional[str] = None
+
+    def append(self, line: str) -> None:
+        self.raw += "\n" + line
+        self._version = -1
+
+    def text(self, redactor: Redactor, version: int, hide_ips: bool) -> str:
+        if self._version != version:
+            redacted = redactor.redact(self.raw)
+            self._redacted = self.raw if redacted == self.raw else redacted  # 內容相同時不多佔一份記憶體
+            self._masked = None
+            self._version = version
+        if not hide_ips:
+            return self._redacted
+        if self._masked is None:
+            masked = mask_ips(self._redacted)
+            self._masked = self._redacted if masked == self._redacted else masked
+        return self._masked
+
+
+def _parse_records(chunk: bytes, records: List[_Record]) -> None:
+    for line in chunk.decode("utf-8", errors="replace").splitlines():
+        match = _RECORD_HEAD.match(line)
+        if match:
+            records.append(_Record(match.group("ts"), match.group("level"), line))
+        elif records:
+            records[-1].append(line)
+        elif line.strip():
+            records.append(_Record("", "INFO", line))  # 檔案開頭殘留的續行
+
+
 class LogStore:
     def __init__(self, directory: Path, filename: str, max_bytes: int, backup_count: int,
                  log_format: str, redactor: Redactor, skip_access_paths: Sequence[str] = ()):
@@ -187,6 +240,7 @@ class LogStore:
         self._skip_access_paths = tuple(skip_access_paths)
         self._handler: Optional[RotatingFileHandler] = None
         self._lock = threading.Lock()
+        self._reader: AppendOnlyFiles[_Record] = AppendOnlyFiles(_parse_records)
         self.error: Optional[str] = None
 
     @property
@@ -244,43 +298,25 @@ class LogStore:
                 pass
         return total
 
-    def _records(self) -> List[Tuple[str, str, str]]:
-        if self._handler is not None:
-            try:
-                self._handler.flush()
-            except Exception:
-                pass
-        records: List[Tuple[str, str, str]] = []
-        for path in self.files():
-            try:
-                content = path.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                continue  # 讀取當下剛好被輪替
-            for line in content.splitlines():
-                match = _RECORD_HEAD.match(line)
-                if match:
-                    records.append((match.group("ts"), match.group("level"), line))
-                elif records:
-                    ts, level, text = records[-1]
-                    records[-1] = (ts, level, text + "\n" + line)
-                elif line.strip():
-                    records.append(("", "INFO", line))  # 檔案開頭殘留的續行
-        return records
+    def _records(self) -> List[_Record]:
+        """由舊到新的所有紀錄；只讀取上次之後新增的內容。呼叫時須持有 self._reader.lock。"""
+        # 日誌 handler 的鎖：讀檔途中不會輪替（Windows 上開啟中的檔案也無法改名）
+        write_lock = (self._handler.lock if self._handler is not None else None) or contextlib.nullcontext()
+        return [record for records in self._reader.items(self.files, write_lock) for record in records]
 
-    def _filtered(self, min_level: str, query: str, hide_ips: bool) -> List[Tuple[str, str, str]]:
+    def _matching(self, records: Iterable[_Record], min_level: str, query: str,
+                  hide_ips: bool) -> Iterator[Tuple[str, str, str]]:
+        """依序產生符合條件的紀錄；只有實際取用到的才會遮蔽。"""
         threshold = LEVEL_ORDER.get(min_level.upper(), 0)
         needle = query.strip().lower()
-        result = []
-        for ts, level, text in self._records():
-            if LEVEL_ORDER.get(level, 0) < threshold:
+        version = self.redactor.secrets_version()
+        for record in records:
+            if LEVEL_ORDER.get(record.level, 0) < threshold:
                 continue
-            text = self.redactor.redact(text)
-            if hide_ips:
-                text = mask_ips(text)
+            text = record.text(self.redactor, version, hide_ips)
             if needle and needle not in text.lower():
                 continue
-            result.append((ts, level, text))
-        return result
+            yield record.ts, record.level, text
 
     def read(self, *, min_level: str = "DEBUG", query: str = "", hide_ips: bool = True,
              limit: int = 200, before: Optional[str] = None, before_keep: int = 0) -> Dict[str, object]:
@@ -289,27 +325,41 @@ class LogStore:
         游標是目前畫面最舊一筆的時間戳 before，加上同一時間戳中比它更早、尚未顯示的筆數 before_keep。
         新紀錄只會加在最後面，所以持續寫入時「載入更早」也不會重複或漏掉。
         """
-        records = self._filtered(min_level, query, hide_ips)
-        if before is not None:
-            first = next((i for i, r in enumerate(records) if r[0] >= before), len(records))
-            if first < len(records) and records[first][0] == before:
-                first += max(before_keep, 0)
-            records = records[:first]
-        start = max(len(records) - limit, 0) if limit > 0 else len(records)
-        page = records[start:]
-        cursor = None
-        if page and start > 0:
-            oldest = page[0][0]
-            first_same = start
-            while first_same > 0 and records[first_same - 1][0] == oldest:
-                first_same -= 1
-            cursor = {"before": oldest, "before_keep": start - first_same}
+        limit = max(limit, 1)
+        with self._reader.lock:
+            records = self._records()
+            if before is not None:
+                first = next((i for i, r in enumerate(records) if r.ts >= before), len(records))
+                same = itertools.takewhile(lambda r: r.ts == before, itertools.islice(records, first, None))
+                kept = list(itertools.islice(self._matching(same, min_level, query, hide_ips), max(before_keep, 0)))
+                records = records[:first]
+            else:
+                kept = []
+            # 從最新的往回找，找滿一頁就停，不必處理全部的紀錄
+            newest_first = itertools.chain(
+                reversed(kept), self._matching(reversed(records), min_level, query, hide_ips))
+            page = list(itertools.islice(newest_first, limit))
+            following = next(newest_first, None)
+            has_more = following is not None
+            cursor = None
+            if has_more:
+                oldest = page[-1][0]
+                keep = 0
+                while following is not None and following[0] == oldest:
+                    keep += 1
+                    following = next(newest_first, None)
+                cursor = {"before": oldest, "before_keep": keep}
+        page.reverse()
         return {
             "entries": [{"ts": ts, "level": level, "text": text} for ts, level, text in page],
-            "has_more": start > 0,
+            "has_more": has_more,
             "cursor": cursor,
         }
 
     def export(self, *, min_level: str = "DEBUG", query: str = "", hide_ips: bool = True) -> str:
-        records = self._filtered(min_level, query, hide_ips)
-        return "".join(text + "\n" for _, _, text in records)
+        with self._reader.lock:
+            return "".join(
+                text + "\n" for _, _, text in self._matching(self._records(), min_level, query, hide_ips))
+
+    def release_idle(self, seconds: float) -> None:
+        self._reader.release_idle(seconds)

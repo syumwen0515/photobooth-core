@@ -18,6 +18,14 @@ if not exist "python\python.exe" (
     exit /b 1
 )
 
+python\python.exe -c "import sys; sys.exit(sys.version_info < (3, 12))"
+if errorlevel 1 (
+    echo [ERROR] Python 3.12 or newer, 64-bit, is required. The python\ folder has another version or is incomplete.
+    echo Download "Windows embeddable package (64-bit)" again and replace the files in python\.
+    pause
+    exit /b 1
+)
+
 echo [1/4] Enabling pip support...
 powershell -NoProfile -Command "Get-ChildItem 'python' -Filter 'python3*._pth' | ForEach-Object { (Get-Content $_.FullName) -replace '#import site','import site' | Set-Content -Encoding ASCII $_.FullName }"
 if %errorlevel% neq 0 (
@@ -35,13 +43,22 @@ if not exist "get-pip.py" (
     exit /b 1
 )
 python\python.exe get-pip.py --quiet
+if errorlevel 1 (
+    del get-pip.py
+    echo [ERROR] Failed to install pip. The reason is shown above.
+    echo Check the internet connection and free disk space, then run this file again.
+    pause
+    exit /b 1
+)
 del get-pip.py
 echo   Done.
 
 echo [3/4] Installing dependencies...
 python\python.exe -m pip install --require-hashes -r backend\requirements.lock.txt --no-warn-script-location
 if %errorlevel% neq 0 (
-    echo [ERROR] Dependency installation failed. See above for details.
+    echo [ERROR] Package installation failed. The reason is shown above.
+    echo Check the internet connection and free disk space, then run this file again.
+    echo Photos and settings were not changed.
     pause
     exit /b 1
 )
@@ -98,6 +115,7 @@ del /f /q "backend\storage\incoming\*"         2>nul
 del /f /q "backend\storage\thumbs\*"           2>nul
 del /f /q "backend\storage\fonts\*"            2>nul
 del /f /q "backend\storage\templates\*"        2>nul
+del /f /q "backend\storage\damaged\*"          2>nul
 powershell -NoProfile -Command "[IO.File]::WriteAllText([IO.Path]::GetFullPath('backend\storage\photo_codes.json'), '{}')"
 echo   Done. Set PB_INITIAL_ADMIN_PASSWORD before first launch, or read the one-time password from backend\logs\initial-admin-password.txt.
 
