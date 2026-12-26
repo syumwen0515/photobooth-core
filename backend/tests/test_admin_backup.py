@@ -11,6 +11,7 @@ from app import app_state, auth, config, main, site_settings
 from app.backup_crypto import BackupKeyError, decrypt_stream
 from app.backup_jobs import BackupBusyError, BackupJobManager
 from app.backup_keys import parse_key_file
+from mfa_helpers import operator_session, send_codes
 
 ROUTE = config.API_ADMIN_BACKUP_ROUTE
 
@@ -34,9 +35,21 @@ def env(tmp_path):
 
 def _client(username="admin"):
     client = TestClient(main.app)
-    client.cookies.set(config.SESSION_COOKIE_NAME, auth.create_session(username))
+    client.cookies.set(config.SESSION_COOKIE_NAME, operator_session(username))
     csrf = client.get("/api/auth/csrf").json()["token"]
-    return client, {"X-CSRF-Token": csrf}
+    return send_codes(client) if username == "admin" else client, {"X-CSRF-Token": csrf}
+
+
+def _key(client, headers, job_id):
+    """匯出金鑰每次都要再次驗證。"""
+    with patch.object(auth, "verify_credentials", return_value=True):
+        return client.post(f"{ROUTE}/{job_id}/key", json={"password": "pw"}, headers=headers)
+
+
+def _authorize_download(client, headers, job_id):
+    with patch.object(auth, "verify_credentials", return_value=True):
+        response = client.post(f"{ROUTE}/{job_id}/download", json={"password": "pw"}, headers=headers)
+    assert response.status_code == 200, response.text
 
 
 def _wait_ready(client, job_id):
@@ -70,7 +83,7 @@ def test_super_admin_can_download_again_until_expiry(env):
     assert job["key_filename"] == job["filename"].replace(".pbbak", ".pbkey")
     assert "key" not in job
 
-    key_response = client.get(f"{ROUTE}/{job['id']}/key")
+    key_response = _key(client, headers, job["id"])
     assert key_response.status_code == 200
     assert job["key_filename"] in key_response.headers["content-disposition"]
     assert key_response.headers["cache-control"] == "no-store"
@@ -85,10 +98,10 @@ def test_super_admin_can_download_again_until_expiry(env):
     assert "accounts.json" not in names and "line_config.json" not in names
     # 期限內可以再次下載同一份檔案與同一把金鑰，逾時後一起清除
     assert client.get(f"{ROUTE}/{job['id']}/download").content == download.content
-    assert parse_key_file(client.get(f"{ROUTE}/{job['id']}/key").content)[0] == key
+    assert parse_key_file(_key(client, headers, job["id"]).content)[0] == key
     assert client.get(f"{ROUTE}/{job['id']}").json()["job"]["backup_downloaded"] is True
     manager.get(job["id"], "admin").expires_at -= 3600
-    assert client.get(f"{ROUTE}/{job['id']}/key").status_code == 404
+    assert _key(client, headers, job["id"]).status_code == 404
     assert client.get(f"{ROUTE}/{job['id']}/download").status_code == 404
     assert not any((tmp_path / "work").rglob("*.pbbak"))
 
@@ -101,7 +114,7 @@ def test_each_backup_gets_its_own_key(env):
         with patch.object(auth, "verify_credentials", return_value=True):
             job_id = client.post(ROUTE, json={"password": "pw"}, headers=headers).json()["job"]["id"]
         _wait_ready(client, job_id)
-        key, _ = parse_key_file(client.get(f"{ROUTE}/{job_id}/key").content)
+        key, _ = parse_key_file(_key(client, headers, job_id).content)
         blobs.append((key, client.get(f"{ROUTE}/{job_id}/download").content))
     (key_a, blob_a), (key_b, blob_b) = blobs
     assert key_a != key_b
@@ -116,7 +129,8 @@ def test_include_sensitive_option(env):
         job_id = client.post(ROUTE, json={"password": "pw", "include_sensitive": True}, headers=headers).json()["job"]["id"]
     job = _wait_ready(client, job_id)
     assert job["filename"].endswith("-full.pbbak")
-    key, _ = parse_key_file(client.get(f"{ROUTE}/{job_id}/key").content)
+    key, _ = parse_key_file(_key(client, headers, job_id).content)
+    _authorize_download(client, headers, job_id)
     names = _plain_names(client.get(f"{ROUTE}/{job_id}/download").content, key)
     assert {"accounts.json", "line_config.json"} <= names
 
@@ -140,13 +154,14 @@ def test_other_user_cannot_download_and_unknown_job_is_404(env):
     manager.run(job)
     other = TestClient(main.app)
     assert other.get(f"{ROUTE}/{job.id}/download").status_code == 401
-    assert other.get(f"{ROUTE}/{job.id}/key").status_code == 401
+    csrf = {"X-CSRF-Token": other.get("/api/auth/csrf").json()["token"]}
+    assert other.post(f"{ROUTE}/{job.id}/key", json={"password": "pw"}, headers=csrf).status_code == 401
     assert manager.key_for(job.id, "someone-else") is None
     assert manager.get(job.id, "someone-else") is None
     assert manager.ready_for(job.id, "someone-else") is None
-    client, _ = _client()
+    client, headers = _client()
     assert client.get(f"{ROUTE}/does-not-exist/download").status_code == 404
-    assert client.get(f"{ROUTE}/does-not-exist/key").status_code == 404
+    assert _key(client, headers, "does-not-exist").status_code == 404
 
 
 def test_only_one_running_job_and_expiry_removes_file(env):
@@ -198,7 +213,7 @@ def test_cancel_endpoint_stops_running_backup(env):
     manager.run(job)
     assert job.state == "cancelled"
     assert not job.path.parent.exists()
-    assert client.get(f"{ROUTE}/{job.id}/key").status_code == 404
+    assert _key(client, headers, job.id).status_code == 404
 
 
 def test_cancel_requires_super_admin(env):
@@ -273,7 +288,7 @@ def test_finished_backup_can_be_deleted(env):
     assert client.delete(f"{ROUTE}/{job.id}", headers=headers).json() == {"job": None}
     assert not job.path.parent.exists() and job.key == b""
     assert client.get(f"{ROUTE}/{job.id}/download").status_code == 404
-    assert client.get(f"{ROUTE}/{job.id}/key").status_code == 404
+    assert _key(client, headers, job.id).status_code == 404
     assert client.delete(f"{ROUTE}/{job.id}", headers=headers).status_code == 404
 
 

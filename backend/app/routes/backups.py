@@ -7,10 +7,10 @@ import shutil
 from typing import Any, Dict, Optional
 from urllib.parse import unquote
 
-from fastapi import APIRouter, Cookie, HTTPException, Request
+from fastapi import APIRouter, Cookie, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, Response
 
-from app import app_state, backup, config, errors, restore_flow, schemas, storage_jobs, web
+from app import app_state, auth, backup, config, errors, mfa_tickets, restore_flow, schemas, step_up, storage_jobs, web
 from app.backup_crypto import BackupKeyError
 from app.backup_jobs import BackupBusyError, BackupJob
 from app.backup_keys import build_key_file, parse_key_file
@@ -33,13 +33,15 @@ async def get_backup_status(pb_session: Optional[str] = Cookie(default=None)) ->
 @router.post(config.API_ADMIN_BACKUP_ROUTE, tags=["Backup"], summary="建立加密備份（僅最高管理者）")
 async def create_admin_backup(
     body: schemas.BackupCreateRequest, pb_session: Optional[str] = Cookie(default=None),
+    verification: step_up.Confirmation = Depends(step_up.every_time),
 ) -> Dict[str, Any]:
     username = web.require_super_admin(pb_session, "僅 admin 可建立備份")
-    # 下載備份等同取得所有照片與設定：再次確認密碼
-    await web.confirm_password(username, body.password)
+    # 下載備份等同取得所有照片與設定：每次再次驗證
+    storage_jobs.require_idle()
+    permit = await verification.confirm(body.password, body.code)
     loop = asyncio.get_running_loop()
     try:
-        async with web.sensitive_change(pb_session):
+        async with web.sensitive_change(permit):
             storage_jobs.require_idle()
             job = app_state.backup_jobs.prepare(username, body.include_sensitive)
     except BackupBusyError as exc:
@@ -89,12 +91,34 @@ class _BackupDownload(FileResponse):
             jobs.end_download(self._job)
 
 
-@router.get(f"{config.API_ADMIN_BACKUP_ROUTE}/{{job_id}}/download", tags=["Backup"], summary="下載加密備份（期限內可重複下載）")
-async def download_admin_backup(job_id: str, pb_session: Optional[str] = Cookie(default=None)) -> FileResponse:
-    username = web.require_super_admin(pb_session, "僅 admin 可下載備份")
+def _ready_backup(job_id: str, username: str) -> BackupJob:
     job = app_state.backup_jobs.ready_for(job_id, username)
     if job is None:
         raise HTTPException(status_code=404, detail="找不到備份，可能已經刪除或逾時，請重新建立")
+    return job
+
+
+@router.post(f"{config.API_ADMIN_BACKUP_ROUTE}/{{job_id}}/download", tags=["Backup"], summary="再次驗證，取得下載敏感備份一次的授權")
+async def authorize_admin_backup_download(
+    job_id: str, body: schemas.PasswordConfirmRequest, pb_session: Optional[str] = Cookie(default=None),
+    verification: step_up.Confirmation = Depends(step_up.every_time),
+) -> Dict[str, int]:
+    """備份可能有好幾 GB，要由瀏覽器直接下載存檔，而下載網址不能帶密碼；所以先在這裡驗證，授權只記在伺服器。"""
+    username = web.require_super_admin(pb_session, "僅 admin 可下載備份")
+    _ready_backup(job_id, username)
+    permit = verification.permit
+    await verification.confirm(
+        body.password, body.code, lambda: mfa_tickets.allow_download(permit.token, job_id, permit.identity),
+    )
+    return {"expires_in": config.BACKUP_DOWNLOAD_GRANT_SECONDS}
+
+
+@router.get(f"{config.API_ADMIN_BACKUP_ROUTE}/{{job_id}}/download", tags=["Backup"], summary="下載加密備份（含敏感資料時要先取得授權）")
+async def download_admin_backup(job_id: str, pb_session: Optional[str] = Cookie(default=None)) -> FileResponse:
+    username = web.require_super_admin(pb_session, "僅 admin 可下載備份")
+    job = _ready_backup(job_id, username)
+    if job.include_sensitive and not await step_up.in_thread(mfa_tickets.take_download, auth.SessionPermit(pb_session), job_id):
+        raise step_up.StepUpRequired()
     logger.info(f"✓ {username} 下載備份 {job.filename}")
     return _BackupDownload(
         job, str(job.path),
@@ -104,10 +128,18 @@ async def download_admin_backup(job_id: str, pb_session: Optional[str] = Cookie(
     )
 
 
-@router.get(f"{config.API_ADMIN_BACKUP_ROUTE}/{{job_id}}/key", tags=["Backup"], summary="下載這份備份專屬的金鑰檔")
-async def download_admin_backup_key(job_id: str, pb_session: Optional[str] = Cookie(default=None)) -> Response:
+@router.post(f"{config.API_ADMIN_BACKUP_ROUTE}/{{job_id}}/key", tags=["Backup"], summary="再次驗證，下載這份備份專屬的金鑰檔")
+async def download_admin_backup_key(
+    job_id: str, body: schemas.PasswordConfirmRequest, pb_session: Optional[str] = Cookie(default=None),
+    verification: step_up.Confirmation = Depends(step_up.every_time),
+) -> Response:
     username = web.require_super_admin(pb_session, "僅 admin 可下載備份")
     job = app_state.backup_jobs.key_for(job_id, username)
+    if job is None or not job.key:
+        raise HTTPException(status_code=404, detail="找不到這份備份的金鑰，可能已逾時，請重新建立備份")
+    permit = await verification.confirm(body.password, body.code)
+    async with web.sensitive_change(permit):
+        job = app_state.backup_jobs.key_for(job_id, username)  # 驗證期間可能已經刪除
     if job is None or not job.key:
         raise HTTPException(status_code=404, detail="找不到這份備份的金鑰，可能已逾時，請重新建立備份")
     content = build_key_file(job.key, backup_file=job.filename)
@@ -252,9 +284,9 @@ async def cancel_restore_upload(pb_session: Optional[str] = Cookie(default=None)
 @router.post(f"{config.API_ADMIN_RESTORE_ROUTE}/{{pending_id}}/confirm", tags=["Backup"], summary="確認還原（進入維護模式）")
 async def confirm_restore(
     pending_id: str, body: schemas.PasswordConfirmRequest, request: Request, pb_session: Optional[str] = Cookie(default=None),
+    verification: step_up.Confirmation = Depends(step_up.every_time),
 ) -> Dict[str, Any]:
     username = web.require_super_admin(pb_session, "僅 admin 可還原備份")
-    await web.confirm_password(username, body.password)
     ready = app_state.restore_jobs.pending_for(username)
     if ready is None or ready.id != pending_id:
         raise HTTPException(status_code=404, detail="找不到已驗證的備份，請重新上傳")
@@ -263,7 +295,9 @@ async def confirm_restore(
         space = await asyncio.get_running_loop().run_in_executor(None, _restore_space, ready)
         if space["problem"]:
             raise HTTPException(status_code=409, detail=space["problem"])
-    async with web.sensitive_change(pb_session):
+    storage_jobs.require_free()
+    permit = await verification.confirm(body.password, body.code)
+    async with web.sensitive_change(permit):
         storage_jobs.require_idle(request)
         pending = app_state.restore_jobs.claim(pending_id, username)
     if pending is None:
@@ -282,10 +316,11 @@ async def list_previous_storage(pb_session: Optional[str] = Cookie(default=None)
 @router.post(f"{config.API_ADMIN_RESTORE_ROUTE}/previous/{{name}}/delete", tags=["Backup"], summary="永久刪除還原前保留的資料")
 async def delete_previous_storage(
     name: str, body: schemas.PasswordConfirmRequest, pb_session: Optional[str] = Cookie(default=None),
+    verification: step_up.Confirmation = Depends(step_up.every_time),
 ) -> Dict[str, str]:
     username = web.require_super_admin(pb_session, "僅 admin 可管理還原前資料")
-    await web.confirm_password(username, body.password)
-    async with web.sensitive_change(pb_session):  # 刪除較久，在這裡面只啟動
+    permit = await verification.confirm(body.password, body.code)
+    async with web.sensitive_change(permit):  # 刪除較久，在這裡面只啟動
         deleting = asyncio.get_running_loop().run_in_executor(None, backup.delete_pre_restore_dir, name, config.STORAGE_DIR)
     try:
         await deleting

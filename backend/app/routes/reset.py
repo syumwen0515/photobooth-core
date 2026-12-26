@@ -5,11 +5,12 @@ import logging
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from fastapi import APIRouter, Cookie, Request
+from fastapi import APIRouter, Cookie, Depends, Request
 
 from app import (
     app_state, backup, config, connection_settings, errors, ngrok_policy, persistence,
-    photo_library, photo_stats, realtime, schemas, site_settings, storage_jobs, template_store, thumbnails, tunnels, web,
+    photo_library, photo_stats, realtime, schemas, site_settings, step_up, storage_jobs, template_store, thumbnails,
+    tunnels, web,
 )
 
 logger = logging.getLogger(__name__)
@@ -174,11 +175,13 @@ _RESET_STEPS: Tuple[Tuple[str, Callable[[], str]], ...] = (
 @router.post(f"{config.API_ADMIN_PREFIX}/reset", tags=["System"])
 async def reset_system(
     request: Request, body: Optional[schemas.ResetRequest] = None, pb_session: Optional[str] = Cookie(default=None),
+    verification: step_up.Confirmation = Depends(step_up.every_time),
 ) -> Dict[str, Any]:
     username = web.require_super_admin(pb_session, "僅 admin 可重置系統")
-    # 重置會刪除所有照片、模板與設定且無法復原：再次確認密碼
-    await web.confirm_password(username, body.password if body else None)
-    async with web.sensitive_change(pb_session):
+    # 重置會刪除所有照片、模板與設定且無法復原：每次再次驗證
+    storage_jobs.require_free()
+    permit = await verification.confirm(body.password if body else None, body.code if body else "")
+    async with web.sensitive_change(permit):
         storage_jobs.require_idle(request)
         app_state.reset_active = True
     try:

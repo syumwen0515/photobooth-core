@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from app import app_state, auth, config, main, rate_limits
+from mfa_helpers import operator_session, send_codes
 
 
 def test_csrf_requires_token_and_rejects_untrusted_origin():
@@ -138,9 +139,9 @@ def test_websocket_closes_when_admin_revokes_user(tmp_path, operation):
     with patch.object(auth, "_ACCOUNTS_FILE", tmp_path / "accounts.json"):
         auth.add_account("admin", "admin-password-123")
         auth.add_account("staff", "staff-password-123")
-        admin_token = auth.create_session("admin")
+        admin_token = operator_session()
         staff_token = auth.create_session("staff")
-        admin = TestClient(main.app)
+        admin = send_codes(TestClient(main.app))
         staff = TestClient(main.app)
         admin.cookies.set(config.SESSION_COOKIE_NAME, admin_token)
         staff.cookies.set(config.SESSION_COOKIE_NAME, staff_token)

@@ -11,6 +11,7 @@ from PIL import Image, ImageDraw
 from app import auth, config, main, realtime, site_settings, template_store
 from app.routes import site
 from app.runtime_settings import RuntimeSettings, SettingsValidationError
+from mfa_helpers import operator_session, send_codes
 
 PASSWORD = "admin-password-123"
 ADMIN = config.API_ADMIN_PREFIX
@@ -22,9 +23,9 @@ def client(tmp_path):
     with patch.object(auth, "_ACCOUNTS_FILE", tmp_path / "accounts.json"):
         auth.add_account("admin", PASSWORD)
         admin = TestClient(main.app)
-        admin.cookies.set(config.SESSION_COOKIE_NAME, auth.create_session("admin"))
+        admin.cookies.set(config.SESSION_COOKIE_NAME, operator_session())
         admin.headers["X-CSRF-Token"] = admin.get("/api/auth/csrf").json()["token"]
-        yield admin
+        yield send_codes(admin)
     auth._sessions.clear()
 
 

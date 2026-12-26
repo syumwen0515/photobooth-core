@@ -4,9 +4,11 @@ import asyncio
 import logging
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, Cookie, HTTPException, Request
+from fastapi import APIRouter, Cookie, Depends, HTTPException, Request
 
-from app import app_state, auth_errors, config, connection_settings, ngrok_manager, ngrok_policy, schemas, tunnels, web
+from app import (
+    app_state, auth_errors, config, connection_settings, ngrok_manager, ngrok_policy, schemas, step_up, tunnels, web,
+)
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -27,7 +29,10 @@ async def get_ngrok_status(pb_session: Optional[str] = Cookie(default=None)) -> 
 
 
 @router.post(f"{config.API_ADMIN_PREFIX}/ngrok/domain", tags=["Ngrok"])
-async def save_ngrok_domain(request: schemas.NgrokDomainRequest, pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, Any]:
+async def save_ngrok_domain(
+    request: schemas.NgrokDomainRequest, pb_session: Optional[str] = Cookie(default=None),
+    permit: step_up.ScopePermit = Depends(step_up.within(step_up.CONNECTIONS)),
+) -> Dict[str, Any]:
     web.require_super_admin(pb_session, "僅 admin 可修改 ngrok 設定")
     if connection_settings.ngrok_env_domain() is not None:
         raise HTTPException(status_code=409, detail="自訂網域由環境變數 NGROK_DOMAIN 設定，不能在後台修改")
@@ -36,7 +41,7 @@ async def save_ngrok_domain(request: schemas.NgrokDomainRequest, pb_session: Opt
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     try:
-        async with web.sensitive_change(pb_session):
+        async with web.sensitive_change(permit):
             connection_settings.save_ngrok_domain(domain)
     except auth_errors.HANDLED:
         raise
@@ -47,14 +52,17 @@ async def save_ngrok_domain(request: schemas.NgrokDomainRequest, pb_session: Opt
 
 
 @router.post(f"{config.API_ADMIN_PREFIX}/ngrok/token", tags=["Ngrok"])
-async def save_ngrok_token(request: schemas.NgrokTokenRequest, pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, str]:
+async def save_ngrok_token(
+    request: schemas.NgrokTokenRequest, pb_session: Optional[str] = Cookie(default=None),
+    permit: step_up.ScopePermit = Depends(step_up.within(step_up.CONNECTIONS)),
+) -> Dict[str, str]:
     web.require_super_admin(pb_session, "僅 admin 可修改 ngrok 設定")
     if connection_settings.ngrok_env_token() is not None:
         raise HTTPException(status_code=409, detail="Auth Token 由環境變數 NGROK_AUTHTOKEN 設定，不能在後台修改")
     if not request.auth_token.strip():
         raise HTTPException(status_code=400, detail="Auth Token 不得為空")
     try:
-        async with web.sensitive_change(pb_session):
+        async with web.sensitive_change(permit):
             connection_settings.save_ngrok_token(request.auth_token.strip())
         return {"message": "ngrok Auth Token 已儲存"}
     except auth_errors.HANDLED:
@@ -65,13 +73,16 @@ async def save_ngrok_token(request: schemas.NgrokTokenRequest, pb_session: Optio
 
 
 @router.delete(f"{config.API_ADMIN_PREFIX}/ngrok/config", tags=["Ngrok"])
-async def clear_ngrok_config(pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, Any]:
+async def clear_ngrok_config(
+    pb_session: Optional[str] = Cookie(default=None),
+    permit: step_up.ScopePermit = Depends(step_up.within(step_up.CONNECTIONS)),
+) -> Dict[str, Any]:
     """清除後台儲存的 Token 與網域；防護規則與環境變數不受影響。"""
     web.require_super_admin(pb_session, "僅 admin 可修改 ngrok 設定")
     if tunnels.in_use(tunnels.NGROK):
         raise HTTPException(status_code=409, detail="請先停止 ngrok 再清除憑證")
     try:
-        async with web.sensitive_change(pb_session):
+        async with web.sensitive_change(permit):
             connection_settings.clear_ngrok_config()
     except OSError as e:
         logger.error(f"ngrok 憑證清除失敗: {e}")
@@ -119,16 +130,19 @@ async def validate_ngrok_traffic_policy(request: schemas.NgrokTrafficPolicyReque
 
 
 @router.put(f"{config.API_ADMIN_PREFIX}/ngrok/traffic-policy", tags=["Ngrok"])
-async def save_ngrok_traffic_policy(request: schemas.NgrokTrafficPolicySaveRequest, pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, Any]:
-    # 規則可能把管理員自己擋在 ngrok 外，比照存取限制需再次輸入密碼
+async def save_ngrok_traffic_policy(
+    request: schemas.NgrokTrafficPolicySaveRequest, pb_session: Optional[str] = Cookie(default=None),
+    verification: step_up.Confirmation = Depends(step_up.every_time),
+) -> Dict[str, Any]:
+    # 規則可能把管理員自己擋在 ngrok 外，比照存取限制每次都要再次驗證
     username = web.require_super_admin(pb_session, "僅 admin 可修改 ngrok Traffic Policy")
     try:
         policy = ngrok_policy.parse_policy(request.yaml)
     except ngrok_policy.PolicyValidationError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    await web.confirm_password(username, request.password)
+    permit = await verification.confirm(request.password, request.code)
     try:
-        async with web.sensitive_change(pb_session):
+        async with web.sensitive_change(permit):
             ngrok_policy.save_policy_text(request.yaml, config.NGROK_TRAFFIC_POLICY_FILE)
             app_state.log_redactor.invalidate_secrets()
     except OSError as e:

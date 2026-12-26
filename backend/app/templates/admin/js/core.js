@@ -20,6 +20,10 @@
     // 失敗原因：伺服器的說明、欄位格式錯誤或網路中斷，一定會有內容
     function errorText(err) {
         if (!err.response) return err.request ? t('err.network') : err.message || '';
+        const reason = err.response.data?.reason;
+        if (reason === 'step_up_required') return t('stepUp.required');
+        if (reason === 'clock' || reason === 'totp_unavailable') return t('stepUp.unavailable');  // 再次驗證不接受復原碼
+        if (mfaReasonKey(err)) return t(mfaReasonKey(err));
         const detail = err.response.data?.detail;
         if (typeof detail === 'string' && detail) return detail;
         return t(err.response.status === 422 ? 'err.badInput' : 'err.server', err.response.status);
@@ -86,19 +90,24 @@
 
     let _confirmResolver = null;
     let _confirmReturnFocus = null;
-    let _confirmNeedsPassword = false;
+    let _confirmFields = [];  // 必填的欄位：密碼，已開啟兩步驟驗證時還有驗證碼
 
     // accept、cancel 是兩個按鈕的文字，accept 要寫明動作；danger: true 用在刪除或放棄內容，視窗會停在「取消」。
-    // requirePassword: true 時多顯示密碼欄，確認後回傳輸入的密碼（取消回傳 false）；extra 是顯示在訊息下方的元素
-    function confirmAction(message, { accept, cancel = t('btn.cancel'), danger = false, requirePassword = false, extra = null }) {
-        if (_confirmResolver) return Promise.resolve(false);
+    // requirePassword: true 用在每次都要再次驗證的操作：多顯示密碼欄，已開啟兩步驟驗證時還有驗證碼欄，確認後回傳
+    // { password, code }，直接放進請求內容（取消回傳 false）；extra 是顯示在訊息下方的元素
+    async function confirmAction(message, { accept, cancel = t('btn.cancel'), danger = false, requirePassword = false, extra = null }) {
+        if (requirePassword && !await mfaStateReady()) return false;
+        if (_confirmResolver) return false;
         return new Promise(resolve => {
             const modal = document.getElementById('confirmModal');
-            const pwWrap = document.getElementById('confirmPassword');
+            const password = document.getElementById('confirmPassword');
+            const code = document.getElementById('confirmCode');
+            const needsCode = requirePassword && _mfa.enabled;
             _confirmReturnFocus = document.activeElement;
             _confirmResolver = resolve;
-            _confirmNeedsPassword = requirePassword;
-            pwWrap.value = '';
+            _confirmFields = [...(requirePassword ? [password] : []), ...(needsCode ? [code] : [])];
+            password.value = code.value = '';
+            document.getElementById('confirmCodeRow').classList.toggle('hidden', !needsCode);
             document.getElementById('confirmPasswordWrap').classList.toggle('hidden', !requirePassword);
             document.getElementById('confirmMessage').textContent = message;
             document.getElementById('confirmExtra').replaceChildren(...(extra ? [extra] : []));
@@ -108,18 +117,19 @@
             acceptBtn.className = danger ? 'btn-danger' : 'btn-primary';
             cancelBtn.textContent = cancel;
             modal.classList.remove('hidden');
-            (requirePassword ? pwWrap : danger ? cancelBtn : acceptBtn).focus();
+            (requirePassword ? password : danger ? cancelBtn : acceptBtn).focus();
         });
     }
 
     function settleConfirmation(accepted) {
         if (!_confirmResolver) return;
-        if (accepted && _confirmNeedsPassword) {
-            const input = document.getElementById('confirmPassword');
-            if (!input.value) { input.focus(); return; }
-            accepted = input.value;
-            input.value = '';
+        if (accepted && _confirmFields.length) {
+            const empty = _confirmFields.find(input => !input.value.trim());
+            if (empty) { empty.focus(); return; }
+            const [password, code] = _confirmFields;
+            accepted = { password: password.value, ...(code && { code: code.value.trim() }) };
         }
+        _confirmFields.forEach(input => { input.value = ''; });
         const resolve = _confirmResolver;
         _confirmResolver = null;
         document.getElementById('confirmModal').classList.add('hidden');
@@ -135,7 +145,7 @@
             settleConfirmation(false);
             return;
         }
-        if (event.key === 'Enter' && _confirmNeedsPassword && event.target.id === 'confirmPassword') {
+        if (event.key === 'Enter' && _confirmFields.includes(event.target)) {
             event.preventDefault();
             settleConfirmation(true);
             return;
@@ -143,7 +153,7 @@
         if (event.key !== 'Tab') return;
         const buttons = [
             ...document.querySelectorAll('#confirmExtra input'),
-            ...(_confirmNeedsPassword ? [document.getElementById('confirmPassword')] : []),
+            ..._confirmFields,
             document.getElementById('confirmCancelBtn'),
             document.getElementById('confirmAcceptBtn'),
         ];

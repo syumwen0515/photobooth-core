@@ -10,7 +10,7 @@ from pydantic_core import PydanticCustomError
 from starlette.exceptions import HTTPException
 
 from app import app_state, auth, auth_errors, config, main, schemas, tunnels, web
-from mfa_helpers import enable
+from mfa_helpers import operator_session
 
 SECRET = "TOP-SECRET-VALUE"
 LOGIN = "/api/auth/login"
@@ -21,9 +21,8 @@ MFA = "/api/admin/mfa"
 def client(tmp_path, monkeypatch):
     monkeypatch.setattr(auth, "_ACCOUNTS_FILE", tmp_path / "accounts.json")
     auth.add_account("admin", "admin-password-1")
-    enable("admin")
     client = TestClient(main.app, raise_server_exceptions=False)
-    client.cookies.set(config.SESSION_COOKIE_NAME, auth.create_session("admin"))
+    client.cookies.set(config.SESSION_COOKIE_NAME, operator_session())
     client.headers["X-CSRF-Token"] = client.get("/api/auth/csrf").json()["token"]
     return client
 

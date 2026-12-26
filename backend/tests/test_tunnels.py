@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from app import (
     app_state, auth, cloudflared_manager, config, connection_settings, main, ngrok_manager, restore_flow, tunnels, web,
 )
+from mfa_helpers import operator_session
 
 NGROK_API = f"{config.API_ADMIN_PREFIX}/ngrok"
 CF_API = f"{config.API_ADMIN_PREFIX}/cloudflare"
@@ -269,7 +270,7 @@ def test_restore_keeps_the_current_tunnel_not_the_one_in_the_backup(fake, monkey
 def admin(fake, monkeypatch):
     monkeypatch.setattr(auth, "_sessions", {})
     client = TestClient(main.app)
-    client.cookies.set(config.SESSION_COOKIE_NAME, auth.create_session("admin"))
+    client.cookies.set(config.SESSION_COOKIE_NAME, operator_session())
     client.headers["X-CSRF-Token"] = client.get("/api/auth/csrf").json()["token"]
     return client
 

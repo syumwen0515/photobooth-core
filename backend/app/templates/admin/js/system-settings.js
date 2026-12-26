@@ -142,10 +142,8 @@
         }
     }
 
-    async function _putSystemSettings(values, password) {
-        const body = { values };
-        if (password) body.password = password;
-        const res = await axios.put(SYSTEM_SETTINGS_API, body);
+    async function _putSystemSettings(values, proof = {}) {
+        const res = await axios.put(SYSTEM_SETTINGS_API, { values, ...proof });
         renderSystemSettings(res.data.settings, Object.keys(values));
         renderAccessSettings(res.data, Object.keys(values));
         showToast(res.data.changed.length ? t('msg.saved') : t('sys.nothingChanged'));
@@ -223,15 +221,14 @@
     }
 
     async function _submitAccessSettings(values) {
-        // 需要密碼的項目（白名單、信任來源、CORS）按下儲存後才跳出視窗確認密碼；
-        // 伺服器端仍會再次驗證密碼。
-        let password = null;
+        // 白名單、信任來源與 CORS 每次都要再次驗證；是否真的需要、有沒有通過都由伺服器決定
+        let proof = {};
         if (_accessNeedsPassword(Object.keys(values))) {
-            password = await confirmAction(t('access.saveConfirm'), { accept: t('btn.saveApply'), requirePassword: true });
-            if (!password) return;
+            proof = await confirmAction(t('access.saveConfirm'), { accept: t('btn.saveApply'), requirePassword: true });
+            if (!proof) return;
         }
         try {
-            await _putSystemSettings(values, password);
+            await _putSystemSettings(values, proof);
         } catch (err) {
             showToast(t('err.saveFail') + errorText(err), 'error');
         }

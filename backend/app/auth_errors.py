@@ -36,6 +36,8 @@ def response_for(exc: Exception) -> JSONResponse:
     if isinstance(exc, mfa_accounts.MfaError):
         status = exc.status
         content["reason"] = exc.reason
+        if scope := getattr(exc, "scope", None):  # 前端要知道該通過哪一個範圍
+            content["scope"] = scope
     elif status == 503:
         headers["Retry-After"] = "5"
         logger.error("✗ %s：%s", type(exc).__name__, exc)

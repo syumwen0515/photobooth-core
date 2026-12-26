@@ -153,6 +153,9 @@ def test_sub_account_turns_it_on_and_off_and_admin_resets_it(new_page, server):
     fill_second_factor(boss, {"recovery_code": admin.recovery_codes.pop()})
     boss.wait_for_selector("#page-accounts:visible")
     token = boss.request.get("/api/auth/csrf").json()["token"]
+    verified = boss.request.post("/api/admin/step-up", headers={"X-CSRF-Token": token},
+                                 data={"scope": "accounts", "password": ADMIN_PASSWORD, "code": admin.totp()})
+    assert verified.ok, verified.text()
     added = boss.request.post("/api/admin/accounts", data={"username": "staff", "password": STAFF_PASSWORD},
                               headers={"X-CSRF-Token": token})
     assert added.ok, added.text()

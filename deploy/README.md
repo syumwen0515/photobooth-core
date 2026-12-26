@@ -280,7 +280,7 @@ ngrok 不會覆寫 `X-Forwarded-For`，而是把客人真實 IP **附加在最�
 
 後台「連線 → 外網連線（ngrok）」的「ngrok 防護規則」卡片可以用 YAML 編輯 [ngrok Traffic Policy](https://ngrok.com/docs/traffic-policy/)，規則在 ngrok 邊緣執行，被擋下的請求不會進到伺服器。內建四個範本：後台只允許指定 IP（`restrict-ips`）、每個 IP 請求上限（`rate-limit`）、擋掉常見掃描路徑（`deny`）、擋掉搜尋引擎與 AI 爬蟲（依 User-Agent `deny` 403，不擋 LINE／Facebook 等連結預覽與 LINE Webhook）。
 
-- 只有 admin 能檢視與修改，儲存要再輸入密碼；伺服器會先檢查結構（階段、規則、動作），動作細節由 ngrok 判斷，ngrok 拒絕時後台會顯示原因（部分動作可能需要付費方案）。
+- 只有 admin 能檢視與修改，儲存要再輸入密碼與手機驗證碼；伺服器會先檢查結構（階段、規則、動作），動作細節由 ngrok 判斷，ngrok 拒絕時後台會顯示原因（部分動作可能需要付費方案）。
 - 啟動 ngrok 時套用；ngrok 執行中儲存會呼叫 agent API 即時替換，失敗時檔案仍會儲存，停止再啟動 ngrok 即可。
 - 規則存在 `storage/ngrok_traffic_policy.yml`（保留註解）。它屬於高敏感資料，備份預設不包含，建立時勾選才會加入；系統重置會清除。
 - B2 由你自己啟動 ngrok，這裡的設定不會套用，請改用 `ngrok http ... --traffic-policy-file=<檔案>`。
@@ -345,7 +345,7 @@ curl -s -o /dev/null -w '%{http_code}\n' https://photo.example.com/health/live
 | 正式環境保持預設 | `RELOAD_ADMIN_HTML=false` | — | — |
 | 憑證（兩邊都可，環境變數優先） | `NGROK_AUTHTOKEN`、`NGROK_DOMAIN`、`CLOUDFLARE_TUNNEL_TOKEN`、`CLOUDFLARE_TUNNEL_HOSTNAME`、`LINE_CHANNEL_SECRET`、`LINE_CHANNEL_ACCESS_TOKEN` | 建議環境變數檔；或後台「連線 → 外網連線（ngrok）」「Cloudflare Tunnel」「LINE BOT」 | 重啟／下次啟動隧道 |
 | 後台「安全 → 防護參數」／「系統 → 維運參數」 | `LOGIN_RATE_LIMIT`、`SELFIE_RATE_LIMIT`、`PUBLIC_RATE_LIMIT`、`PICKUP_FAIL_LIMIT`、`PICKUP_FAIL_WINDOW_SECONDS`、`PICKUP_BLOCK_DURATION_SECONDS`、`SCAN_DETECT_WINDOW_SECONDS`、`SCAN_BLOCK_THRESHOLD`、`SCAN_NOT_FOUND_THRESHOLD`、`SCAN_BLOCK_DURATION_SECONDS`／`MIN_FREE_STORAGE_BYTES`、`LOW_STORAGE_WARNING_BYTES`、`BACKUP_RESTORE_WINDOW_SECONDS`、`LOG_LEVEL` | 後台 | 立即 |
-| 後台「安全 → 存取限制」 | `ADMIN_ALLOWED_NETWORKS`、`CSRF_TRUSTED_ORIGINS`、`CORS_ORIGINS`、`SCAN_SENSITIVE_PATHS`、`SCAN_NESTED_SENSITIVE_SUFFIXES` | 後台（白名單、信任網址、CORS 需重新輸入密碼） | 立即 |
+| 後台「安全 → 存取限制」 | `ADMIN_ALLOWED_NETWORKS`、`CSRF_TRUSTED_ORIGINS`、`CORS_ORIGINS`、`SCAN_SENSITIVE_PATHS`、`SCAN_NESTED_SENSITIVE_SUFFIXES` | 後台（需要輸入密碼與手機驗證碼） | 立即 |
 
 後台設定存在 `backend/storage/system_settings.json`，會隨備份一起備份與還原。每個變數的預設值與說明見[環境變數表](../docs/configuration.md#環境變數)。
 
@@ -400,18 +400,18 @@ sudo -u photobooth ../.venv/bin/python -m app.settings_cli reset-mfa admin
 
 ### 後台加密備份（不需停服務，建議）
 
-`admin` 在「系統 → 備份與還原」重新輸入密碼後建立。每份備份會得到**一對檔案**：
+`admin` 在「系統 → 備份與還原」輸入密碼與手機驗證碼後建立。每份備份會得到**一對檔案**：
 
 - `xxx.pbbak`：加密備份（AES-256-GCM）
 - `xxx.pbkey`：**這一份備份專屬**的金鑰；伺服器不保存，30 分鐘後、按「完成並刪除」或建立下一份時就從記憶體清除
 
-兩個檔案在畫面顯示的期限內都可以重複下載；都存好後按「完成並刪除」，不按也會到期自動刪除。
+兩個檔案在畫面顯示的期限內都可以重複下載（金鑰檔與含敏感資料的備份檔每次都要再驗證）；都存好後按「完成並刪除」，不按也會到期自動刪除。
 
 兩個檔案缺一不可，必須**分開保存**（例如金鑰放密碼管理器、備份放雲端硬碟）；金鑰遺失就無法還原那一份。預設不含帳號密碼雜湊與 LINE／ngrok 憑證，需要的話建立時勾選。建立期間可取消；建立中若在後台做會改動資料的操作，會先提醒，確認並執行成功後停止備份；子帳號要等備份完成。
 
 ### 後台上傳還原
 
-「系統 → 備份與還原」上傳同一組 `.pbbak` + `.pbkey`，驗證後再輸入密碼確認。還原期間網站進入維護模式，完成後所有人需重新登入；原資料保留為 storage 旁邊的 `.storage-pre-restore-*`（照本指南設定時在 `/var/lib/photobooth/data/`），可在同一頁按「永久刪除」並在確認視窗輸入密碼後刪除。必須在 `BACKUP_RESTORE_WINDOW_SECONDS`（預設 60 分鐘）內上傳完兩個檔案。
+「系統 → 備份與還原」上傳同一組 `.pbbak` + `.pbkey`，驗證後再輸入密碼與手機驗證碼確認。還原期間網站進入維護模式，完成後所有人需重新登入；原資料保留為 storage 旁邊的 `.storage-pre-restore-*`（照本指南設定時在 `/var/lib/photobooth/data/`），可在同一頁按「永久刪除」並在確認視窗輸入密碼與驗證碼後刪除。必須在 `BACKUP_RESTORE_WINDOW_SECONDS`（預設 60 分鐘）內上傳完兩個檔案。
 
 備份檔很大時，經 ngrok 或代理上傳可能被大小或逾時限制擋下，改走 SSH 通道（`ssh -L 8000:127.0.0.1:8000 …`，開 `http://localhost:8000/admin`）上傳即可，不受代理限制。
 
@@ -473,6 +473,12 @@ sudo -u photobooth ../.venv/bin/python -m app.settings_cli mfa-check
 **第一次升級到有兩步驟驗證的版本**：帳號與密碼不變，舊帳號會自動補上需要的欄位。`admin` 下次登入時必須完成[首次設定](#27-admin-首次設定兩步驟驗證)，請預留時間並帶著手機。子帳號照常以密碼登入。storage 若仍直接放在 root 擁有的 `backend/` 裡，服務無法建立主金鑰資料夾，後台會停止登入；請先依[第 2.3 節](#23-建立可寫目錄並設定權限)改用連結，或以 `MFA_SECRETS_DIR` 指定服務帳號可寫的位置。
 
 出問題時 `git checkout` 回舊版本、重新安裝依賴並重啟；資料格式有變動時，用步驟 1 的備份還原。
+
+### 退回沒有再次驗證的版本
+
+重要操作的再次驗證沒有改變任何儲存的資料。退回只有登入兩步驟驗證的版本（`ecfc3a3`）時，直接 `git checkout ecfc3a3`、安裝依賴並重啟：`admin` 登入仍需要驗證碼，已綁定的手機與復原碼照常使用。退回期間，重要操作只需要登入與密碼，新增帳號與連線設定只需要登入。
+
+不要退到更早的版本；非退不可時，照下一節操作。
 
 ### 退回沒有兩步驟驗證的舊版
 

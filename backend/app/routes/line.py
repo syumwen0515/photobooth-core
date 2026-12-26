@@ -5,10 +5,10 @@ import functools
 import logging
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, Cookie, HTTPException, Request
+from fastapi import APIRouter, Cookie, Depends, HTTPException, Request
 from fastapi.responses import Response
 
-from app import auth_errors, config, connection_settings, line_bot, schemas, web
+from app import auth_errors, config, connection_settings, line_bot, schemas, step_up, web
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -29,7 +29,10 @@ async def get_line_config(pb_session: Optional[str] = Cookie(default=None)) -> D
 
 
 @router.post(f"{config.API_ADMIN_PREFIX}/line/config", tags=["LINE"])
-async def save_line_config(request: schemas.LineConfigRequest, pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, Any]:
+async def save_line_config(
+    request: schemas.LineConfigRequest, pb_session: Optional[str] = Cookie(default=None),
+    permit: step_up.ScopePermit = Depends(step_up.within(step_up.CONNECTIONS)),
+) -> Dict[str, Any]:
     """先向 LINE 確認 Access Token：LINE 明確不接受就不儲存；連不到 LINE 時仍儲存並標示尚未驗證。"""
     web.require_super_admin(pb_session, "僅 admin 可修改 LINE BOT 設定")
     if connection_settings.line_env_config() is not None:
@@ -44,7 +47,7 @@ async def save_line_config(request: schemas.LineConfigRequest, pb_session: Optio
     if result["state"] == "invalid":
         raise HTTPException(status_code=400, detail=result["detail"])
     try:
-        async with web.sensitive_change(pb_session):
+        async with web.sensitive_change(permit):
             connection_settings.save_line_config(secret, token)
             connection_settings.init_line_bot({"channel_secret": secret, "channel_access_token": token})
     except auth_errors.HANDLED:
@@ -65,11 +68,14 @@ async def verify_line_config(pb_session: Optional[str] = Cookie(default=None)) -
 
 
 @router.delete(f"{config.API_ADMIN_PREFIX}/line/config", tags=["LINE"])
-async def clear_line_config(pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, Any]:
+async def clear_line_config(
+    pb_session: Optional[str] = Cookie(default=None),
+    permit: step_up.ScopePermit = Depends(step_up.within(step_up.CONNECTIONS)),
+) -> Dict[str, Any]:
     """清除後台儲存的憑證並停用 LINE BOT；憑證由環境變數提供時會繼續使用。"""
     web.require_super_admin(pb_session, "僅 admin 可修改 LINE BOT 設定")
     try:
-        async with web.sensitive_change(pb_session):
+        async with web.sensitive_change(permit):
             connection_settings.clear_line_config()
     except OSError as e:
         logger.error(f"LINE 憑證清除失敗: {e}")

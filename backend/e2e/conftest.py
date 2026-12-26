@@ -39,10 +39,10 @@ def time_step() -> int:
     return int(time.time() // 30)
 
 
-def totp(secret: str) -> str:
+def totp(secret: str, step: int = 0) -> str:
     """手機驗證器的算法（RFC 6238），刻意不使用程式自己的那一份。"""
     key = base64.b32decode(secret + "=" * (-len(secret) % 8))
-    digest = hmac.digest(key, struct.pack(">Q", time_step()), hashlib.sha1)
+    digest = hmac.digest(key, struct.pack(">Q", step or time_step()), hashlib.sha1)
     offset = digest[-1] & 15
     return f"{(struct.unpack('>I', digest[offset:offset + 4])[0] & 0x7FFFFFFF) % 1_000_000:06}"
 
@@ -66,11 +66,12 @@ class Admin:
         return re.search(r"授權碼：([0-9A-Z-]+)", self.cli("mfa-setup-code"))[1]
 
     def totp(self) -> str:
-        """目前的驗證碼；同一組不能用兩次，已經用過就等驗證器產生下一組。"""
-        while time_step() <= self.last_step:
+        """還沒用過的驗證碼。同一組不能用兩次；伺服器容許手機快 30 秒，所以最多先用到下一組，再來才需要等。"""
+        step = max(time_step(), self.last_step + 1)
+        while step > time_step() + 1:
             time.sleep(0.5)
-        self.last_step = time_step()
-        return totp(self.secret)
+        self.last_step = step
+        return totp(self.secret, step)
 
     def second_factor(self) -> dict:
         """不必等待的第二步：驗證碼用過時改用復原碼。"""
@@ -186,6 +187,14 @@ def fill_second_factor(page, factor: dict) -> None:
         page.click("#recoveryToggle")
     page.fill("#secondCode", *factor.values())
     page.click("#codeForm button[type=submit]")
+
+
+def confirm_again(page) -> None:
+    """再次驗證的視窗：填入密碼與一組新的驗證碼後確認。"""
+    page.wait_for_selector("#confirmCode:visible")
+    page.fill("#confirmPassword", ADMIN_PASSWORD)
+    page.fill("#confirmCode", admin_of(page).totp())
+    page.click("#confirmAcceptBtn")
 
 
 def log_in(page) -> None:

@@ -12,7 +12,10 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.routing import Match
 
-from app import app_state, auth, auth_errors, config, rate_limits, request_security, scan_guard, site_settings, storage_jobs, storage_space
+from app import (
+    app_state, auth, auth_errors, config, rate_limits, request_security, route_security, scan_guard, site_settings,
+    storage_jobs, storage_space,
+)
 from app.request_limits import RequestBodyLimitMiddleware
 
 logger = logging.getLogger(__name__)
@@ -304,6 +307,8 @@ async def audit_admin_actions(request: Request, call_next):
 
 def install(app: FastAPI) -> None:
     """依序掛上所有 middleware。後加的在外層、先執行；安全檢查彼此依賴這個順序。"""
+    # 最內層：前面的來源、CSRF、維護模式等檢查都通過後，才看路由的安全分類
+    app.add_middleware(route_security.RouteSecurityMiddleware)
     app.add_middleware(
         RequestBodyLimitMiddleware,
         default_limit=config.DEFAULT_REQUEST_BODY_LIMIT_BYTES,

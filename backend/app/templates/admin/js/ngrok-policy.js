@@ -89,12 +89,12 @@
         const btn = document.getElementById('ngrokPolicySaveBtn');
         const yaml = document.getElementById('ngrokPolicyEditor').value;
         if (!(await validateNgrokPolicy())) return;
-        const password = await confirmAction(t(yaml.trim() ? 'policy.saveConfirm' : 'policy.clearConfirm'),
+        const proof = await confirmAction(t(yaml.trim() ? 'policy.saveConfirm' : 'policy.clearConfirm'),
             { accept: t(yaml.trim() ? 'btn.saveApply' : 'policy.clearAccept'), requirePassword: true });
-        if (!password) return;
+        if (!proof) return;
         btn.disabled = true;
         try {
-            const res = await axios.put(`${API_URL}/api/admin/ngrok/traffic-policy`, { yaml, password });
+            const res = await axios.put(`${API_URL}/api/admin/ngrok/traffic-policy`, { yaml, ...proof });
             saveFormSnapshot('ngrokPolicy');
             _applyPolicyBadge(res.data.summary);
             const detail = res.data.apply_error ? `\n${res.data.apply_error}` : '';

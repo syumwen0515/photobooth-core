@@ -22,6 +22,12 @@ def _conflict() -> Optional[str]:
     return None
 
 
+def require_free() -> None:
+    """再次驗證之前先檢查：驗證碼只能用一次，不要用掉之後才說不能執行。真正執行時仍要呼叫 require_idle()。"""
+    if problem := _conflict():
+        raise HTTPException(status_code=409, detail=problem)
+
+
 def backup_stop_confirmed(request: Request) -> bool:
     return request.headers.get(config.BACKUP_CANCEL_CONFIRM_HEADER) == "1"
 

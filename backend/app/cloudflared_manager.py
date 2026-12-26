@@ -28,7 +28,7 @@ import urllib.error
 import urllib.request
 from collections import deque
 from pathlib import Path
-from typing import Any, Deque, Dict, List, Optional
+from typing import Any, Callable, Deque, Dict, List, Optional
 
 from app import config
 from app.errors import public_error
@@ -181,8 +181,11 @@ def _http_get(url: str, accept: str) -> urllib.request.Request:
     return urllib.request.Request(url, headers={"Accept": accept, "User-Agent": "photobooth-core"})
 
 
-def install_binary(bin_dir: Path) -> str:
-    """從 cloudflared 官方 GitHub Releases 下載最新版到 bin_dir，並以 GitHub 提供的 SHA-256 驗證。"""
+def install_binary(bin_dir: Path, commit: Callable[[Callable[[], None]], None] = lambda write: write()) -> str:
+    """從 cloudflared 官方 GitHub Releases 下載最新版到 bin_dir，並以 GitHub 提供的 SHA-256 驗證。
+
+    commit 在換上新檔案的當下確認授權，拋出例外就保留原本的檔案。
+    """
     asset_name = download_asset_name()
     if asset_name is None:
         raise CloudflaredError(
@@ -223,7 +226,7 @@ def install_binary(bin_dir: Path) -> str:
         if sha.hexdigest() != expected:
             raise CloudflaredError("下載的 cloudflared 雜湊值與官方發行不符，已刪除")
         os.chmod(partial, 0o755)
-        os.replace(partial, target)
+        commit(lambda: os.replace(partial, target))
     except OSError as exc:
         raise CloudflaredError(f"cloudflared 下載失敗：{public_error(exc)}") from exc
     finally:

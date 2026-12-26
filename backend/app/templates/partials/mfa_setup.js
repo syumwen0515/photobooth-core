@@ -36,6 +36,7 @@
     }
 
     const MFA_REASONS = new Set([
+        'wrong_password', 'password_paused',
         'wrong_code', 'used_code', 'paused', 'clock', 'totp_unavailable', 'expired', 'setup_expired', 'no_setup_code', 'already_enabled',
     ]);
 

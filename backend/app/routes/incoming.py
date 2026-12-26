@@ -8,12 +8,12 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Cookie, File, HTTPException, Query, Request, UploadFile
+from fastapi import APIRouter, Cookie, Depends, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import Response
 
 from app import (
     app_state, config, errors, photo_library, photo_metadata, pickup_codes, realtime, request_security, schemas,
-    site_settings, storage_jobs, thumbnails, web,
+    site_settings, step_up, storage_jobs, thumbnails, web,
 )
 
 logger = logging.getLogger(__name__)
@@ -177,13 +177,14 @@ async def delete_selected_incoming(
 @router.delete(f"{config.API_ADMIN_PREFIX}/incoming", tags=["Incoming"])
 async def clear_incoming(
     request: Request, body: Optional[schemas.PasswordConfirmRequest] = None, pb_session: Optional[str] = Cookie(default=None),
+    verification: step_up.Confirmation = Depends(step_up.every_time),
 ) -> Dict[str, Any]:
-    # 一次刪除所有照片與取件碼且無法復原：與備份還原一樣再次確認密碼
+    # 一次刪除所有照片與取件碼且無法復原：與備份還原一樣每次再次驗證
     username = web.require_auth(pb_session)
-    await web.confirm_password(username, body.password if body else None)
+    permit = await verification.confirm(body.password if body else None, body.code if body else "")
     # 不能使用的格式（HEIC 等）也是客人的照片，一起刪除
     formats = (*config.SUPPORTED_IMAGE_FORMATS, *config.UNSUPPORTED_MEDIA_FORMATS)
-    async with web.sensitive_change(pb_session):
+    async with web.sensitive_change(permit):
         storage_jobs.stop_confirmed_backup(request)
         deleted, failed = photo_library.delete_photos(
             path for path in list(config.INCOMING_DIR.iterdir()) if path.suffix.lower() in formats

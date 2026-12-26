@@ -4,7 +4,7 @@ import re
 
 from playwright.sync_api import expect
 
-from conftest import log_in
+from conftest import confirm_again, log_in
 
 
 def _open_admin(page, page_id: str) -> None:
@@ -66,6 +66,7 @@ def test_restoring_one_access_setting_keeps_other_unsaved_text(admin_page):
     suffixes, paths = page.locator("#access-scan_nested_sensitive_suffixes"), page.locator("#access-scan_sensitive_paths")
     suffixes.fill("/.env\n/custom.bak")
     page.click("#saveAccessSettingsBtn")
+    confirm_again(page)
     reset = page.locator('[data-reset-key="scan_nested_sensitive_suffixes"]')
     expect(reset).to_be_visible()
     paths.fill("/still-typing")
@@ -95,11 +96,12 @@ def test_reset_dialog_lists_kept_copies_and_shows_what_remains(new_page):
     expect(page.locator("#confirmExtra li")).to_have_count(2)
     page.check("#resetDeleteKept")
     page.fill("#confirmPassword", "secret")
+    page.fill("#confirmCode", "123456")
     page.click("#confirmAcceptBtn")
     result = page.locator("#resetResult")
     expect(result).to_contain_text("照片與取件碼：失敗: 已刪除 3 個")
     expect(result).to_contain_text("還留著 1 份還原前的舊資料")
-    assert sent == [{"password": "secret", "delete_previous": [copy["name"] for copy in copies]}]
+    assert sent == [{"password": "secret", "code": "123456", "delete_previous": [copy["name"] for copy in copies]}]
     result.locator(".ov-link").click()
     expect(page.locator("#page-backup")).to_be_visible()
 

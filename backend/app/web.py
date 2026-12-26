@@ -11,7 +11,7 @@ from fastapi import HTTPException, UploadFile
 from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
 
-from app import account_lock, auth, config, page_minify
+from app import account_lock, auth, config, mfa_tickets, page_minify
 
 
 class CachedStaticFiles(StaticFiles):
@@ -71,15 +71,14 @@ def set_login_ticket(response: Response, ticket: str) -> None:
 
 
 @contextlib.asynccontextmanager
-async def sensitive_change(pb_session: Optional[str]) -> AsyncIterator[None]:
-    """敏感變更的寫入放在這裡面：確認登入仍然有效之後才執行，執行期間不能被撤銷。
+async def sensitive_change(permit: auth.Permit) -> AsyncIterator[None]:
+    """敏感變更的寫入放在這裡面：確認登入與再次驗證仍然有效之後才執行，執行期間不能被撤銷。
 
     改密碼、改 MFA 或在主機上重設要取得同一個帳號鎖，登出要取得 auth.revocations，兩個鎖在這裡面都持有，
     所以不會有「登入剛被撤銷，變更卻還是寫進去」的空檔。
     裡面只放短時間的寫入，不可使用 await；較久的工作（備份、還原、重置）在這裡面啟動，啟動後登出不會中止它。
     不可在裡面再改帳號（帳號鎖不能重複取得）。
     """
-    permit = auth.SessionPermit(pb_session)
     pending = asyncio.get_running_loop().run_in_executor(None, account_lock.acquire)
     try:
         held = await asyncio.shield(pending)
@@ -161,8 +160,8 @@ async def confirm_password(username: str, password: Optional[str]) -> None:
     if not password:
         raise HTTPException(status_code=400, detail="請輸入密碼以確認此操作")
     if auth.is_account_locked(username, auth.CONFIRM_SCOPE):
-        raise HTTPException(status_code=429, detail="密碼錯誤次數過多，請稍後再試")
+        raise mfa_tickets.MfaError("password_paused", "密碼錯誤次數過多，請稍後再試", 429)
     loop = asyncio.get_running_loop()
     # PBKDF2 為 CPU 密集，不可在事件迴圈內直接執行
     if not await loop.run_in_executor(None, auth.verify_credentials, username, password, auth.CONFIRM_SCOPE):
-        raise HTTPException(status_code=403, detail="密碼錯誤")
+        raise mfa_tickets.MfaError("wrong_password", "密碼錯誤")

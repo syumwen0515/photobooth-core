@@ -49,6 +49,7 @@
         } else if (job.state === 'ready') {
             ready.classList.remove('hidden');
             ready.dataset.jobId = job.id;
+            ready.dataset.sensitive = job.include_sensitive;
             document.getElementById('backupReadyText').textContent = t('backup.ready')
                 .replace('{size}', _formatBytes(job.size))
                 .replace('{time}', _fmtDeadline(job.expires_at));
@@ -103,9 +104,8 @@
     }
 
     async function _errorDetail(err) {
-        const data = err.response?.data;
-        if (data instanceof Blob) {
-            try { return JSON.parse(await data.text()).detail || ''; } catch (_) { return ''; }
+        if (err.response?.data instanceof Blob) {
+            try { err.response.data = JSON.parse(await err.response.data.text()); } catch (_) { return ''; }
         }
         return errorText(err);
     }
@@ -125,8 +125,10 @@
     async function downloadBackupKey() {
         const jobId = document.getElementById('backupReady').dataset.jobId;
         if (!jobId) return;
+        const proof = await confirmAction(t('backup.keyConfirm'), { accept: t('backup.keyAccept'), requirePassword: true });
+        if (!proof) return;
         try {
-            const res = await axios.get(`${BACKUP_API}/${encodeURIComponent(jobId)}/key`, {responseType: 'blob'});
+            const res = await axios.post(`${BACKUP_API}/${encodeURIComponent(jobId)}/key`, proof, { responseType: 'blob' });
             _saveBlob(res, 'photobooth-backup.pbkey');
             showToast(t('backup.keyDownloaded'));
         } catch (err) {
@@ -143,14 +145,14 @@
             extra.className = 'confirm-extra';
             extra.textContent = t('backup.replaceNotice');
         }
-        const password = await confirmAction(
+        const proof = await confirmAction(
             t(includeSensitive ? 'backup.confirmSensitive' : 'backup.confirm'), { accept: t('backup.create'), requirePassword: true, extra });
-        if (!password) return;
+        if (!proof) return;
         const btn = document.getElementById('backupCreateBtn');
         btn.disabled = true;
         try {
             const res = await axios.post(BACKUP_API, {
-                password,
+                ...proof,
                 include_sensitive: includeSensitive,
             });
             renderBackupJob(res.data.job);
@@ -160,8 +162,21 @@
         }
     }
 
-    function downloadBackup(jobId) {
+    async function downloadBackup() {
+        const { jobId, sensitive } = document.getElementById('backupReady').dataset;
         if (!jobId) return;
+        if (sensitive === 'true') {
+            // 瀏覽器直接下載時不能附上密碼：先再次驗證，伺服器會允許這個登入下載一次
+            const proof = await confirmAction(t('backup.downloadConfirm'), { accept: t('backup.downloadAccept'), requirePassword: true });
+            if (!proof) return;
+            try {
+                await axios.post(`${BACKUP_API}/${encodeURIComponent(jobId)}/download`, proof);
+            } catch (err) {
+                showToast(t('backup.failed') + errorText(err), 'error');
+                loadBackupStatus();
+                return;
+            }
+        }
         // 讓瀏覽器直接串流存檔，避免把 GB 級檔案載入記憶體
         const link = document.createElement('a');
         link.href = `${BACKUP_API}/${encodeURIComponent(jobId)}/download`;

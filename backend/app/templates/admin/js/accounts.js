@@ -36,6 +36,35 @@
         return response;
     });
 
+    // 10 分鐘內免重複驗證的操作：伺服器回 403 + step_up_required 與範圍時，先再次驗證再重送原本的請求
+    const _stepUpPrompts = {};
+
+    async function _stepUp(scope) {
+        let problem = null;
+        for (;;) {
+            const proof = await confirmAction(t(`stepUp.${scope}`), { accept: t('stepUp.accept'), requirePassword: true, extra: problem });
+            if (!proof) return false;
+            try {
+                await axios.post(`${API_URL}/api/admin/step-up`, { scope, ...proof });
+                return true;
+            } catch (err) {
+                if (err.response?.status === 401) return false;
+                problem = document.createElement('p');
+                problem.className = 'confirm-error';
+                problem.setAttribute('role', 'alert');
+                problem.textContent = errorText(err);
+            }
+        }
+    }
+
+    axios.interceptors.response.use(r => r, async err => {
+        const { reason, scope } = err.response?.data || {};
+        if (reason !== 'step_up_required' || !scope || !err.config) return Promise.reject(err);
+        // 同時有多個請求時只詢問一次
+        _stepUpPrompts[scope] ??= _stepUp(scope).finally(() => { delete _stepUpPrompts[scope]; });
+        return await _stepUpPrompts[scope] ? axios.request(err.config) : Promise.reject(err);
+    });
+
     async function loadAccounts() {
         try {
             const res = await axios.get(`${API_URL}/api/admin/accounts`);
@@ -163,12 +192,15 @@
 
     let _pwTarget = null;
 
-    function changePassword(username) {
+    async function changePassword(username) {
+        if (!await mfaStateReady()) return;
         _pwTarget = username;
         document.getElementById('pwModalUser').textContent = t('pw.userLabel') + username;
         document.getElementById('pwCurrentInput').value = '';
         document.getElementById('pwInput').value = '';
         document.getElementById('pwConfirmInput').value = '';
+        document.getElementById('pwCodeInput').value = '';
+        document.getElementById('pwCodeRow').classList.toggle('hidden', !_mfa.enabled);
         document.getElementById('pwModalErr').classList.add('hidden');
         const modal = document.getElementById('pwModal');
         modal.classList.remove('hidden');
@@ -180,6 +212,7 @@
         const modal = document.getElementById('pwModal');
         modal.classList.add('hidden');
         modal.classList.remove('flex');
+        ['pwCurrentInput', 'pwInput', 'pwConfirmInput', 'pwCodeInput'].forEach(id => { document.getElementById(id).value = ''; });
         _pwTarget = null;
     }
 
@@ -189,6 +222,7 @@
         const current = document.getElementById('pwCurrentInput').value;
         const pw      = document.getElementById('pwInput').value;
         const confirm = document.getElementById('pwConfirmInput').value;
+        const code    = document.getElementById('pwCodeInput').value.trim();
         const errEl   = document.getElementById('pwModalErr');
         errEl.classList.add('hidden');
 
@@ -196,9 +230,10 @@
         if (!pw) { errEl.textContent = t('err.pwEmpty'); errEl.classList.remove('hidden'); return; }
         if (pw.length < 12) { errEl.textContent = t('err.pwShort'); errEl.classList.remove('hidden'); return; }
         if (pw !== confirm) { errEl.textContent = t('err.pwMismatch'); errEl.classList.remove('hidden'); return; }
+        if (_mfa.enabled && !code) { errEl.textContent = t('mfa.err.incomplete'); errEl.classList.remove('hidden'); return; }
 
         try {
-            await axios.put(`${API_URL}/api/admin/accounts/password`, { username: target, new_password: pw, current_password: current });
+            await axios.put(`${API_URL}/api/admin/accounts/password`, { username: target, new_password: pw, current_password: current, code });
             closePwModal();
             if (target === _currentUser) {
                 goToLogin('password');

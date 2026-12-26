@@ -102,6 +102,8 @@ backend/app/
 │   ├── ngrok.py  cloudflare.py  line.py    ← 對外連線
 │   └── pickup.py  selfie.py  templates.py  ← 取件／客人自拍／模板管理
 ├── schemas.py       ← 所有 request body 的 Pydantic 模型
+├── route_security.py ← 所有路由的安全分類與執行前的檢查；沒有登記的一律拒絕
+├── step_up.py       ← 重要操作的再次驗證：每次驗證 `every_time`、10 分鐘範圍 `within(scope)`
 ├── web.py           ← 路由共用工具：require_auth()、confirm_password()、讀上傳、get_html()、靜態檔
 ├── page_minify.py   ← 送出頁面前壓縮混淆（開發模式除外）
 ├── middleware.py    ← 所有 HTTP middleware；install() 決定執行順序
@@ -119,7 +121,7 @@ backend/app/
 ├── mfa_codes.py     ← 驗證碼、復原碼與設定授權碼的計算（不讀寫檔案）
 ├── mfa_accounts.py  ← 開啟、驗證、更換、關閉與重設；所有會改變帳號的 MFA 規則
 ├── mfa_limits.py    ← 錯誤次數限制與總覽的安全提醒
-├── mfa_tickets.py   ← 登入到一半的憑證、尚未確認的金鑰、復原碼換手機的授權
+├── mfa_tickets.py   ← 登入到一半的憑證、尚未確認的金鑰、復原碼換手機的授權、已通過的再次驗證
 ├── hash_queue.py    ← 核對復原碼的背景執行緒（一次一個、限制排隊）
 │
 ├── photo_library.py ← 照片共用流程：publish()（取件碼 + 通知）、delete_photos()、列出檔案
@@ -213,6 +215,8 @@ backend/app/
 2. Pydantic 模型定義在 `schemas.py`；需要認證的路由呼叫 `web.require_auth(pb_session)`，回傳 `username`；僅 admin 用 `web.require_super_admin()`
 3. 管理員路由路徑前綴為 `API_ADMIN_PREFIX`（`/api/admin`），從 config.py import
 4. 回傳型別標註 `Dict[str, Any]` 或具體型別
+5. **每個「方法 + 路由」（含公開功能、WebSocket 與靜態目錄）都要在 `route_security.ROUTES` 加一行**，寫明處理函式、帳號權限與再次驗證的類別，並重新產生 `docs/admin-api.md` 的清單（`python -m app.route_security`）。漏了會回 403，`tests/test_route_security.py` 也會失敗
+6. 需要再次驗證時接上 `Depends(step_up.every_time)` 或 `Depends(step_up.within(範圍))`，並把得到的 permit 交給 `web.sensitive_change()` 或 `auth.edit_accounts()`；同時把操作加進 `tests/test_step_up.py` 的表。驗證碼只能用一次，能先檢查的內容要在 `confirm()` 之前檢查完
 
 ### 設定值
 **所有常數必須定義在 `config.py`**。不允許在路由函數或業務邏輯中寫死數值。數字、開關與選項類的環境變數用 `config.py` 的 `_env`（`environment.Environment`）讀取：空字串視為沒有設定，錯誤會累積後一次說明。
@@ -264,6 +268,9 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 
 | 日期 | 決策 | 原因 |
 |------|------|------|
+| 2026-12-27 | 所有路由集中在 `route_security.ROUTES` 分類，最內層的 middleware 在執行前檢查：沒有登記、處理函式不符或沒有接上再次驗證就拒絕 | 使用者核定的 SEC-02 PR 2。逐一在路由檢查時，漏寫一行不會有任何徵兆。比對的是實際會執行的路由，不從網址猜測；路由裡原有的權限檢查保留，作為第二層 |
+| 2026-12-27 | 重要操作的再次驗證分兩類：每次都要，以及同一範圍（帳號管理／連線與防護設定）10 分鐘內免重複。狀態只在伺服器記憶體，綁定登入、`user_id` 與 `auth_version`，期限固定 | 使用者核定的設計。每次都要的操作影響全部資料或防護本身；設定連線時通常要連續儲存幾次。規則見 `docs/security.md`「重要操作的再次驗證」 |
+| 2026-12-27 | 含敏感資料的備份先 `POST …/download` 驗證，再由瀏覽器 `GET` 下載一次；金鑰檔改為 `POST` | 備份可能有好幾 GB，不能先載入瀏覽器記憶體再存檔，而下載網址不能帶密碼。授權只記在伺服器，不放進網址 |
 | 2026-12-26 | 撤銷與寫入共用 `auth.revocations`：變更帶著 `Permit`（登入或登入途中的憑證），在寫入的同一刻確認授權、寫入、作廢憑證並建立新的登入；登出與取消要等進行中的寫入結束。鎖的順序固定是帳號鎖在外、`auth.revocations` 在內 | PR 72 獨立審查 P1-01、P1-02。只多檢查一次仍有空檔；登出不改變 `auth_version`，否則會登出同一帳號的所有裝置，所以必須核對登入本身 |
 | 2026-12-26 | 422 只回傳欄位、原因與類型，不含 FastAPI 預設附上的 `input`；錯誤訊息中已設定的憑證會遮蔽（`auth_errors.py`） | PR 72 獨立審查 P2-02。密碼、驗證碼與 Token 可能出現在任何欄位，逐欄列管會漏掉，所以一律不回傳內容 |
 | 2026-12-26 | 受保護資料夾不存在時，還原與「建立資料夾」以 `account_lock.hold_creation()` 互斥；帳號已有 `user_id` 卻沒有資料夾時拒絕還原 | 沒有資料夾就沒有鎖檔，但也沒有人能改帳號，所以只要擋住建立。Linux 鎖上一層資料夾本身，Windows 用不共用、關閉即刪除的檔案，兩者都不留下東西，還原也不必建立主金鑰資料夾 |
@@ -443,6 +450,8 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 
 - **不得**使用 SHA-256 / MD5 / SHA-1 做密碼雜湊；必須用 `_hash_password_pbkdf2()`
 - **不得**在主金鑰、帳號檔或 MFA 資料有錯時當成「沒有開啟」而略過第二步；**不得**自動改寫權限或蓋掉讀不出來的主金鑰；**不得**在只有密碼時顯示設定金鑰，或提供產生授權碼的 API
+- **不得**降低 `route_security.ROUTES` 既有項目的分類，或讓沒有登記的路由可以執行；**不得**採信請求中自稱已驗證的欄位、把再次驗證的狀態交給瀏覽器保存，或在使用時延長期限；**不得**把密碼、驗證碼或復原碼放進網址
+- **不得**讓 `admin` 在兩步驟驗證的資料異常時只靠密碼通過再次驗證；復原碼只能用在登入與變更兩步驟驗證
 - **不得**繞過 `auth.edit_accounts()` 寫入帳號檔，或在新增的敏感操作省略 `web.sensitive_change()` — 伺服器指令與還原可能同時修改
 - 由網頁發起的帳號變更**必須**把 `Permit` 交給 `edit_accounts()`；建立登入等後續動作放在 `save(then)`。**不得**在 `web.sensitive_change()` 裡使用 `await`，**不得**在持有 `auth.revocations` 時取得帳號鎖，**不得**在事件迴圈直接呼叫會等待這個鎖的函式（登出、取消、開始設定）
 - **不得**在 API 的錯誤回應放入使用者送出的內容
@@ -765,7 +774,7 @@ navigator.language               ← zh 開頭 → 'zh-TW'；其餘 → 'en'
 - **放哪裡**：先找既有頁面；真的是新主題才新增頁面，同時在側欄對應分類的 `.nav-section` 內加 `.nav-item`，並在 `#navSelect` 的 `<option>` 與 `nav.<id>` 翻譯各加一筆。舊網址別名放在 `PAGE_ALIASES`（例如 `#system` → `#perf`）。
 - **卡片結構**：`.wa-card` > `.card-head`（`.card-title-group` 內含 `.card-title`；`.card-desc` 只放動態狀態或數量，例如連線狀態、照片張數，**頁面標題與卡片標題下不放說明文字**，必要提醒寫在卡片內容裡；右側可放狀態或按鈕）> 內容 `px-5 pb-5`。儲存按鈕所在的列加 `.card-actions`：會靠右、主要按鈕排最後，並自動顯示「有 N 項變更尚未儲存」（來自 `trackFormGroup` 追蹤的欄位）。
 - **權限**：只有 admin 能用的卡片預設加 `hidden`，在 `loadAccounts()` 依權限切換；整頁卡片都隱藏時，選單項目會自動隱藏（`updateNavVisibility()`）。
-- **需要密碼的操作**一律在按下後用 `confirmAction(message, { requirePassword: true })` 跳視窗，不要在卡片裡放密碼欄位。
+- **每次都要再次驗證的操作**一律在按下後用 `confirmAction(message, { requirePassword: true })` 跳視窗，把回傳的 `{ password, code }` 直接放進請求；不要在卡片裡放密碼欄位。10 分鐘內免重複的操作不必處理：伺服器回 `step_up_required` 時，`accounts.js` 會自動詢問並重送。
 - **確認視窗**：`confirmAction(message, { accept, danger, cancel, extra })`；`accept` 寫明動作（「刪除 6 張照片」，不寫「確定」），刪除類加 `danger: true`，會預設停在「取消」。
 - **訊息**：成功操作都用 `showToast(文字)`；失敗用 `showToast(t('err.…') + errorText(err), 'error')`，不要自己讀 `err.response`。複製一律用 `copyText(文字, 元素)`，瀏覽器不支援時會選取該元素。
 - **讀取設定**：在 `LOAD_BLOCKS` 登記重新讀取的函式與要停用的區塊，讀完呼叫 `setLoadState(key, 'ready')`，失敗呼叫 `'failed'`。`init.js` 先綁事件、最後才讀取，新增的事件不要放在讀取之後。
@@ -777,15 +786,6 @@ navigator.language               ← zh 開頭 → 'zh-TW'；其餘 → 'en'
 - **輪詢**（效能、日誌）只在該頁顯示時進行：用 `isPageActive('<id>')` 判斷，切頁時由 `onPageShown()` 觸發。
 - **總覽**從各頁已載入的資料彙整（`setOverview({...})`），不要為總覽另外打 API；唯一例外是 `/api/admin/storage-status`（沒有其他頁面載入這項資料）。
 - **手機版（≤760px）**：按鈕文字一律不換行；按鈕至少 44px 高、輸入框 16px 字（iPhone 點進去才不會放大畫面）；確認與改密碼視窗維持畫面置中（使用者不要底部彈出）。新增按鈕列時加上對應 class：標題列右側按鈕群 `.card-head-actions`（換到標題下方一排等寬）、一排按鈕 `.btn-row`（等寬平分）、單獨一顆 `.m-full`（撐滿）、文字＋按鈕並排 `.m-stack`（改上下排）、標籤＋欄位 `.field-row`（標籤在上）、兩欄表單 `.m-one-col`。`.card-actions` 在手機上會自動平分。改完用 375／390 寬截圖確認。
-
----
-
-## 待辦：兩步驟驗證 PR 2
-
-需要使用者核定後才開始。
-
-- 重要操作的再次驗證（step-up），包含**下載含敏感資料的備份**與**匯出備份解密金鑰**
-- 為所有管理 API 分類並預設拒絕未分類的路由
 
 ---
 

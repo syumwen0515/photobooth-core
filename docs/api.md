@@ -16,8 +16,8 @@
 | GET | `/login` | 登入頁面 |
 | GET | `/robots.txt` | 要求搜尋引擎不要收錄 |
 | GET | `/apple-touch-icon.png` | iPhone 主畫面圖示，由網站圖示產生；尚未上傳時回傳 204 |
-| POST | `/api/admin/reset` | 系統一鍵重置（僅最高管理者 `admin`，需密碼）；`delete_previous` 可列出要一起刪除的還原前保留資料；回傳 `ok`、`failed`、逐項結果 `details` 與仍保留的 `remaining_previous` |
-| GET/PUT | `/api/admin/system-settings` | 取得 / 更新系統參數與存取限制（僅 `admin`；存取限制需密碼）|
+| POST | `/api/admin/reset` | 系統一鍵重置（僅最高管理者 `admin`，每次再次驗證）；`delete_previous` 可列出要一起刪除的還原前保留資料；回傳 `ok`、`failed`、逐項結果 `details` 與仍保留的 `remaining_previous` |
+| GET/PUT | `/api/admin/system-settings` | 取得 / 更新系統參數與存取限制（僅 `admin`；依送出的欄位：存取限制每次再次驗證，防護參數屬於 `connections` 範圍，維運參數不需要）|
 | GET | `/api/admin/diagnostics` | 效能診斷（僅最高管理者 `admin`）|
 | GET | `/api/admin/logs` | 系統日誌（僅 `admin`；`level`、`q`、`hide_ips`、`limit`，往回翻頁用回傳的 `cursor`）|
 | GET | `/api/admin/logs/download` | 下載系統日誌（僅 `admin`；篩選參數同上）|
@@ -25,25 +25,26 @@
 | GET | `/api/admin/audit-log/download` | 下載操作紀錄 CSV（僅 `admin`；篩選參數同上；操作名稱有中文與英文兩欄）|
 
 ## 備份與還原（僅最高管理者 `admin`）
-所有端點皆需 `admin` 的 Session，狀態變更另需 CSRF token 與 Origin 驗證；建立備份、確認還原及刪除還原前資料須在 body 重新輸入密碼。
+所有端點皆需 `admin` 的 Session，狀態變更另需 CSRF token 與 Origin 驗證；建立備份、下載含敏感資料的備份、匯出金鑰、確認還原及刪除還原前資料，每次都要[再次驗證](#再次驗證)。
 
 備份建立中，其他會改動資料的管理端 POST／PUT／PATCH／DELETE 會回 `409`（`{"backup_running": true}`）；帶 `X-Backup-Cancel-Confirm: 1` 重送即表示確認，伺服器執行成功後停止備份（被拒絕時備份繼續）。`admin` 以外的帳號一律回 409、不能停止備份，且沒有 `backup_running`。備份、還原、重置同時執行時也回 `409`。未登入的請求不受此影響（照常回 401）。
 
 | 方法 | 端點 | 說明 |
 |------|------|------|
 | GET | `/api/admin/backup/status` | 目前使用者最近一次備份工作與下載期限 |
-| POST | `/api/admin/backup` | 建立加密備份（`password`、`include_sensitive`）；同時只能有一個在建立中 |
+| POST | `/api/admin/backup` | 建立加密備份（`password`、`code`、`include_sensitive`）；同時只能有一個在建立中 |
 | GET | `/api/admin/backup/{job_id}` | 查詢備份進度 |
 | DELETE | `/api/admin/backup/{job_id}` | 取消建立中的備份，或刪除已建好的備份與金鑰 |
-| GET | `/api/admin/backup/{job_id}/key` | 下載這份備份專屬的 `.pbkey` 金鑰檔（逾時前可重複下載）|
-| GET | `/api/admin/backup/{job_id}/download` | 下載 `.pbbak` 備份檔（逾時前可重複下載）|
+| POST | `/api/admin/backup/{job_id}/key` | 以 `password`、`code` 再次驗證，回傳這份備份專屬的 `.pbkey` 金鑰檔（逾時前可重複下載，每次都要驗證）|
+| POST | `/api/admin/backup/{job_id}/download` | 下載含敏感資料的備份之前，以 `password`、`code` 再次驗證；1 分鐘內允許目前的登入下載這一份一次 |
+| GET | `/api/admin/backup/{job_id}/download` | 下載 `.pbbak` 備份檔（逾時前可重複下載；含敏感資料時每次都要先通過上一項，否則 403）|
 | GET | `/api/admin/restore/status` | 待還原備份（含期限與需要的空間 `space`）、逾時原因 `last_expired`、維護模式與上次還原結果（維護模式期間仍可存取）|
 | POST | `/api/admin/restore/upload` | 以 raw body 串流上傳 `.pbbak`（檔名放在 `X-Backup-Filename`；上限 `BACKUP_RESTORE_MAX_UPLOAD_BYTES`；開始計算上傳時限）|
 | DELETE | `/api/admin/restore/upload` | 取消待還原的備份 |
 | POST | `/api/admin/restore/{id}/key` | 送出 `.pbkey` 內容（`content`）並開始背景解密驗證；須在上傳時限內，配錯時保留上傳檔可在時限內重試 |
-| POST | `/api/admin/restore/{id}/confirm` | 重新輸入密碼後進入維護模式還原 |
+| POST | `/api/admin/restore/{id}/confirm` | 以 `password`、`code` 再次驗證後進入維護模式還原 |
 | GET | `/api/admin/restore/previous` | 列出 `.storage-pre-restore-*` 保留資料 |
-| POST | `/api/admin/restore/previous/{name}/delete` | 重新輸入密碼後永久刪除一份還原前資料 |
+| POST | `/api/admin/restore/previous/{name}/delete` | 以 `password`、`code` 再次驗證後永久刪除一份還原前資料 |
 
 ## 身份驗證
 | 方法 | 端點 | 說明 |
@@ -71,13 +72,22 @@
 | POST | `/api/admin/mfa/disable` | 子帳號關閉自己的兩步驟驗證；`admin` 不能關閉 |
 | POST | `/api/admin/mfa/reset` | `admin` 重設子帳號（需要自己的密碼與驗證碼或復原碼）|
 
+## 再次驗證
+| 方法 | 端點 | 說明 |
+|------|------|------|
+| POST | `/api/admin/step-up` | 以 `scope`（`accounts` 或 `connections`）、`password`、`code` 再次驗證；同一個登入在這個範圍 10 分鐘內不必重複，回傳 `expires_in` |
+
+哪些端點需要、屬於哪一類，見[管理 API 安全分類](admin-api.md)。「每次」的端點在自己的 body 附上 `password` 與 `code`（改密碼是 `current_password` 與 `code`；沒有開啟兩步驟驗證的子帳號不必附 `code`）。`code` 是驗證器目前的 6 位數字，登入或其他操作用過的不能再用，也不接受復原碼。
+
+沒有通過時不會執行，並回 `403`：`{"reason": "step_up_required", "scope": "accounts"}`；`scope` 為 `null` 代表要在這個請求附上密碼與驗證碼。密碼或驗證碼不正確時，`reason` 是 `wrong_password`、`wrong_code`、`used_code` 或 `paused`。
+
 ## 帳號管理
 | 方法 | 端點 | 說明 |
 |------|------|------|
 | GET | `/api/admin/accounts` | 帳號列表（含 `current` 目前登入者、`super_admin`）|
-| POST | `/api/admin/accounts` | 新增子帳號（僅 `admin`；名稱 2 到 32 個字，只能使用中文、英文、數字、`_`、`-` 與 `.`）|
-| PUT | `/api/admin/accounts/password` | 改密碼，帳號放在 body 的 `username`（僅本人；`admin` 可改任何人，否則 403）|
-| DELETE | `/api/admin/accounts?username=` | 刪除帳號，舊規則建立的任何名稱都能刪（僅 `admin` 可刪，且 `admin` 本身不可刪）|
+| POST | `/api/admin/accounts` | 新增子帳號（僅 `admin`，`accounts` 範圍；名稱 2 到 32 個字，只能使用中文、英文、數字、`_`、`-` 與 `.`）|
+| PUT | `/api/admin/accounts/password` | 改密碼，帳號放在 body 的 `username`（僅本人；`admin` 可改任何人，否則 403；每次再次驗證）|
+| DELETE | `/api/admin/accounts?username=` | 刪除帳號，舊規則建立的任何名稱都能刪（僅 `admin` 可刪，`accounts` 範圍；`admin` 本身不可刪）|
 
 ## 首頁底圖
 | 方法 | 端點 | 說明 |
@@ -128,7 +138,7 @@
 | GET | `/api/admin/incoming/{filename}/info` | 看大圖時的資料：轉正後的寬高、相機記錄的拍攝時間 `taken_at`（沒有則為 `null`）、檔案大小、收到時間 |
 | DELETE | `/api/admin/incoming/{filename}` | 刪除單張 |
 | POST | `/api/admin/incoming/delete` | 刪除選取的照片（`{"filenames": [...]}`，一次最多 500 張）；已經不在的照片會略過，回傳 `deleted`、`errors`、`count` |
-| DELETE | `/api/admin/incoming` | 清除全部（需要密碼）|
+| DELETE | `/api/admin/incoming` | 清除全部（每次再次驗證）|
 | POST | `/api/admin/open-incoming-folder` | 以系統檔案總管開啟 incoming 資料夾（僅限本機，遠端回傳 403）|
 
 ## ngrok
@@ -137,7 +147,7 @@
 | GET | `/api/admin/ngrok/status` | 隧道狀態 |
 | POST | `/api/admin/ngrok/token` | 儲存 Auth Token |
 | POST | `/api/admin/ngrok/domain` | 儲存自訂網域（空字串＝清除，改用免費網域）|
-| GET/PUT | `/api/admin/ngrok/traffic-policy` | 取得 / 儲存防護規則 YAML（僅 `admin`；儲存需密碼）|
+| GET/PUT | `/api/admin/ngrok/traffic-policy` | 取得 / 儲存防護規則 YAML（僅 `admin`；儲存時每次再次驗證）|
 | POST | `/api/admin/ngrok/traffic-policy/validate` | 檢查規則但不儲存（僅 `admin`）|
 | DELETE | `/api/admin/ngrok/config` | 清除後台儲存的 Token 與網域（僅 admin；執行中回 409）|
 | POST | `/api/admin/ngrok/start` | 啟動隧道 |

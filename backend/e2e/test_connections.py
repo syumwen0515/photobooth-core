@@ -5,7 +5,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from conftest import log_in
+from conftest import confirm_again, log_in
 
 STATUS = "**/api/admin/tunnel/status"
 URL = "https://photo.example.com"
@@ -90,6 +90,7 @@ def test_ngrok_settings_are_saved_and_cleared_without_starting(admin):
     admin.refresh(**STOPPED)
     expect(admin.locator("#ngrokActions")).to_have_attribute("data-unsaved", re.compile("2"))
     admin.click("#ngrokSaveBtn")
+    confirm_again(admin)
     expect(admin.locator("#ngrokTokenSaved")).to_be_visible()
     expect(admin.locator("#ngrokTokenInput")).to_have_value("")
     expect(admin.locator("#ngrokDomainInput")).to_have_value("e2e.example.com")

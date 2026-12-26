@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from linebot.v3.messaging import ApiException
 
 from app import auth, config, connection_settings, line_bot, main, pickup_codes
+from mfa_helpers import operator_session
 
 SECRET = "channel-secret-value"
 API = f"{config.API_ADMIN_PREFIX}/line"
@@ -138,7 +139,7 @@ def test_users_without_an_id_are_counted_per_chat(line, monkeypatch):
 def admin(line, monkeypatch):
     monkeypatch.setattr(auth, "_sessions", {})
     client = TestClient(main.app)
-    client.cookies.set(config.SESSION_COOKIE_NAME, auth.create_session("admin"))
+    client.cookies.set(config.SESSION_COOKIE_NAME, operator_session("admin"))
     client.headers["X-CSRF-Token"] = client.get("/api/auth/csrf").json()["token"]
     return client
 

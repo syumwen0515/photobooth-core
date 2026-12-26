@@ -692,9 +692,15 @@ def delete_account(username: str, permit: Optional[Permit] = None) -> tuple[bool
     return True, "帳號已刪除"
 
 
+def new_password_problem(password: str) -> Optional[str]:
+    if len(password) < ACCOUNT_PASSWORD_MIN_LENGTH:
+        return f"密碼至少需要 {ACCOUNT_PASSWORD_MIN_LENGTH} 個字元"
+    return None
+
+
 def change_password(username: str, new_password: str, permit: Optional[Permit] = None) -> tuple[bool, str]:
-    if len(new_password) < ACCOUNT_PASSWORD_MIN_LENGTH:
-        return False, f"密碼至少需要 {ACCOUNT_PASSWORD_MIN_LENGTH} 個字元"
+    if problem := new_password_problem(new_password):
+        return False, problem
     fields = new_password_fields(new_password)
     with edit_accounts(permit) as edit:
         account = edit.find(username)

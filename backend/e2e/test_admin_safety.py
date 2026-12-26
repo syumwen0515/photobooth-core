@@ -5,7 +5,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from conftest import ADMIN_PASSWORD, photo_file
+from conftest import confirm_again, photo_file
 
 
 def _upload(page, *colors) -> None:
@@ -135,6 +135,7 @@ def test_errors_stay_until_closed_or_tried_again(open_admin):
 
     page.fill("#newPassword", "long-enough-password")
     page.click("#addAccountBtn")
+    confirm_again(page)
     expect(page.locator("#toast")).to_have_text("已新增子帳號「小幫手」")
     page.locator(".account-row", has_text="小幫手").get_by_role("button", name="刪除").click()
     page.click("#confirmAcceptBtn")
@@ -318,7 +319,6 @@ def test_reset_lists_the_result_in_plain_words(open_admin):
     page.route("**/api/admin/reset", lambda route: route.fulfill(json=result))
     page.click("#resetBtn")
     expect(page.locator("#confirmMessage")).to_contain_text("系統參數")
-    page.fill("#confirmPassword", ADMIN_PASSWORD)
-    page.click("#confirmAcceptBtn")
+    confirm_again(page)
     expect(page.locator("#resetResult")).to_contain_text("公開相簿隱藏清單：已清除")
     expect(page.locator("#resetResult")).to_contain_text("活動統計：已歸零")

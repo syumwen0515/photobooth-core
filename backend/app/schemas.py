@@ -21,7 +21,20 @@ class AddAccountRequest(BaseModel):
     password: str
 
 
-class ChangePasswordRequest(BaseModel):
+class StepUpFields(BaseModel):
+    """再次驗證的第二步；沒有開啟兩步驟驗證的子帳號可以不帶。缺少密碼或驗證碼時由 step_up 說明。"""
+    code: str = Field(default="", max_length=64)
+
+
+class PasswordConfirmRequest(StepUpFields):
+    password: str = Field(min_length=1, max_length=config.BACKUP_PASSWORD_MAX_LENGTH)
+
+
+class StepUpRequest(PasswordConfirmRequest):
+    scope: Literal["accounts", "connections"]
+
+
+class ChangePasswordRequest(StepUpFields):
     username: str
     new_password: str
     # 操作者自己目前的密碼（改自己或 admin 重設他人密碼都需要），防止被盜用的 session 直接換掉密碼
@@ -46,7 +59,7 @@ class MfaResetRequest(MfaConfirmRequest):
     username: str
 
 
-class SystemSettingsUpdateRequest(BaseModel):
+class SystemSettingsUpdateRequest(StepUpFields):
     # 值保留原始 JSON 型別，由 RuntimeSettings 嚴格驗證（不接受 "10" 或 true 當作整數）；null 代表恢復預設
     values: Dict[str, Any]
     # 變更 IP 白名單、信任來源或 CORS 時必填
@@ -77,13 +90,8 @@ class AnnouncementSettingsRequest(BaseModel):
     content: str = Field(max_length=config.MAX_ANNOUNCEMENT_TEXT_LENGTH)
 
 
-class BackupCreateRequest(BaseModel):
-    password: str = Field(min_length=1, max_length=config.BACKUP_PASSWORD_MAX_LENGTH)
+class BackupCreateRequest(PasswordConfirmRequest):
     include_sensitive: bool = False
-
-
-class PasswordConfirmRequest(BaseModel):
-    password: str = Field(min_length=1, max_length=config.BACKUP_PASSWORD_MAX_LENGTH)
 
 
 class ResetRequest(PasswordConfirmRequest):
@@ -152,7 +160,7 @@ class NgrokTrafficPolicyRequest(BaseModel):
     yaml: str = Field(default="", max_length=config.NGROK_TRAFFIC_POLICY_MAX_BYTES)
 
 
-class NgrokTrafficPolicySaveRequest(NgrokTrafficPolicyRequest):
+class NgrokTrafficPolicySaveRequest(NgrokTrafficPolicyRequest, StepUpFields):
     password: Optional[str] = Field(default=None, max_length=config.BACKUP_PASSWORD_MAX_LENGTH)
 
 

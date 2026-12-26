@@ -7,7 +7,7 @@ import re
 import time
 
 import pytest
-from conftest import ADMIN_PASSWORD, log_in, photo_file, run_server
+from conftest import confirm_again, log_in, photo_file, run_server
 from playwright.sync_api import expect
 
 
@@ -15,11 +15,6 @@ from playwright.sync_api import expect
 def server(tmp_path_factory):
     with run_server(tmp_path_factory.mktemp("backup-server")) as url:
         yield url
-
-
-def _confirm_with_password(page):
-    page.fill("#confirmPassword", ADMIN_PASSWORD)
-    page.click("#confirmAcceptBtn")
 
 
 def _upload_photo(page, name):
@@ -34,9 +29,11 @@ def _photo_total(page):
     return page.request.get("/api/admin/incoming").json()["total"]
 
 
-def _save(page, button, path):
-    with page.expect_download() as download:
+def _save(page, button, path, verify=False):
+    with page.expect_download(timeout=60_000) as download:
         page.click(button)
+        if verify:
+            confirm_again(page)
     download.value.save_as(path)
     return path.read_bytes()
 
@@ -47,11 +44,11 @@ def test_backup_downloads_again_then_restores(new_page, tmp_path):
     _upload_photo(page, "before.jpg")
     page.goto("/admin#backup", wait_until="domcontentloaded")
     page.click("#backupCreateBtn")
-    _confirm_with_password(page)
+    confirm_again(page)
     page.wait_for_selector("#backupReady:visible")
 
     key_file, backup_file = tmp_path / "b.pbkey", tmp_path / "b.pbbak"
-    _save(page, "#backupKeyDownloadBtn", key_file)
+    _save(page, "#backupKeyDownloadBtn", key_file, verify=True)
     first = _save(page, "#backupDownloadBtn", backup_file)
     page.reload(wait_until="domcontentloaded")  # 重新整理後仍可以再下載一次
     assert _save(page, "#backupDownloadBtn", backup_file) == first
@@ -70,7 +67,7 @@ def test_backup_downloads_again_then_restores(new_page, tmp_path):
     expect(page.locator("#restoreConfirmDeadline")).to_contain_text("前確認還原")
 
     page.click("#restoreConfirmBtn")
-    _confirm_with_password(page)
+    confirm_again(page)
     page.wait_for_url("**/login**", wait_until="domcontentloaded", timeout=30_000)  # 還原後需要重新登入
     log_in(page)
     assert _photo_total(page) == 1

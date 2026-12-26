@@ -3,6 +3,7 @@
 - 登入憑證（pb_mfa Cookie）：密碼正確之後、登入完成之前使用，不是登入狀態，不能呼叫其他後台功能。
 - 設定中的金鑰：已登入的帳號開啟或更換手機，尚未以驗證碼確認。
 - 更換手機授權：用掉一組復原碼後取得，只能用來更換手機一次；最後一組復原碼用來登入時，才不會無法更換。
+- 再次驗證（見 step_up）：某個登入在某個範圍 10 分鐘內免重複，以及下載一份敏感備份一次的授權。
 
 核對驗證碼需要時間，這段期間憑證可能過期、被取消或被取代。所以憑證不是在請求開始時檢查一次就算數：
 LoginPermit 與 EnrollmentPermit 交給 auth.edit_accounts()，在寫入的當下再確認並作廢。
@@ -11,7 +12,7 @@ LoginPermit 與 EnrollmentPermit 交給 auth.edit_accounts()，在寫入的當�
 
 import secrets
 import time
-from typing import Dict, NamedTuple, Optional
+from typing import Any, Dict, NamedTuple, Optional, Tuple
 
 from app import auth, config, mfa_codes
 
@@ -44,9 +45,10 @@ class Ticket(NamedTuple):
 _logins: Dict[str, Ticket] = {}       # pb_mfa → 登入憑證
 _enrollments: Dict[str, Ticket] = {}  # 登入 token → 設定中的金鑰
 _grants: Dict[str, Ticket] = {}       # 登入 token → 更換手機授權
+_step_ups: Dict[Tuple[str, str], Ticket] = {}  # (登入 token, 範圍) → 再次驗證；下載授權的範圍是備份 id
 
 
-def _live(table: Dict[str, Ticket], token: Optional[str]) -> Optional[Ticket]:
+def _live(table: Dict[Any, Ticket], token: Any) -> Optional[Ticket]:
     ticket = table.get(token) if token else None
     if ticket is None or time.monotonic() >= ticket.expires_at or not auth.is_current(ticket.identity):
         return None
@@ -153,6 +155,40 @@ def forget_session(session: Optional[str]) -> None:
     with auth.revocations:
         _enrollments.pop(session, None)
         _grants.pop(session, None)
+        for key in [key for key in list(_step_ups) if key[0] == session]:
+            _step_ups.pop(key, None)
+
+
+# ── 再次驗證 ────────────────────────────────────────────────
+
+def grant_step_up(session: str, scope: str, identity: auth.Identity) -> None:
+    """只在 auth.commit() 的後續動作中呼叫：用掉驗證碼與取得授權一起完成。期限固定，使用時不延長。"""
+    _step_ups[(session, scope)] = Ticket(scope, identity, time.monotonic() + config.STEP_UP_SECONDS)
+
+
+def step_up(session: Optional[str], scope: str, identity: auth.Identity) -> Optional[Ticket]:
+    ticket = _live(_step_ups, (session, scope))
+    return ticket if ticket and ticket.identity == identity else None
+
+
+def _download_scope(job_id: str) -> str:
+    return f"download:{job_id}"
+
+
+def allow_download(session: str, job_id: str, identity: auth.Identity) -> None:
+    """只在 auth.commit() 的後續動作中呼叫：這個登入可以下載這份備份一次。"""
+    scope = _download_scope(job_id)
+    _step_ups[(session, scope)] = Ticket(scope, identity, time.monotonic() + config.BACKUP_DOWNLOAD_GRANT_SECONDS)
+
+
+def take_download(permit: auth.SessionPermit, job_id: str) -> bool:
+    """用掉下載授權；同時送出兩個下載時只有一個成功。會等待。"""
+    scope = _download_scope(job_id)
+    with auth.revocations:
+        permit.check()
+        allowed = step_up(permit.token, scope, permit.identity) is not None
+        _step_ups.pop((permit.token, scope), None)
+    return allowed
 
 
 def end_session(token: str) -> None:
@@ -164,7 +200,7 @@ def end_session(token: str) -> None:
 
 def cleanup() -> None:
     now = time.monotonic()
-    for table in (_logins, _enrollments, _grants):
+    for table in (_logins, _enrollments, _grants, _step_ups):
         for token, ticket in list(table.items()):
             if now >= ticket.expires_at:
                 with auth.revocations:
@@ -176,3 +212,4 @@ def clear() -> None:
     _logins.clear()
     _enrollments.clear()
     _grants.clear()
+    _step_ups.clear()

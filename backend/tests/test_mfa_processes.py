@@ -268,6 +268,12 @@ def test_whole_life_on_a_real_server(tmp_path, monkeypatch):
         secret = _ok(_post(admin, "/api/auth/mfa/setup"))["secret"]
         used = totp(secret)
         recovery = _ok(_post(admin, "/api/auth/mfa/setup/confirm", code=used))["recovery_codes"]
+        # 登入（含首次設定）不算再次驗證，剛才用過的驗證碼也不能再用
+        refused = _post(admin, "/api/admin/accounts", username="staff", password=STAFF)
+        assert (refused.status_code, refused.json()["reason"]) == (403, "step_up_required")
+        reused = _post(admin, "/api/admin/step-up", scope="accounts", password=ADMIN, code=used)
+        assert (reused.status_code, reused.json()["reason"]) == (403, "used_code")
+        _ok(_post(admin, "/api/admin/step-up", scope="accounts", password=ADMIN, code=fresh_totp("admin", secret)))
         _ok(_post(admin, "/api/admin/accounts", username="staff", password=STAFF))
         token = admin.get("/api/auth/csrf").json()["token"]
         photo = _ok(admin.post("/api/admin/upload-incoming", files={"file": ("a.jpg", _photo(), "image/jpeg")},

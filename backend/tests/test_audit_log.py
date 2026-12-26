@@ -7,7 +7,7 @@ from unittest.mock import patch
 import pytest
 from fastapi.testclient import TestClient
 
-from mfa_helpers import finish_admin_setup
+from mfa_helpers import finish_admin_setup, next_code, operator_session
 
 from app import app_state, auth, config, main, rate_limits, site_settings
 from app.runtime_settings import RuntimeSettings
@@ -132,7 +132,7 @@ def audit(tmp_path):
 def _client(ip="198.51.100.7", user=None):
     client = TestClient(main.app, client=(ip, 1234))
     if user:
-        client.cookies.set(config.SESSION_COOKIE_NAME, auth.create_session(user))
+        client.cookies.set(config.SESSION_COOKIE_NAME, operator_session(user))
     csrf = client.get("/api/auth/csrf").json()["token"]
     return client, {"X-CSRF-Token": csrf}
 
@@ -156,15 +156,16 @@ def test_admin_change_is_recorded_with_actor_ip_and_label(audit):
 
 def test_account_name_is_kept_and_passwords_are_not(audit):
     client, headers = _client(user="admin")
+    code = next_code()
     response = client.put(f"{API_ADMIN_PREFIX}/accounts/password",
-                          json={"username": "staff", "current_password": PASSWORD, "new_password": "brand-new-secret-9"},
+                          json={"username": "staff", "current_password": PASSWORD, "new_password": "brand-new-secret-9", "code": code},
                           headers=headers)
     assert response.status_code == 200, response.text
     [entry] = _entries(audit)
     assert entry["action"] == "修改密碼"
-    assert entry["detail"] == {"username": "staff"}
+    assert entry["detail"] == {"username": "staff", "method": "驗證碼"}
     raw = audit.path.read_text(encoding="utf-8")
-    assert PASSWORD not in raw and "brand-new-secret-9" not in raw
+    assert PASSWORD not in raw and "brand-new-secret-9" not in raw and code not in raw
 
 
 def test_logged_in_user_blocked_by_csrf_is_recorded_as_denied(audit):

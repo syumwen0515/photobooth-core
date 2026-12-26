@@ -1,12 +1,13 @@
 """Cloudflare Tunnel。"""
 
 import asyncio
+import functools
 import logging
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, Cookie, HTTPException, Request
+from fastapi import APIRouter, Cookie, Depends, HTTPException, Request
 
-from app import cloudflared_manager, config, connection_settings, ngrok_manager, schemas, tunnels, web
+from app import auth, cloudflared_manager, config, connection_settings, ngrok_manager, schemas, step_up, tunnels, web
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -44,7 +45,10 @@ async def get_cloudflare_status(http_request: Request, pb_session: Optional[str]
 
 
 @router.post(f"{config.API_ADMIN_PREFIX}/cloudflare/config", tags=["Cloudflare"])
-async def save_cloudflare_config(request: schemas.CloudflareConfigRequest, pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, Any]:
+async def save_cloudflare_config(
+    request: schemas.CloudflareConfigRequest, pb_session: Optional[str] = Cookie(default=None),
+    permit: step_up.ScopePermit = Depends(step_up.within(step_up.CONNECTIONS)),
+) -> Dict[str, Any]:
     web.require_super_admin(pb_session, "僅 admin 可修改 Cloudflare Tunnel 設定")
     try:
         token = cloudflared_manager.normalize_token(request.token)
@@ -52,7 +56,7 @@ async def save_cloudflare_config(request: schemas.CloudflareConfigRequest, pb_se
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     try:
-        async with web.sensitive_change(pb_session):
+        async with web.sensitive_change(permit):
             cfg = connection_settings.read_cloudflare_config()
             cfg["mode"] = request.mode
             if token:
@@ -71,13 +75,16 @@ async def save_cloudflare_config(request: schemas.CloudflareConfigRequest, pb_se
 
 
 @router.delete(f"{config.API_ADMIN_PREFIX}/cloudflare/config", tags=["Cloudflare"])
-async def clear_cloudflare_config(pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, Any]:
+async def clear_cloudflare_config(
+    pb_session: Optional[str] = Cookie(default=None),
+    permit: step_up.ScopePermit = Depends(step_up.within(step_up.CONNECTIONS)),
+) -> Dict[str, Any]:
     """清除後台儲存的 Token 與網域，通道類型恢復預設；環境變數不受影響。"""
     web.require_super_admin(pb_session, "僅 admin 可修改 Cloudflare Tunnel 設定")
     if tunnels.in_use(tunnels.CLOUDFLARE):
         raise HTTPException(status_code=409, detail="請先停止 Cloudflare Tunnel 再清除憑證")
     try:
-        async with web.sensitive_change(pb_session):
+        async with web.sensitive_change(permit):
             connection_settings.clear_cloudflare_config()
     except OSError as e:
         logger.error(f"Cloudflare Tunnel 憑證清除失敗: {e}")
@@ -86,11 +93,17 @@ async def clear_cloudflare_config(pb_session: Optional[str] = Cookie(default=Non
 
 
 @router.post(f"{config.API_ADMIN_PREFIX}/cloudflare/install", tags=["Cloudflare"])
-async def install_cloudflared(pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, Any]:
+async def install_cloudflared(
+    pb_session: Optional[str] = Cookie(default=None),
+    permit: step_up.ScopePermit = Depends(step_up.within(step_up.CONNECTIONS)),
+) -> Dict[str, Any]:
     username = web.require_super_admin(pb_session, "僅 admin 可下載 cloudflared")
     loop = asyncio.get_running_loop()
     try:
-        path = await loop.run_in_executor(None, cloudflared_manager.install_binary, config.CLOUDFLARED_BIN_DIR)
+        # 下載可能要幾分鐘：換上新檔案的當下，登入與再次驗證都必須仍然有效
+        path = await loop.run_in_executor(
+            None, cloudflared_manager.install_binary, config.CLOUDFLARED_BIN_DIR, functools.partial(auth.commit, permit),
+        )
     except cloudflared_manager.CloudflaredError as e:
         raise HTTPException(status_code=500, detail=str(e))
     version = await loop.run_in_executor(None, cloudflared_manager.binary_version, path)
