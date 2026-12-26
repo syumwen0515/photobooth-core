@@ -530,3 +530,34 @@ def test_service_restart_still_brings_the_tunnel_back_without_asking(admin, tunn
     tunnels.check()
     assert tunnel.running["ngrok"]
     assert ngrok_manager.is_active()
+
+
+# ── 密碼長度 ──
+
+@pytest.mark.parametrize("length, accepted", [(256, True), (257, False)])
+def test_new_passwords_have_one_length_limit(admin, staff, length, accepted):  # noqa: F811
+    grant(admin.cookies["pb_session"])
+    password = "p" * length
+    added = post(admin, "/api/admin/accounts", username="long", password=password)
+    changed = _send(staff, "PUT", "/api/admin/accounts/password", username="staff", new_password=password,
+                    current_password=STAFF, code=_staff_proof(staff)["code"])
+    assert [added.status_code, changed.status_code] == ([200, 200] if accepted else [400, 400])
+    if accepted:
+        login = _sign_in("staff", password, staff.secret)
+        code = _staff_proof(staff)["code"]
+        assert post(login, DELETE_PHOTOS, filenames=["none.jpg"], password=password, code=code).status_code == 200
+    else:
+        assert "最多 256 個字元" in added.json()["detail"] and "最多 256 個字元" in changed.json()["detail"]
+
+
+def test_older_longer_password_can_still_verify_and_be_replaced(staff):  # noqa: F811
+    """以前沒有上限：已經設得更長的帳號不能被鎖在再次驗證之外。"""
+    older = "o" * 1000
+    with auth.edit_accounts() as edit:
+        edit.find("staff").update(auth.new_password_fields(older))
+        edit.save()
+    login = _sign_in("staff", older, staff.secret)
+    proof = {**_staff_proof(staff), "password": older}
+    assert post(login, DELETE_PHOTOS, filenames=["none.jpg"], **proof).status_code == 200
+    assert _send(login, "PUT", "/api/admin/accounts/password", username="staff", new_password=STAFF,
+                 current_password=older, code=_staff_proof(staff)["code"]).status_code == 200

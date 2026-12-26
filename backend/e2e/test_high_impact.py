@@ -132,6 +132,42 @@ def test_failed_save_keeps_the_typed_watermark_and_shows_a_closed_gallery(new_pa
     expect(page.locator("#galleryWatermark")).to_have_value("還沒儲存的文字")
 
 
+def test_gallery_cannot_be_changed_while_it_is_being_saved(new_page):
+    """回應很慢時切換開關，畫面不能把沒送出的狀態當成已儲存。"""
+    page = new_page(viewport=PHONE)
+    log_in(page)
+    _open(page, "content")
+    held = []
+    page.route("**/api/admin/gallery-settings", lambda route: held.append(route) if route.request.method == "POST" else route.fallback())
+    page.fill("#galleryWatermark", "儲存中的文字")
+    before = page.locator("#galleryEnabled").is_checked()
+    page.click("#saveGalleryBtn")
+    expect(page.locator("#galleryEnabled")).to_be_disabled()
+    expect(page.locator("#galleryWatermark")).to_be_disabled()
+    page.wait_for_timeout(300)
+    held[0].continue_()
+    expect(page.locator("#toast")).to_contain_text("已儲存")
+    expect(page.locator("#galleryEnabled")).to_be_enabled()
+    expect(page.locator("#galleryWatermark")).to_be_enabled()
+    saved = page.request.get("/api/admin/gallery-settings").json()
+    assert saved == {"enabled": before, "watermark_text": "儲存中的文字"} and page.locator("#galleryEnabled").is_checked() == before
+
+
+def test_password_made_of_spaces_can_be_confirmed(new_page):
+    page = new_page(viewport=PHONE)
+    log_in(page)
+    _open(page, "backup")
+    page.route("**/api/admin/backup", lambda route: route.fulfill(status=503, json={"detail": "忙碌中"}))
+    page.click("#backupCreateBtn")
+    page.fill("#confirmPassword", " " * 12)
+    page.click("#confirmAcceptBtn")
+    expect(page.locator("#confirmCode")).to_be_focused()  # 只差驗證碼
+    page.fill("#confirmCode", "123456")
+    with page.expect_request("**/api/admin/backup") as sent:
+        page.click("#confirmAcceptBtn")
+    assert sent.value.post_data_json["password"] == " " * 12
+
+
 def test_too_many_picked_photos_are_split_by_the_user(new_page):
     page = new_page(viewport=PHONE)
     log_in(page)

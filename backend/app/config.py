@@ -173,6 +173,9 @@ SESSION_COOKIE_MAX_AGE_SECONDS = SESSION_MAX_TTL_HOURS * 3600
 INITIAL_ADMIN_PASSWORD = os.getenv("PB_INITIAL_ADMIN_PASSWORD", "").strip()
 INITIAL_ADMIN_PASSWORD_MIN_LENGTH = 12
 ACCOUNT_PASSWORD_MIN_LENGTH = 12
+ACCOUNT_PASSWORD_MAX_LENGTH = 256
+# 再次驗證時接受的長度。比新密碼的上限寬：以前沒有上限，已經設得更長的帳號才能驗證並改掉密碼
+PASSWORD_INPUT_MAX_LENGTH = 4096
 
 # 兩步驟驗證（MFA）。規格的由來見 AGENTS.md 決策表與 docs/security.md，這些數值刻意不開放在後台調整。
 # 主金鑰、設定授權碼與帳號鎖檔放在這個資料夾：必須在 storage 之外，才不會和加密後的內容一起進備份
@@ -558,7 +561,6 @@ BACKUP_SENSITIVE_FILES = tuple(
                  CLOUDFLARE_CONFIG_FILE)
 )
 API_ADMIN_BACKUP_ROUTE = f"{API_ADMIN_PREFIX}/backup"
-BACKUP_PASSWORD_MAX_LENGTH = 256
 BACKUP_MEDIA_TYPE = "application/octet-stream"
 # 備份建立中執行會改動 storage 的管理操作時：先回 409 警告，admin 帶此標頭確認後才執行，操作成功後停止備份
 BACKUP_CANCEL_CONFIRM_HEADER = "X-Backup-Cancel-Confirm"

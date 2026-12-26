@@ -124,9 +124,9 @@
     function settleConfirmation(accepted) {
         if (!_confirmResolver) return;
         if (accepted && _confirmFields.length) {
-            const empty = _confirmFields.find(input => !input.value.trim());
-            if (empty) { empty.focus(); return; }
             const [password, code] = _confirmFields;
+            const empty = !password.value ? password : code && !code.value.trim() ? code : null;  // 密碼可以有空白
+            if (empty) { empty.focus(); return; }
             accepted = { password: password.value, ...(code && { code: code.value.trim() }) };
         }
         _confirmFields.forEach(input => { input.value = ''; });

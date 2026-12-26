@@ -62,16 +62,21 @@
         const proof = opening
             ? await confirmAction(t('gallery.openConfirm'), { accept: t('gallery.openAccept'), requirePassword: true }) : {};
         if (!proof) return;
+        // 儲存期間不能再改：否則畫面會把後來切換的開關當成已經儲存，誤報相簿已關閉
+        const watermark = document.getElementById('galleryWatermark');
+        toggle.disabled = watermark.disabled = true;
         try {
             await axios.post(`${API_URL}/api/admin/gallery-settings`, {
-                enabled, watermark_text: document.getElementById('galleryWatermark').value.trim(), ...proof,
+                enabled, watermark_text: watermark.value.trim(), ...proof,
             });
             saveFormSnapshot('gallery');
-            applyGalleryAccess();
             showToast(t('msg.saved'));
         } catch (err) {
             showToast(t('err.saveFail') + errorText(err), 'error');
             if (enabled && !opening) await syncClosedGallery();
+        } finally {
+            watermark.disabled = false;
+            applyGalleryAccess();
         }
     }
 

@@ -24,6 +24,7 @@ from app.config import (
     ACCOUNT_FILE_RETRIES,
     ACCOUNT_FILE_RETRY_SECONDS,
     ACCOUNT_NAME_PATTERN,
+    ACCOUNT_PASSWORD_MAX_LENGTH,
     ACCOUNT_PASSWORD_MIN_LENGTH,
     INITIAL_ADMIN_PASSWORD,
     INITIAL_ADMIN_PASSWORD_FILE,
@@ -667,8 +668,8 @@ def get_accounts() -> list[str]:
 def add_account(username: str, password: str, permit: Optional[Permit] = None) -> tuple[bool, str]:
     if not ACCOUNT_NAME_PATTERN.fullmatch(username):
         return False, "帳號名稱需要 2 到 32 個字，只能使用中文、英文、數字、底線（_）、連字號（-）與點（.）"
-    if len(password) < ACCOUNT_PASSWORD_MIN_LENGTH:
-        return False, f"密碼至少需要 {ACCOUNT_PASSWORD_MIN_LENGTH} 個字元"
+    if problem := new_password_problem(password):
+        return False, problem
     fields = new_password_fields(password)
     with edit_accounts(permit) as edit:
         if edit.find(username):
@@ -695,6 +696,8 @@ def delete_account(username: str, permit: Optional[Permit] = None) -> tuple[bool
 def new_password_problem(password: str) -> Optional[str]:
     if len(password) < ACCOUNT_PASSWORD_MIN_LENGTH:
         return f"密碼至少需要 {ACCOUNT_PASSWORD_MIN_LENGTH} 個字元"
+    if len(password) > ACCOUNT_PASSWORD_MAX_LENGTH:
+        return f"密碼最多 {ACCOUNT_PASSWORD_MAX_LENGTH} 個字元"
     return None
 
 

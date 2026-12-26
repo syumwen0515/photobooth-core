@@ -27,7 +27,7 @@ class StepUpFields(BaseModel):
 
 
 class PasswordConfirmRequest(StepUpFields):
-    password: str = Field(min_length=1, max_length=config.BACKUP_PASSWORD_MAX_LENGTH)
+    password: str = Field(min_length=1, max_length=config.PASSWORD_INPUT_MAX_LENGTH)
 
 
 class StepUpRequest(PasswordConfirmRequest):
@@ -38,7 +38,7 @@ class ChangePasswordRequest(StepUpFields):
     username: str
     new_password: str
     # 操作者自己目前的密碼（改自己或 admin 重設他人密碼都需要），防止被盜用的 session 直接換掉密碼
-    current_password: str = Field(min_length=1, max_length=config.BACKUP_PASSWORD_MAX_LENGTH)
+    current_password: str = Field(min_length=1, max_length=config.PASSWORD_INPUT_MAX_LENGTH)
 
 
 class CodeRequest(BaseModel):
@@ -52,7 +52,7 @@ class SecondFactorRequest(BaseModel):
 
 
 class MfaConfirmRequest(SecondFactorRequest):
-    password: str = Field(min_length=1, max_length=config.BACKUP_PASSWORD_MAX_LENGTH)
+    password: str = Field(min_length=1, max_length=config.PASSWORD_INPUT_MAX_LENGTH)
 
 
 class MfaResetRequest(MfaConfirmRequest):
@@ -63,7 +63,7 @@ class SystemSettingsUpdateRequest(StepUpFields):
     # 值保留原始 JSON 型別，由 RuntimeSettings 嚴格驗證（不接受 "10" 或 true 當作整數）；null 代表恢復預設
     values: Dict[str, Any]
     # 變更 IP 白名單、信任來源或 CORS 時必填
-    password: Optional[str] = Field(default=None, max_length=config.BACKUP_PASSWORD_MAX_LENGTH)
+    password: Optional[str] = Field(default=None, max_length=config.PASSWORD_INPUT_MAX_LENGTH)
 
 
 class LineConfigRequest(BaseModel):
@@ -83,7 +83,7 @@ class IndexTextRequest(BaseModel):
 class GallerySettingsRequest(StepUpFields):
     enabled: bool
     watermark_text: str
-    password: Optional[str] = Field(default=None, max_length=config.BACKUP_PASSWORD_MAX_LENGTH)  # 開啟相簿時才需要
+    password: Optional[str] = Field(default=None, max_length=config.PASSWORD_INPUT_MAX_LENGTH)  # 開啟相簿時才需要
 
 
 class AnnouncementSettingsRequest(BaseModel):
@@ -162,7 +162,7 @@ class NgrokTrafficPolicyRequest(BaseModel):
 
 
 class NgrokTrafficPolicySaveRequest(NgrokTrafficPolicyRequest, StepUpFields):
-    password: Optional[str] = Field(default=None, max_length=config.BACKUP_PASSWORD_MAX_LENGTH)
+    password: Optional[str] = Field(default=None, max_length=config.PASSWORD_INPUT_MAX_LENGTH)
 
 
 class CloudflareConfigRequest(BaseModel):
