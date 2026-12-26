@@ -112,7 +112,7 @@
 
     async function startCloudflare() {
         await runTunnelAction('cf', 'StartBtn', 'err.cfStartFail', async () => {
-            if (_logsIsSuperAdmin && _cf) await storeCloudflareSettings();  // 沒讀到目前設定時不覆蓋
+            if (_cf) await storeCloudflareSettings();  // 沒讀到目前設定時不覆蓋
             const res = await axios.post(`${CF_API}/start`);
             showToast(res.data.message, res.data.public_url ? 'success' : 'error');
         });

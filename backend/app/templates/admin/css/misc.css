@@ -8,6 +8,11 @@
         #resetResult           { background: var(--wa-cream); border: 1px solid var(--border); color: var(--text-main); }
         .perf-stat { border: 1px solid var(--border); padding: 0.5rem 0.75rem; }
 
+        .backup-kinds { display: grid; gap: 0.5rem; border: 0; padding: 0; margin: 0; }
+        .backup-kind  { display: flex; align-items: flex-start; gap: 0.625rem; min-height: 44px; padding: 0.625rem 0.75rem; border: 1px solid var(--border); border-radius: 0.5rem; cursor: pointer; }
+        .backup-kind:has(input:checked) { border-color: var(--text-sub); background: var(--wa-cream); }
+        .backup-kind input { flex: none; width: 1rem; height: 1rem; margin-top: 0.15rem; accent-color: var(--text-main); }
+
         /* Incoming card (JS-rendered) */
         .inc-card-bg    { background: var(--bg-card); border-color: var(--border) !important; }
         .inc-thumb-bg   { background: var(--wa-light); }

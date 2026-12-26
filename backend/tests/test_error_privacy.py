@@ -128,7 +128,7 @@ def test_every_request_model_rejects_a_wrong_type_without_repeating_it(client):
 
 
 def test_configured_tokens_are_hidden_in_error_messages(client, monkeypatch):
-    """ngrok 的錯誤說明會重複設定的 Token，而啟動通道不限 admin。"""
+    """ngrok 的錯誤說明會重複設定的 Token，錯誤說明會顯示在畫面上。"""
     monkeypatch.setenv("NGROK_AUTHTOKEN", SECRET)
     app_state.log_redactor.invalidate_secrets()
 
@@ -192,7 +192,7 @@ def test_unexpected_errors_are_fixed_text_and_not_stored(client, monkeypatch):
 
 
 def test_traffic_policy_passwords_are_known_secrets(tmp_path, monkeypatch):
-    """ngrok 拒絕規則時，說明可能重複規則內容，而啟動通道不限 admin。"""
+    """ngrok 拒絕規則時，說明可能重複規則內容，錯誤說明會顯示在畫面上。"""
     path = tmp_path / "policy.yml"
     monkeypatch.setattr(config, "NGROK_TRAFFIC_POLICY_FILE", path)
     path.write_text("""on_http_request:

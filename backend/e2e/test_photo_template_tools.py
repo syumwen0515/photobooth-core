@@ -6,7 +6,7 @@ import time
 import pytest
 from playwright.sync_api import expect
 
-from conftest import _template_png, photo_file
+from conftest import _template_png, confirm_again, photo_file
 
 PHONE = {"viewport": {"width": 390, "height": 844}, "has_touch": True, "is_mobile": True}
 DESKTOP = {"viewport": {"width": 1440, "height": 900}}
@@ -30,8 +30,8 @@ def photos(open_admin):
     def open_page(*colors, **options):
         page = open_admin("photos", **options)
         names = [photo["filename"] for photo in page.request.get("/api/admin/incoming").json()["photos"]]
-        if names:
-            page.request.post("/api/admin/incoming/delete", data={"filenames": names}, headers=_csrf(page))
+        for name in names:
+            page.request.delete(f"/api/admin/incoming/{name}", headers=_csrf(page))
         expect(page.locator(".inc-card")).to_have_count(0)
         _upload(page, *colors)
         return page
@@ -88,8 +88,8 @@ def test_several_photos_are_picked_and_deleted_together(photos):
     delete.click()
     expect(page.locator("#confirmMessage")).to_contain_text("刪除選取的 2 張照片")
     expect(page.locator("#confirmMessage")).to_contain_text("其中 2 張不在目前的畫面上")
-    expect(page.locator("#confirmCancelBtn")).to_be_focused()
-    page.click("#confirmAcceptBtn")
+    expect(page.locator("#confirmPassword")).to_be_focused()
+    confirm_again(page)
     expect(page.locator("#toast")).to_have_text("已刪除 2 張照片")
     expect(page.locator("#incomingSelectBar")).to_be_hidden()
     page.fill("#incomingSearch", "")

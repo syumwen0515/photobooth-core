@@ -112,12 +112,15 @@ async def install_cloudflared(
 
 
 @router.post(f"{config.API_ADMIN_PREFIX}/cloudflare/start", tags=["Cloudflare"])
-async def start_cloudflare(http_request: Request, pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, Any]:
-    web.require_auth(pb_session)
+async def start_cloudflare(
+    http_request: Request, pb_session: Optional[str] = Cookie(default=None),
+    permit: step_up.ScopePermit = Depends(step_up.within(step_up.CONNECTIONS)),
+) -> Dict[str, Any]:
+    web.require_super_admin(pb_session, "僅 admin 可啟動 Cloudflare Tunnel")
     port = connection_settings.server_port(http_request)
     loop = asyncio.get_running_loop()
     try:
-        await loop.run_in_executor(None, tunnels.start, tunnels.CLOUDFLARE, port)
+        await loop.run_in_executor(None, tunnels.start, tunnels.CLOUDFLARE, port, permit)
     except tunnels.TunnelError as e:
         raise HTTPException(status_code=e.status, detail=str(e))
     payload = await loop.run_in_executor(None, _cloudflare_status_payload, port)

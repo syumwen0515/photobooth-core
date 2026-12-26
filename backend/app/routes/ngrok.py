@@ -172,14 +172,17 @@ async def save_ngrok_traffic_policy(
 
 
 @router.post(f"{config.API_ADMIN_PREFIX}/ngrok/start", tags=["Ngrok"])
-async def start_ngrok(request: schemas.NgrokStartRequest, http_request: Request, pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, Any]:
-    web.require_auth(pb_session)
+async def start_ngrok(
+    request: schemas.NgrokStartRequest, http_request: Request, pb_session: Optional[str] = Cookie(default=None),
+    permit: step_up.ScopePermit = Depends(step_up.within(step_up.CONNECTIONS)),
+) -> Dict[str, Any]:
+    web.require_super_admin(pb_session, "僅 admin 可啟動 ngrok")
     # 優先使用 uvicorn 實際監聽的 port，避免與 PORT 設定不一致
     server = http_request.scope.get("server")
     port = server[1] if server and server[1] else (request.port or config.NGROK_DEFAULT_PORT)
     loop = asyncio.get_running_loop()
     try:
-        public_url = await loop.run_in_executor(None, tunnels.start, tunnels.NGROK, port)
+        public_url = await loop.run_in_executor(None, tunnels.start, tunnels.NGROK, port, permit)
     except tunnels.TunnelError as e:
         raise HTTPException(status_code=e.status, detail=str(e))
     has_policy = bool(ngrok_policy.load_policy_text(config.NGROK_TRAFFIC_POLICY_FILE).strip())

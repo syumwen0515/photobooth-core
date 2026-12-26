@@ -10,7 +10,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from app import app_state, auth, config, main, route_security, step_up
 from app.route_security import (
-    ADMIN, EVERY, FIELDS, MOUNT, NONE, PRE_LOGIN, PUBLIC, ROUTES, SCOPED, SESSION, WEBSOCKET, Rule, methods_of, needs_csrf,
+    ADMIN, DEPENDS, EVERY, FIELDS, MOUNT, NONE, PRE_LOGIN, PUBLIC, ROUTES, SCOPED, SESSION, WEBSOCKET, Rule, methods_of, needs_csrf,
 )
 from app.runtime_settings import ACCESS, OPERATIONS, PROTECTION
 from mfa_helpers import operator_session
@@ -62,7 +62,7 @@ def test_required_high_risk_operations_keep_their_class():
     assert every == {
         ("POST", "backup"), ("POST", "backup/{job_id}/download"), ("POST", "backup/{job_id}/key"),
         ("POST", "restore/{pending_id}/confirm"), ("POST", "restore/previous/{name}/delete"), ("POST", "reset"),
-        ("DELETE", "incoming"), ("PUT", "accounts/password"), ("PUT", "ngrok/traffic-policy"), ("POST", "step-up"),
+        ("DELETE", "incoming"), ("POST", "incoming/delete"), ("PUT", "accounts/password"), ("PUT", "ngrok/traffic-policy"), ("POST", "step-up"),
         ("POST", "mfa/enroll"), ("POST", "mfa/disable"), ("POST", "mfa/reset"), ("POST", "mfa/recovery-codes"),
     }
     scoped = {scope: {(method, path.removeprefix("/api/admin/")) for (method, path), rule in ROUTES.items()
@@ -72,9 +72,15 @@ def test_required_high_risk_operations_keep_their_class():
         step_up.CONNECTIONS: {
             ("POST", "ngrok/domain"), ("POST", "ngrok/token"), ("DELETE", "ngrok/config"), ("POST", "cloudflare/config"),
             ("DELETE", "cloudflare/config"), ("POST", "cloudflare/install"), ("POST", "line/config"), ("DELETE", "line/config"),
+            ("POST", "ngrok/start"), ("POST", "cloudflare/start"),
         },
     }
     assert [path for (_, path), rule in ROUTES.items() if rule.check == FIELDS] == [config.API_ADMIN_SYSTEM_SETTINGS_ROUTE]
+    depends = {(method, path.removeprefix("/api/admin/")) for (method, path), rule in ROUTES.items() if rule.check == DEPENDS}
+    assert depends == {("DELETE", "backup/{job_id}"), ("POST", "gallery-settings")}
+    only_admin = {("DELETE", "incoming"), ("POST", "ngrok/start"), ("POST", "cloudflare/start"), ("DELETE", "backup/{job_id}"),
+                  ("POST", "backup/{job_id}/download"), ("GET", "backup/{job_id}/download")}
+    assert {ROUTES[method, f"/api/admin/{path}"].access for method, path in only_admin} == {ADMIN}
 
 
 def test_every_system_setting_has_a_class():
@@ -169,7 +175,7 @@ def test_registered_route_without_its_step_up_is_refused(extra, monkeypatch):
 
     ran, client = extra.add(), _client("admin")
     handler = f"{new.__module__}.{new.__qualname__}"
-    for check, scope in ((EVERY, ""), (FIELDS, step_up.CONNECTIONS), (SCOPED, step_up.ACCOUNTS)):
+    for check, scope in ((EVERY, ""), (DEPENDS, ""), (FIELDS, step_up.CONNECTIONS), (SCOPED, step_up.ACCOUNTS)):
         _entry(monkeypatch, Rule(ADMIN, handler, "新功能", check, scope))
         assert client.post("/api/admin/new").status_code == 403 and ran == [], check
     _entry(monkeypatch, Rule(ADMIN, handler, "新功能"))
@@ -264,6 +270,7 @@ def test_original_photos_and_live_updates_keep_their_own_login_check():
 def test_classification_values_are_known():
     for key, rule in ROUTES.items():
         assert rule.access in (PUBLIC, PRE_LOGIN, SESSION, ADMIN) and rule.name, key
-        assert rule.check in (NONE, EVERY, SCOPED, FIELDS, route_security.TICKET), key
+        assert rule.check in (NONE, EVERY, SCOPED, FIELDS, DEPENDS, route_security.TICKET), key
         assert bool(rule.scope) == (rule.check in (SCOPED, FIELDS)), key
+        assert bool(rule.when) == (rule.check == DEPENDS), key
         assert rule.access != PUBLIC or rule.check == NONE, key

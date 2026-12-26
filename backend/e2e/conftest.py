@@ -281,7 +281,8 @@ def selfie_event(browser, server):
     for response in (
         api.post("/api/admin/templates", multipart={"file": file}, headers=headers),
         api.post("/api/admin/selfie-settings", data={"enabled": True, "kiosk_idle_seconds": 60}, headers=headers),
-        api.post("/api/admin/gallery-settings", data={"enabled": True, "watermark_text": "E2E"}, headers=headers),
+        api.post("/api/admin/gallery-settings", headers=headers, data={
+            "enabled": True, "watermark_text": "E2E", "password": ADMIN_PASSWORD, "code": ADMINS[server].totp()}),
     ):
         assert response.ok, response.text()
     context.close()

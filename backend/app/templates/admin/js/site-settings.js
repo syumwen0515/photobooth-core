@@ -24,22 +24,38 @@
             document.getElementById('galleryEnabled').checked = res.data.enabled !== false;
             document.getElementById('galleryWatermark').value = res.data.watermark_text || '';
             saveFormSnapshot('gallery');
+            applyGalleryAccess();
             setLoadState('gallery', 'ready');
         } catch (_) {
             setLoadState('gallery', 'failed');
         }
     }
 
+    // 目前是關閉的，只有 admin 能開啟（伺服器端同樣限制）
+    function applyGalleryAccess() {
+        const toggle = document.getElementById('galleryEnabled');
+        const locked = !_logsIsSuperAdmin && toggle.dataset.savedValue !== 'true';
+        toggle.disabled = locked;
+        document.getElementById('galleryAdminHint').classList.toggle('hidden', !locked);
+    }
+
     async function saveGallerySettings() {
+        const toggle = document.getElementById('galleryEnabled');
+        const enabled = toggle.checked;
+        const opening = enabled && toggle.dataset.savedValue !== 'true';
+        const proof = opening
+            ? await confirmAction(t('gallery.openConfirm'), { accept: t('gallery.openAccept'), requirePassword: true }) : {};
+        if (!proof) return;
         try {
             await axios.post(`${API_URL}/api/admin/gallery-settings`, {
-                enabled: document.getElementById('galleryEnabled').checked,
-                watermark_text: document.getElementById('galleryWatermark').value.trim(),
+                enabled, watermark_text: document.getElementById('galleryWatermark').value.trim(), ...proof,
             });
             saveFormSnapshot('gallery');
+            applyGalleryAccess();
             showToast(t('msg.saved'));
         } catch (err) {
             showToast(t('err.saveFail') + errorText(err), 'error');
+            if (enabled && !opening) loadGallerySettings();  // 可能已被別人關閉：更新成目前的狀態
         }
     }
 

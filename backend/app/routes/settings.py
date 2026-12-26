@@ -71,7 +71,7 @@ async def _authorize_settings(
         return await verification.confirm(body.password, body.code)
     if PROTECTION in guards:
         return step_up.ScopePermit(pb_session, step_up.CONNECTIONS)
-    return verification.permit
+    return auth.SessionPermit(pb_session)
 
 
 @router.put(config.API_ADMIN_SYSTEM_SETTINGS_ROUTE, tags=["System"], summary="更新系統參數（僅最高管理者，立即生效）")

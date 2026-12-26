@@ -80,9 +80,10 @@ class IndexTextRequest(BaseModel):
     snow_effect: Optional[Literal["auto", "on", "off"]] = None
 
 
-class GallerySettingsRequest(BaseModel):
+class GallerySettingsRequest(StepUpFields):
     enabled: bool
     watermark_text: str
+    password: Optional[str] = Field(default=None, max_length=config.BACKUP_PASSWORD_MAX_LENGTH)  # 開啟相簿時才需要
 
 
 class AnnouncementSettingsRequest(BaseModel):
@@ -144,7 +145,7 @@ class TemplateOrderRequest(BaseModel):
     template_ids: List[str]
 
 
-class PhotosDeleteRequest(BaseModel):
+class PhotosDeleteRequest(PasswordConfirmRequest):
     filenames: List[str] = Field(min_length=1, max_length=config.INCOMING_DELETE_MAX)
 
 

@@ -52,6 +52,12 @@ def _authorize_download(client, headers, job_id):
     assert response.status_code == 200, response.text
 
 
+def _download(client, headers, job_id):
+    """每次下載都要先再次驗證。"""
+    _authorize_download(client, headers, job_id)
+    return client.get(f"{ROUTE}/{job_id}/download")
+
+
 def _wait_ready(client, job_id):
     for _ in range(200):
         job = client.get(f"{ROUTE}/{job_id}").json()["job"]
@@ -89,7 +95,7 @@ def test_super_admin_can_download_again_until_expiry(env):
     assert key_response.headers["cache-control"] == "no-store"
     key, _ = parse_key_file(key_response.content)
 
-    download = client.get(f"{ROUTE}/{job['id']}/download")
+    download = _download(client, headers, job["id"])
     assert download.status_code == 200
     assert "attachment" in download.headers["content-disposition"]
     assert download.headers["cache-control"] == "no-store"
@@ -97,7 +103,7 @@ def test_super_admin_can_download_again_until_expiry(env):
     assert "incoming/a.jpg" in names
     assert "accounts.json" not in names and "line_config.json" not in names
     # 期限內可以再次下載同一份檔案與同一把金鑰，逾時後一起清除
-    assert client.get(f"{ROUTE}/{job['id']}/download").content == download.content
+    assert _download(client, headers, job["id"]).content == download.content
     assert parse_key_file(_key(client, headers, job["id"]).content)[0] == key
     assert client.get(f"{ROUTE}/{job['id']}").json()["job"]["backup_downloaded"] is True
     manager.get(job["id"], "admin").expires_at -= 3600
@@ -115,7 +121,7 @@ def test_each_backup_gets_its_own_key(env):
             job_id = client.post(ROUTE, json={"password": "pw"}, headers=headers).json()["job"]["id"]
         _wait_ready(client, job_id)
         key, _ = parse_key_file(_key(client, headers, job_id).content)
-        blobs.append((key, client.get(f"{ROUTE}/{job_id}/download").content))
+        blobs.append((key, _download(client, headers, job_id).content))
     (key_a, blob_a), (key_b, blob_b) = blobs
     assert key_a != key_b
     assert "incoming/a.jpg" in _plain_names(blob_b, key_b)
@@ -130,8 +136,7 @@ def test_include_sensitive_option(env):
     job = _wait_ready(client, job_id)
     assert job["filename"].endswith("-full.pbbak")
     key, _ = parse_key_file(_key(client, headers, job_id).content)
-    _authorize_download(client, headers, job_id)
-    names = _plain_names(client.get(f"{ROUTE}/{job_id}/download").content, key)
+    names = _plain_names(_download(client, headers, job_id).content, key)
     assert {"accounts.json", "line_config.json"} <= names
 
 
@@ -274,8 +279,8 @@ def test_interrupted_download_keeps_backup_and_restarts_deadline(env):
     assert manager.expire() == 0  # 下載途中不會因為逾時被清除
     manager.end_download(job)  # 完成或中斷都會呼叫
     assert job.expires_at > time.time()
-    client, _ = _client()
-    assert client.get(f"{ROUTE}/{job.id}/download").status_code == 200
+    client, headers = _client()
+    assert _download(client, headers, job.id).status_code == 200
     assert job.downloads == 0
 
 
@@ -285,7 +290,9 @@ def test_finished_backup_can_be_deleted(env):
     staff, staff_headers = _client("staff")
     assert staff.delete(f"{ROUTE}/{job.id}", headers=staff_headers).status_code == 403
     client, headers = _client()
-    assert client.delete(f"{ROUTE}/{job.id}", headers=headers).json() == {"job": None}
+    with patch.object(auth, "verify_credentials", return_value=True):
+        deleted = client.request("DELETE", f"{ROUTE}/{job.id}", json={"password": "pw"}, headers=headers)
+    assert deleted.json() == {"job": None}
     assert not job.path.parent.exists() and job.key == b""
     assert client.get(f"{ROUTE}/{job.id}/download").status_code == 404
     assert _key(client, headers, job.id).status_code == 404

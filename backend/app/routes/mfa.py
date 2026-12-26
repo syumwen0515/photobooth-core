@@ -114,19 +114,8 @@ async def start_enrollment(
     verification: step_up.Confirmation = Depends(step_up.every_time),
 ) -> Dict[str, str]:
     web.require_auth(pb_session)
-    permit = verification.permit
-    identity = permit.identity
-    needs_code = mfa_accounts.is_enabled(identity.username) and not mfa_tickets.can_replace(pb_session, identity)
-    if needs_code:
-        step_up.provided_recovery(body)
-    await web.confirm_password(identity.username, body.password)
-    if needs_code:
-        def allow_retry() -> None:
-            if not body.code:  # 中途放棄再重來時，不必再用掉一組復原碼
-                mfa_tickets.grant_replacement(pb_session, identity)
-
-        await verification.second_factor(body, allow_retry)
-    return _setup_payload(await step_up.in_thread(mfa_tickets.start_enrollment, permit), identity.username)
+    permit = await verification.confirm_enrollment(body)
+    return _setup_payload(await step_up.in_thread(mfa_tickets.start_enrollment, permit), permit.identity.username)
 
 
 @router.post(f"{_ADMIN}/enroll/confirm", tags=["Accounts"], summary="開啟或更換手機：以新手機的驗證碼確認")
@@ -191,8 +180,8 @@ async def verify_step_up(
     # 兩個範圍的操作都只有 admin 能執行
     web.require_super_admin(pb_session, "僅 admin 可執行這些操作")
     app_state.audit_note(scope=body.scope)
-    permit = verification.permit
     await verification.confirm(
-        body.password, body.code, lambda: mfa_tickets.grant_step_up(permit.token, body.scope, permit.identity),
+        body.password, body.code,
+        lambda: mfa_tickets.grant_step_up(verification.token, body.scope, verification.identity),
     )
     return {"expires_in": config.STEP_UP_SECONDS}

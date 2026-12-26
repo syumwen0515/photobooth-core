@@ -10,7 +10,7 @@ import pytest
 
 from app import (
     account_lock, app_state, auth, config, connection_settings, line_bot, main, mfa_accounts, mfa_codes, mfa_tickets,
-    web,
+    site_settings, thumbnails, web,
 )
 from mfa_helpers import BACKEND, enable, fresh_totp, grant, post, totp
 from race_helpers import WAIT, Gate, interrupt
@@ -285,6 +285,8 @@ SENSITIVE_ROUTES = {
     "delete-previous": ("POST", "/api/admin/restore/previous/old/delete", {"password": ADMIN}),
     "reset": ("POST", "/api/admin/reset", {"password": ADMIN}),
     "clear-photos": ("DELETE", "/api/admin/incoming", {"password": ADMIN}),
+    "delete-photos": ("POST", "/api/admin/incoming/delete", {"filenames": ["a.jpg"], "password": ADMIN}),
+    "open-gallery": ("POST", "/api/admin/gallery-settings", {"enabled": True, "watermark_text": "", "password": ADMIN}),
     "line-save": ("POST", "/api/admin/line/config", {"channel_secret": "s", "channel_access_token": "t"}),
     "line-clear": ("DELETE", "/api/admin/line/config", None),
     "ngrok-domain": ("POST", "/api/admin/ngrok/domain", {"domain": "photo.example.com"}),
@@ -314,6 +316,9 @@ def writes(monkeypatch):
     spy(reset, "_run_reset")
     spy(photo_library, "delete_photos", ([], []))
     spy(ngrok_policy, "save_policy_text")
+    monkeypatch.setattr(site_settings, "load_gallery_config", lambda: {"enabled": False, "watermark_text": "x"})
+    spy(site_settings, "save_gallery_config")
+    monkeypatch.setattr(thumbnails, "invalidate_public_thumbs", lambda: None)
     monkeypatch.setattr(line_bot, "check_access_token", lambda token: {"state": "ok", "detail": ""})
     for name in ("save_line_config", "clear_line_config", "save_ngrok_domain", "save_ngrok_token", "clear_ngrok_config",
                  "write_cloudflare_config", "clear_cloudflare_config"):
@@ -475,6 +480,7 @@ NEEDS_PERMIT = {
     "auth": {"add_account", "delete_account", "change_password"},
     "mfa_accounts": {"verify_totp", "use_recovery_code", "regenerate_recovery_codes", "enable", "disable", "reset",
                      "use_setup_code"},
+    "tunnels": {"start"},
 }
 SERVER_ONLY = {"create_setup_code", "reset_from_server"}  # 沒有授權檢查：能在主機上以服務帳號執行指令的人才可使用
 

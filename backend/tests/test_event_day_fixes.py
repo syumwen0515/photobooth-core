@@ -179,7 +179,7 @@ def reset_env(client, tmp_path, monkeypatch):
     monkeypatch.setattr(app_state.runtime_settings, "_path", tmp_path / "system_settings.json", raising=False)
 
     async def confirmed(verification, *args, **kwargs):
-        return verification.permit
+        return verification._passed()
 
     monkeypatch.setattr(step_up.Confirmation, "confirm", confirmed)
     monkeypatch.setattr(line_bot, "reset", lambda: None)

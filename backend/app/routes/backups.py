@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, Response
 
 from app import app_state, auth, backup, config, errors, mfa_tickets, restore_flow, schemas, step_up, storage_jobs, web
 from app.backup_crypto import BackupKeyError
-from app.backup_jobs import BackupBusyError, BackupJob
+from app.backup_jobs import STATE_READY, STATE_RUNNING, BackupBusyError, BackupJob
 from app.backup_keys import build_key_file, parse_key_file
 from app.restore_jobs import EXPIRED_KEY, PendingRestore, RestoreBusyError, RestoreWindowExpiredError
 
@@ -63,26 +63,48 @@ async def get_admin_backup_job(job_id: str, pb_session: Optional[str] = Cookie(d
 
 
 @router.delete(f"{config.API_ADMIN_BACKUP_ROUTE}/{{job_id}}", tags=["Backup"], summary="取消建立中的備份，或刪除已建好的備份")
-async def cancel_admin_backup(job_id: str, pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, Any]:
+async def cancel_admin_backup(
+    job_id: str, body: Optional[schemas.PasswordConfirmRequest] = None, pb_session: Optional[str] = Cookie(default=None),
+    verification: step_up.Confirmation = Depends(step_up.every_time),
+) -> Dict[str, Any]:
+    """依這份備份現在的狀態決定：取消建立中的只需要登入，刪除已建好的每次再次驗證。"""
     username = web.require_super_admin(pb_session, "僅 admin 可建立備份")
-    job = app_state.backup_jobs.get(job_id, username)
-    if job and app_state.backup_jobs.cancel_running(job_id):
-        logger.info(f"✓ {username} 取消建立中的備份 {job.filename}")
-        return {"job": job.public()}
-    if job and app_state.backup_jobs.delete(job_id, username):
-        logger.info(f"✓ {username} 刪除已建好的備份 {job.filename}")
-        return {"job": None}
+    jobs = app_state.backup_jobs
+    job = jobs.get(job_id, username)
+    if job and job.state == STATE_RUNNING:
+        async with web.sensitive_change(auth.SessionPermit(pb_session)):
+            cancelled = jobs.cancel_running(job_id)
+        if cancelled:
+            app_state.audit_note(result="取消建立中的備份")
+            logger.info(f"✓ {username} 取消建立中的備份 {job.filename}")
+            return {"job": job.public()}
+        if job.state == STATE_READY:  # 等待期間剛好完成：沒有再次驗證，不能當成刪除
+            raise HTTPException(status_code=409, detail="備份剛剛建立完成，沒有取消。要刪除請再次驗證")
+    elif job and job.state == STATE_READY:
+        permit = await verification.confirm(body.password if body else None, body.code if body else "")
+        async with web.sensitive_change(permit):
+            deleted = jobs.delete(job_id, username)
+        if deleted:
+            app_state.audit_note(result="刪除已建好的備份")
+            logger.info(f"✓ {username} 刪除已建好的備份 {job.filename}")
+            return {"job": None}
     raise HTTPException(status_code=404, detail="找不到這份備份，可能已經刪除或逾時")
 
 
 class _BackupDownload(FileResponse):
-    """記錄下載從開始到結束（含中斷），下載途中才不會因為逾時被清除。"""
+    """記錄下載從開始到結束（含中斷），下載途中才不會因為逾時被清除。
+
+    一次授權只能送出一次，所以一定從頭送出整個檔案：不接受 Range，也告訴瀏覽器不支援分段，
+    免得手機瀏覽器同時要求好幾段，第一段用掉授權後其他段都被拒絕。
+    """
 
     def __init__(self, job: BackupJob, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
+        self.headers["Accept-Ranges"] = "none"
         self._job = job
 
     async def __call__(self, scope, receive, send) -> None:
+        scope = {**scope, "headers": [item for item in scope["headers"] if item[0] not in (b"range", b"if-range")]}
         jobs = app_state.backup_jobs
         jobs.begin_download(self._job)
         try:
@@ -98,7 +120,7 @@ def _ready_backup(job_id: str, username: str) -> BackupJob:
     return job
 
 
-@router.post(f"{config.API_ADMIN_BACKUP_ROUTE}/{{job_id}}/download", tags=["Backup"], summary="再次驗證，取得下載敏感備份一次的授權")
+@router.post(f"{config.API_ADMIN_BACKUP_ROUTE}/{{job_id}}/download", tags=["Backup"], summary="再次驗證，取得下載這份備份一次的授權")
 async def authorize_admin_backup_download(
     job_id: str, body: schemas.PasswordConfirmRequest, pb_session: Optional[str] = Cookie(default=None),
     verification: step_up.Confirmation = Depends(step_up.every_time),
@@ -106,18 +128,18 @@ async def authorize_admin_backup_download(
     """備份可能有好幾 GB，要由瀏覽器直接下載存檔，而下載網址不能帶密碼；所以先在這裡驗證，授權只記在伺服器。"""
     username = web.require_super_admin(pb_session, "僅 admin 可下載備份")
     _ready_backup(job_id, username)
-    permit = verification.permit
     await verification.confirm(
-        body.password, body.code, lambda: mfa_tickets.allow_download(permit.token, job_id, permit.identity),
+        body.password, body.code,
+        lambda: mfa_tickets.allow_download(verification.token, job_id, verification.identity),
     )
     return {"expires_in": config.BACKUP_DOWNLOAD_GRANT_SECONDS}
 
 
-@router.get(f"{config.API_ADMIN_BACKUP_ROUTE}/{{job_id}}/download", tags=["Backup"], summary="下載加密備份（含敏感資料時要先取得授權）")
+@router.get(f"{config.API_ADMIN_BACKUP_ROUTE}/{{job_id}}/download", tags=["Backup"], summary="下載加密備份（要先取得授權，一次授權下載一次）")
 async def download_admin_backup(job_id: str, pb_session: Optional[str] = Cookie(default=None)) -> FileResponse:
     username = web.require_super_admin(pb_session, "僅 admin 可下載備份")
     job = _ready_backup(job_id, username)
-    if job.include_sensitive and not await step_up.in_thread(mfa_tickets.take_download, auth.SessionPermit(pb_session), job_id):
+    if not await step_up.in_thread(mfa_tickets.take_download, auth.SessionPermit(pb_session), job_id):
         raise step_up.StepUpRequired()
     logger.info(f"✓ {username} 下載備份 {job.filename}")
     return _BackupDownload(

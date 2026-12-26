@@ -396,18 +396,18 @@ class CloudflareAdminApiTests(unittest.IsolatedAsyncioTestCase):
         request = SimpleNamespace(scope={"server": ("127.0.0.1", 8000)})
         with patch.object(ngrok_manager, "is_active", lambda: False):
             with self.assertRaises(HTTPException) as ctx:
-                await cloudflare_routes.start_cloudflare(request, self.tokens["admin"])
+                await cloudflare_routes.start_cloudflare(request, self.tokens["admin"], self.permit)
         self.assertEqual(ctx.exception.status_code, 400)
 
     async def test_ngrok_and_cloudflare_are_exclusive(self):
         request = SimpleNamespace(scope={"server": ("127.0.0.1", 8000)})
         with patch.object(ngrok_manager, "is_active", lambda: True):
             with self.assertRaises(HTTPException) as ctx:
-                await cloudflare_routes.start_cloudflare(request, self.tokens["admin"])
+                await cloudflare_routes.start_cloudflare(request, self.tokens["admin"], self.permit)
         self.assertEqual(ctx.exception.status_code, 409)
         with patch.object(cloudflared_manager, "is_running", lambda: True):
             with self.assertRaises(HTTPException) as ctx:
-                await ngrok_routes.start_ngrok(schemas.NgrokStartRequest(), request, self.tokens["admin"])
+                await ngrok_routes.start_ngrok(schemas.NgrokStartRequest(), request, self.tokens["admin"], self.permit)
         self.assertEqual(ctx.exception.status_code, 409)
 
     async def test_public_url_and_origin_follow_cloudflare(self):

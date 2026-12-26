@@ -25,7 +25,7 @@
 | GET | `/api/admin/audit-log/download` | 下載操作紀錄 CSV（僅 `admin`；篩選參數同上；操作名稱有中文與英文兩欄）|
 
 ## 備份與還原（僅最高管理者 `admin`）
-所有端點皆需 `admin` 的 Session，狀態變更另需 CSRF token 與 Origin 驗證；建立備份、下載含敏感資料的備份、匯出金鑰、確認還原及刪除還原前資料，每次都要[再次驗證](#再次驗證)。
+所有端點皆需 `admin` 的 Session，狀態變更另需 CSRF token 與 Origin 驗證；建立備份、下載備份、刪除已建立的備份、匯出金鑰、確認還原及刪除還原前資料，每次都要[再次驗證](#再次驗證)。
 
 備份建立中，其他會改動資料的管理端 POST／PUT／PATCH／DELETE 會回 `409`（`{"backup_running": true}`）；帶 `X-Backup-Cancel-Confirm: 1` 重送即表示確認，伺服器執行成功後停止備份（被拒絕時備份繼續）。`admin` 以外的帳號一律回 409、不能停止備份，且沒有 `backup_running`。備份、還原、重置同時執行時也回 `409`。未登入的請求不受此影響（照常回 401）。
 
@@ -34,10 +34,10 @@
 | GET | `/api/admin/backup/status` | 目前使用者最近一次備份工作與下載期限 |
 | POST | `/api/admin/backup` | 建立加密備份（`password`、`code`、`include_sensitive`）；同時只能有一個在建立中 |
 | GET | `/api/admin/backup/{job_id}` | 查詢備份進度 |
-| DELETE | `/api/admin/backup/{job_id}` | 取消建立中的備份，或刪除已建好的備份與金鑰 |
+| DELETE | `/api/admin/backup/{job_id}` | 取消建立中的備份（不需再次驗證），或以 `password`、`code` 再次驗證後刪除已建好的備份與金鑰；依當下的實際狀態判斷，取消時剛好建立完成回 409 |
 | POST | `/api/admin/backup/{job_id}/key` | 以 `password`、`code` 再次驗證，回傳這份備份專屬的 `.pbkey` 金鑰檔（逾時前可重複下載，每次都要驗證）|
-| POST | `/api/admin/backup/{job_id}/download` | 下載含敏感資料的備份之前，以 `password`、`code` 再次驗證；1 分鐘內允許目前的登入下載這一份一次 |
-| GET | `/api/admin/backup/{job_id}/download` | 下載 `.pbbak` 備份檔（逾時前可重複下載；含敏感資料時每次都要先通過上一項，否則 403）|
+| POST | `/api/admin/backup/{job_id}/download` | 下載備份之前，以 `password`、`code` 再次驗證；1 分鐘內允許目前的登入下載這一份一次 |
+| GET | `/api/admin/backup/{job_id}/download` | 下載 `.pbbak` 備份檔（逾時前可重複下載，每次都要先通過上一項，否則 403；一律從頭送出整個檔案，不支援 Range）|
 | GET | `/api/admin/restore/status` | 待還原備份（含期限與需要的空間 `space`）、逾時原因 `last_expired`、維護模式與上次還原結果（維護模式期間仍可存取）|
 | POST | `/api/admin/restore/upload` | 以 raw body 串流上傳 `.pbbak`（檔名放在 `X-Backup-Filename`；上限 `BACKUP_RESTORE_MAX_UPLOAD_BYTES`；開始計算上傳時限）|
 | DELETE | `/api/admin/restore/upload` | 取消待還原的備份 |
@@ -137,8 +137,8 @@
 | PUT | `/api/admin/incoming/{filename}/gallery` | 設定單張照片是否在首頁相簿公開（`{"hidden": true}`）；不影響取件 |
 | GET | `/api/admin/incoming/{filename}/info` | 看大圖時的資料：轉正後的寬高、相機記錄的拍攝時間 `taken_at`（沒有則為 `null`）、檔案大小、收到時間 |
 | DELETE | `/api/admin/incoming/{filename}` | 刪除單張 |
-| POST | `/api/admin/incoming/delete` | 刪除選取的照片（`{"filenames": [...]}`，一次最多 500 張）；已經不在的照片會略過，回傳 `deleted`、`errors`、`count` |
-| DELETE | `/api/admin/incoming` | 清除全部（每次再次驗證）|
+| POST | `/api/admin/incoming/delete` | 刪除選取的照片（`filenames` 一次最多 500 張，加上 `password`、`code`，每次再次驗證）；已經不在的照片會略過，回傳 `deleted`、`errors`、`count` |
+| DELETE | `/api/admin/incoming` | 清除全部（僅 `admin`，每次再次驗證）|
 | POST | `/api/admin/open-incoming-folder` | 以系統檔案總管開啟 incoming 資料夾（僅限本機，遠端回傳 403）|
 
 ## ngrok
@@ -150,7 +150,7 @@
 | GET/PUT | `/api/admin/ngrok/traffic-policy` | 取得 / 儲存防護規則 YAML（僅 `admin`；儲存時每次再次驗證）|
 | POST | `/api/admin/ngrok/traffic-policy/validate` | 檢查規則但不儲存（僅 `admin`）|
 | DELETE | `/api/admin/ngrok/config` | 清除後台儲存的 Token 與網域（僅 admin；執行中回 409）|
-| POST | `/api/admin/ngrok/start` | 啟動隧道 |
+| POST | `/api/admin/ngrok/start` | 啟動隧道（僅 `admin`，`connections` 範圍）|
 | POST | `/api/admin/ngrok/stop` | 停止隧道 |
 | GET | `/api/ngrok-url` | 取得公開網址（公開；Cloudflare Tunnel 執行中時回傳它的網址）|
 
@@ -161,7 +161,7 @@
 | POST | `/api/admin/cloudflare/config` | 儲存模式、Token（空字串＝沿用）、公開網域（僅 admin）|
 | DELETE | `/api/admin/cloudflare/config` | 清除後台儲存的設定（僅 admin；執行中回 409）|
 | POST | `/api/admin/cloudflare/install` | 從官方 GitHub 下載 cloudflared 並驗證 SHA-256（僅 admin）|
-| POST | `/api/admin/cloudflare/start` | 啟動（ngrok 執行中回 409）|
+| POST | `/api/admin/cloudflare/start` | 啟動（僅 `admin`，`connections` 範圍；ngrok 執行中回 409）|
 | POST | `/api/admin/cloudflare/stop` | 停止 |
 
 ## 外網連線狀態
@@ -188,7 +188,7 @@
 | 方法 | 端點 | 說明 |
 |------|------|------|
 | GET | `/api/admin/gallery-settings` | 取得公開相簿設定（需登入）|
-| POST | `/api/admin/gallery-settings` | 儲存公開相簿設定（`enabled`、`watermark_text`，最多 40 字）；浮水印變更時自動清除公開縮圖快取 |
+| POST | `/api/admin/gallery-settings` | 儲存公開相簿設定（`enabled`、`watermark_text`，最多 40 字）；由關閉改為開啟僅 `admin`，並附上 `password`、`code` 再次驗證；浮水印變更時自動清除公開縮圖快取 |
 
 ## 活動統計與儲存空間
 | 方法 | 端點 | 說明 |

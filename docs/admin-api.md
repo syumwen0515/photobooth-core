@@ -1,6 +1,6 @@
 # 管理 API 安全分類
 
-每個「方法 + 路由」都登記在 `backend/app/route_security.py` 的 `ROUTES`。沒有登記、處理函式不符，或應該再次驗證卻沒有接上的路由，伺服器一律回覆 403，不會執行，並寫入系統日誌；`tests/test_route_security.py` 也會失敗。公開功能（首頁、自拍、取件、相簿、LINE Webhook 等）同樣要登記，列在 `ROUTES` 的「公開」一段，用法見 [API 端點](api.md)。
+每個「方法 + 路由」都登記在 `backend/app/route_security.py` 的 `ROUTES`。沒有登記、處理函式不符，或應該再次驗證卻沒有接上的路由，伺服器一律回覆 403，不會執行，並寫入系統日誌；標示「每次」的路由即使接上了，沒有真的通過驗證也不會送出成功的回應。`tests/test_route_security.py` 也會失敗。公開功能（首頁、自拍、取件、相簿、LINE Webhook 等）同樣要登記，列在 `ROUTES` 的「公開」一段，用法見 [API 端點](api.md)。
 
 下表由程式產生，在 `backend/` 執行 `python -m app.route_security` 後取代。各欄的意思：
 
@@ -9,7 +9,8 @@
   - 每次：每個請求都要附上密碼與一組還沒用過的驗證碼，通過後只能用在這一個請求。沒有開啟兩步驟驗證的子帳號只需要密碼。`mfa/*` 可以改用復原碼，其他不行。
   - 10 分鐘：先以 `POST /api/admin/step-up` 驗證一次，同一個登入在同一個授權範圍 10 分鐘內不必再驗證；期限固定，操作不會延長。
   - 依欄位：存取與來源限制每次驗證，防護參數屬於 10 分鐘的範圍，維運參數不需要；一起送出時採用最嚴格的。
-  - 前一步的憑證：要先完成前一步。下載備份時，含敏感資料的備份要先通過 `POST …/download`，授權 1 分鐘內可下載一次；不含敏感資料的不需要。
+  - 依情況：由伺服器依操作當下的實際狀態判斷，寫入時再確認一次；括號內寫明什麼情況要驗證。
+  - 前一步的憑證：要先完成前一步。下載任何備份之前都要先通過 `POST …/download`，1 分鐘內可下載一次。
 - **CSRF**：會改動資料的請求都要帶 `X-CSRF-Token`，並檢查來源。
 
 | 方法 | 路由 | 功能 | 帳號權限 | 需要登入 | 再次驗證 | 授權範圍 | CSRF |
@@ -41,8 +42,8 @@
 | GET | `/api/admin/backup/status` | 檢視備份狀態 | 僅 `admin` | 是 | — | — | 否 |
 | POST | `/api/admin/backup` | 建立備份 | 僅 `admin` | 是 | 每次 | — | 是 |
 | GET | `/api/admin/backup/{job_id}` | 查詢備份進度 | 僅 `admin` | 是 | — | — | 否 |
-| DELETE | `/api/admin/backup/{job_id}` | 取消或刪除備份 | 僅 `admin` | 是 | — | — | 是 |
-| POST | `/api/admin/backup/{job_id}/download` | 授權下載含敏感資料的備份 | 僅 `admin` | 是 | 每次 | — | 是 |
+| DELETE | `/api/admin/backup/{job_id}` | 取消或刪除備份 | 僅 `admin` | 是 | 依情況（刪除已建立的備份：每次；取消建立中的：不需要） | — | 是 |
+| POST | `/api/admin/backup/{job_id}/download` | 授權下載備份一次 | 僅 `admin` | 是 | 每次 | — | 是 |
 | GET | `/api/admin/backup/{job_id}/download` | 下載備份 | 僅 `admin` | 是 | 前一步的憑證 | — | 否 |
 | POST | `/api/admin/backup/{job_id}/key` | 匯出備份解密金鑰 | 僅 `admin` | 是 | 每次 | — | 是 |
 | GET | `/api/admin/restore/status` | 檢視還原狀態 | 僅 `admin` | 是 | — | — | 否 |
@@ -59,12 +60,12 @@
 | GET | `/api/admin/incoming/{filename}/info` | 檢視照片資訊 | 任何帳號 | 是 | — | — | 否 |
 | PUT | `/api/admin/incoming/{filename}/gallery` | 切換照片是否出現在公開相簿 | 任何帳號 | 是 | — | — | 是 |
 | DELETE | `/api/admin/incoming/{filename}` | 刪除一張照片 | 任何帳號 | 是 | — | — | 是 |
-| POST | `/api/admin/incoming/delete` | 批次刪除選取的照片 | 任何帳號 | 是 | — | — | 是 |
-| DELETE | `/api/admin/incoming` | 清空照片 | 任何帳號 | 是 | 每次 | — | 是 |
+| POST | `/api/admin/incoming/delete` | 批次刪除選取的照片 | 任何帳號 | 是 | 每次 | — | 是 |
+| DELETE | `/api/admin/incoming` | 清空所有照片 | 僅 `admin` | 是 | 每次 | — | 是 |
 | POST | `/api/admin/upload-incoming` | 上傳照片 | 任何帳號 | 是 | — | — | 是 |
 | POST | `/api/admin/open-incoming-folder` | 在主機上開啟照片資料夾 | 任何帳號 | 是 | — | — | 是 |
 | GET | `/api/admin/gallery-settings` | 檢視公開相簿設定 | 任何帳號 | 是 | — | — | 否 |
-| POST | `/api/admin/gallery-settings` | 修改公開相簿設定 | 任何帳號 | 是 | — | — | 是 |
+| POST | `/api/admin/gallery-settings` | 修改公開相簿設定 | 任何帳號 | 是 | 依情況（由關閉改為開啟：僅 `admin`，每次；其他修改：不需要） | — | 是 |
 | POST | `/api/admin/favicon` | 上傳網站圖示 | 任何帳號 | 是 | — | — | 是 |
 | DELETE | `/api/admin/favicon` | 移除網站圖示 | 任何帳號 | 是 | — | — | 是 |
 | GET | `/api/admin/favicon-status` | 檢視網站圖示狀態 | 任何帳號 | 是 | — | — | 否 |
@@ -94,13 +95,13 @@
 | GET | `/api/admin/ngrok/traffic-policy` | 檢視 ngrok Traffic Policy | 僅 `admin` | 是 | — | — | 否 |
 | POST | `/api/admin/ngrok/traffic-policy/validate` | 檢查 ngrok Traffic Policy 的內容 | 僅 `admin` | 是 | — | — | 是 |
 | PUT | `/api/admin/ngrok/traffic-policy` | 修改 ngrok Traffic Policy | 僅 `admin` | 是 | 每次 | — | 是 |
-| POST | `/api/admin/ngrok/start` | 啟動 ngrok | 任何帳號 | 是 | — | — | 是 |
+| POST | `/api/admin/ngrok/start` | 啟動 ngrok | 僅 `admin` | 是 | 10 分鐘 | 連線與防護設定 | 是 |
 | POST | `/api/admin/ngrok/stop` | 停止 ngrok | 任何帳號 | 是 | — | — | 是 |
 | GET | `/api/admin/cloudflare/status` | 檢視 Cloudflare Tunnel 狀態 | 任何帳號 | 是 | — | — | 否 |
 | POST | `/api/admin/cloudflare/config` | 修改 Cloudflare Tunnel 設定 | 僅 `admin` | 是 | 10 分鐘 | 連線與防護設定 | 是 |
 | DELETE | `/api/admin/cloudflare/config` | 清除 Cloudflare Tunnel 憑證 | 僅 `admin` | 是 | 10 分鐘 | 連線與防護設定 | 是 |
 | POST | `/api/admin/cloudflare/install` | 下載 cloudflared | 僅 `admin` | 是 | 10 分鐘 | 連線與防護設定 | 是 |
-| POST | `/api/admin/cloudflare/start` | 啟動 Cloudflare Tunnel | 任何帳號 | 是 | — | — | 是 |
+| POST | `/api/admin/cloudflare/start` | 啟動 Cloudflare Tunnel | 僅 `admin` | 是 | 10 分鐘 | 連線與防護設定 | 是 |
 | POST | `/api/admin/cloudflare/stop` | 停止 Cloudflare Tunnel | 任何帳號 | 是 | — | — | 是 |
 | GET | `/api/admin/line/config` | 檢視 LINE 狀態 | 任何帳號 | 是 | — | — | 否 |
 | POST | `/api/admin/line/config` | 儲存 LINE 憑證 | 僅 `admin` | 是 | 10 分鐘 | 連線與防護設定 | 是 |

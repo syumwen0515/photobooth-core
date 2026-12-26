@@ -1,7 +1,7 @@
     // ═══════════════════════════════════════════════
     // 多選刪除：選取的照片換頁或搜尋後仍保留
     // ═══════════════════════════════════════════════
-    const PHOTOS_DELETE_BATCH = 500;  // 與 config.py 的 INCOMING_DELETE_MAX 相同
+    const PHOTOS_DELETE_MAX = 500;  // 每次驗證最多刪除幾張；與 config.py 的 INCOMING_DELETE_MAX 相同
     const _picked = { active: false, names: new Set() };
 
     function setPhotoSelecting(active) {
@@ -46,18 +46,17 @@
 
     async function deletePickedPhotos() {
         const names = [..._picked.names];
+        if (names.length > PHOTOS_DELETE_MAX) { showToast(t('photos.pickedTooMany', PHOTOS_DELETE_MAX), 'error'); return; }
         const elsewhere = names.filter(name => !findIncomingCard(name)).length;
         const message = [t('confirm.deletePicked', names.length)];
         if (elsewhere) message.push(t('confirm.deletePickedElsewhere', elsewhere));
-        if (!await confirmAction(message.join('\n'), { accept: t('photos.clearAccept', names.length), danger: true })) return;
+        const proof = await confirmAction(message.join('\n'), {
+            accept: t('photos.clearAccept', names.length), danger: true, requirePassword: true,
+        });
+        if (!proof) return;
         try {
-            const deleted = [];
-            const failed = [];
-            for (let i = 0; i < names.length; i += PHOTOS_DELETE_BATCH) {
-                const res = await axios.post(`${API_URL}/api/admin/incoming/delete`, { filenames: names.slice(i, i + PHOTOS_DELETE_BATCH) });
-                deleted.push(...res.data.deleted);
-                failed.push(...res.data.errors);
-            }
+            const res = await axios.post(`${API_URL}/api/admin/incoming/delete`, { filenames: names, ...proof });
+            const { deleted, errors: failed } = res.data;
             deleted.forEach(name => _incoming.seen.delete(name));
             setPhotoSelecting(false);
             if (failed.length) showToast(t('err.clearPartial', failed.length, failed.slice(0, 5).join('、')), 'error');

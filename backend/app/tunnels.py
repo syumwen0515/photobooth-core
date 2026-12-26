@@ -13,7 +13,7 @@ import threading
 import time
 from typing import Any, Dict, Optional
 
-from app import app_state, cloudflared_manager, config, connection_settings, ngrok_manager, ngrok_policy
+from app import app_state, auth, cloudflared_manager, config, connection_settings, ngrok_manager, ngrok_policy
 from app.persistence import atomic_write_json
 
 logger = logging.getLogger(__name__)
@@ -166,15 +166,28 @@ def _stop_process(provider: str) -> None:
         cloudflared_manager.stop()
 
 
-def start(provider: str, port: int) -> Optional[str]:
-    """後台按下啟動（同步，可能需要數十秒）；成功後記住要保持執行。"""
-    global _wanted, _port, _last_url, _url_changed, _up_since
-    _begin("starting", provider)
-    try:
-        url = _launch(provider, port)
+def start(provider: str, port: int, permit: Optional[auth.Permit]) -> Optional[str]:
+    """後台按下啟動（同步，可能需要數十秒）；成功後記住要保持執行。
+
+    permit 在啟動前與啟動後各確認一次：啟動途中登出、被撤銷或授權過期時，剛啟動的通道會停掉，也不會被記住。
+    """
+    def remember() -> None:
+        global _wanted, _port, _last_url, _url_changed, _up_since
         _reset_retry()
         _wanted, _port, _last_url, _url_changed, _up_since = provider, port, url, False, time.monotonic()
         save()
+
+    _begin("starting", provider)
+    try:
+        auth.commit(permit, lambda: None)
+        already_running = _running(provider)
+        url = _launch(provider, port)
+        try:
+            auth.commit(permit, remember)
+        except Exception:
+            if not already_running:
+                _stop_process(provider)
+            raise
         return url
     finally:
         _end()

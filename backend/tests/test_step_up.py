@@ -1,4 +1,4 @@
-"""高風險操作的再次驗證：每次驗證不能共用、範圍與期限、撤銷、競爭條件，以及敏感備份與金鑰的保護。
+"""高風險操作的再次驗證：每次驗證不能共用、範圍與期限、撤銷、競爭條件，以及備份與金鑰的保護。
 
 競爭條件以 Gate（Event）與 Barrier 指定誰先執行。
 """
@@ -38,7 +38,10 @@ EVERY_TIME = {
     ("POST", "/api/admin/restore/{pending_id}/confirm"): ("/api/admin/restore/one/confirm", {}),
     ("POST", "/api/admin/restore/previous/{name}/delete"): ("/api/admin/restore/previous/old/delete", {}),
     ("POST", "/api/admin/reset"): ("/api/admin/reset", {}),
+    ("DELETE", "/api/admin/backup/{job_id}"): ("/api/admin/backup/job", {}),
     ("DELETE", "/api/admin/incoming"): ("/api/admin/incoming", {}),
+    ("POST", "/api/admin/incoming/delete"): ("/api/admin/incoming/delete", {"filenames": ["a.jpg"]}),
+    ("POST", "/api/admin/gallery-settings"): ("/api/admin/gallery-settings", {"enabled": True, "watermark_text": ""}),
     ("PUT", "/api/admin/accounts/password"): (
         "/api/admin/accounts/password", {"username": "other", "new_password": "changed-password-1"}),
     ("PUT", "/api/admin/ngrok/traffic-policy"): ("/api/admin/ngrok/traffic-policy", {"yaml": ""}),
@@ -64,6 +67,8 @@ SCOPED = {
         ("POST", "/api/admin/cloudflare/config"): ("/api/admin/cloudflare/config", {"mode": "quick"}),
         ("DELETE", "/api/admin/cloudflare/config"): ("/api/admin/cloudflare/config", None),
         ("POST", "/api/admin/cloudflare/install"): ("/api/admin/cloudflare/install", None),
+        ("POST", "/api/admin/ngrok/start"): ("/api/admin/ngrok/start", {"port": 8000}),
+        ("POST", "/api/admin/cloudflare/start"): ("/api/admin/cloudflare/start", None),
         ("POST", "/api/admin/line/config"): (
             "/api/admin/line/config", {"channel_secret": "s", "channel_access_token": "t"}),
         ("DELETE", "/api/admin/line/config"): ("/api/admin/line/config", None),
@@ -77,7 +82,9 @@ def test_every_classified_operation_is_tested_here():
     """新增需要再次驗證的操作時，也要加進上面的表。"""
     rules = route_security.ROUTES
     fields = {key for key, rule in rules.items() if rule.check == route_security.FIELDS}
-    assert {key for key, rule in rules.items() if rule.check == route_security.EVERY} == set(EVERY_TIME) - fields
+    depends = {key for key, rule in rules.items() if rule.check == route_security.DEPENDS}
+    assert {key for key, rule in rules.items() if rule.check == route_security.EVERY} == set(EVERY_TIME) - fields - depends
+    assert depends <= set(EVERY_TIME)  # 表裡是需要驗證的那一種情況；其他情況在 test_high_impact_policies.py
     for scope, operations in SCOPED.items():
         assert {key for key, rule in rules.items()
                 if rule.check == route_security.SCOPED and rule.scope == scope} == set(operations) - fields
@@ -88,10 +95,12 @@ def world(admin, writes, monkeypatch):  # noqa: F811
     """admin 已登入（剛通過登入的兩步驟驗證）。真正的寫入只記下來；帳號檔是真的。"""
     auth.add_account("other", "other-password-1")
     enable("other")
-    job = SimpleNamespace(id="job", include_sensitive=True, key=b"k" * 32, filename="b.pbbak", key_filename="b.pbkey",
+    job = SimpleNamespace(id="job", state="ready", include_sensitive=True, key=b"k" * 32, filename="b.pbbak", key_filename="b.pbkey",
                           public=lambda: {"id": "job"})
     monkeypatch.setattr(app_state.backup_jobs, "ready_for", lambda job_id, owner: job if job_id == "job" else None)
     monkeypatch.setattr(app_state.backup_jobs, "key_for", lambda job_id, owner: job if job_id == "job" else None)
+    monkeypatch.setattr(app_state.backup_jobs, "get", lambda job_id, owner: job if job_id == "job" else None)
+    monkeypatch.setattr(app_state.backup_jobs, "delete", lambda *args: writes.append("delete-backup") or True)
     monkeypatch.setattr(app_state.backup_jobs, "prepare", lambda *args: writes.append("prepare") or job)
     monkeypatch.setattr(app_state.backup_jobs, "run", lambda job: None)
     monkeypatch.setattr(app_state.runtime_settings, "update", lambda *args, **kw: writes.append("update") or {})
@@ -99,6 +108,8 @@ def world(admin, writes, monkeypatch):  # noqa: F811
     monkeypatch.setattr(reset, "_run_reset", _only_note(writes, "reset"))
     monkeypatch.setattr(app_state.restore_jobs, "claim", lambda *args: writes.append("claim") or SimpleNamespace(key=b""))
     monkeypatch.setattr(tunnels, "_wanted", None)  # 其他測試可能留下啟動中的通道
+    monkeypatch.setattr(tunnels, "_launch", lambda *args: writes.append("launch") or "https://x.example.com")
+    monkeypatch.setattr(tunnels, "save", lambda: None)
     monkeypatch.setattr(cloudflared_manager, "install_binary", lambda path, commit: commit(lambda: writes.append("install")) or path)
     monkeypatch.setattr(cloudflared_manager, "binary_version", lambda path: "1")
     admin.writes = writes
@@ -336,21 +347,22 @@ def test_step_up_gives_a_sub_account_nothing_new(world, staff):  # noqa: F811
 
 def test_sub_account_without_two_step_confirms_with_the_password_every_time(world):
     client = _password("staff", STAFF)
-    clear = ("DELETE", "/api/admin/incoming")
-    assert _run(client, clear).status_code == 400
-    assert _run(client, clear, password="wrong").status_code == 403
+    delete = ("POST", "/api/admin/incoming/delete")
+    grant(client.cookies["pb_session"])  # 範圍授權不能代替
+    assert _run(client, delete).status_code == 422
+    assert _run(client, delete, password="wrong").status_code == 403
     assert world.writes == []
-    assert _run(client, clear, password=STAFF).status_code == 200
-    assert _run(client, clear).status_code == 400  # 上一次的密碼不算
+    assert _run(client, delete, password=STAFF).status_code == 200
+    assert _run(client, delete).status_code == 422  # 上一次的密碼不算
     own = {"username": "staff", "new_password": "changed-password-1"}
     assert _send(client, "PUT", "/api/admin/accounts/password", current_password=STAFF, **own).status_code == 200
 
 
 def test_sub_account_with_two_step_needs_the_code(world, staff):  # noqa: F811
-    clear = ("DELETE", "/api/admin/incoming")
-    assert _reason(_run(staff, clear, password=STAFF)) == (403, "step_up_required")
+    delete = ("POST", "/api/admin/incoming/delete")
+    assert _reason(_run(staff, delete, password=STAFF)) == (403, "step_up_required")
     assert world.writes == []
-    assert _run(staff, clear, password=STAFF, code=fresh_totp("staff", staff.secret)).status_code == 200
+    assert _run(staff, delete, password=STAFF, code=fresh_totp("staff", staff.secret)).status_code == 200
 
 
 # ── 撤銷 ──
@@ -489,23 +501,24 @@ def test_one_code_in_parallel_runs_only_one_operation(world):
     assert world.writes == ["delete_photos"]
 
 
-# ── 含敏感資料的備份與解密金鑰 ──
+# ── 備份與解密金鑰 ──
 
 DOWNLOAD = "/api/admin/backup/job/download"
 
 
-@pytest.fixture
-def backup_file(world, monkeypatch, tmp_path):
+@pytest.fixture(params=[False, True], ids=["event-data", "full-system"])
+def backup_file(request, world, monkeypatch, tmp_path):
+    """兩種備份的下載規則相同。"""
     path = tmp_path / "b.pbbak"
     path.write_bytes(b"encrypted")
     job = app_state.backup_jobs.ready_for("job", "admin")
-    job.path = path
+    job.path, job.include_sensitive = path, request.param
     monkeypatch.setattr(app_state.backup_jobs, "begin_download", lambda job: None)
     monkeypatch.setattr(app_state.backup_jobs, "end_download", lambda job: None)
     return job
 
 
-def test_sensitive_download_is_allowed_once_for_the_login_that_verified(world, backup_file):
+def test_download_is_allowed_once_for_the_login_that_verified(world, backup_file):
     device = _sign_in("admin", ADMIN, world.secret)
     grant(world.cookies["pb_session"])  # 範圍授權不能代替
     assert _reason(world.get(DOWNLOAD)) == (403, "step_up_required")
@@ -516,7 +529,7 @@ def test_sensitive_download_is_allowed_once_for_the_login_that_verified(world, b
     assert _reason(world.get(DOWNLOAD)) == (403, "step_up_required")
 
 
-def test_sensitive_download_permission_expires_and_fits_one_backup(world, backup_file, monkeypatch):
+def test_download_permission_expires_and_fits_one_backup(world, backup_file, monkeypatch):
     token = world.cookies["pb_session"]
     mfa_tickets.allow_download(token, "another-job", auth.session_identity(token))
     assert _reason(world.get(DOWNLOAD)) == (403, "step_up_required")
@@ -535,11 +548,6 @@ def test_two_downloads_at_once_use_the_permission_once(world, backup_file):
 
     with ThreadPoolExecutor(2) as pool:
         assert sorted(pool.map(download, tabs)) == [200, 403]
-
-
-def test_backup_without_sensitive_data_downloads_as_before(world, backup_file):
-    backup_file.include_sensitive = False
-    assert world.get(DOWNLOAD).content == b"encrypted"
 
 
 def test_key_is_only_given_after_verification(world):

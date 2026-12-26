@@ -89,7 +89,7 @@ def restart_service(fake):
 
 @pytest.mark.parametrize("provider", ["ngrok", "cloudflare"])
 def test_running_tunnel_comes_back_after_a_service_restart(fake, clock, provider):
-    tunnels.start(provider, 8123)
+    tunnels.start(provider, 8123, None)
     restart_service(fake)
     assert tunnels.status()["state"] == "retrying"
     tunnels.check()
@@ -99,7 +99,7 @@ def test_running_tunnel_comes_back_after_a_service_restart(fake, clock, provider
 
 
 def test_manually_stopped_tunnel_stays_stopped(fake, clock):
-    tunnels.start("ngrok", 8000)
+    tunnels.start("ngrok", 8000, None)
     tunnels.stop("ngrok")
     assert not config.TUNNEL_STATE_FILE.exists()
     restart_service(fake)
@@ -108,7 +108,7 @@ def test_manually_stopped_tunnel_stays_stopped(fake, clock):
 
 
 def test_restart_on_another_port_uses_the_new_port(fake, clock, monkeypatch):
-    tunnels.start("ngrok", 8000)
+    tunnels.start("ngrok", 8000, None)
     monkeypatch.setattr(tunnels.sys, "argv", ["uvicorn", "app.main:app", "--port", "9001"])
     restart_service(fake)
     tunnels.check()
@@ -124,7 +124,7 @@ def test_unreadable_state_file_does_not_start_anything(fake, clock, content):
 
 
 def test_unexpected_exit_retries_with_growing_delays_then_gives_up(fake, clock):
-    tunnels.start("cloudflare", 8000)
+    tunnels.start("cloudflare", 8000, None)
     fake.running["cloudflare"] = False
     fake.fail = cloudflared_manager.CloudflaredError("no network")
     tunnels.check()  # 發現中斷
@@ -148,13 +148,13 @@ def test_unexpected_exit_retries_with_growing_delays_then_gives_up(fake, clock):
     assert len(fake.starts) == 1 + len(config.TUNNEL_RETRY_DELAYS_SECONDS)
     # 手動啟動後恢復正常
     fake.fail = None
-    tunnels.start("cloudflare", 8000)
+    tunnels.start("cloudflare", 8000, None)
     status = tunnels.status()
     assert (status["state"], status["attempt"], status["last_error"]) == ("running", 0, None)
 
 
 def test_recovery_reports_a_changed_address_until_started_again(fake, clock):
-    tunnels.start("cloudflare", 8000)
+    tunnels.start("cloudflare", 8000, None)
     fake.running["cloudflare"] = False
     fake.url = "https://b.example.com"
     tunnels.check()
@@ -164,12 +164,12 @@ def test_recovery_reports_a_changed_address_until_started_again(fake, clock):
     restart_service(fake)
     tunnels.check()
     assert tunnels.status()["url_changed"] is True  # 網址沒有再變，但提醒還在
-    tunnels.start("cloudflare", 8000)
+    tunnels.start("cloudflare", 8000, None)
     assert tunnels.status()["url_changed"] is False
 
 
 def test_retry_count_resets_only_after_staying_up(fake, clock):
-    tunnels.start("ngrok", 8000)
+    tunnels.start("ngrok", 8000, None)
     for expected in (1, 2):  # 一啟動就斷：等待時間要繼續拉長
         fake.running["ngrok"] = False
         tunnels.check()
@@ -182,7 +182,7 @@ def test_retry_count_resets_only_after_staying_up(fake, clock):
 
 
 def test_stopping_while_waiting_cancels_the_retry(fake, clock):
-    tunnels.start("ngrok", 8000)
+    tunnels.start("ngrok", 8000, None)
     fake.running["ngrok"] = False
     tunnels.check()
     tunnels.stop("ngrok")
@@ -192,7 +192,7 @@ def test_stopping_while_waiting_cancels_the_retry(fake, clock):
 
 
 def test_lost_connection_is_shown_without_restarting_the_process(fake, clock):
-    tunnels.start("ngrok", 8000)
+    tunnels.start("ngrok", 8000, None)
     fake.connected = False
     tunnels.check()
     status = tunnels.status()
@@ -201,7 +201,7 @@ def test_lost_connection_is_shown_without_restarting_the_process(fake, clock):
 
 
 def test_temporary_address_warning_depends_on_the_settings(fake, clock):
-    tunnels.start("ngrok", 8000)
+    tunnels.start("ngrok", 8000, None)
     assert tunnels.status()["temporary"] is True
     connection_settings.save_ngrok_domain("photo.example.com")
     assert tunnels.status()["temporary"] is False
@@ -233,12 +233,12 @@ def test_only_one_operation_at_a_time(fake):
         release.wait(5)
 
     fake.on_start = slow
-    worker = threading.Thread(target=tunnels.start, args=("ngrok", 8000))
+    worker = threading.Thread(target=tunnels.start, args=("ngrok", 8000, None))
     worker.start()
     try:
         assert entered.wait(5)
         assert tunnels.status()["state"] == "starting"
-        for action in (lambda: tunnels.start("cloudflare", 8000), lambda: tunnels.stop("ngrok")):
+        for action in (lambda: tunnels.start("cloudflare", 8000, None), lambda: tunnels.stop("ngrok")):
             with pytest.raises(tunnels.TunnelError) as error:
                 action()
             assert error.value.status == 409
@@ -252,13 +252,13 @@ def test_only_one_operation_at_a_time(fake):
 def test_reset_during_start_does_not_leave_a_tunnel_running(fake):
     fake.on_start = lambda: tunnels.forget("ngrok")
     with pytest.raises(tunnels.TunnelError):
-        tunnels.start("ngrok", 8000)
+        tunnels.start("ngrok", 8000, None)
     assert not fake.running["ngrok"]
     assert tunnels.status()["state"] == "stopped" and not config.TUNNEL_STATE_FILE.exists()
 
 
 def test_restore_keeps_the_current_tunnel_not_the_one_in_the_backup(fake, monkeypatch, tmp_path):
-    tunnels.start("ngrok", 8000)
+    tunnels.start("ngrok", 8000, None)
     config.TUNNEL_STATE_FILE.write_text(json.dumps({"provider": "cloudflare", "port": 8000}))
     monkeypatch.setattr(auth, "init", lambda _path: None)
     monkeypatch.setattr(connection_settings, "reload_line_bot", lambda: False)

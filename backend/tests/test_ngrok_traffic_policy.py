@@ -270,7 +270,8 @@ class TrafficPolicyApiTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(connection_settings, "load_ngrok_token", return_value="tok"), \
                 patch.object(ngrok_manager, "start_tunnel") as start:
             with self.assertRaises(HTTPException) as ctx:
-                await ngrok_routes.start_ngrok(schemas.NgrokStartRequest(), req, pb_session=self.tokens["admin"])
+                await ngrok_routes.start_ngrok(
+                    schemas.NgrokStartRequest(), req, pb_session=self.tokens["admin"], permit=auth.SessionPermit(self.tokens["admin"]))
         self.assertEqual(ctx.exception.status_code, 400)
         start.assert_not_called()
 
@@ -280,7 +281,8 @@ class TrafficPolicyApiTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(connection_settings, "load_ngrok_token", return_value="tok"), \
                 patch.object(connection_settings, "load_ngrok_domain", return_value=None), \
                 patch.object(ngrok_manager, "start_tunnel", return_value="https://x.ngrok.app") as start:
-            res = await ngrok_routes.start_ngrok(schemas.NgrokStartRequest(), req, pb_session=self.tokens["admin"])
+            res = await ngrok_routes.start_ngrok(
+                    schemas.NgrokStartRequest(), req, pb_session=self.tokens["admin"], permit=auth.SessionPermit(self.tokens["admin"]))
         self.assertTrue(res["traffic_policy"])
         start.assert_called_once_with(8000, "tok", None, parse_policy(VALID))
 

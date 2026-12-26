@@ -143,6 +143,7 @@ async def set_photo_gallery_visibility(
     if filename not in await asyncio.get_running_loop().run_in_executor(None, photo_library.scan_incoming_names):
         raise HTTPException(status_code=404, detail=f"找不到照片: {filename}")
     site_settings.set_gallery_hidden(filename, request.hidden)
+    app_state.audit_note(hidden=request.hidden)
     return {"filename": filename, "gallery_hidden": request.hidden}
 
 
@@ -160,16 +161,19 @@ async def delete_incoming(filename: str, pb_session: Optional[str] = Cookie(defa
 @router.post(f"{config.API_ADMIN_PREFIX}/incoming/delete", tags=["Incoming"])
 async def delete_selected_incoming(
     request: schemas.PhotosDeleteRequest, pb_session: Optional[str] = Cookie(default=None),
+    verification: step_up.Confirmation = Depends(step_up.every_time),
 ) -> Dict[str, Any]:
-    """刪除選取的照片；已經被別人刪掉的略過。"""
-    web.require_auth(pb_session)
+    """刪除選取的照片，每次再次驗證；已經被別人刪掉的略過。"""
+    username = web.require_auth(pb_session)
     if not all(web.validate_filename_safety(name) for name in request.filenames):
         raise HTTPException(status_code=400, detail="無效的檔案名稱")
     existing = set(await asyncio.get_running_loop().run_in_executor(None, photo_library.scan_incoming_names))
-    deleted, failed = photo_library.delete_photos(
-        config.INCOMING_DIR / name for name in dict.fromkeys(request.filenames) if name in existing
-    )
+    paths = [config.INCOMING_DIR / name for name in dict.fromkeys(request.filenames) if name in existing]
+    permit = await verification.confirm(request.password, request.code)
+    async with web.sensitive_change(permit):
+        deleted, failed = photo_library.delete_photos(path for path in paths if path.exists())
     app_state.audit_note(count=len(deleted))
+    logger.warning("⚠ %s 批次刪除了 %d 張照片", username, len(deleted))
     await realtime.announce_deleted(len(deleted))
     return {"deleted": deleted, "errors": failed, "count": len(deleted)}
 
@@ -180,7 +184,7 @@ async def clear_incoming(
     verification: step_up.Confirmation = Depends(step_up.every_time),
 ) -> Dict[str, Any]:
     # 一次刪除所有照片與取件碼且無法復原：與備份還原一樣每次再次驗證
-    username = web.require_auth(pb_session)
+    username = web.require_super_admin(pb_session, "僅 admin 可清空所有照片")
     permit = await verification.confirm(body.password if body else None, body.code if body else "")
     # 不能使用的格式（HEIC 等）也是客人的照片，一起刪除
     formats = (*config.SUPPORTED_IMAGE_FORMATS, *config.UNSUPPORTED_MEDIA_FORMATS)
@@ -189,6 +193,7 @@ async def clear_incoming(
         deleted, failed = photo_library.delete_photos(
             path for path in list(config.INCOMING_DIR.iterdir()) if path.suffix.lower() in formats
         )
+    app_state.audit_note(count=len(deleted))
     logger.warning("⚠ %s 清空了所有照片（%d 張）", username, len(deleted))
     await realtime.announce_deleted(len(deleted))
     return {"deleted": deleted, "errors": failed, "count": len(deleted)}

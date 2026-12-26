@@ -49,11 +49,14 @@
         el('Status').textContent = state === 'running' ? runningText : t(`tunnel.state.${state}`);
         el('Checked').textContent = tunnelCheckedText();
         const warnings = _tunnel?.provider === provider ? tunnelWarnings() : [];
-        el('Notice').textContent = warnings.map(text => `⚠ ${text}`).join('\n');
-        el('Notice').classList.toggle('hidden', !warnings.length);
         const waiting = state === 'retrying' || state === 'failed';
+        const startable = !up && state !== 'stopping';
+        const notes = warnings.map(text => `⚠ ${text}`);
+        if (startable && !_logsIsSuperAdmin) notes.push(t('tunnel.adminOnly'));  // 伺服器端同樣限制
+        el('Notice').textContent = notes.join('\n');
+        el('Notice').classList.toggle('hidden', !notes.length);
         const startBtn = el('StartBtn'), stopBtn = el('StopBtn');
-        startBtn.classList.toggle('hidden', up || state === 'stopping');
+        startBtn.classList.toggle('hidden', !startable || !_logsIsSuperAdmin);
         stopBtn.classList.toggle('hidden', !(up || waiting || state === 'stopping'));
         if (_tunnelLocalAction) return;
         const busy = tunnelIsBusy(_tunnel?.state);

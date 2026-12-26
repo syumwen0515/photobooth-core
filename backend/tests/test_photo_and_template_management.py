@@ -10,8 +10,10 @@ from PIL import Image
 
 from app import auth, config, main, realtime, site_settings, template_store
 from app.services import template_service
+from mfa_helpers import operator_session, send_codes
 
 ADMIN = config.API_ADMIN_PREFIX
+PASSWORD = "admin-password-123"
 IDS = [f"tpl_{index:012x}" for index in range(3)]
 
 
@@ -19,11 +21,11 @@ IDS = [f"tpl_{index:012x}" for index in range(3)]
 def client(tmp_path, monkeypatch):
     auth._sessions.clear()
     monkeypatch.setattr(auth, "_ACCOUNTS_FILE", tmp_path / "accounts.json")
-    auth.add_account("admin", "admin-password-123")
+    auth.add_account("admin", PASSWORD)
     admin = TestClient(main.app)
-    admin.cookies.set(config.SESSION_COOKIE_NAME, auth.create_session("admin"))
+    admin.cookies.set(config.SESSION_COOKIE_NAME, operator_session())
     admin.headers["X-CSRF-Token"] = admin.get("/api/auth/csrf").json()["token"]
-    yield admin
+    yield send_codes(admin)
     auth._sessions.clear()
 
 
@@ -83,7 +85,7 @@ def test_selected_photos_are_deleted_and_announced_once(client, incoming, monkey
     for name in ("a.jpg", "b.jpg", "c.jpg"):
         (incoming / name).write_bytes(b"x")
     names = ["a.jpg", "c.jpg", "a.jpg", "already-gone.jpg"]
-    response = client.post(f"{ADMIN}/incoming/delete", json={"filenames": names})
+    response = client.post(f"{ADMIN}/incoming/delete", json={"filenames": names, "password": PASSWORD})
     assert response.json() == {"deleted": ["a.jpg", "c.jpg"], "errors": [], "count": 2}
     assert [path.name for path in incoming.iterdir()] == ["b.jpg"]
     assert sent == [{"type": "photos_deleted", "count": 2}]
@@ -94,7 +96,7 @@ def test_selected_photos_are_deleted_and_announced_once(client, incoming, monkey
 ])
 def test_bad_selection_deletes_nothing(client, incoming, names, status):
     (incoming / "b.jpg").write_bytes(b"x")
-    assert client.post(f"{ADMIN}/incoming/delete", json={"filenames": names}).status_code == status
+    assert client.post(f"{ADMIN}/incoming/delete", json={"filenames": names, "password": PASSWORD}).status_code == status
     assert (incoming / "b.jpg").exists()
 
 

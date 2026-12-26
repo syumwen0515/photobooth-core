@@ -29,11 +29,11 @@ def _photo_total(page):
     return page.request.get("/api/admin/incoming").json()["total"]
 
 
-def _save(page, button, path, verify=False):
+def _save(page, button, path):
+    """每次下載都要再次驗證。"""
     with page.expect_download(timeout=60_000) as download:
         page.click(button)
-        if verify:
-            confirm_again(page)
+        confirm_again(page)
     download.value.save_as(path)
     return path.read_bytes()
 
@@ -48,13 +48,13 @@ def test_backup_downloads_again_then_restores(new_page, tmp_path):
     page.wait_for_selector("#backupReady:visible")
 
     key_file, backup_file = tmp_path / "b.pbkey", tmp_path / "b.pbbak"
-    _save(page, "#backupKeyDownloadBtn", key_file, verify=True)
+    _save(page, "#backupKeyDownloadBtn", key_file)
     first = _save(page, "#backupDownloadBtn", backup_file)
     page.reload(wait_until="domcontentloaded")  # 重新整理後仍可以再下載一次
     assert _save(page, "#backupDownloadBtn", backup_file) == first
 
     page.click("#backupDeleteBtn")
-    page.click("#confirmAcceptBtn")
+    confirm_again(page)
     page.wait_for_selector("#backupReady", state="hidden")
 
     _upload_photo(page, "after.jpg")

@@ -3,6 +3,7 @@
 - 每個「方法 + 路由」都要登記在 ROUTES，並寫明由哪一個函式處理。沒有登記、換成別的函式、
   應該再次驗證卻沒有接上 step_up 的路由，一律拒絕。不從網址猜測敏感程度，公開功能也要登記。
 - 檢查放在比對路由之後：判斷依據是實際會執行的路由，不是請求自稱的內容。
+- 標示「每次」的路由只接上 step_up 不算驗證過：請求沒有真的通過再次驗證時，成功的回應不會送出，也沒有能用來寫入的 permit。
 - 路由裡原有的登入與權限檢查仍然保留，這裡是第二層。
 
 新增路由時在 ROUTES 加一行；docs/admin-api.md 的清單由 python -m app.route_security 產生。
@@ -31,6 +32,7 @@ NONE = ""
 EVERY = "every"    # 每次都要密碼與新的驗證碼
 SCOPED = "scoped"  # 同一範圍 10 分鐘內免重複
 FIELDS = "fields"  # 依送出的欄位採用最嚴格的分類
+DEPENDS = "depends"  # 依操作當下的實際狀態；什麼情況要驗證寫在 when，由路由判斷並在寫入時再確認
 TICKET = "ticket"  # 要有前一步取得的短效憑證
 
 
@@ -40,6 +42,7 @@ class Rule(NamedTuple):
     name: str
     check: str = NONE
     scope: str = ""
+    when: str = ""
     # 登入由路由自己檢查：頁面要轉到登入頁，WebSocket 要以關閉代碼說明原因
     own_login_check: bool = False
 
@@ -111,9 +114,10 @@ ROUTES: Dict[Tuple[str, str], Rule] = {
     ("GET", f"{_BACKUP}/status"): Rule(ADMIN, "backups.get_backup_status", "檢視備份狀態"),
     ("POST", _BACKUP): Rule(ADMIN, "backups.create_admin_backup", "建立備份", EVERY),
     ("GET", f"{_BACKUP}/{{job_id}}"): Rule(ADMIN, "backups.get_admin_backup_job", "查詢備份進度"),
-    ("DELETE", f"{_BACKUP}/{{job_id}}"): Rule(ADMIN, "backups.cancel_admin_backup", "取消或刪除備份"),
+    ("DELETE", f"{_BACKUP}/{{job_id}}"): Rule(
+        ADMIN, "backups.cancel_admin_backup", "取消或刪除備份", DEPENDS, when="刪除已建立的備份：每次；取消建立中的：不需要"),
     ("POST", f"{_BACKUP}/{{job_id}}/download"): Rule(
-        ADMIN, "backups.authorize_admin_backup_download", "授權下載含敏感資料的備份", EVERY),
+        ADMIN, "backups.authorize_admin_backup_download", "授權下載備份一次", EVERY),
     ("GET", f"{_BACKUP}/{{job_id}}/download"): Rule(ADMIN, "backups.download_admin_backup", "下載備份", TICKET),
     ("POST", f"{_BACKUP}/{{job_id}}/key"): Rule(ADMIN, "backups.download_admin_backup_key", "匯出備份解密金鑰", EVERY),
     ("GET", config.API_ADMIN_RESTORE_STATUS_ROUTE): Rule(ADMIN, "backups.get_restore_status", "檢視還原狀態"),
@@ -133,12 +137,13 @@ ROUTES: Dict[Tuple[str, str], Rule] = {
     ("PUT", f"{_ADMIN}/incoming/{{filename}}/gallery"): Rule(
         SESSION, "incoming.set_photo_gallery_visibility", "切換照片是否出現在公開相簿"),
     ("DELETE", f"{_ADMIN}/incoming/{{filename}}"): Rule(SESSION, "incoming.delete_incoming", "刪除一張照片"),
-    ("POST", f"{_ADMIN}/incoming/delete"): Rule(SESSION, "incoming.delete_selected_incoming", "批次刪除選取的照片"),
-    ("DELETE", f"{_ADMIN}/incoming"): Rule(SESSION, "incoming.clear_incoming", "清空照片", EVERY),
+    ("POST", f"{_ADMIN}/incoming/delete"): Rule(SESSION, "incoming.delete_selected_incoming", "批次刪除選取的照片", EVERY),
+    ("DELETE", f"{_ADMIN}/incoming"): Rule(ADMIN, "incoming.clear_incoming", "清空所有照片", EVERY),
     ("POST", f"{_ADMIN}/upload-incoming"): Rule(SESSION, "incoming.upload_incoming", "上傳照片"),
     ("POST", f"{_ADMIN}/open-incoming-folder"): Rule(SESSION, "incoming.open_incoming_folder", "在主機上開啟照片資料夾"),
     ("GET", f"{_ADMIN}/gallery-settings"): Rule(SESSION, "gallery.get_gallery_settings", "檢視公開相簿設定"),
-    ("POST", f"{_ADMIN}/gallery-settings"): Rule(SESSION, "gallery.update_gallery_settings", "修改公開相簿設定"),
+    ("POST", f"{_ADMIN}/gallery-settings"): Rule(
+        SESSION, "gallery.update_gallery_settings", "修改公開相簿設定", DEPENDS, when="由關閉改為開啟：僅 `admin`，每次；其他修改：不需要"),
 
     # ── 首頁、模板與自拍 ──
     ("POST", config.ADMIN_FAVICON_ROUTE): Rule(SESSION, "site.upload_favicon", "上傳網站圖示"),
@@ -173,7 +178,7 @@ ROUTES: Dict[Tuple[str, str], Rule] = {
     ("POST", f"{_ADMIN}/ngrok/traffic-policy/validate"): Rule(
         ADMIN, "ngrok.validate_ngrok_traffic_policy", "檢查 ngrok Traffic Policy 的內容"),
     ("PUT", f"{_ADMIN}/ngrok/traffic-policy"): Rule(ADMIN, "ngrok.save_ngrok_traffic_policy", "修改 ngrok Traffic Policy", EVERY),
-    ("POST", f"{_ADMIN}/ngrok/start"): Rule(SESSION, "ngrok.start_ngrok", "啟動 ngrok"),
+    ("POST", f"{_ADMIN}/ngrok/start"): Rule(ADMIN, "ngrok.start_ngrok", "啟動 ngrok", SCOPED, _CONNECTIONS),
     ("POST", f"{_ADMIN}/ngrok/stop"): Rule(SESSION, "ngrok.stop_ngrok", "停止 ngrok"),
     ("GET", f"{_ADMIN}/cloudflare/status"): Rule(SESSION, "cloudflare.get_cloudflare_status", "檢視 Cloudflare Tunnel 狀態"),
     ("POST", f"{_ADMIN}/cloudflare/config"): Rule(
@@ -182,7 +187,8 @@ ROUTES: Dict[Tuple[str, str], Rule] = {
         ADMIN, "cloudflare.clear_cloudflare_config", "清除 Cloudflare Tunnel 憑證", SCOPED, _CONNECTIONS),
     ("POST", f"{_ADMIN}/cloudflare/install"): Rule(
         ADMIN, "cloudflare.install_cloudflared", "下載 cloudflared", SCOPED, _CONNECTIONS),
-    ("POST", f"{_ADMIN}/cloudflare/start"): Rule(SESSION, "cloudflare.start_cloudflare", "啟動 Cloudflare Tunnel"),
+    ("POST", f"{_ADMIN}/cloudflare/start"): Rule(
+        ADMIN, "cloudflare.start_cloudflare", "啟動 Cloudflare Tunnel", SCOPED, _CONNECTIONS),
     ("POST", f"{_ADMIN}/cloudflare/stop"): Rule(SESSION, "cloudflare.stop_cloudflare", "停止 Cloudflare Tunnel"),
     ("GET", f"{_ADMIN}/line/config"): Rule(SESSION, "line.get_line_config", "檢視 LINE 狀態"),
     ("POST", f"{_ADMIN}/line/config"): Rule(ADMIN, "line.save_line_config", "儲存 LINE 憑證", SCOPED, _CONNECTIONS),
@@ -228,7 +234,7 @@ def problem(method: str, route: BaseRoute) -> Optional[str]:
     if rule.handler != _handler(route):
         return f"登記的處理函式是 {rule.handler}，實際是 {_handler(route)}"
     connected = _dependencies(route)
-    if rule.check in (EVERY, FIELDS) and step_up.every_time not in connected:
+    if rule.check in (EVERY, FIELDS, DEPENDS) and step_up.every_time not in connected:
         return "沒有接上每次再次驗證"
     if rule.check == SCOPED and step_up.within(rule.scope) not in connected:
         return f"沒有接上「{rule.scope}」範圍的再次驗證"
@@ -278,6 +284,28 @@ def _refusal(rule: Rule, connection: HTTPConnection) -> Optional[JSONResponse]:
     return None
 
 
+def _only_after_confirmation(scope: Dict[str, Any], send):
+    """每次驗證的操作：沒有真的通過再次驗證，就不送出成功的回應（例如金鑰）。正常不會發生，代表路由漏了 confirm()。"""
+    refused = False
+
+    async def checked(message) -> None:
+        nonlocal refused
+        if message["type"] == "http.response.start" and message["status"] < 400:
+            confirmation = scope.get("state", {}).get("confirmation")
+            if confirmation is None or not confirmation.confirmed:
+                refused = True
+                logger.error("✗ 已攔下 %s %s 的回應：沒有完成再次驗證", scope["method"], scope["path"])
+                await JSONResponse({"detail": "這個操作沒有完成再次驗證，已拒絕"}, status_code=403)(scope, _no_body, send)
+        if not refused:
+            await send(message)
+
+    return checked
+
+
+async def _no_body():
+    return {"type": "http.request", "body": b"", "more_body": False}
+
+
 class RouteSecurityMiddleware:
     """最內層的 middleware：HTTP 與 WebSocket 都在執行功能之前經過這裡。"""
 
@@ -298,14 +326,17 @@ class RouteSecurityMiddleware:
                 return
             await JSONResponse({"detail": "這個功能沒有登記安全分類，已拒絕"}, status_code=403)(scope, receive, send)
             return
-        refusal = None if websocket else _refusal(ROUTES[method, route.path], Request(scope))
+        rule = ROUTES[method, route.path]
+        refusal = None if websocket else _refusal(rule, Request(scope))
+        if rule.check == EVERY:
+            send = _only_after_confirmation(scope, send)
         await (refusal or self.app)(scope, receive, send)
 
 
 # ── 文件 ────────────────────────────────────────────────────
 
 _ACCESS_TEXT = {PUBLIC: "公開", PRE_LOGIN: "登入前", SESSION: "任何帳號", ADMIN: "僅 `admin`"}
-_CHECK_TEXT = {NONE: "—", EVERY: "每次", SCOPED: "10 分鐘", FIELDS: "依欄位", TICKET: "前一步的憑證"}
+_CHECK_TEXT = {NONE: "—", EVERY: "每次", SCOPED: "10 分鐘", FIELDS: "依欄位", DEPENDS: "依情況", TICKET: "前一步的憑證"}
 _SCOPE_TEXT = {"": "—", _ACCOUNTS: "帳號管理", _CONNECTIONS: "連線與防護設定"}
 
 
@@ -316,7 +347,7 @@ def table() -> str:
         if rule.access != PUBLIC:
             cells = (
                 method, f"`{path}`", rule.name, _ACCESS_TEXT[rule.access], "是" if rule.access in (SESSION, ADMIN) else "否",
-                _CHECK_TEXT[rule.check], _SCOPE_TEXT[rule.scope], "是" if needs_csrf(method, rule) else "否",
+                f"{_CHECK_TEXT[rule.check]}（{rule.when}）" if rule.when else _CHECK_TEXT[rule.check], _SCOPE_TEXT[rule.scope], "是" if needs_csrf(method, rule) else "否",
             )
             lines.append(f"| {' | '.join(cells)} |")
     return "\n".join(lines) + "\n"

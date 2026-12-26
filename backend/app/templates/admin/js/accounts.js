@@ -80,7 +80,9 @@
             document.getElementById('auditCard').classList.toggle('hidden', !isSuperAdmin);
             document.getElementById('ngrokPolicyCard').classList.toggle('hidden', !isSuperAdmin);
             document.getElementById('opsSettingsCard').classList.toggle('hidden', !isSuperAdmin);
+            document.getElementById('clearIncomingBtn').classList.toggle('hidden', !isSuperAdmin);
             _logsIsSuperAdmin = isSuperAdmin;
+            applyGalleryAccess();
             renderStats();
             renderServiceStates();
             document.getElementById('sidebarUser').textContent =

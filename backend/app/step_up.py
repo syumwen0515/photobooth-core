@@ -1,6 +1,7 @@
 """高風險操作的再次驗證（Step-up）：密碼，加上還沒用過的手機驗證碼。
 
 - 每次驗證：路由接上 every_time，每個請求都要附上密碼與新的驗證碼，通過後只能用在這一個請求。
+  只接上不算驗證過：confirm() 成功才會交出 ConfirmedPermit，沒有它就不能寫入，route_security 也不會送出成功的回應。
 - 範圍驗證：路由接上 within(範圍)。通過一次後 10 分鐘內，同一個登入在同一個範圍不必再驗證；操作不會延長期限。
 
 通過的紀錄只存在伺服器記憶體（mfa_tickets），不發給瀏覽器，也不採信請求中自稱已驗證的欄位。
@@ -62,21 +63,41 @@ async def check_second_factor(
 
 # ── 每次驗證 ────────────────────────────────────────────────
 
+class ConfirmedPermit(auth.SessionPermit):
+    """這個請求已通過再次驗證；只由 Confirmation 在驗證成功後建立。提交時仍要確認登入沒有被撤銷。"""
+
+    def __init__(self, permit: auth.SessionPermit) -> None:  # 沿用驗證當時的身分，不重新讀取
+        self.token, self.identity = permit.token, permit.identity
+
+
 class Confirmation:
-    """一個請求的再次驗證。permit 在請求開始時取得，confirm() 通過後才能用來寫入。"""
+    """一個請求的再次驗證。身分在請求開始時就固定；confirm() 通過後回傳的 permit 才能用來寫入。"""
 
     def __init__(self, permit: auth.SessionPermit, source: str) -> None:
-        self.permit = permit
+        self._login = permit
         self._source = source
+        self.confirmed = False
+
+    @property
+    def token(self) -> str:
+        return self._login.token
+
+    @property
+    def identity(self) -> auth.Identity:
+        return self._login.identity
+
+    def _passed(self) -> ConfirmedPermit:
+        self.confirmed = True
+        return ConfirmedPermit(self._login)
 
     async def confirm(
         self, password: Optional[str], code: str = "", then: Callable[[], Any] = lambda: None,
-    ) -> auth.SessionPermit:
+    ) -> ConfirmedPermit:
         """核對密碼與新的驗證碼。then 與「用掉驗證碼」一起完成。
 
         驗證碼只能用一次，所以能事先檢查的內容（欄位、狀態）要在呼叫之前檢查完。
         """
-        username = self.permit.identity.username
+        username = self.identity.username
         needs_code = mfa_accounts.is_enabled(username)
         if not needs_code and username == config.SUPER_ADMIN_USERNAME:
             # admin 沒有完成設定時無法登入，正常不會到這裡；不可退回只靠密碼
@@ -85,26 +106,39 @@ class Confirmation:
             raise StepUpRequired()  # 缺少第二步時先拒絕，不必先核對密碼
         await web.confirm_password(username, password)
         if needs_code:
-            await check_second_factor(self.permit, schemas.SecondFactorRequest(code=code), self._source, then)
+            await check_second_factor(self._login, schemas.SecondFactorRequest(code=code), self._source, then)
         else:
-            await in_thread(auth.commit, self.permit, lambda: None, then)
-        return self.permit
+            await in_thread(auth.commit, self._login, lambda: None, then)
+        return self._passed()
 
-    async def confirm_or_recover(self, body: schemas.MfaConfirmRequest) -> auth.SessionPermit:
+    async def confirm_or_recover(self, body: schemas.MfaConfirmRequest) -> ConfirmedPermit:
         """關閉、重設與重新產生復原碼：遺失手機時可改用復原碼。"""
-        username = self.permit.identity.username
+        username = self.identity.username
         if mfa_accounts.is_enabled(username):
             provided_recovery(body)
         await web.confirm_password(username, body.password)
-        await self.second_factor(body)
-        return self.permit
+        await check_second_factor(self._login, body, self._source)
+        return self._passed()
 
-    async def second_factor(self, body: schemas.SecondFactorRequest, then: Callable[[], Any] = lambda: None) -> None:
-        await check_second_factor(self.permit, body, self._source, then)
+    async def confirm_enrollment(self, body: schemas.MfaConfirmRequest) -> ConfirmedPermit:
+        """開啟或更換手機：還沒開啟，或剛用復原碼取得更換授權時，只需要密碼。"""
+        needs_code = mfa_accounts.is_enabled(self.identity.username) and not mfa_tickets.can_replace(self.token, self.identity)
+        if needs_code:
+            provided_recovery(body)
+        await web.confirm_password(self.identity.username, body.password)
+        if needs_code:
+            def allow_retry() -> None:
+                if not body.code:  # 中途放棄再重來時，不必再用掉一組復原碼
+                    mfa_tickets.grant_replacement(self.token, self.identity)
+
+            await check_second_factor(self._login, body, self._source, allow_retry)
+        return self._passed()
 
 
 async def every_time(request: Request, pb_session: Optional[str] = Cookie(default=None)) -> Confirmation:
-    return Confirmation(auth.SessionPermit(pb_session), source_of(request))
+    confirmation = Confirmation(auth.SessionPermit(pb_session), source_of(request))
+    request.state.confirmation = confirmation  # 送出回應前由 route_security 核對
+    return confirmation
 
 
 # ── 10 分鐘內免重複 ──────────────────────────────────────────

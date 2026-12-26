@@ -5,10 +5,12 @@ import logging
 import time
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, Cookie, HTTPException, Query, Request
+from fastapi import APIRouter, Cookie, Depends, HTTPException, Query, Request
 from fastapi.responses import Response
 
-from app import config, photo_library, rate_limits, request_security, schemas, site_settings, thumbnails, web
+from app import (
+    app_state, auth, config, photo_library, rate_limits, request_security, schemas, site_settings, step_up, thumbnails, web,
+)
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -95,18 +97,34 @@ async def get_gallery_settings(pb_session: Optional[str] = Cookie(default=None))
     return site_settings.load_gallery_config()
 
 
+def _opens_gallery(request: schemas.GallerySettingsRequest) -> bool:
+    return request.enabled and not site_settings.load_gallery_config().get("enabled", False)
+
+
 @router.post(f"{config.API_ADMIN_PREFIX}/gallery-settings", tags=["Gallery"])
 async def update_gallery_settings(
     request: schemas.GallerySettingsRequest,
     pb_session: Optional[str] = Cookie(default=None),
+    verification: step_up.Confirmation = Depends(step_up.every_time),
 ) -> Dict[str, str]:
-    web.require_auth(pb_session)
+    """由關閉改為開啟會公開所有照片：僅 admin，每次再次驗證。關閉與修改浮水印任何帳號都可以。"""
+    username = web.require_auth(pb_session)
     wm_text = web.check_length("浮水印文字", request.watermark_text.strip(), config.GALLERY_WATERMARK_MAX_LENGTH) \
         or config.GALLERY_CONFIG_DEFAULTS["watermark_text"]
-    current = site_settings.load_gallery_config()
-    watermark_changed = current.get("watermark_text") != wm_text
-    data = {"enabled": request.enabled, "watermark_text": wm_text}
-    site_settings.save_gallery_config(data)
+    opening = _opens_gallery(request)
+    if opening:
+        web.require_super_admin(pb_session, "僅 admin 可開啟公開相簿")
+        permit = await verification.confirm(request.password, request.code)
+    else:
+        permit = auth.SessionPermit(pb_session)
+    async with web.sensitive_change(permit):
+        if not opening and _opens_gallery(request):
+            raise HTTPException(status_code=409, detail="公開相簿剛剛被關閉，請重新整理後再修改")
+        watermark_changed = site_settings.load_gallery_config().get("watermark_text") != wm_text
+        site_settings.save_gallery_config({"enabled": request.enabled, "watermark_text": wm_text})
+    app_state.audit_note(enabled=request.enabled)
+    if opening:
+        logger.warning("⚠ %s 開啟了公開相簿", username)
     if watermark_changed:
         thumbnails.invalidate_public_thumbs()
     return {"message": "公開相簿設定已儲存"}
