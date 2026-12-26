@@ -188,15 +188,23 @@ async def add_security_headers(request: Request, call_next):
     return response
 
 
+def _under_prefix(path: str, prefixes: Tuple[str, ...]) -> bool:
+    return any(path == prefix or path.startswith(prefix + "/") for prefix in prefixes)
+
+
 async def private_no_store(request: Request, call_next):
-    """後台頁面與管理/登入 API 含個資與一次性 nonce：沒有自訂快取規則的回應一律 no-store。"""
+    """後台（個資與一次性 nonce）與取件（客人照片與取件碼）：沒有自訂快取規則的回應一律 no-store。
+
+    在這裡統一加上，404、422、429 與維護中的 503 才不會漏掉。
+    """
     response = await call_next(request)
+    if "cache-control" in response.headers:
+        return response
     path = request.url.path
-    if "cache-control" not in response.headers and (
-        path in config.ADMIN_PAGE_ROUTES
-        or any(path == prefix or path.startswith(prefix + "/") for prefix in config.PRIVATE_NO_STORE_PREFIXES)
-    ):
+    if path in config.ADMIN_PAGE_ROUTES or _under_prefix(path, config.PRIVATE_NO_STORE_PREFIXES):
         response.headers["Cache-Control"] = "no-store"
+    elif _under_prefix(path, config.PICKUP_NO_STORE_PREFIXES):
+        response.headers.update(config.PICKUP_NO_STORE_HEADERS)
     return response
 
 

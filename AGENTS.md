@@ -253,6 +253,7 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 
 | 日期 | 決策 | 原因 |
 |------|------|------|
+| 2026-12-26 | 取件頁與取件原圖由 `private_no_store` middleware 統一加上 `PICKUP_NO_STORE_HEADERS`，錯誤回應也包含在內；取件縮圖維持 `THUMB_CACHE_CONTROL` | 外部評估 SEC-01。原本沒有標明快取規則，由瀏覽器與代理自行決定；寫在路由裡會漏掉 429 與維護中的回應。縮圖的取捨見 `docs/security.md` |
 | 2026-12-26 | 後台以 `<body class="booting">` 先顯示載入畫面，`loadAccounts()` 成功或失敗後才顯示；CSS 在 10 秒後一律顯示，出錯時不會卡住 | 使用者提議載入畫面。原本選單先畫出全部頁面，程式執行後才藏起來，子帳號會看到不能用的頁面閃過 |
 | 2026-12-26 | README 只留簡介、快速開始、常見操作與故障排除；細節移到 `docs/`，歷史移到 `CHANGELOG.md` | 使用者同意。README 有 700 多行，同一件事寫在好幾處，互相矛盾也找不到要的內容 |
 | 2026-12-26 | 移除 `ENABLE_API_DOCS` 與 API 文件頁，清單寫在 `docs/api.md` | 使用者同意。文件頁需要外部腳本，會被 CSP 擋下，開啟後也是空白 |

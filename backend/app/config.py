@@ -474,6 +474,14 @@ THUMB_CACHE_CONTROL = "private, max-age=86400"     # 照片縮圖：只存在該
 TEMPLATE_CACHE_CONTROL = "private, max-age=3600"   # 模板預覽
 INCOMING_CACHE_CONTROL = "private, no-cache"       # 原始照片：私人快取，使用前以 ETag 確認
 PRIVATE_NO_STORE_PREFIXES = ("/api/admin", "/api/auth")  # 未自訂快取規則的回應一律 no-store
+# 取件頁與取件照片（含錯誤與暫停查詢的回應）：網址帶取件碼，瀏覽器與中間代理都不保存。
+# 取件縮圖自訂 THUMB_CACHE_CONTROL，不套用這項規則。
+PICKUP_NO_STORE_PREFIXES = ("/download", "/api/photo")
+PICKUP_NO_STORE_HEADERS = {
+    "Cache-Control": "private, no-store, max-age=0",
+    "Pragma": "no-cache",
+    "Expires": "0",
+}
 GZIP_MINIMUM_SIZE = 1024
 GZIP_EXCLUDED_CONTENT_TYPES = (
     "text/event-stream", "application/zip", "application/gzip", "application/x-gzip",
