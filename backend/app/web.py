@@ -1,15 +1,17 @@
 """路由共用的工具：登入與密碼確認、上傳讀取、HTML 頁面與靜態檔。"""
 
 import asyncio
+import contextlib
 import os
 import re
 from pathlib import Path
-from typing import Dict, Optional
+from typing import AsyncIterator, Dict, Optional
 
 from fastapi import HTTPException, UploadFile
+from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
 
-from app import auth, config, page_minify
+from app import account_lock, auth, config, page_minify
 
 
 class CachedStaticFiles(StaticFiles):
@@ -50,6 +52,45 @@ def require_auth(pb_session: Optional[str], *, touch: bool = True) -> str:
     if not username:
         raise HTTPException(status_code=401, detail="請先登入")
     return username
+
+
+def start_session(response: Response, identity: auth.Identity) -> str:
+    """登入完成：建立登入並寫入 Cookie，同時清掉登入途中的憑證。"""
+    token = auth.create_session(identity)
+    response.set_cookie(
+        key=config.SESSION_COOKIE_NAME, value=token, httponly=True, secure=config.SECURE_COOKIES,
+        samesite="lax", max_age=config.SESSION_COOKIE_MAX_AGE_SECONDS,
+    )
+    response.delete_cookie(config.MFA_COOKIE_NAME)
+    return token
+
+
+def set_login_ticket(response: Response, ticket: str) -> None:
+    response.set_cookie(
+        key=config.MFA_COOKIE_NAME, value=ticket, httponly=True, secure=config.SECURE_COOKIES,
+        samesite="strict", max_age=config.MFA_SETUP_SECONDS,
+    )
+
+
+@contextlib.asynccontextmanager
+async def sensitive_change(pb_session: Optional[str]) -> AsyncIterator[None]:
+    """敏感變更的寫入放在這裡面：持有帳號鎖並再次確認登入仍然有效。
+
+    改密碼、改 MFA 或在主機上重設也要取得同一個鎖，所以不會有「登入剛被撤銷，變更卻還是寫進去」的空檔。
+    裡面只放短時間的寫入；較久的工作（備份、還原、重置）只在這裡面啟動。不可在裡面再改帳號（鎖不能重複取得）。
+    """
+    pending = asyncio.get_running_loop().run_in_executor(None, account_lock.acquire)
+    try:
+        held = await asyncio.shield(pending)
+    except asyncio.CancelledError:
+        # 執行緒之後可能仍會取得鎖，要替它釋放
+        pending.add_done_callback(lambda done: None if done.exception() else account_lock.release(done.result()))
+        raise
+    try:
+        auth.session_identity(pb_session)
+        yield
+    finally:
+        account_lock.release(held)
 
 
 _html_cache: Dict[str, Optional[str]] = {}

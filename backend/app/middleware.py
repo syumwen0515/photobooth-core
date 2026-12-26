@@ -12,7 +12,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.routing import Match
 
-from app import app_state, auth, config, rate_limits, request_security, scan_guard, site_settings, storage_jobs, storage_space
+from app import app_state, auth, auth_errors, config, rate_limits, request_security, scan_guard, site_settings, storage_jobs, storage_space
 from app.request_limits import RequestBodyLimitMiddleware
 
 logger = logging.getLogger(__name__)
@@ -139,7 +139,7 @@ async def detect_scan_probes(request: Request, call_next):
     ip = rate_limits.rate_limit_key(request_security.get_client_ip(request))
     now = time.monotonic()
     # 已登入的管理員常和客人共用同一個 Wi-Fi IP：不計數，也不受別人觸發的封鎖影響
-    signed_in = bool(auth.validate_session(request.cookies.get(config.SESSION_COOKIE_NAME), touch=False))
+    signed_in = bool(auth.signed_in_user(request.cookies.get(config.SESSION_COOKIE_NAME)))
     if not signed_in and scan_guard.scan_is_blocked(ip, now):
         return scan_guard.scan_block_response(request, ip, now)
 
@@ -158,6 +158,14 @@ async def detect_scan_probes(request: Request, call_next):
             if scan_guard.record_not_found(ip, path, now):
                 return scan_guard.scan_block_response(request, ip, now)
     return response
+
+
+async def refuse_when_accounts_unavailable(request: Request, call_next):
+    """其他 middleware 檢查登入時遇到帳號資料讀不到：回 503，不當成已登入，也不變成 500。"""
+    try:
+        return await call_next(request)
+    except auth_errors.HANDLED as exc:
+        return auth_errors.response_for(exc)
 
 
 async def add_security_headers(request: Request, call_next):
@@ -226,7 +234,7 @@ def _audit_should_record(method: str, route_path: str, status: int, has_actor: b
         return False
     if method == "GET" and route_path not in config.AUDIT_GET_ROUTES:
         return False  # 一般檢視不記錄，只記下載備份、金鑰與日誌
-    if route_path == config.AUDIT_LOGIN_ROUTE and method == "POST":
+    if route_path in config.AUDIT_LOGIN_ROUTES and method == "POST":
         return status < 400 or status in (401, 403, 429)  # 登入成功、密碼錯誤、被暫停
     if not has_actor:
         return False  # 未登入的請求交給系統日誌與掃描偵測，不灌進操作紀錄
@@ -262,7 +270,7 @@ async def audit_admin_actions(request: Request, call_next):
     if not path.startswith(config.AUDIT_PATH_PREFIXES) or method in ("HEAD", "OPTIONS"):
         return await call_next(request)
     # 先記下操作者：登出、改密碼、還原後 Session 會失效
-    actor = auth.validate_session(request.cookies.get(config.SESSION_COOKIE_NAME), touch=False) or ""
+    actor = auth.signed_in_user(request.cookies.get(config.SESSION_COOKIE_NAME)) or ""
     has_session = bool(actor)
     note: Dict[str, Any] = {}
     token = app_state.audit_ctx.set(note)
@@ -322,6 +330,7 @@ def install(app: FastAPI) -> None:
         gate_customer_composite,
         protect_static_incoming,
         detect_scan_probes,
+        refuse_when_accounts_unavailable,
         add_security_headers,
         private_no_store,
         audit_admin_actions,

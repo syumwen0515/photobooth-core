@@ -95,6 +95,7 @@ backend/app/
 ├── environment.py   ← 讀取環境變數：收集所有錯誤後一次列出（ConfigurationError），可容忍的錯誤放進警告
 ├── routes/          ← API 與頁面路由，一個功能一個檔案（每個檔案提供 router）
 │   ├── pages.py  live.py  system.py        ← 頁面／WebSocket／狀態與健康檢查
+│   ├── mfa.py                              ← 兩步驟驗證：登入第二步、設定、更換與重設
 │   ├── accounts.py  settings.py  logs.py  reset.py  backups.py  ← 後台帳號、參數、日誌、重置、備份還原
 │   ├── site.py  gallery.py  incoming.py    ← 網站外觀與內容／公開相簿／拍攝照片
 │   ├── stats.py                            ← 活動統計／儲存空間狀態
@@ -110,7 +111,16 @@ backend/app/
 ├── request_security.py ← 客人真實 IP、可信代理、IP 白名單、Origin、CSRF
 ├── rate_limits.py   ← IP 速率限制（各用途分開計數）
 ├── scan_guard.py    ← 掃描探測偵測與暫時封鎖
-├── auth.py          ← 密碼雜湊（PBKDF2）、Session、帳號 CRUD
+├── auth.py          ← 密碼雜湊（PBKDF2）、Session、帳號 CRUD；寫入帳號一律經 `edit_accounts()`
+├── auth_errors.py   ← 帳號、鎖與 MFA 例外對應的 HTTP 回應（路由不必各自處理）
+├── account_lock.py  ← 跨程序的帳號檔案鎖（服務、伺服器指令與還原共用）
+├── private_dir.py  windows_acl.py ← 受保護資料夾：建立、讀寫與權限檢查（Linux／Windows）
+├── master_key.py    ← MFA 主金鑰與驗證器金鑰的加解密
+├── mfa_codes.py     ← 驗證碼、復原碼與設定授權碼的計算（不讀寫檔案）
+├── mfa_accounts.py  ← 開啟、驗證、更換、關閉與重設；所有會改變帳號的 MFA 規則
+├── mfa_limits.py    ← 錯誤次數限制與總覽的安全提醒
+├── mfa_tickets.py   ← 登入到一半的憑證、尚未確認的金鑰、復原碼換手機的授權
+├── hash_queue.py    ← 核對復原碼的背景執行緒（一次一個、限制排隊）
 │
 ├── photo_library.py ← 照片共用流程：publish()（取件碼 + 通知）、delete_photos()、列出檔案
 ├── photo_events.py  ← 新照片通知：同一張照片只通知後台一次
@@ -159,6 +169,7 @@ backend/app/
     ├── login.html
     ├── download.html
     ├── pickup.html  ← 網頁取件：輸入取件碼（/pickup → POST /api/pickup → /download/{code}）
+    ├── partials/mfa_setup.js ← 驗證器 QR code 與復原碼的顯示、下載（登入頁與後台共用）
     ├── partials/web_font.html ← 以腳本加入網頁字型（所有頁面共用）
     ├── partials/storage.html ← `window.pbStore`：瀏覽器禁止儲存時改放記憶體（所有頁面，須在其他腳本之前）
     ├── partials/public_theme.html ← 深淺色模式共用片段（/app、/pickup、/download、/login、封鎖頁）
@@ -241,7 +252,7 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 - Session 存在記憶體 dict `_sessions`，服務重啟後失效（設計如此）
 - 閒置 8 小時或最長 24 小時失效；只有經認證 HTTP 操作刷新閒置時間，WebSocket 和背景檢查不得刷新
 - 登出、改密碼、刪帳號或 Session 到期須終止相關 WebSocket；廣播前也需檢查 Session
-- Cookie 名稱從 config 的 `SESSION_COOKIE_NAME` 取得
+- Cookie 名稱從 config 的 `SESSION_COOKIE_NAME`（登入前另有 `MFA_COOKIE_NAME`）取得
 - `SECURE_COOKIES` 環境變數控制 Secure flag（ngrok HTTPS 環境需設 `true`）
 - 管理端可設定 IP 白名單（`ADMIN_ALLOWED_NETWORKS` 或後台「安全 → 存取限制」，讀值經 `setting("admin_allowed_networks")`）；狀態變更及登入須具備 Cookie 綁定的 CSRF token，若提供 Origin 亦須檢查。非瀏覽器客戶端先呼叫 `/api/auth/csrf`
 
@@ -253,6 +264,8 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 
 | 日期 | 決策 | 原因 |
 |------|------|------|
+| 2026-12-26 | 後台兩步驟驗證（TOTP）：`admin` 強制、子帳號自選；首次設定要有主機指令產生的授權碼；帳號以 `user_id` 與 `auth_version` 判斷登入是否仍有效；驗證器金鑰以 storage 外的主金鑰加密。規則見 `docs/security.md`「兩步驟驗證」 | 外部評估 SEC-02，使用者核定設計。沒有使用通行密鑰：它綁定網域，而後台可能從區域網路 IP、ngrok 或臨時網址開啟 |
+| 2026-12-26 | 敏感變更以 `web.sensitive_change()` 在帳號鎖內再確認一次登入 | 核對密碼要花時間，期間登入可能已被撤銷；不在鎖內確認，已撤銷的登入仍能完成變更 |
 | 2026-12-26 | 取件頁與取件原圖由 `private_no_store` middleware 統一加上 `PICKUP_NO_STORE_HEADERS`，錯誤回應也包含在內；取件縮圖維持 `THUMB_CACHE_CONTROL` | 外部評估 SEC-01。原本沒有標明快取規則，由瀏覽器與代理自行決定；寫在路由裡會漏掉 429 與維護中的回應。縮圖的取捨見 `docs/security.md` |
 | 2026-12-26 | 後台以 `<body class="booting">` 先顯示載入畫面，`loadAccounts()` 成功或失敗後才顯示；CSS 在 10 秒後一律顯示，出錯時不會卡住 | 使用者提議載入畫面。原本選單先畫出全部頁面，程式執行後才藏起來，子帳號會看到不能用的頁面閃過 |
 | 2026-12-26 | README 只留簡介、快速開始、常見操作與故障排除；細節移到 `docs/`，歷史移到 `CHANGELOG.md` | 使用者同意。README 有 700 多行，同一件事寫在好幾處，互相矛盾也找不到要的內容 |
@@ -426,6 +439,9 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 ## 安全性規則
 
 - **不得**使用 SHA-256 / MD5 / SHA-1 做密碼雜湊；必須用 `_hash_password_pbkdf2()`
+- **不得**在主金鑰、帳號檔或 MFA 資料有錯時當成「沒有開啟」而略過第二步；**不得**自動改寫權限或蓋掉讀不出來的主金鑰；**不得**在只有密碼時顯示設定金鑰，或提供產生授權碼的 API
+- **不得**繞過 `auth.edit_accounts()` 寫入帳號檔，或在新增的敏感操作省略 `web.sensitive_change()` — 伺服器指令與還原可能同時修改
+- **不得**在事件迴圈直接核對復原碼或設定授權碼 — 經 `hash_queue.run()`，並先檢查格式與錯誤次數
 - **不得**在取件碼或照片端點跳過速率限制（`check_code_rate_limit`）
 - **不得**讓取件與版型圖片共用同一個計數，或把 `public_rate_limit` 調回單一客人的尺度 — 場地 Wi-Fi 的客人共用一個 IP；防猜碼靠 `_pickup_fail_log` 的錯誤計數
 - **不得**直接 `manager.broadcast` 新照片 — 一律經 `photo_library.publish()`，否則後台會重複計數；日誌不得寫出取件碼
@@ -756,6 +772,15 @@ navigator.language               ← zh 開頭 → 'zh-TW'；其餘 → 'en'
 - **輪詢**（效能、日誌）只在該頁顯示時進行：用 `isPageActive('<id>')` 判斷，切頁時由 `onPageShown()` 觸發。
 - **總覽**從各頁已載入的資料彙整（`setOverview({...})`），不要為總覽另外打 API；唯一例外是 `/api/admin/storage-status`（沒有其他頁面載入這項資料）。
 - **手機版（≤760px）**：按鈕文字一律不換行；按鈕至少 44px 高、輸入框 16px 字（iPhone 點進去才不會放大畫面）；確認與改密碼視窗維持畫面置中（使用者不要底部彈出）。新增按鈕列時加上對應 class：標題列右側按鈕群 `.card-head-actions`（換到標題下方一排等寬）、一排按鈕 `.btn-row`（等寬平分）、單獨一顆 `.m-full`（撐滿）、文字＋按鈕並排 `.m-stack`（改上下排）、標籤＋欄位 `.field-row`（標籤在上）、兩欄表單 `.m-one-col`。`.card-actions` 在手機上會自動平分。改完用 375／390 寬截圖確認。
+
+---
+
+## 待辦：兩步驟驗證 PR 2
+
+需要使用者核定後才開始。
+
+- 重要操作的再次驗證（step-up），包含**下載含敏感資料的備份**與**匯出備份解密金鑰**
+- 為所有管理 API 分類並預設拒絕未分類的路由
 
 ---
 

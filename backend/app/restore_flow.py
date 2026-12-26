@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from fastapi import Request
 
 from app import (
-    app_state, auth, backup, cloudflared_manager, config, connection_settings, errors, lifecycle,
+    app_state, auth, backup, cloudflared_manager, config, connection_settings, errors, lifecycle, mfa_limits, mfa_tickets,
     ngrok_manager, ngrok_policy, persistence, photo_library, photo_stats, pickup_codes, realtime, request_security,
     settings_files, site_settings, template_store, thumbnails, tunnels,
 )
@@ -83,6 +83,8 @@ def _reload_state_after_restore() -> List[str]:
     # 帳號可能已改變：所有人重新登入
     auth._sessions.clear()
     auth._failed_logins.clear()
+    mfa_tickets.clear()
+    mfa_limits.clear()
     connection_settings.reload_line_bot()
     settings_files.check()
     tunnels.save()  # 備份當時的通道狀態不適用於現在：維持還原前正在執行（或沒有執行）的通道

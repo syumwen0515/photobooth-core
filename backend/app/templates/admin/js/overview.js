@@ -5,7 +5,7 @@
         photos: null, selfie: null, templates: null, templatesShown: null, ngrok: null, ngrokUrl: '', cloudflare: null, cloudflareUrl: '',
         tunnel: null, tunnelStale: false,
         line: null, lineWebhook: '', lineState: 'off', lineName: '', lineWarnings: [],
-        gallery: null, announcement: null, snow: null, proxyWarning: false, recent: null, storage: null, unsupported: null,
+        gallery: null, announcement: null, snow: null, proxyWarning: false, recent: null, storage: null, unsupported: null, mfa: null,
     };
     let _ovRenderQueued = false;
 
@@ -82,6 +82,14 @@
         'gallery_hidden.json': 'ov.warn.damagedHidden', 'photo_stats.json': 'ov.warn.damagedStats',
     };
 
+    function mfaWarnings() {
+        if (!_ov.mfa) return [];
+        const texts = _ov.mfa.alerts.map(alert => t(`ov.warn.mfa.${alert.name}`, alert.username));
+        if (_ov.mfa.key_unavailable) texts.unshift(t('ov.warn.mfaKey'));
+        if (_ov.mfa.low_recovery_codes) texts.push(t('ov.warn.mfaLow', _ov.mfa.recovery_codes_left));
+        return texts;
+    }
+
     function renderOverview() {
         const loading = t('ov.loading');
         const onOff = v => v === null ? loading : t(v ? 'ov.on' : 'ov.off');
@@ -131,6 +139,11 @@
             row.classList.add('ov-row-warn');
             attention.push(row);
         }
+        mfaWarnings().forEach(text => {
+            const row = _ovRow(text, t('ov.check'), 'accounts');
+            row.classList.add('ov-row-warn');
+            attention.push(row);
+        });
         tunnelWarnings().forEach(text => {
             const row = _ovRow(text, t('ov.check'), _ov.tunnel?.provider || 'ngrok');
             if (_ov.tunnelStale || !['running', 'stopped'].includes(_ov.tunnel?.state)) row.classList.add('ov-row-warn');
@@ -185,6 +198,7 @@
 
     async function refreshOverview() {
         renderOverview();
+        loadMfa();
         if (!_logsIsSuperAdmin) return;
         try {
             const res = await axios.get(AUDIT_API, { params: { limit: 5 } });

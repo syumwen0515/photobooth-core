@@ -12,16 +12,18 @@ def test_csrf_requires_token_and_rejects_untrusted_origin():
     auth._sessions.clear()
     rate_limits.login_request_log.clear()
     client = TestClient(main.app)
-    with patch.object(auth, "verify_credentials", return_value=True):
-        assert client.post("/api/auth/login", json={"username": "admin", "password": "x"}).status_code == 403
+    auth.create_session("staff")
+    staff = auth.identity_of(auth.find_account("staff"))
+    with patch.object(auth, "authenticate", return_value=staff):
+        assert client.post("/api/auth/login", json={"username": "staff", "password": "x"}).status_code == 403
         csrf = client.get("/api/auth/csrf").json()["token"]
         headers = {"X-CSRF-Token": csrf}
         assert client.post(
-            "/api/auth/login", json={"username": "admin", "password": "x"},
+            "/api/auth/login", json={"username": "staff", "password": "x"},
             headers={**headers, "Origin": "https://attacker.example"},
         ).status_code == 403
         response = client.post(
-            "/api/auth/login", json={"username": "admin", "password": "x"},
+            "/api/auth/login", json={"username": "staff", "password": "x"},
             headers={**headers, "Origin": "http://testserver"},
         )
         assert response.status_code == 200

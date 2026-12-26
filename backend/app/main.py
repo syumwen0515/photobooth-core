@@ -13,15 +13,15 @@ try:
 except ConfigurationError as exc:
     sys.exit(f"\n{exc}\n")  # 只顯示填錯的項目，不顯示程式錯誤訊息
 
-from app import lifecycle, middleware
+from app import auth_errors, lifecycle, middleware
 from app.routes import (
-    accounts, backups, cloudflare, gallery, incoming, line, live, logs, ngrok, pages, pickup, reset,
+    accounts, backups, cloudflare, gallery, incoming, line, live, logs, mfa, ngrok, pages, pickup, reset,
     selfie, settings, site, stats, system, templates, tunnel,
 )
 from app.web import CachedStaticFiles
 
 ROUTE_MODULES = (
-    pages, live, system, accounts, site, backups, gallery, incoming, tunnel, ngrok, cloudflare, line, pickup,
+    pages, live, system, accounts, mfa, site, backups, gallery, incoming, tunnel, ngrok, cloudflare, line, pickup,
     templates, selfie, settings, stats, logs, reset,
 )
 
@@ -37,6 +37,7 @@ def create_app() -> FastAPI:
         openapi_url=None,
         lifespan=lifecycle.lifespan,
     )
+    auth_errors.install(app)
     middleware.install(app)
     _mount_static(app)
     for module in ROUTE_MODULES:

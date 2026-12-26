@@ -174,6 +174,53 @@ INITIAL_ADMIN_PASSWORD = os.getenv("PB_INITIAL_ADMIN_PASSWORD", "").strip()
 INITIAL_ADMIN_PASSWORD_MIN_LENGTH = 12
 ACCOUNT_PASSWORD_MIN_LENGTH = 12
 
+# 兩步驟驗證（MFA）。規格的由來見 AGENTS.md 決策表與 docs/security.md，這些數值刻意不開放在後台調整。
+# 主金鑰、設定授權碼與帳號鎖檔放在這個資料夾：必須在 storage 之外，才不會和加密後的內容一起進備份
+MFA_SECRETS_DIR = Path(os.path.abspath(
+    os.getenv("MFA_SECRETS_DIR", "").strip() or STORAGE_DIR.resolve().parent / ".photobooth-secrets"
+))
+if MFA_SECRETS_DIR.resolve().is_relative_to(STORAGE_DIR.resolve()):
+    _env.problems.append("MFA_SECRETS_DIR 不可放在 storage 裡面，否則主金鑰會和加密後的資料一起進備份")
+MFA_KEY_FILE_NAME = "mfa-master-key.json"
+MFA_SETUP_CODE_FILE_NAME = "admin-setup-code.json"
+MFA_LOCK_FILE_NAME = "accounts.lock"
+MFA_TEMP_FILE_PREFIX = ".new-"
+MFA_SECRET_FILE_MAX_BYTES = 64 * 1024
+MFA_KEY_FORMAT_VERSION = 1
+MFA_KEY_BYTES = 32              # AES-256
+MFA_KEY_NONCE_BYTES = 12
+ACCOUNT_LOCK_TIMEOUT_SECONDS = 5.0
+ACCOUNT_LOCK_POLL_SECONDS = 0.02
+ACCOUNT_FILE_RETRIES = 50 if os.name == "nt" else 1  # Windows：檔案正被另一個程序讀取或替換時稍等再試
+ACCOUNT_FILE_RETRY_SECONDS = 0.02
+MFA_TOTP_PERIOD_SECONDS = 30
+MFA_TOTP_DIGITS = 6
+MFA_TOTP_SECRET_BYTES = 20      # 160 位元，與 HMAC-SHA1 的輸出一樣長
+MFA_CODE_HASH_VERSION = 1
+MFA_CODE_HASH_BYTES = 32
+MFA_CODE_SALT_BYTES = 16
+MFA_ISSUER = "PhotoBooth"
+MFA_CODE_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"  # 32 個字元，沒有容易混淆的 I L O U
+MFA_RECOVERY_CODE_COUNT = 10
+MFA_RECOVERY_CODE_LENGTH = 10   # 32^10 = 2^50
+MFA_SETUP_CODE_LENGTH = 12      # 32^12 = 2^60
+MFA_CODE_HASH_ITERATIONS = 600_000
+MFA_CODE_HASH_MAX_WAITING = 4   # 復原碼一次只核對一個，最多再讓這麼多個請求排隊
+MFA_PENDING_SECONDS = 5 * 60         # 密碼正確後，輸入驗證碼的期限
+MFA_SETUP_SECONDS = 15 * 60          # 設定授權碼與「設定專用」憑證的期限
+MFA_ENROLLMENT_SECONDS = 10 * 60     # 後台設定或更換手機時，尚未確認的金鑰保留多久
+MFA_RECOVERY_GRANT_SECONDS = 15 * 60  # 使用復原碼後，可以更換手機一次的期限
+MFA_ATTEMPT_LIMIT = 5                # 同一來源輸錯幾次就暫停
+MFA_ATTEMPT_PAUSE_SECONDS = 10 * 60
+MFA_ACCOUNT_WINDOW_SECONDS = 60 * 60  # 同一帳號（所有來源合計）的計算時間與暫停時間
+MFA_TOTP_ACCOUNT_LIMIT = 10
+MFA_RECOVERY_ACCOUNT_LIMIT = 100
+MFA_SETUP_CODE_TOTAL_LIMIT = 20       # 同一組授權碼累計輸錯幾次就作廢
+MFA_ALERT_SECONDS = 24 * 60 * 60      # 總覽的安全提醒保留多久
+MFA_LOW_RECOVERY_CODES = 3
+MFA_COOKIE_NAME = "pb_mfa"
+SESSION_CHECK_INTERVAL_SECONDS = 2.0  # 檢查閒置 WebSocket 的登入是否仍有效
+
 # ngrok 設定（無法取得實際監聽 port 時的備援值）
 NGROK_DEFAULT_PORT = _env.integer("PORT", 8000, 1, 65535)
 
@@ -612,7 +659,10 @@ AUDIT_BLOCKED_LOGIN_INTERVAL_SECONDS = 60.0
 AUDIT_VIEW_DEFAULT_LIMIT = 100
 AUDIT_VIEW_MAX_LIMIT = 500
 AUDIT_VIEW_QUERY_MAX_LENGTH = 100
-AUDIT_LOGIN_ROUTE = f"{API_AUTH_PREFIX}/login"
+AUDIT_LOGIN_ROUTES = frozenset({
+    f"{API_AUTH_PREFIX}/login", f"{API_AUTH_PREFIX}/mfa/verify", f"{API_AUTH_PREFIX}/mfa/setup-code",
+    f"{API_AUTH_PREFIX}/mfa/setup/confirm",
+})
 # 紀錄範圍：/api/admin 與 /api/auth 底下會改變狀態的請求，加上下列會帶走資料的 GET
 AUDIT_PATH_PREFIXES = (API_ADMIN_PREFIX + "/", API_AUTH_PREFIX + "/")
 AUDIT_GET_ROUTES = frozenset({
@@ -632,6 +682,16 @@ AUDIT_SKIP_STATUS = frozenset({503})
 AUDIT_ACTION_LABELS = {
     ("POST", f"{API_AUTH_PREFIX}/login"): ("登入", "Sign in"),
     ("POST", f"{API_AUTH_PREFIX}/logout"): ("登出", "Sign out"),
+    ("POST", f"{API_AUTH_PREFIX}/mfa/verify"): ("登入（第二步）", "Sign in (step 2)"),
+    ("POST", f"{API_AUTH_PREFIX}/mfa/cancel"): ("取消登入", "Cancel sign-in"),
+    ("POST", f"{API_AUTH_PREFIX}/mfa/setup-code"): ("輸入設定授權碼", "Enter setup code"),
+    ("POST", f"{API_AUTH_PREFIX}/mfa/setup"): ("取得兩步驟驗證設定", "Load two-step setup"),
+    ("POST", f"{API_AUTH_PREFIX}/mfa/setup/confirm"): ("首次設定兩步驟驗證", "Set up two-step verification"),
+    ("POST", f"{API_ADMIN_PREFIX}/mfa/enroll"): ("開始設定驗證器", "Start authenticator setup"),
+    ("POST", f"{API_ADMIN_PREFIX}/mfa/enroll/confirm"): ("開啟或更換驗證器", "Turn on or replace authenticator"),
+    ("POST", f"{API_ADMIN_PREFIX}/mfa/recovery-codes"): ("重新產生復原碼", "Regenerate recovery codes"),
+    ("POST", f"{API_ADMIN_PREFIX}/mfa/disable"): ("關閉兩步驟驗證", "Turn off two-step verification"),
+    ("POST", f"{API_ADMIN_PREFIX}/mfa/reset"): ("重設兩步驟驗證", "Reset two-step verification"),
     ("POST", f"{API_ADMIN_PREFIX}/accounts"): ("新增帳號", "Add account"),
     ("PUT", f"{API_ADMIN_PREFIX}/accounts/password"): ("修改密碼", "Change password"),
     ("DELETE", f"{API_ADMIN_PREFIX}/accounts"): ("刪除帳號", "Delete account"),

@@ -4,12 +4,14 @@ import asyncio
 import hashlib
 import hmac
 import secrets
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional, Tuple
 
 from fastapi import APIRouter, Cookie, HTTPException, Request
 from fastapi.responses import Response
 
-from app import app_state, auth, config, rate_limits, realtime, request_security, schemas, web
+from app import (
+    app_state, auth, config, mfa_accounts, mfa_tickets, private_dir, rate_limits, realtime, request_security, schemas, web,
+)
 
 router = APIRouter()
 
@@ -39,18 +41,22 @@ async def login(body: schemas.LoginRequest, http_request: Request, response: Res
     if auth.is_account_locked(body.username, scope):
         raise HTTPException(status_code=429, detail="登入嘗試次數過多，請稍後再試")
     loop = asyncio.get_running_loop()
+    # 受保護資料夾不能使用時，帳號鎖不可信任：不論帳號有沒有開啟 MFA 都不能登入
+    if problem := await loop.run_in_executor(None, mfa_accounts.storage_problem):
+        raise private_dir.PrivateDirError(problem)
     # PBKDF2 為 CPU 密集，不可在事件迴圈內直接執行
-    if not await loop.run_in_executor(None, auth.verify_credentials, body.username, body.password, scope):
+    identity = await loop.run_in_executor(None, auth.authenticate, body.username, body.password, scope)
+    if identity is None:
         raise HTTPException(status_code=401, detail="帳號或密碼錯誤")
-    token = auth.create_session(body.username)
-    response.set_cookie(
-        key=config.SESSION_COOKIE_NAME,
-        value=token,
-        httponly=True,
-        secure=config.SECURE_COOKIES,
-        samesite="lax",
-        max_age=config.SESSION_COOKIE_MAX_AGE_SECONDS,
-    )
+    account = auth.find_account(identity.username)
+    if account is None or auth.identity_of(account) != identity:
+        raise HTTPException(status_code=401, detail="帳號或密碼錯誤")
+    if account.get("mfa") or identity.username == config.SUPER_ADMIN_USERNAME:
+        stage = mfa_tickets.VERIFY if account.get("mfa") else mfa_tickets.SETUP_CODE
+        web.set_login_ticket(response, mfa_tickets.start_login(stage, identity))
+        app_state.audit_note(result="密碼正確，等待第二步")
+        return {"message": "請繼續第二步", "mfa": stage}
+    web.start_session(response, identity)
     return {"message": "登入成功", "username": body.username}
 
 
@@ -58,6 +64,7 @@ async def login(body: schemas.LoginRequest, http_request: Request, response: Res
 async def logout(response: Response, pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, str]:
     if pb_session:
         auth.destroy_session(pb_session)
+        mfa_tickets.forget_session(pb_session)
         await realtime.manager.disconnect_session(pb_session)
     response.delete_cookie(key=config.SESSION_COOKIE_NAME)
     # 共用電腦上登出後，瀏覽器快取裡的照片縮圖也一併清掉（僅 HTTPS / localhost 生效）
@@ -75,14 +82,22 @@ async def get_me(pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, 
     return {"username": username}
 
 
+async def _change(function: Callable[..., Tuple[bool, str]], *args: Any) -> Tuple[bool, str]:
+    """改帳號要計算 PBKDF2 並等待檔案鎖，不可在事件迴圈內直接執行。"""
+    return await asyncio.get_running_loop().run_in_executor(None, function, *args)
+
+
 @router.get(f"{config.API_ADMIN_PREFIX}/accounts", tags=["Accounts"])
 async def list_accounts(pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, Any]:
     username = web.require_auth(pb_session)
-    return {
+    result: Dict[str, Any] = {
         "accounts": auth.get_accounts(),
         "current": username,
         "super_admin": config.SUPER_ADMIN_USERNAME,
     }
+    if username == config.SUPER_ADMIN_USERNAME:  # 哪個帳號沒有開啟 MFA 是攻擊者想知道的資訊，只給 admin
+        result["mfa_enabled"] = [name for name in result["accounts"] if mfa_accounts.is_enabled(name)]
+    return result
 
 
 @router.post(f"{config.API_ADMIN_PREFIX}/accounts", tags=["Accounts"])
@@ -90,7 +105,7 @@ async def add_account(request: schemas.AddAccountRequest, pb_session: Optional[s
     # 只有 admin 能新增帳號：一般帳號被盜用時，不能藉此建立後門帳號
     web.require_super_admin(pb_session, "僅 admin 可新增帳號")
     app_state.audit_note(username=request.username)
-    ok, msg = auth.add_account(request.username, request.password)
+    ok, msg = await _change(auth.add_account, request.username, request.password, auth.session_identity(pb_session))
     if not ok:
         raise HTTPException(status_code=400, detail=msg)
     return {"message": msg}
@@ -105,7 +120,7 @@ async def change_password(request: schemas.ChangePasswordRequest, pb_session: Op
     if operator != config.SUPER_ADMIN_USERNAME and operator != username:
         raise HTTPException(status_code=403, detail="只能修改自己的密碼")
     await web.confirm_password(operator, request.current_password)
-    ok, msg = auth.change_password(username, request.new_password)
+    ok, msg = await _change(auth.change_password, username, request.new_password, auth.session_identity(pb_session))
     if not ok:
         raise HTTPException(status_code=400, detail=msg)
     await realtime.manager.disconnect_user(username)
@@ -120,7 +135,7 @@ async def delete_account(username: str, pb_session: Optional[str] = Cookie(defau
         raise HTTPException(status_code=403, detail="僅 admin 可刪除帳號")
     if username == config.SUPER_ADMIN_USERNAME:
         raise HTTPException(status_code=403, detail="無法刪除最高管理者帳號")
-    ok, msg = auth.delete_account(username)
+    ok, msg = await _change(auth.delete_account, username, auth.session_identity(pb_session))
     if not ok:
         raise HTTPException(status_code=400, detail=msg)
     await realtime.manager.disconnect_user(username)

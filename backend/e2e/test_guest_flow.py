@@ -4,7 +4,7 @@ import io
 import re
 
 import pytest
-from conftest import ADMIN_PASSWORD, _template_png
+from conftest import _template_png, api_log_in
 from PIL import Image
 from playwright.sync_api import expect
 
@@ -23,10 +23,7 @@ def admin_api(selfie_event, browser, server):
     """整個檔案共用一次登入，避免碰到登入次數限制。"""
     context = browser.new_context(base_url=server)
     api = context.request
-    headers = {"X-CSRF-Token": api.get("/api/auth/csrf").json()["token"]}
-    login = api.post("/api/auth/login", data={"username": "admin", "password": ADMIN_PASSWORD}, headers=headers)
-    assert login.ok, login.text()
-    yield api, {"X-CSRF-Token": api.get("/api/auth/csrf").json()["token"]}
+    yield api, api_log_in(api, server)
     context.close()
 
 

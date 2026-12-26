@@ -1,4 +1,5 @@
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -10,8 +11,9 @@ import time
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from typing import Any, BinaryIO, Callable, Optional
+from typing import Any, BinaryIO, Callable, ContextManager, Optional
 
+from app import account_lock, auth, config, mfa_accounts, private_dir
 from app.backup_crypto import (
     BackupKeyError,
     EncryptingWriter,
@@ -20,7 +22,7 @@ from app.backup_crypto import (
     new_backup_key,
 )
 from app.config import BACKUP_KEY_FILE_EXTENSION, BACKUP_SENSITIVE_FILES, STORAGE_DIR
-from app.persistence import DAMAGED_DIR_NAME
+from app.persistence import DAMAGED_DIR_NAME, atomic_write_json
 
 _MANIFEST_PATH = ".photobooth-backup/manifest.json"
 _FORMAT_VERSION = 1
@@ -475,6 +477,31 @@ def delete_pre_restore_dir(name: str, storage_dir: Path = STORAGE_DIR) -> None:
     shutil.rmtree(target)
 
 
+def _accounts_locked() -> ContextManager[None]:
+    """合併帳號到替換完成之間不可有其他程序改帳號。
+
+    受保護資料夾還不存在時（在新主機上先還原、再啟動服務），任何程序都還不能改帳號，不需要鎖。
+    """
+    return account_lock.hold() if os.path.lexists(private_dir.path()) else contextlib.nullcontext()
+
+
+def _merge_accounts(current_file: Path, restored_file: Path) -> None:
+    """還原舊備份不能關閉現在的 MFA，也不能讓以前的登入或設定授權碼重新生效。"""
+    if os.path.lexists(private_dir.path()):
+        mfa_accounts.delete_setup_code()
+    if not restored_file.is_file():
+        return
+    try:
+        restored = auth.parse_accounts(restored_file.read_bytes())
+    except auth.AccountsUnavailableError:
+        return  # 原樣放回，之後載入時會拒絕登入並說明原因
+    try:
+        current = auth.parse_accounts(current_file.read_bytes())
+    except (OSError, auth.AccountsUnavailableError):
+        current = []  # 目前的帳號檔遺失或損壞，正是需要還原的情況
+    atomic_write_json(restored_file, auth.merge_restored_accounts(current, restored))
+
+
 def _restore_archive(archive_path: Path, storage_dir: Path) -> Path | None:
     storage_dir.parent.mkdir(parents=True, exist_ok=True)
     if problem := restore_location_problem(storage_dir):
@@ -520,7 +547,12 @@ def _restore_archive(archive_path: Path, storage_dir: Path) -> Path | None:
                     shutil.copy2(current, temporary_dir / name)
                     os.chmod(temporary_dir / name, 0o600)
 
-        old_moved = _swap_storage(storage_dir, temporary_dir, previous_dir)
+        try:
+            with _accounts_locked():
+                _merge_accounts(storage_dir / config.ACCOUNTS_FILE.name, temporary_dir / config.ACCOUNTS_FILE.name)
+                old_moved = _swap_storage(storage_dir, temporary_dir, previous_dir)
+        except (private_dir.PrivateDirError, account_lock.AccountLockError) as exc:
+            raise ValueError(f"無法安全更新帳號資料，沒有還原：{exc}") from exc
         return previous_dir if old_moved else None
     finally:
         if temporary_dir.exists():

@@ -76,6 +76,7 @@
         initPhotoSelect();
         initPhotoDrop();
         document.getElementById('clearIncomingBtn').addEventListener('click', clearIncoming);
+        initMfa();
         bindLoadingAction('addAccountBtn', 'accounts.add', addAccount);
         document.getElementById('resetBtn').addEventListener('click', resetSystem);
         document.getElementById('backupCreateBtn').addEventListener('click', createBackup);
@@ -115,6 +116,7 @@
 
         // 按鈕都能按之後才開始讀取：讀取很慢或卡住時，已經讀到的部分仍可操作
         loadAccounts();  // 有結果後才顯示後台，所以最先讀取
+        loadMfa();
         loadIncoming();
         loadGallerySettings();
         loadSelfieSettings();

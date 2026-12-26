@@ -1,4 +1,21 @@
     <section id="page-accounts" class="admin-page" data-page="accounts" data-group="security">
+        <!-- ▸ 自己的兩步驟驗證 -->
+        <div id="mfaCard" class="wa-card">
+            <div class="card-head">
+                <div class="card-title-group">
+                    <span class="card-title" data-i18n="mfa.title">兩步驟驗證</span>
+                    <span id="mfaStatus" class="card-desc" role="status"></span>
+                </div>
+            </div>
+            <div class="px-5 pb-5 pt-4 space-y-3">
+                <p id="mfaGrant" class="text-sm font-light hidden" data-i18n="mfa.grant"></p>
+                <div class="mfa-actions">
+                    <button id="mfaDisableBtn" type="button" class="btn-danger hidden" data-i18n="mfa.disable">關閉</button>
+                    <button id="mfaRegenerateBtn" type="button" class="btn-secondary hidden" data-i18n="mfa.regenerate">重新產生復原碼</button>
+                    <button id="mfaEnrollBtn" type="button" class="btn-primary hidden"></button>
+                </div>
+            </div>
+        </div>
         <!-- ▸ 帳號管理 -->
         <div id="accountsCard" class="wa-card">
             <div class="card-head">
