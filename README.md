@@ -19,7 +19,7 @@ Ubuntu 24.04、Debian 13 或更新的版本可直接安裝：
 ```bash
 sudo apt update
 sudo apt install git python3 python3-venv python3-pip fonts-noto-cjk
-git clone -b production-readiness/hardening https://github.com/syumwen0515/photobooth-core.git
+git clone https://github.com/syumwen0515/photobooth-core.git
 cd photobooth-core
 ./start.sh
 ```
