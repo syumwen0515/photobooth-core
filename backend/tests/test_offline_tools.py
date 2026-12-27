@@ -253,7 +253,7 @@ def test_overwrite_only_replaces_a_verified_plain_backup(used):
     _existing(root)
     out = root / "out"
     names = [*_damaged_copies(out), "old.pbbak", "old.pbkey", "notes.txt", "key-copy.json"]
-    (out / "notes.txt").write_text("不是備份")
+    (out / "notes.txt").write_text("不是備份", encoding="utf-8")
     (out / "key-copy.json").write_bytes((root / "private" / config.MFA_KEY_FILE_NAME).read_bytes())  # 另外保存的主金鑰
     kept = _content(out)
     for name in names:

@@ -278,13 +278,16 @@ def create_backup(
 
 def _verify_replaceable(path: Path) -> backup_outputs.Fingerprint:
     """確認既有的檔案是完整的未加密備份（逐一比對 SHA-256），回傳它的識別資料；其他任何檔案都拋出 ValueError。"""
-    if not stat.S_ISREG(os.lstat(path).st_mode):
+    # 識別資料一律用路徑取得：Windows 上從已開啟的檔案與從路徑查到的時間可能不同，混用會誤判成被改過
+    listed = os.lstat(path)
+    if not stat.S_ISREG(listed.st_mode):
         raise ValueError(f"{path} 不是一般檔案，不會覆蓋")
     if is_encrypted_file(path):  # 取代後，原本的金鑰檔就沒有對應的備份
         raise ValueError(f"{path} 是加密備份，不會覆蓋")
     try:
         with path.open("rb") as source:
-            verified = backup_outputs.fingerprint(os.fstat(source.fileno()))
+            if not os.path.samestat(os.fstat(source.fileno()), listed):
+                raise ValueError("驗證前被換成別的檔案")
             if source.read(4) != b"PK\x03\x04":
                 raise ValueError("不是備份檔")
             with zipfile.ZipFile(source) as archive:
@@ -298,7 +301,7 @@ def _verify_replaceable(path: Path) -> backup_outputs.Fingerprint:
                         raise ValueError(f"備份檔案驗證失敗: {name}")
     except (ValueError, RuntimeError, EOFError, zipfile.BadZipFile, zlib.error) as exc:
         raise ValueError(f"{path} 不是完整的未加密備份，不會覆蓋（{exc}）") from exc
-    return verified
+    return backup_outputs.fingerprint(listed)
 
 
 # Windows 上「\\」是路徑分隔、「:」代表磁碟機或資料流；在 Linux 是合法檔名（例如相機的 IMG 12:30.jpg）
