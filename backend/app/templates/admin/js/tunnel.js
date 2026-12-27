@@ -2,6 +2,7 @@
     // 外網通道共用狀態：ngrok 與 Cloudflare 卡片、總覽、平板網址都看這份
     // ═══════════════════════════════════════════════
     const TUNNEL_LABELS = { ngrok: 'ngrok', cloudflare: 'Cloudflare Tunnel' };
+    const BLOCKED_WITH_REASON = ['unconfirmed', 'crashed', 'upgraded', 'reused'];  // 沒有自動恢復，而且不是因為改過設定
     const TUNNEL_POLL_MS = 30000;
     const TUNNEL_POLL_BUSY_MS = 5000;  // 啟動中、重試中等會自己變化的狀態
     let _tunnel = null;                // 最近一次 /tunnel/status 的結果
@@ -34,12 +35,13 @@
                 + (tunnel.save_problem ? t('tunnel.reason', t(`tunnel.disk.${tunnel.save_problem}`)) : ''));
         }
         if (['damaged', 'unreadable'].includes(tunnel.blocked)) warnings.push(t(`tunnel.blocked.${tunnel.blocked}`));
+        if (tunnel.leftover) warnings.push(t('tunnel.leftover'));
         if (tunnel.state === 'reconnecting') warnings.push(t('tunnel.reconnecting', label));
         if (tunnel.state === 'retrying') {
             warnings.push(t('tunnel.retrying', label, Math.min(tunnel.attempt + 1, tunnel.max_attempts), tunnel.max_attempts, tunnel.retry_in ?? 0) + reason);
         }
         if (tunnel.state === 'failed') warnings.push(t('tunnel.failed', label, tunnel.max_attempts) + reason);
-        if (tunnel.state === 'unapproved') warnings.push(t(tunnel.blocked === 'unconfirmed' ? 'tunnel.blocked.unconfirmed' : 'tunnel.unapproved', label));
+        if (tunnel.state === 'unapproved') warnings.push(t(BLOCKED_WITH_REASON.includes(tunnel.blocked) ? `tunnel.blocked.${tunnel.blocked}` : 'tunnel.unapproved', label));
         else if (tunnelIsUp(tunnel.state) && tunnel.auto_recover === false) warnings.push(t('tunnel.noAutoRecover', label));
         if (tunnel.url_changed) warnings.push(t('tunnel.urlChanged'));
         if (tunnel.temporary) warnings.push(t(tunnel.provider === 'ngrok' ? 'tunnel.temporaryNgrok' : 'tunnel.temporary'));

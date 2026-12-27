@@ -165,6 +165,14 @@ class NgrokTrafficPolicySaveRequest(NgrokTrafficPolicyRequest, StepUpFields):
     password: Optional[str] = Field(default=None, max_length=config.PASSWORD_INPUT_MAX_LENGTH)
 
 
+class EventModeRequest(StepUpFields):
+    minutes: int = Field(
+        default=config.TUNNEL_EVENT_DEFAULT_MINUTES, strict=True,
+        ge=config.TUNNEL_EVENT_MIN_MINUTES, le=config.TUNNEL_EVENT_MAX_MINUTES,
+    )
+    password: Optional[str] = Field(default=None, max_length=config.PASSWORD_INPUT_MAX_LENGTH)
+
+
 class CloudflareConfigRequest(BaseModel):
     mode: Literal["quick", "token"] = "quick"
     token: str = Field(default="", max_length=config.CLOUDFLARE_TOKEN_INPUT_MAX_LENGTH)   # 空字串 = 沿用已儲存的 Token

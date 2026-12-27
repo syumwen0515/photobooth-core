@@ -17,7 +17,8 @@ from pathlib import Path, PurePosixPath
 from typing import Any, BinaryIO, Callable, Collection, Iterator, Optional
 
 from app import (
-    account_lock, auth, backup_outputs, config, mfa_accounts, persistence, private_dir, settings_record, storage_lock,
+    account_lock, auth, backup_outputs, config, event_mode, mfa_accounts, persistence, private_dir, settings_record,
+    storage_lock,
 )
 from app.backup_crypto import (
     BackupKeyError,
@@ -870,6 +871,7 @@ def _restore_archive(archive_path: Path, storage_dir: Path, refuse_invalid_setti
                 if manifest.get("includes_sensitive") is False:
                     _keep_current_sensitive_files(storage_dir, temporary_dir, archive_files)
                 _merge_accounts(storage_dir / config.ACCOUNTS_FILE.name, temporary_dir / config.ACCOUNTS_FILE.name)
+                event_mode.drop_from_record()
                 old_moved = _swap_with_journal(storage_dir, temporary_dir, previous_dir)
                 swapped = True
                 _forget_verified_settings(archive_files)

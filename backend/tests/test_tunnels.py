@@ -10,7 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import (
-    app_state, auth, cloudflared_manager, config, connection_settings, main, mfa_accounts, ngrok_manager,
+    app_state, auth, cloudflared_manager, config, connection_settings, event_mode, main, mfa_accounts, ngrok_manager,
     persistence, private_dir, restore_flow, tunnels, web,
 )
 from mfa_helpers import operator_session
@@ -55,9 +55,9 @@ class FakeTunnel:
 
 @pytest.fixture
 def clock(monkeypatch):
-    now = SimpleNamespace(value=1000.0)
+    now = SimpleNamespace(value=1000.0, wall=0.0)  # wall：系統時間和真正的時間相差幾秒
     # 只換掉這個模組的時鐘：再次驗證的期限也用單調時鐘，在剛開機的主機上會變成過期
-    monkeypatch.setattr(tunnels, "time", SimpleNamespace(monotonic=lambda: now.value, time=time.time))
+    monkeypatch.setattr(tunnels, "time", SimpleNamespace(monotonic=lambda: now.value, time=lambda: time.time() + now.wall))
     return now
 
 
@@ -86,6 +86,7 @@ def fake(tmp_path, monkeypatch):
     monkeypatch.setattr(cloudflared_manager, "stop", lambda: tunnel.stop("cloudflare"))
     monkeypatch.setattr(tunnels, "_unsafe_reason", lambda port: None)  # 啟動前的檢查另外測試
     monkeypatch.setattr(tunnels, "_launched", None)
+    monkeypatch.setattr(event_mode, "_machine_id", lambda: "this-machine")
     state_file().unlink(missing_ok=True)
     tunnels.load()
     yield tunnel

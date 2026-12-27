@@ -254,3 +254,14 @@ def forget_token() -> None:
 
 def is_active() -> bool:
     return _live_tunnel() is not None
+
+
+def process_id() -> Optional[int]:
+    tunnel = _live_tunnel()
+    pyngrok_config = getattr(tunnel, "pyngrok_config", None)
+    if pyngrok_config is None:
+        return None
+    from pyngrok import process
+    # 程序剛好結束時不可呼叫 get_process()：它會再啟動一個
+    running = process._current_processes.get(pyngrok_config.ngrok_path)
+    return running.proc.pid if running is not None else None

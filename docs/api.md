@@ -167,7 +167,10 @@
 ## 外網連線狀態
 | 方法 | 端點 | 說明 |
 |------|------|------|
-| GET | `/api/admin/tunnel/status` | ngrok 與 Cloudflare 共用的狀態：執行中、重試中、已中斷、網址、確認時間，以及停止紀錄是否已寫入磁碟（`unsaved`、`save_problem`、`record_certain`）與沒有自動恢復的原因（`blocked`）（後台每 30 秒查詢，不延長登入時間）|
+| GET | `/api/admin/tunnel/status` | ngrok 與 Cloudflare 共用的狀態：執行中、重試中、已中斷、網址、確認時間，以及停止紀錄是否已寫入磁碟（`unsaved`、`save_problem`、`record_certain`）與沒有自動恢復的原因（`blocked`）；`mode` 是 `safe` 或 `event`，活動模式另有到期時間與剩餘秒數（`event_expires_at`、`event_remaining`）、上次結束的原因（`event_ended`）、目前不能開啟的原因（`event_unavailable`），`policy_notice` 表示恢復政策的提醒還沒有人確認，`leftover` 表示上次留下的通道程序無法結束（後台每 30 秒查詢，不延長登入時間）|
+| POST | `/api/admin/tunnel/event-mode` | 開啟或延長活動模式（僅 `admin`，每次都要 `password` 與 `code`）；`minutes` 為 30 到 1440，預設 480，從現在起算。沒有啟動授權、紀錄寫不進磁碟或無法辨識主機時回 409 |
+| DELETE | `/api/admin/tunnel/event-mode` | 提早結束活動模式（僅 `admin`），執行中的通道不中斷 |
+| POST | `/api/admin/tunnel/policy-notice` | 確認「預設為安全模式」的提醒（僅 `admin`） |
 
 ## LINE BOT
 | 方法 | 端點 | 說明 |

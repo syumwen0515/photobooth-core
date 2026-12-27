@@ -53,6 +53,33 @@ class Admin:
     def __init__(self, url: str, root: Path, env: dict):
         self.url, self.root, self.env = url, root, env
         self.secret, self.recovery_codes, self.last_step = "", [], 0
+        self.process = None
+
+    def start(self) -> None:
+        """啟動服務並等到有回應；測試可以結束 process 之後再呼叫一次，等同服務重開。"""
+        log_path = self.root / "server.log"
+        with open(log_path, "ab") as log:
+            self.process = subprocess.Popen(
+                [sys.executable, "-m", "uvicorn", "app.main:app", "--no-proxy-headers", "--host", "127.0.0.1",
+                 "--port", self.url.rpartition(":")[2]],
+                cwd=self.root, env=self.env, stdout=log, stderr=subprocess.STDOUT,
+            )
+        deadline = time.monotonic() + 60
+        while True:
+            try:
+                urllib.request.urlopen(f"{self.url}/health/live", timeout=2).close()
+                return
+            except OSError:
+                if self.process.poll() is not None or time.monotonic() > deadline:
+                    pytest.fail("服務沒有啟動：\n" + log_path.read_text(encoding="utf-8", errors="replace")[-3000:])
+                time.sleep(0.2)
+
+    def close(self) -> None:
+        self.process.terminate()
+        try:
+            self.process.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
 
     def cli(self, *args: str) -> str:
         result = subprocess.run(
@@ -97,7 +124,7 @@ ADMINS: dict[str, Admin] = {}
 
 
 @contextmanager
-def run_server(root: Path, set_up_admin: bool = True):
+def run_server(root: Path, set_up_admin: bool = True, **extra_env: str):
     """storage 固定在程式旁邊，所以複製一份 app/ 到暫存資料夾，不碰開發機上的資料。"""
     shutil.copytree(BACKEND / "app", root / "app", ignore=shutil.ignore_patterns("__pycache__"))
     port = _free_port()
@@ -107,34 +134,18 @@ def run_server(root: Path, set_up_admin: bool = True):
         "SECURE_COOKIES": "false", "PYTHONIOENCODING": "utf-8",
         "RELOAD_ADMIN_HTML": "false",  # 測試實際送給瀏覽器的壓縮版
         "LOGIN_RATE_LIMIT": "100",  # 所有測試從同一個 IP 登入，預設每分鐘 10 次不夠用
+        **extra_env,
     }
-    log_path = root / "server.log"
-    with open(log_path, "wb") as log:
-        process = subprocess.Popen(
-            [sys.executable, "-m", "uvicorn", "app.main:app", "--no-proxy-headers", "--host", "127.0.0.1", "--port", str(port)],
-            cwd=root, env=env, stdout=log, stderr=subprocess.STDOUT,
-        )
     url = f"http://127.0.0.1:{port}"
+    admin = Admin(url, root, env)
     try:
-        deadline = time.monotonic() + 60
-        while True:
-            try:
-                urllib.request.urlopen(f"{url}/health/live", timeout=2).close()
-                break
-            except OSError:
-                if process.poll() is not None or time.monotonic() > deadline:
-                    pytest.fail("服務沒有啟動：\n" + log_path.read_text(encoding="utf-8", errors="replace")[-3000:])
-                time.sleep(0.2)
-        ADMINS[url] = Admin(url, root, env)
+        admin.start()
+        ADMINS[url] = admin
         if set_up_admin:
-            ADMINS[url].set_up()
+            admin.set_up()
         yield url
     finally:
-        process.terminate()
-        try:
-            process.wait(timeout=15)
-        except subprocess.TimeoutExpired:
-            process.kill()
+        admin.close()
 
 
 @pytest.fixture(scope="session")

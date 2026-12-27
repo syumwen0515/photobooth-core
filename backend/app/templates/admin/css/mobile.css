@@ -41,6 +41,10 @@
             #cfModeRow > select, #cfHostnameRow > input, #ngrokDomainRow > input { grid-column: 1 / -1; }
             .field-row > a { max-width: none; }
             .field-row > button { margin-left: 0; }
+            .event-mode-controls { flex-direction: column; align-items: stretch; }
+            .event-mode-field { justify-content: space-between; }
+            .event-mode-field > .wa-select, .event-mode-field > .wa-input { width: 9rem; }
+            .event-mode-buttons { margin-left: 0; }
 
             /* 儲存列：未儲存提示一行，按鈕平分整排、主要按鈕在右 */
             .card-actions { gap: 0.5rem; }

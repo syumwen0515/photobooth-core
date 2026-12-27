@@ -1,6 +1,39 @@
     <section id="page-overview" class="admin-page" data-page="overview" data-group="event">
         <div id="overviewCard" class="overview">
             <div id="ovTiles" class="ov-tiles"></div>
+            <!-- ▸ 對外通道異常後的恢復方式：安全模式／活動模式 -->
+            <div id="eventModeCard" class="wa-card">
+                <div class="card-head">
+                    <div class="card-title-group">
+                        <span class="card-title" data-i18n="event.title">通道異常後的恢復</span>
+                        <span class="flex items-center gap-2"><span id="eventModeDot" class="status-dot status-off"></span><span id="eventModeName" class="card-desc"></span></span>
+                    </div>
+                </div>
+                <div id="eventModeNotice" class="ov-row ov-row-warn hidden">
+                    <span class="ov-row-text" data-i18n="event.notice">對外通道現在預設為安全模式：服務當掉、被強制結束或主機斷電之後，不會自動恢復，要由 admin 重新啟動。活動當天需要自動恢復時，請開啟活動模式。</span>
+                    <button type="button" id="eventModeNoticeBtn" class="ov-link hidden" data-i18n="event.noticeOk">知道了</button>
+                </div>
+                <div id="eventModeRows" class="ov-list"></div>
+                <div id="eventModeControls" class="event-mode-controls hidden">
+                    <label class="event-mode-field">
+                        <span class="text-xs text-sub font-light whitespace-nowrap" data-i18n="event.duration">期限（從現在起算）</span>
+                        <select id="eventModeHours" class="wa-select">
+                            <option value="4" data-i18n="event.hours4">4 小時</option>
+                            <option value="8" data-i18n="event.hours8" selected>8 小時</option>
+                            <option value="12" data-i18n="event.hours12">12 小時</option>
+                            <option value="custom" data-i18n="event.custom">自訂</option>
+                        </select>
+                    </label>
+                    <label id="eventModeCustomField" class="event-mode-field hidden">
+                        <span class="text-xs text-sub font-light whitespace-nowrap" data-i18n="event.customHours">小時（0.5 到 24）</span>
+                        <input id="eventModeCustom" type="number" class="wa-input" min="0.5" max="24" step="0.5" value="6" inputmode="decimal">
+                    </label>
+                    <div class="btn-row event-mode-buttons">
+                        <button type="button" id="eventModeEndBtn" class="btn-secondary hidden" data-i18n="event.end">提早結束</button>
+                        <button type="button" id="eventModeOpenBtn" class="btn-primary" data-i18n="event.open">開啟活動模式</button>
+                    </div>
+                </div>
+            </div>
             <div class="ov-columns">
                 <div class="wa-card">
                     <div class="card-head"><div class="card-title-group"><span class="card-title" data-i18n="ov.attention">需要注意</span></div></div>

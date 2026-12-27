@@ -45,6 +45,7 @@ EVERY_TIME = {
     ("PUT", "/api/admin/accounts/password"): (
         "/api/admin/accounts/password", {"username": "other", "new_password": "changed-password-1"}),
     ("PUT", "/api/admin/ngrok/traffic-policy"): ("/api/admin/ngrok/traffic-policy", {"yaml": ""}),
+    ("POST", "/api/admin/tunnel/event-mode"): ("/api/admin/tunnel/event-mode", {"minutes": 60}),
     ("POST", "/api/admin/step-up"): (STEP_UP, {"scope": ACCOUNTS}),
     ("PUT", SETTINGS): (SETTINGS, ACCESS_CHANGE),
     ("POST", "/api/admin/mfa/enroll"): (f"{MFA}/enroll", {}),
@@ -110,6 +111,8 @@ def world(admin, writes, monkeypatch):  # noqa: F811
     monkeypatch.setattr(tunnels, "_wanted", None)  # 其他測試可能留下啟動中的通道
     monkeypatch.setattr(tunnels, "_launch", lambda *args: writes.append("launch") or "https://x.example.com")
     monkeypatch.setattr(tunnels, "save", lambda: None)
+    monkeypatch.setattr(tunnels, "require_event_mode_available", lambda: None)
+    monkeypatch.setattr(tunnels, "open_event_mode", lambda minutes: writes.append("event mode") or False)
     monkeypatch.setattr(cloudflared_manager, "install_binary", lambda path, commit: commit(lambda: writes.append("install")) or path)
     monkeypatch.setattr(cloudflared_manager, "binary_version", lambda path: "1")
     admin.writes = writes

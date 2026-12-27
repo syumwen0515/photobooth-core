@@ -114,6 +114,8 @@
         ];
         document.getElementById('ovTiles').replaceChildren(...tiles);
 
+        renderEventMode();
+
         const attention = [];
         if (_ov.storage?.low) {
             const row = _ovRow(t(_ov.storage.blocked ? 'ov.warn.storageFull' : 'ov.warn.storageLow'),
@@ -153,7 +155,7 @@
         });
         tunnelWarnings().forEach(text => {
             const row = _ovRow(text, t('ov.check'), _ov.tunnel?.provider || 'ngrok');
-            if (_ov.tunnelStale || _ov.tunnel?.unsaved || ['damaged', 'unreadable'].includes(_ov.tunnel?.blocked) || !['running', 'stopped'].includes(_ov.tunnel?.state)) row.classList.add('ov-row-warn');
+            if (_ov.tunnelStale || _ov.tunnel?.unsaved || _ov.tunnel?.leftover || ['damaged', 'unreadable'].includes(_ov.tunnel?.blocked) || !['running', 'stopped'].includes(_ov.tunnel?.state)) row.classList.add('ov-row-warn');
             attention.push(row);
         });
         _ov.lineWarnings.forEach(text => attention.push(_ovRow(text, t('ov.check'), 'line')));

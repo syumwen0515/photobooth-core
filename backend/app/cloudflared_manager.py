@@ -447,6 +447,11 @@ def is_running() -> bool:
     return proc is not None and proc.poll() is None
 
 
+def process_id() -> Optional[int]:
+    proc = _proc
+    return proc.pid if proc is not None else None
+
+
 def refresh_connection() -> None:
     """向 cloudflared 的 /ready 詢問目前有幾條連線；斷線時程序還在（它會自己重連），只看程序會一直顯示已連線。"""
     address = _metrics_address

@@ -170,6 +170,9 @@ ROUTES: Dict[Tuple[str, str], Rule] = {
 
     # ── 對外連線與 LINE ──
     ("GET", config.API_ADMIN_TUNNEL_STATUS_ROUTE): Rule(SESSION, "tunnel.get_tunnel_status", "檢視通道狀態"),
+    ("POST", config.API_ADMIN_TUNNEL_EVENT_ROUTE): Rule(ADMIN, "tunnel.open_event_mode", "開啟或延長活動模式", EVERY),
+    ("DELETE", config.API_ADMIN_TUNNEL_EVENT_ROUTE): Rule(ADMIN, "tunnel.end_event_mode", "提早結束活動模式"),
+    ("POST", config.API_ADMIN_TUNNEL_NOTICE_ROUTE): Rule(ADMIN, "tunnel.dismiss_policy_notice", "確認通道恢復政策的提醒"),
     ("GET", f"{_ADMIN}/ngrok/status"): Rule(SESSION, "ngrok.get_ngrok_status", "檢視 ngrok 狀態"),
     ("POST", f"{_ADMIN}/ngrok/domain"): Rule(ADMIN, "ngrok.save_ngrok_domain", "修改 ngrok 網域", SCOPED, _CONNECTIONS),
     ("POST", f"{_ADMIN}/ngrok/token"): Rule(ADMIN, "ngrok.save_ngrok_token", "修改 ngrok Token", SCOPED, _CONNECTIONS),
