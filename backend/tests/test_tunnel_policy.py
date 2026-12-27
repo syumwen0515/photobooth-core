@@ -7,12 +7,14 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 
 from app import (
-    app_state, auth, backup, clear_data, config, connection_settings, event_mode, leftover_process, main, restore_flow, tunnels,
+    app_state, auth, backup, clear_data, cloudflared_manager, config, connection_settings, event_mode, leftover_process, main,
+    ngrok_manager, restore_flow, tunnels,
 )
 from app.routes import reset
 from mfa_helpers import next_code, operator_session, run_python
@@ -447,6 +449,33 @@ def test_event_mode_can_be_opened_again_after_an_end_that_was_only_noted(event, 
     assert recovered(event)
 
 
+@pytest.mark.parametrize("mode", ["safe", "event"])
+@pytest.mark.parametrize("unreadable", ["note", "record"])
+def test_record_that_could_not_be_confirmed_once_is_never_used_later(running, monkeypatch, mode, unreadable):
+    """啟動時暫時讀不到紀錄，當次不恢復；之後當掉再啟動時又讀得到，也不能採用那份舊的紀錄。"""
+    if mode == "event":
+        tunnels.open_event_mode(60)
+    tunnels.shutdown()
+
+    def fail(*_args):
+        raise OSError(errno.EIO, "測試")
+
+    with monkeypatch.context() as patch:
+        if unreadable == "note":
+            patch.setattr(tunnels, "_ended_elsewhere", lambda _salt: "unconfirmed")
+        else:
+            patch.setattr(tunnels.private_dir, "read_file", fail)
+        tunnels.load()
+        assert tunnels.status()["blocked"] == ("unconfirmed" if unreadable == "note" else "unreadable")
+    for _ in range(2):
+        crash(running)
+        assert not recovered(running) and tunnels.status()["blocked"] == "unconfirmed"
+    tunnels.start("ngrok", 8000, None)  # admin 重新啟動後恢復正常
+    tunnels.shutdown()
+    tunnels.load()
+    assert recovered(running)
+
+
 @pytest.mark.parametrize("noted", ["event", "clean", "stopped"])
 def test_note_that_is_no_longer_visible_gives_no_right_to_recover(event, monkeypatch, tmp_path, noted):
     """「已經結束」只記在日誌資料夾，之後換了 LOG_DIR：看不到註記時，舊的紀錄也不能採用。"""
@@ -875,13 +904,112 @@ def test_no_second_tunnel_while_the_old_process_may_still_run(event, monkeypatch
 def test_unidentified_process_warns_until_admin_starts_again(running, monkeypatch):
     monkeypatch.setattr(leftover_process, "identify", lambda pid: {"pid": pid, "started": None})
     tunnels.start("ngrok", 8000, None)
-    tunnels.stop("ngrok")  # 管理程式回報已經停止
+    with monkeypatch.context() as patch:  # 管理程式確認程序已經結束
+        patch.setattr(tunnels.ngrok_manager, "stop_tunnel", lambda: running.stop("ngrok") is None)
+        tunnels.stop("ngrok")
     assert not state_file().exists() and tunnels.status()["leftover"] is False
     tunnels.start("ngrok", 8000, None)
     crash(running)
     assert tunnels.status()["leftover"] is True
     tunnels.start("ngrok", 8000, None)
     assert tunnels.status()["leftover"] is False
+
+
+def test_unidentified_process_that_is_not_confirmed_gone_is_not_called_stopped(event, clock, monkeypatch):
+    """認不出程序，管理程式也沒有確認它結束：停止要回報失敗，警告留著，也不會自動恢復。"""
+    monkeypatch.setattr(leftover_process, "identify", lambda pid: {"pid": pid, "started": None})
+    tunnels.start("ngrok", 8000, None)
+    event.running["ngrok"] = False  # 執行中斷線：恢復前也確認不了舊的程序
+    tunnels.check()
+    later(clock, 400)
+    starts = len(event.starts)
+    tunnels.check()
+    assert len(event.starts) == starts and tunnels.status()["leftover"] is True
+    with pytest.raises(tunnels.TunnelError):
+        tunnels.stop("ngrok")
+    assert tunnels.status()["leftover"] is True and record()["approval"] is None
+    crash(event)
+    assert not recovered(event) and tunnels.status()["leftover"] is True
+
+
+@pytest.mark.parametrize("kills", [True, False])
+def test_ngrok_stop_says_whether_the_process_is_gone(monkeypatch, child, kills):
+    from pyngrok import ngrok, process
+
+    monkeypatch.setattr(process, "_current_processes", {"ngrok": SimpleNamespace(proc=child)})
+    monkeypatch.setattr(ngrok, "kill", child.kill if kills else lambda: None)
+    monkeypatch.setattr(ngrok_manager, "_tunnel", None)
+    monkeypatch.setattr(ngrok_manager, "_STOP_WAIT_SECONDS", 10 if kills else 0.1)
+    assert ngrok_manager.stop_tunnel() is kills
+
+
+def test_cloudflared_stop_says_whether_the_process_is_gone(monkeypatch, child):
+    monkeypatch.setattr(cloudflared_manager, "_proc", child)
+    monkeypatch.setattr(cloudflared_manager, "STOP_TIMEOUT_SECONDS", 0.1)
+    with monkeypatch.context() as patch:
+        patch.setattr(child, "terminate", lambda: None)
+        patch.setattr(child, "kill", lambda: None)
+        assert cloudflared_manager.stop() is False
+    monkeypatch.setattr(cloudflared_manager, "STOP_TIMEOUT_SECONDS", 10)
+    monkeypatch.setattr(cloudflared_manager, "_proc", child)
+    assert cloudflared_manager.stop() is True and cloudflared_manager.stop() is False
+
+
+# ── 剛啟動就被拒絕的通道，與進行中的恢復 ──────────────────────
+
+def _refused_recovery(event, clock, monkeypatch, how):
+    if how == "revoked":
+        def refuse(_permit, action):
+            if action.__name__ == "remember":
+                raise tunnels.TunnelError("授權已經失效", 403)
+            action()
+
+        monkeypatch.setattr(tunnels.auth, "commit", refuse)
+        with pytest.raises(tunnels.TunnelError):
+            tunnels.start("ngrok", 8000, None)
+        return
+    event.on_start = {
+        "expired": lambda: later(clock, 9 * HOUR), "ended": tunnels.end_event_mode,
+        "settings": lambda: connection_settings.save_ngrok_token("another-token-value"),
+    }[how]
+    tunnels.check()
+
+
+@pytest.mark.parametrize("stops", [True, False])
+@pytest.mark.parametrize("how", ["expired", "ended", "settings", "revoked"])
+def test_refused_launch_leaves_no_unnoticed_process(event, clock, monkeypatch, child, how, stops):
+    """管理程式沒有停掉剛啟動的程序時，直接結束它；仍然結束不了就要留下紀錄與警告。"""
+    crash(event)
+    monkeypatch.setattr(tunnels.ngrok_manager, "process_id", lambda: child.pid)
+    if not stops:
+        monkeypatch.setattr(leftover_process, "end", lambda one: leftover_process.FAILED if one else leftover_process.GONE)
+    _refused_recovery(event, clock, monkeypatch, how)
+    if stops:
+        assert child.wait(timeout=10) is not None and tunnels.status()["leftover"] is False
+    else:
+        assert tunnels.status()["leftover"] is True and record()["leftovers"][0]["pid"] == child.pid
+
+
+@pytest.mark.parametrize("admin", ["start", "stop"])
+def test_recovery_does_not_touch_what_admin_did_just_before_it(event, clock, monkeypatch, admin):
+    """檢查決定要恢復之後、取得操作權之前，admin 自己啟動或停止了：不可關掉或另外啟動通道。"""
+    crash(event)
+    begin, done = tunnels._begin, []
+
+    def admin_first(operation, provider):
+        if not done:
+            done.append(True)
+            tunnels.start("ngrok", 8000, None) if admin == "start" else tunnels.stop("ngrok")
+            stopped.clear()
+        begin(operation, provider)
+
+    stopped, stop = [], tunnels._stop_process
+    monkeypatch.setattr(tunnels, "_stop_process", lambda provider: stopped.append(provider) or stop(provider))
+    monkeypatch.setattr(tunnels, "_begin", admin_first)
+    starts = len(event.starts)
+    tunnels.check()
+    assert done and not stopped and tunnels._attempts == 0
+    assert event.running["ngrok"] is (admin == "start") and len(event.starts) == starts + (admin == "start")
 
 
 @pytest.mark.parametrize("how", ["stop", "reset"])

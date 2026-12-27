@@ -411,7 +411,8 @@ def _clear_process(proc: subprocess.Popen) -> None:
             _proc = None
 
 
-def stop() -> None:
+def stop() -> bool:
+    """停止 cloudflared；回傳是否確認程序已經結束（沒有管理中的程序時無從確認）。"""
     global _proc, _public_url, _stopping, _last_error
     _stop_requested.set()
     with _lock:
@@ -421,9 +422,14 @@ def stop() -> None:
         _last_error = None
         _connected.clear()
     if proc is None:
-        return
-    _terminate(proc)
+        return False
+    try:
+        _terminate(proc)
+    except subprocess.TimeoutExpired:
+        logger.error("✗ cloudflared 沒有在時限內結束")
+        return False
     logger.info("🛑 Cloudflare Tunnel 已關閉")
+    return True
 
 
 def _terminate(proc: subprocess.Popen) -> None:
