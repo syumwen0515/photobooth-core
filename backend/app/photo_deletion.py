@@ -67,7 +67,8 @@ def _is_photo(name: str) -> bool:
 
 def _plan(identity: auth.Identity, wanted: Iterable[str]) -> List[str]:
     """這次實際會刪除的照片（不存在或別人正在刪除的略過）；違反子帳號限制時拋出 DeletionRefused。"""
-    present = set(os.listdir(config.INCOMING_DIR)) - _reserved
+    with os.scandir(config.INCOMING_DIR) as entries:
+        present = {entry.name for entry in entries if entry.is_file()} - _reserved  # 資料夾不算照片
     names = [name for name in dict.fromkeys(wanted) if name in present]
     if not names or identity.username == config.SUPER_ADMIN_USERNAME:
         return names

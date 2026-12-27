@@ -75,6 +75,7 @@ def fake(tmp_path, monkeypatch):
     monkeypatch.setattr(ngrok_manager, "is_connected", lambda: tunnel.running["ngrok"] and tunnel.connected)
     monkeypatch.setattr(ngrok_manager, "get_tunnel_url", lambda: tunnel.url if tunnel.running["ngrok"] else None)
     monkeypatch.setattr(ngrok_manager, "start_tunnel", lambda port, *_a: tunnel.start("ngrok", port))
+    monkeypatch.setattr(ngrok_manager, "update_traffic_policy", lambda _policy: None)
     monkeypatch.setattr(ngrok_manager, "stop_tunnel", lambda: tunnel.stop("ngrok"))
     monkeypatch.setattr(cloudflared_manager, "is_running", lambda: tunnel.running["cloudflare"])
     monkeypatch.setattr(cloudflared_manager, "is_active", lambda: tunnel.running["cloudflare"] and tunnel.connected)
@@ -446,6 +447,27 @@ def test_reconfirming_keeps_the_connection_but_not_with_other_credentials(fake, 
     with pytest.raises(tunnels.TunnelError) as error:  # 執行中的還是舊憑證，不能當成已核准新憑證
         tunnels.start("ngrok", 8000, None)
     assert error.value.status == 409 and "先停止再啟動" in str(error.value) and fake.running["ngrok"]
+
+
+def test_reconfirming_needs_the_saved_rules_to_be_in_effect(admin, fake, clock, monkeypatch):
+    """新的防護規則存檔了，但沒有套用到執行中的 ngrok：重新確認時要套用成功才算核准，也不能說已套用。"""
+    rules = "on_http_request:\n  - actions:\n      - type: deny\n"
+    tunnels.start("ngrok", 80, None)  # 和測試用戶端連線的埠相同
+    config.NGROK_TRAFFIC_POLICY_FILE.write_text(rules, encoding="utf-8")
+    tunnels.settings_saved()
+    applied = []
+
+    def update(policy):
+        applied.append(policy)
+        if len(applied) == 1:
+            raise RuntimeError("ngrok 拒絕更新")
+
+    monkeypatch.setattr(ngrok_manager, "update_traffic_policy", update)
+    refused = admin.post(f"{NGROK_API}/start", json={})
+    assert refused.status_code == 409 and "防護規則無法套用" in refused.json()["detail"]
+    assert fake.running["ngrok"] and tunnels.status()["auto_recover"] is False
+    assert admin.post(f"{NGROK_API}/start", json={}).status_code == 200
+    assert applied[-1] and tunnels.status()["auto_recover"] is True
 
 
 def test_record_from_a_backup_or_an_older_version_never_starts_a_tunnel(fake, clock):

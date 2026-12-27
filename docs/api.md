@@ -136,8 +136,8 @@
 | GET | `/api/admin/incoming/thumb/{filename}` | 取得縮圖（480px；依 `Accept` 回傳 WebP 或 JPEG，有快取）|
 | PUT | `/api/admin/incoming/{filename}/gallery` | 設定單張照片是否在首頁相簿公開（`{"hidden": true}`）；不影響取件 |
 | GET | `/api/admin/incoming/{filename}/info` | 看大圖時的資料：轉正後的寬高、相機記錄的拍攝時間 `taken_at`（沒有則為 `null`）、檔案大小、收到時間 |
-| DELETE | `/api/admin/incoming/{filename}` | 刪除單張 |
-| POST | `/api/admin/incoming/delete` | 刪除選取的照片（`filenames` 一次最多 500 張，加上 `password`、`code`，每次再次驗證）；已經不在的照片會略過，回傳 `deleted`、`errors`、`count` |
+| DELETE | `/api/admin/incoming/{filename}` | 刪除單張（子帳號另有[數量限制](security.md#重要操作的再次驗證)，超過時 `403`）|
+| POST | `/api/admin/incoming/delete` | 刪除選取的照片（`filenames` 一次最多 500 張，加上 `password`、`code`，每次再次驗證）；子帳號超過數量限制時 `403`，一張都不刪；已經不在的照片會略過，回傳 `deleted`、`errors`、`count` |
 | DELETE | `/api/admin/incoming` | 清除全部（僅 `admin`，每次再次驗證）|
 | POST | `/api/admin/open-incoming-folder` | 以系統檔案總管開啟 incoming 資料夾（僅限本機，遠端回傳 403）|
 

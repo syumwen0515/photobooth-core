@@ -312,6 +312,23 @@ def test_rejected_change_does_not_stop_backup(env):
     assert job.state == "running"
 
 
+def test_reset_stops_only_the_backup_that_was_confirmed(env):
+    """確認停止的是第一份；驗證密碼期間換成另一份，沒有人確認過要停止它。"""
+    _, manager = env
+    client, headers = _client()
+    first, later = manager.prepare("admin", False), []
+
+    def replaced(*_args):
+        manager.cancel_running(first.id)
+        later.append(manager.prepare("admin", False))
+        return True
+
+    with patch.object(auth, "verify_credentials", side_effect=replaced):
+        refused = client.post("/api/admin/reset", json={"password": "pw"},
+                              headers={**headers, config.BACKUP_CANCEL_CONFIRM_HEADER: "1"})
+    assert refused.status_code == 409 and later[0].state == "running" and not app_state.reset_active
+
+
 def test_backup_finishing_during_a_change_is_discarded(env):
     _, manager = env
     client, headers = _client()

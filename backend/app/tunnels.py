@@ -289,6 +289,13 @@ def _launch(provider: str, port: int) -> Optional[str]:
         except ngrok_policy.PolicyValidationError as exc:
             # 不在防護規則壞掉時默默以「沒有防護」啟動
             raise TunnelError(f"ngrok Traffic Policy 有誤，請先修正：{exc}", 400) from exc
+        if already_running:  # 重新確認：先前可能只存檔、沒有套用成功，核准之前要確定執行中的是目前的規則
+            try:
+                ngrok_manager.update_traffic_policy(policy)
+            except RuntimeError as exc:
+                raise TunnelError(
+                    "目前的防護規則無法套用到執行中的 ngrok，請先停止再啟動："
+                    f"{app_state.log_redactor.hide_known_secrets(str(exc))}", 409) from exc
         try:
             url = ngrok_manager.start_tunnel(port, token, connection_settings.load_ngrok_domain(), policy)
         except RuntimeError as exc:

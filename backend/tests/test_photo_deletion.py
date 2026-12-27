@@ -331,18 +331,18 @@ def test_confirmation_covers_only_the_backup_that_was_running(admin, staff, libr
     confirmed_first：進來時已經有一份備份並確認停止，等待期間換成另一份。
     """
     client, jobs, cancelled = {"admin": admin, "staff": staff}[who], app_state.backup_jobs, []
-    running = [object()] if confirmed_first else []
+    running = [SimpleNamespace(id="A")] if confirmed_first else []
     monkeypatch.setattr(jobs, "running", lambda: running[-1] if running else None)
     monkeypatch.setattr(jobs, "cancel_running", lambda *args: cancelled.append(args))
     monkeypatch.setattr(jobs, "discard_changed", lambda job: False)
     client.headers[config.BACKUP_CANCEL_CONFIRM_HEADER] = "1"
     late = interrupt(Gate(monkeypatch, incoming, "_approve_deletion"), lambda: single(client, library[0]),
-                     lambda: running.append(object()))
+                     lambda: running.append(SimpleNamespace(id="B")))
     assert late.status_code == 409 and len(left()) == 120 and not cancelled
 
 
 def test_confirmed_backup_is_stopped_before_files_are_deleted(admin, library, monkeypatch):  # noqa: F811
-    job, order, delete = object(), [], photo_deletion._delete_files
+    job, order, delete = SimpleNamespace(id="A"), [], photo_deletion._delete_files
     monkeypatch.setattr(app_state.backup_jobs, "running", lambda: job)
     monkeypatch.setattr(app_state.backup_jobs, "cancel_running", lambda *args: order.append("停止備份"))
     monkeypatch.setattr(app_state.backup_jobs, "discard_changed", lambda _job: False)
@@ -350,6 +350,13 @@ def test_confirmed_backup_is_stopped_before_files_are_deleted(admin, library, mo
     assert single(admin, library[0]).status_code == 409 and not order
     admin.headers[config.BACKUP_CANCEL_CONFIRM_HEADER] = "1"
     assert single(admin, library[0]).status_code == 200 and order == ["停止備份", "刪除"]
+
+
+def test_folder_named_like_a_photo_does_not_count_as_one(staff, admin, library):  # noqa: F811
+    assert batch(admin, library[1:]).status_code == 200
+    (config.INCOMING_DIR / "folder.jpg").mkdir()
+    _refused(single(staff, library[0]), "最後一張")
+    assert admin.get("/api/admin/incoming").json()["total"] == 1
 
 
 def test_uploading_a_backup_does_not_stop_deletions(admin, library, monkeypatch):  # noqa: F811

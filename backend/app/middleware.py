@@ -42,6 +42,9 @@ async def backup_running_guard(request: Request, call_next):
 
     備份等操作真的執行了才停止：權限、密碼或內容有誤而被拒絕（4xx）時，資料沒有變動，備份繼續。
     """
+    if storage_jobs.backup_stop_confirmed(request):
+        # 確認的是現在這一份；等待驗證期間換成另一份就不算確認過（見 storage_jobs）
+        request.state.confirmed_backup = app_state.backup_jobs.running()
     job = app_state.backup_jobs.running() if _backup_guard_applies(request) else None
     username = job and auth.validate_session(request.cookies.get(config.SESSION_COOKIE_NAME), touch=False)
     if not username:  # 未登入的請求交給路由回 401，不透露也不能取消備份
@@ -50,7 +53,6 @@ async def backup_running_guard(request: Request, call_next):
         return JSONResponse({"detail": "管理員正在建立備份，請等備份完成後再操作"}, status_code=409)
     if not storage_jobs.backup_stop_confirmed(request):
         return JSONResponse({"detail": "備份正在建立中，執行此操作會停止備份", "backup_running": True}, status_code=409)
-    request.state.confirmed_backup = job  # 確認的是這一份；提交時換成別份就不算確認過
     status = 500
     try:
         response = await call_next(request)

@@ -7,6 +7,7 @@
 import asyncio
 import logging
 import re
+import stat
 import time
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
@@ -23,7 +24,9 @@ def scan_incoming_names() -> List[str]:
     for p in config.INCOMING_DIR.iterdir():
         if p.suffix.lower() in config.SUPPORTED_IMAGE_FORMATS:
             try:
-                paths.append((p.name, p.stat().st_mtime))
+                info = p.stat()
+                if stat.S_ISREG(info.st_mode):
+                    paths.append((p.name, info.st_mtime))
             except (FileNotFoundError, OSError):
                 pass
     paths.sort(key=lambda x: x[1], reverse=True)
