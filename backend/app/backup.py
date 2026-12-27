@@ -222,7 +222,7 @@ def create_backup(
         raise ValueError("找不到 storage 資料目錄")
     if _is_within(destination, storage_dir):
         raise ValueError("備份檔必須儲存在 storage 目錄之外")
-    _refuse_work_dir(storage_dir, destination)
+    _refuse_reserved(storage_dir, destination)
     files, excluded = collect_backup_files(storage_dir, include_sensitive)
     _check_file_count(storage_dir, files, excluded, include_sensitive)
 
@@ -305,7 +305,7 @@ def restore_backup(
     archive_path = archive_path.resolve()
     if _is_within(archive_path, storage_dir):
         raise ValueError("備份檔必須位於 storage 目錄之外")
-    _refuse_work_dir(storage_dir, archive_path)
+    _refuse_reserved(storage_dir, archive_path)
     if not archive_path.is_file():
         raise ValueError("找不到備份檔")
     if not is_encrypted_file(archive_path):
@@ -450,11 +450,12 @@ def _work_dir(storage_dir: Path) -> Path:
     return storage_dir.with_name(f".{storage_dir.name}{config.RESTORE_WORK_DIR_SUFFIX}")
 
 
-def _refuse_work_dir(storage_dir: Path, *paths: Optional[Path]) -> None:
-    """備份與金鑰不可放在還原的暫存資料夾：下次啟動服務或還原時會被刪除。"""
-    directory = _work_dir(storage_dir.resolve())
-    if any(path is not None and _is_within(Path(path).resolve(), directory) for path in paths):
-        raise ValueError(f"{directory} 是還原的暫存資料夾，裡面的檔案會自動刪除，請把備份與金鑰放在別處")
+def _refuse_reserved(storage_dir: Path, *paths: Optional[Path]) -> None:
+    """備份與金鑰不可使用還原的暫存資料夾（會自動清空）、鎖檔與還原紀錄。"""
+    reserved = (_work_dir(storage_dir.resolve()), storage_lock.lock_file(storage_dir), storage_lock.restore_journal(storage_dir))
+    for path in paths:
+        if path is not None and any(_is_within(Path(path).resolve(), item) for item in reserved):
+            raise ValueError(f"{path} 是系統使用的鎖檔、還原紀錄或暫存資料夾，請把備份與金鑰放在別處")
 
 
 def _make_work_dir(storage_dir: Path) -> Path:
@@ -491,19 +492,38 @@ def _sync_tree(directory: Path) -> None:
     persistence.sync_dir(directory)
 
 
-def _close_journal(storage_dir: Path, *directories: Path) -> None:
-    """改名都寫進磁碟之後才刪除紀錄；反過來的話，斷電後可能只剩改到一半的資料夾而沒有紀錄。"""
+def _settle_journal(storage_dir: Path, result: str, *directories: Path) -> None:
+    """改名都寫進磁碟之後，先在紀錄註明已經處理完（completed 或 undone）再刪除。
+
+    只有刪除失敗時不影響結果：之後正常修改 storage 的內容，也不會被當成替換到一半。拋出 OSError 代表結果沒有記下。
+    """
     for directory in (storage_dir, *directories, storage_dir.parent):
         if directory.is_dir():
             persistence.sync_dir(directory)
-    storage_lock.restore_journal(storage_dir).unlink()
-    persistence.sync_dir(storage_dir.parent)
+    journal = storage_lock.restore_journal(storage_dir)
+    try:
+        atomic_write_json(journal, {"settled": result})
+        persistence.sync_dir(storage_dir.parent)
+    except OSError:
+        journal.unlink()
+        persistence.sync_dir(storage_dir.parent)
+        return
+    _delete_settled_journal(storage_dir)
+
+
+def _delete_settled_journal(storage_dir: Path) -> None:
+    journal = storage_lock.restore_journal(storage_dir)
+    try:
+        journal.unlink()
+        persistence.sync_dir(storage_dir.parent)
+    except OSError as exc:
+        logger.warning("⚠ 還原已經處理完，但紀錄 %s 無法刪除，下次啟動服務時會再試：%s", journal, exc)
 
 
 def _swap_with_journal(storage_dir: Path, new_dir: Path, previous_dir: Path) -> bool:
     """替換前先記下要怎麼回復；程序在任何一步被強制結束，下次啟動服務或還原時都能處理。
 
-    拋出例外代表 storage 是還原前的內容，InterruptedRestoreError 代表無法確定；替換成功後的收尾失敗只提醒。
+    拋出例外代表 storage 是還原前的內容，InterruptedRestoreError 代表無法確定，或已經替換但結果沒有記下。
     """
     old = sorted(entry.name for entry in storage_dir.iterdir()) if storage_dir.exists() else []
     persistence.sync_dir(new_dir)  # 解壓之後又放進了帳號與憑證
@@ -519,19 +539,18 @@ def _swap_with_journal(storage_dir: Path, new_dir: Path, previous_dir: Path) -> 
         _undo_swap(storage_dir)
         raise
     try:
-        _close_journal(storage_dir, new_dir, previous_dir)
+        _settle_journal(storage_dir, "completed", new_dir, previous_dir)
     except OSError as exc:
-        logger.warning("⚠ 還原已完成，但收尾沒有成功：%s", exc)
+        raise InterruptedRestoreError(f"資料已經替換，但無法確認已寫進磁碟（{exc}）") from exc
     return moved
 
 
 def journal_problem(storage_dir: Path = STORAGE_DIR) -> str | None:
     """還原完成後紀錄仍然存在時的提醒。"""
     journal = storage_lock.restore_journal(storage_dir)
-    if not journal.exists():
+    if not os.path.lexists(journal):
         return None
-    logger.warning("⚠ 還原紀錄無法刪除：%s", journal)
-    return f"還原已完成，但 storage 旁邊的 {journal.name} 無法刪除。請檢查資料夾權限與磁碟，並盡快重新啟動服務讓系統再刪一次"
+    return f"還原已完成，但 storage 旁邊的 {journal.name} 無法刪除。請檢查資料夾權限與磁碟；下次啟動服務時系統會再刪一次"
 
 
 def _swap_completed(storage_dir: Path, new_dir: Path, previous_dir: Path, entries: list[str], old: list[str]) -> bool:
@@ -544,7 +563,9 @@ def _swap_completed(storage_dir: Path, new_dir: Path, previous_dir: Path, entrie
         return False
     if not all(os.path.lexists(storage_dir / name) for name in entries):
         raise ValueError("備份解出來的內容不見了，storage 裡也沒有")
-    if previous_dir.exists() and not all(os.path.lexists(previous_dir / name) for name in old):
+    if old and not previous_dir.exists():  # 只看檔名不能確定 storage 裡的是還原後的，還是還原前剩下的
+        raise ValueError("還原前的資料夾不見了")
+    if not all(os.path.lexists(previous_dir / name) for name in old):
         raise ValueError("還原前的內容分散在兩個資料夾，備份解出來的內容又不見了")
     return True
 
@@ -577,7 +598,7 @@ def _undo_swap(storage_dir: Path) -> bool:
                 _replace_with_retry(previous_dir, storage_dir)
             else:
                 _move_entries_back(storage_dir, new_dir, previous_dir, entries)
-        _close_journal(storage_dir, new_dir, previous_dir)
+        _settle_journal(storage_dir, "completed" if completed else "undone", new_dir, previous_dir)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise InterruptedRestoreError(
             f"上次還原在替換資料時中斷，無法自動回到還原前（{exc}）。資料都還在 {storage_dir.parent}："
@@ -602,7 +623,7 @@ def recover_interrupted_restore(storage_dir: Path = STORAGE_DIR) -> str | None:
     """處理上次被強制結束的還原，並刪除它留下的暫存（可能含解密後的備份）。必須持有 storage 使用權。"""
     storage_dir = storage_dir.resolve()
     notice = None
-    if storage_lock.restore_journal(storage_dir).exists():
+    if storage_lock.restore_unfinished(storage_dir):
         try:
             with account_lock.hold_if_usable():  # 伺服器指令也會寫入 storage
                 undone = _undo_swap(storage_dir)
@@ -612,6 +633,8 @@ def recover_interrupted_restore(storage_dir: Path = STORAGE_DIR) -> str | None:
             "上次還原在替換資料時中斷，已回到還原前的資料；需要時請重新還原" if undone
             else "上次還原在完成時中斷；資料已經是還原後的內容"
         )
+    elif storage_lock.restore_journal(storage_dir).exists():
+        _delete_settled_journal(storage_dir)
     work_dir = _work_dir(storage_dir)
     if work_dir.is_dir() and not work_dir.is_symlink():
         _discard(work_dir)
@@ -762,18 +785,26 @@ def _restore_archive(archive_path: Path, storage_dir: Path) -> Path | None:
                     raise ValueError(f"備份檔案驗證失敗: {name}")
 
         _sync_tree(temporary_dir)
+        swapped = False
         try:
             with _accounts_locked(storage_dir):
                 if manifest.get("includes_sensitive") is False:
                     _keep_current_sensitive_files(storage_dir, temporary_dir, archive_files)
                 _merge_accounts(storage_dir / config.ACCOUNTS_FILE.name, temporary_dir / config.ACCOUNTS_FILE.name)
                 old_moved = _swap_with_journal(storage_dir, temporary_dir, previous_dir)
-        except (private_dir.PrivateDirError, account_lock.AccountLockError) as exc:
+                swapped = True
+        except InterruptedRestoreError:
+            raise
+        except Exception as exc:
+            if swapped:  # 例如鎖無法釋放：不可當成沒有還原，服務的記憶體裡還是舊資料
+                raise InterruptedRestoreError(f"資料已經還原，但收尾時發生錯誤（{exc}）") from exc
+            if not isinstance(exc, (private_dir.PrivateDirError, account_lock.AccountLockError)):
+                raise
             raise ValueError(f"無法安全更新帳號資料，沒有還原：{exc}") from exc
         return previous_dir if old_moved else None
     finally:
         # 沒有退回成功時保留：下次啟動要靠它判斷替換到哪一步
-        if not storage_lock.restore_journal(storage_dir).exists():
+        if not storage_lock.restore_unfinished(storage_dir):
             _discard(temporary_dir)
 
 
@@ -793,7 +824,7 @@ def default_key_path(destination: Path) -> Path:
 
 def _restore_from_cli(archive: Path, key_file: Optional[Path], service_stopped: bool) -> Path | None:
     """先取得 storage 使用權：網站服務或另一個還原正在使用時拒絕。後台還原由服務執行，不經過這裡。"""
-    _refuse_work_dir(STORAGE_DIR, archive, key_file)  # 要在清除上次的暫存之前
+    _refuse_reserved(STORAGE_DIR, archive, key_file)  # 要在清除上次的暫存之前
     key = load_key_file(key_file) if key_file else None
     if (
         not service_stopped and (STORAGE_DIR / config.ACCOUNTS_FILE.name).exists()
@@ -844,7 +875,7 @@ def main() -> int:
                 key_path = (args.key_out or default_key_path(args.destination)).resolve()
                 if key_path == Path(args.destination).resolve():
                     raise ValueError("金鑰檔不可與備份檔同一路徑")
-                _refuse_work_dir(STORAGE_DIR, args.destination, key_path)
+                _refuse_reserved(STORAGE_DIR, args.destination, key_path)
                 # 先寫金鑰檔（拒絕覆蓋），避免產生無法還原的備份
                 save_new_key_file(key_path, build_key_file(key, backup_file=Path(args.destination).name))
                 try:

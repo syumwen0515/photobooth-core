@@ -246,7 +246,7 @@ def record_problem() -> Optional[str]:
         return None
     reason = f"停止的紀錄無法寫入磁碟（{_DISK_PROBLEMS[_save_problem or 'disk_error']}）"
     if _stop_is_certain():
-        return f"{reason}，已改記在備用位置，服務重開後不會自動啟動。請檢查受保護資料夾與磁碟"
+        return f"{reason}，已改記在日誌資料夾的 {config.TUNNEL_REVOKED_FILE.name}；這個檔案還在、LOG_DIR 也沒有更換時，服務重開後不會自動啟動。請檢查受保護資料夾與磁碟"
     return (
         f"{reason}；在恢復正常之前，服務或主機重開後可能會再次啟動。系統會繼續重試，請檢查受保護資料夾與磁碟空間。"
         "必須立刻重開時，請先到 ngrok 或 Cloudflare 的網站停用這個 Token"

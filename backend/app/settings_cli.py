@@ -41,7 +41,7 @@ def _write_lock() -> Iterator[None]:
     受保護資料夾有問題時照常執行：這些指令是被擋在後台外時的救援方式。
     """
     with account_lock.hold_if_usable():
-        if storage_lock.restore_journal(config.STORAGE_DIR).exists():
+        if storage_lock.restore_unfinished(config.STORAGE_DIR):
             raise account_lock.AccountLockError(mfa_accounts.RESTORE_UNFINISHED)
         yield
 

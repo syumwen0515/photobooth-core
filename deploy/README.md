@@ -473,7 +473,9 @@ sudo -u photobooth ../.venv/bin/python -m app.settings_cli mfa-check
 
 ## 8. 升級
 
-1. 避開活動當天。從沒有使用權保護的版本升級時（2026-12-27 以前），步驟 2 之前先 `sudo systemctl stop photobooth`，並確認沒有其他手動啟動的服務（`pgrep -af "uvicorn app.main"` 沒有結果），步驟 4 改成 `start`。先在後台建立一份加密備份並下載（含 `.pbkey`）；要能退回舊版的帳號，請選「完整系統備份」。確認**沒有**備份正在建立、也沒有還原上傳進行中：重啟會清空 `backup_work/`。
+1. 避開活動當天。先在後台建立一份加密備份並下載（含 `.pbkey`）；要能退回舊版的帳號，請選「完整系統備份」。確認**沒有**備份正在建立、也沒有還原上傳進行中：重啟會清空 `backup_work/`。
+
+   從沒有使用權保護的版本升級時（2026-12-27 以前），備份下載完成後才 `sudo systemctl stop photobooth`，並確認沒有其他手動啟動的服務（`pgrep -af "uvicorn app.main"` 沒有結果），再繼續步驟 2；步驟 4 改成 `start`。
 2. 取得新版程式並更新依賴：
 
    ```bash

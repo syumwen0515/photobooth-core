@@ -58,6 +58,17 @@ def restore_journal(storage_dir: Path) -> Path:
     return storage_dir.with_name(f".{storage_dir.name}{config.RESTORE_JOURNAL_SUFFIX}")
 
 
+def restore_unfinished(storage_dir: Path) -> bool:
+    """上次還原是否還沒有處理完；無法確認時當成還沒有。"""
+    try:
+        record = json.loads(restore_journal(storage_dir).read_bytes())
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError):
+        return True
+    return not (isinstance(record, dict) and "settled" in record)
+
+
 def _cannot_confirm(path: Path, reason: str) -> StorageLockError:
     return StorageLockError(
         f"無法確認 storage 是否正在使用，沒有繼續執行：{reason}。鎖檔位置：{path}。"

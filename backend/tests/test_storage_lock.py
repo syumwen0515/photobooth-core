@@ -14,7 +14,7 @@ import httpx2 as httpx
 import pytest
 from PIL import Image
 
-from app import app_state, auth, backup, config, lifecycle, master_key, restore_flow, storage_lock
+from app import app_state, auth, backup, config, lifecycle, master_key, persistence, restore_flow, storage_lock
 from app.backup_crypto import new_backup_key
 from app.backup_keys import build_key_file
 from mfa_helpers import BACKEND, enable, fresh_totp, run_cli, run_python
@@ -299,8 +299,9 @@ def test_killed_restore_goes_back_to_the_data_before_it(host, by_entries, nth):
     assert list(root.glob(".storage*restor*")) == [mine] and (mine / "keep.txt").exists()
 
 
+@pytest.mark.parametrize("settled", [False, True], ids=["before-the-note", "after-the-note"])
 @pytest.mark.parametrize("by_entries", [False, True])
-def test_restore_killed_right_after_the_swap_keeps_the_restored_data(host, monkeypatch, by_entries):
+def test_restore_killed_right_after_the_swap_keeps_the_restored_data(host, monkeypatch, by_entries, settled):
     root, _ = host
     storage = root / "storage"
     new_dir = root / ".storage.restore-work" / "x"
@@ -315,11 +316,19 @@ def test_restore_killed_right_after_the_swap_keeps_the_restored_data(host, monke
 
     with monkeypatch.context() as patch:
         patch.setattr(Path, "unlink", killed)
-        # atomic_write_* 會清除自己的暫存檔，這裡只模擬最後刪除紀錄之前結束
-        patch.setattr(backup, "atomic_write_json", lambda path, data: path.write_text(json.dumps(data), encoding="utf-8"))
+
+        def write(path, data):  # atomic_write_* 會清除自己的暫存檔，這裡只模擬註明完成之前，或刪除紀錄之前結束
+            if "settled" in data and not settled:
+                raise SystemExit
+            path.write_text(json.dumps(data), encoding="utf-8")
+
+        patch.setattr(backup, "atomic_write_json", write)
         with pytest.raises(SystemExit):
             backup._swap_with_journal(storage, new_dir, root / ".storage-pre-restore-x")
-    assert "已經是還原後的內容" in backup.recover_interrupted_restore(storage)
+    assert storage_lock.restore_unfinished(storage) is not settled
+    notice = backup.recover_interrupted_restore(storage)
+    assert notice is None if settled else "已經是還原後的內容" in notice
+    assert not storage_lock.restore_journal(storage).exists()
     assert _content(storage) == expected and not new_dir.parent.exists()
     assert backup.recover_interrupted_restore(storage) is None
 
@@ -400,11 +409,53 @@ def test_cleanup_that_fails_after_the_swap_is_only_a_warning(host, monkeypatch, 
         _locked_journal(patch)
         previous = backup.restore_backup(root / "b.zip", storage)
         assert previous.is_dir() and "無法刪除" in backup.journal_problem(storage)
-    restored = _content(storage)
-    assert f"incoming/{NEW}" in restored
-    assert "已經是還原後的內容" in backup.recover_interrupted_restore(storage)
+        # 紀錄留著的期間照常使用，之後刪除了還原的檔案，重開時不可當成替換到一半
+        (storage / "index_text.json").unlink()
+        restored = _content(storage)
+        assert f"incoming/{NEW}" in restored and not storage_lock.restore_unfinished(storage)
+        assert backup.recover_interrupted_restore(storage) is None  # 仍然刪不掉也能啟動
+    assert backup.recover_interrupted_restore(storage) is None
     assert _content(storage) == restored and backup.journal_problem(storage) is None
     assert not (root / ".storage.restore-work").exists()
+
+
+@pytest.mark.parametrize("problem", ["note", "sync", "lock"])
+def test_error_after_the_swap_is_never_reported_as_not_restored(host, monkeypatch, problem):
+    """資料已經替換，之後才發生的錯誤：後台還原靠這個例外維持維護模式。"""
+    root, _ = host
+    storage = root / "storage"
+    monkeypatch.setattr(config, "MFA_SECRETS_DIR", root / "private")
+    swapped = lambda: (storage / "incoming" / NEW).exists()  # noqa: E731
+
+    def failing(real, error=OSError(5, "I/O error")):
+        def call(*args, **options):
+            if swapped():
+                raise error
+            return real(*args, **options)
+        return call
+
+    with monkeypatch.context() as patch:
+        if problem == "note":
+            _locked_journal(patch)
+            patch.setattr(backup, "atomic_write_json", failing(backup.atomic_write_json))
+        elif problem == "sync":
+            patch.setattr(persistence, "sync_dir", failing(persistence.sync_dir))
+        else:
+            real_lock = backup._accounts_locked
+
+            @contextmanager
+            def lock(path):
+                with real_lock(path):
+                    yield
+                raise OSError(5, "I/O error")
+
+            patch.setattr(backup, "_accounts_locked", lock)
+        with pytest.raises(backup.InterruptedRestoreError):
+            backup.restore_backup(root / "b.zip", storage)
+    restored = _content(storage)
+    assert f"incoming/{NEW}" in restored
+    backup.recover_interrupted_restore(storage)
+    assert _content(storage) == restored and not storage_lock.restore_journal(storage).exists()
 
 
 def test_decrypted_copy_that_cannot_be_deleted_does_not_turn_success_into_failure(host, monkeypatch, caplog):
@@ -446,7 +497,7 @@ def test_lost_new_data_with_storage_moved_away_goes_back(host, empty_folder_left
 
 
 @pytest.mark.parametrize("case", [
-    "nothing-left", "new-data-lost", "old-data-split", "only-new-data-left", "owner-unclear", "old-item-lost",
+    "nothing-left", "new-data-lost", "old-data-split", "only-new-data-left", "owner-unclear", "old-item-lost", "both-copies-lost",
 ])
 def test_unknown_state_is_left_alone(host, case):
     root, env = host
@@ -466,6 +517,8 @@ def test_unknown_state_is_left_alone(host, case):
         (root / "storage").rename(previous)
         (previous / "index_text.json").rename(root / "elsewhere")
         new_dir.mkdir(parents=True)
+    elif case == "both-copies-lost":  # storage 只剩和備份同名的項目，兩個暫存資料夾都不見了
+        (root / "storage" / "index_text.json").rename(root / "elsewhere")
     elif case == "new-data-lost":
         (root / "storage" / "incoming").rename(root / "elsewhere")
     else:  # 逐項搬移到一半，備份解出來的資料夾被刪除
@@ -477,6 +530,21 @@ def test_unknown_state_is_left_alone(host, case):
     after = _content(root)
     assert {name: after[name] for name in before} == before and (root / "storage").exists() == (
         case not in ("nothing-left", "only-new-data-left", "old-item-lost"))
+
+
+@pytest.mark.parametrize("name", [".storage.lock", ".storage.restoring.json", ".storage.restore-work/b.zip"])
+def test_system_files_are_not_used_as_backups(host, name):
+    root, env = host
+    reserved = root / name
+    reserved.parent.mkdir(exist_ok=True)
+    reserved.write_bytes(b"kept")
+    for target in (["restore", str(reserved)], ["create", str(reserved)], ["create", str(root / "c"), "--encrypt", "--key-out", str(reserved)]):
+        result = subprocess.run(
+            [sys.executable, "-m", "app.backup", *target], cwd=BACKEND, env=env,
+            capture_output=True, text=True, encoding="utf-8", timeout=60, check=False,
+        )
+        assert result.returncode == 1 and "放在別處" in result.stderr
+    assert reserved.read_bytes() == b"kept" and not (root / "c").exists()
 
 
 @pytest.mark.parametrize("inside", ["archive", "key"])
@@ -720,7 +788,7 @@ def _fails(*_args, **_options):
     raise RuntimeError("讀不出來")
 
 
-@pytest.mark.parametrize("step", ["restore", "accounts", "settings", "codes"])
+@pytest.mark.parametrize("step", ["restore", "accounts", "settings-damaged", "settings-unreadable", "codes"])
 def test_restore_that_cannot_go_back_stays_in_maintenance(monkeypatch, tmp_path, step):
     """無法回到還原前，或已經替換卻不能重新載入時，不可重新開放網站，也不可建立空的資料夾。"""
     import asyncio
@@ -736,8 +804,10 @@ def test_restore_that_cannot_go_back_stays_in_maintenance(monkeypatch, tmp_path,
     else:
         monkeypatch.setattr(backup, "restore_backup", lambda *_args, **_options: tmp_path)
         monkeypatch.setattr(auth, "init", _fails if step == "accounts" else lambda _path: None)
-        if step == "settings":
-            monkeypatch.setattr(app_state.runtime_settings, "load", _fails)
+        if step.startswith("settings"):  # 從實際的檔案讀取注入錯誤；路徑是資料夾時讀取會失敗
+            settings = tmp_path / "system_settings.json"
+            settings.write_text("{") if step == "settings-damaged" else settings.mkdir()
+            monkeypatch.setattr(app_state.runtime_settings, "_path", settings)
         monkeypatch.setattr(restore_flow.pickup_codes, "load_photo_codes", _fails)
     monkeypatch.setattr(config, "create_storage_dirs", lambda: created.append(1) if step in ("restore", "accounts") else None)
     monkeypatch.setattr(lifecycle, "start_incoming_watcher", lambda loop: created.append(2))
@@ -745,6 +815,7 @@ def test_restore_that_cannot_go_back_stays_in_maintenance(monkeypatch, tmp_path,
     asyncio.run(restore_flow.run_restore(SimpleNamespace(path=tmp_path / "x", filename="x"), b"", "admin"))
     assert app_state.maintenance_active is True and created == []
     assert results[0]["state"] != "done" and "維護模式" in results[0]["error"]
+    persistence.clear_damaged()
 
 
 def test_cancelled_restore_waits_for_the_swap_and_stays_in_maintenance(monkeypatch, tmp_path):

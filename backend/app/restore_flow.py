@@ -73,7 +73,7 @@ def _reload_state_after_restore() -> List[str]:
     app_state.log_redactor.invalidate_secrets()
     photo_library.gallery_list_cache.clear()
     realtime.photo_announcer.clear()
-    app_state.runtime_settings.load()
+    app_state.runtime_settings.load(strict=True)
     app_state.apply_runtime_settings()
     pickup_codes.code_by_file.clear()
     pickup_codes.code_to_file.clear()
@@ -204,7 +204,7 @@ async def run_restore(pending, encryption_key: bytes, username: str, request: Op
         logger.warning("⚠ %s", exc)
     except backup.InterruptedRestoreError as exc:
         storage_uncertain = True
-        result["error"] = f"{errors.public_error(exc)}。網站維持在維護模式，處理後請重新啟動服務"
+        result["error"] = f"{errors.public_error(exc)}。網站維持在維護模式，請檢查後重新啟動服務"
         logger.critical("✗ 備份還原失敗，而且無法回到還原前，網站維持在維護模式：%s", exc)
     except Exception as exc:  # noqa: BLE001 — 還沒有替換時 storage 維持原狀，錯誤回報後台
         if storage_uncertain:  # 記憶體裡還是還原前的取件碼與設定，繼續服務會蓋掉還原的資料

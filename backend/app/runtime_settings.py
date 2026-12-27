@@ -189,19 +189,24 @@ class RuntimeSettings:
         self.load(keep_if_damaged=True)
         return True
 
-    def load(self, keep_if_damaged: bool = False) -> None:
+    def load(self, keep_if_damaged: bool = False, strict: bool = False) -> None:
         """從設定檔重新載入（啟動時與備份還原後呼叫）。
 
         keep_if_damaged：執行中檔案被改壞（或正在寫入）時沿用目前的值，IP 白名單等限制才不會突然消失。
+        strict：檔案存在但讀不出來或內容損壞時拋出例外，不使用預設值（剛還原完，沿用或預設都可能放寬限制）。
         """
         signature = self._signature()
         stored: Dict[str, Any] = {}
         try:
             raw = read_json(self._path, lambda data: isinstance(data, dict))
         except OSError as exc:
+            if strict:
+                raise
             logger.error("系統參數設定檔無法讀取，使用預設值: %s", exc)
             raw = None
         if raw is None:
+            if strict and self._path.exists():
+                raise ValueError("系統參數設定檔內容損壞")
             if keep_if_damaged and signature is not None:
                 with self._lock:
                     self._file_signature = signature
