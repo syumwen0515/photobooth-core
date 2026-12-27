@@ -115,7 +115,8 @@ backend/app/
 ├── scan_guard.py    ← 掃描探測偵測與暫時封鎖
 ├── auth.py          ← 密碼雜湊（PBKDF2）、Session、帳號 CRUD；寫入帳號一律經 `edit_accounts()`，撤銷與寫入的先後由 `revocations` 決定
 ├── auth_errors.py   ← 帳號、鎖與 MFA 例外對應的 HTTP 回應（路由不必各自處理）；422 與錯誤訊息不含敏感內容
-├── storage_lock.py  ← storage 的使用權：服務與 CLI 還原互斥、擋下重複啟動；鎖的取得順序寫在檔案開頭
+├── storage_lock.py  ← storage 的使用權：服務、CLI 備份與還原、清除資料互斥，並擋下重複啟動；鎖的取得順序寫在檔案開頭
+├── clear_data.py    ← 清除上一場活動的資料（first_run_setup.bat 只呼叫它，不自己刪檔案）；新增 storage 檔案時要加進 `_GROUPS`
 ├── account_lock.py  ← 跨程序的帳號檔案鎖（服務、伺服器指令與還原共用）
 ├── private_dir.py  windows_acl.py ← 受保護資料夾：建立、讀寫與權限檢查（Linux／Windows）
 ├── master_key.py    ← MFA 主金鑰與驗證器金鑰的加解密
@@ -143,6 +144,7 @@ backend/app/
 ├── site_settings.py ← 公開相簿、公告、自拍開關、首頁文字、字型的設定讀寫（含快取）
 ├── connection_settings.py ← ngrok、Cloudflare、LINE 的設定讀寫與公開網址
 ├── runtime_settings.py ← 後台可即時調整的設定（環境變數優先、驗證上下限）
+├── settings_record.py ← 上次確認過的系統參數（受保護資料夾）：設定檔損壞或遺失時沿用，不退回較寬鬆的預設值
 ├── settings_cli.py  ← 伺服器上查看／重設系統參數（被擋在後台外時 reset-access）
 ├── tunnels.py       ← ngrok 與 Cloudflare 共用的啟動／停止、重開後恢復、中斷重試與狀態（只從這裡操作通道）
 ├── ngrok_manager.py ← pyngrok 隧道生命週期（含 Traffic Policy 即時更新、程序存活檢查）
@@ -204,6 +206,7 @@ backend/app/
 - `storage/photo_stats.json` — 各日張數、取件數與版型使用次數；系統重置會清除，刪除照片不會減少已累計的張數
 
 **壞掉的設定檔：**
+- 系統參數例外：安全設定不能採用時沿用上次確認過的，見 `runtime_settings.py` 開頭；不可改回「忽略無效的項目」
 - 設定檔一律用 `persistence.read_json(path, valid)` 讀取；讀不出來時使用預設值並登記，後台總覽會顯示警告（`/api/admin/storage-status` 的 `damaged_files`）
 - 原檔留在原處，直到那項設定重新儲存才移到 `storage/damaged/`；不進備份，系統重置會刪除。新增設定檔時要加進 `settings_files._LOADERS`
 
@@ -275,6 +278,9 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 |------|------|------|
 | 2026-12-27 | 服務與 CLI 還原共用一個 storage 使用權（`storage_lock.py`）：作業系統檔案鎖，放在 storage 的上一層，服務持有到程序結束。取得順序是使用權 → 帳號鎖 → `auth.revocations` | P1-01、P1-02。PID 檔與「檔案存在」在當機後會誤判；鎖放在 storage 裡會被還原換掉，放在 `MFA_SECRETS_DIR` 則會因環境變數不同而鎖到不同的檔案。服務關閉時不提早釋放，因為背景執行緒可能還在寫檔 |
 | 2026-12-27 | 替換 storage 前先寫下復原紀錄；替換未完成時回到還原前，確認已完成時保留還原後的內容，無法確定時拒絕啟動 | 兩次改名之間斷電時 storage 不存在，原本下次啟動會建立一份空的資料與新的 admin |
+| 2026-12-27 | CLI 備份與 `first_run_setup.bat` 的清除也要取得 storage 使用權；服務執行中一律拒絕，不做線上版的 CLI 備份 | PR 74 第二輪審查。批次檔原本直接刪檔案，服務執行中也照刪；檢查後再由批次檔刪除會有空隙，所以刪除改在持有鎖的 Python 程序裡做。線上備份後台已經有 |
+| 2026-12-27 | 系統參數有任何一項安全設定無效，就整份不採用，沿用 `verified-settings.json`；沒有這份紀錄時限制後台與對外通道，但不停止拍照與取件 | PR 74 第二輪審查。原本略過無效的項目，IP 白名單可能變成沒有限制。紀錄放在 storage 外，才能分辨首次安裝與設定檔遺失 |
+| 2026-12-27 | **技術債**：`_require_single_worker()` 以 `gc.get_objects()` 尋找 `UvicornConfig`，暫時保留 | uvicorn 沒有提供 worker 查詢自己設定的公開介面。它只負責提早給出清楚的訊息，資料一致性由 `storage_lock` 的檔案鎖保證，不可只依賴它。限制：只認得同一程序裡的 uvicorn `Config`（gunicorn 等不適用）、沒有使用的多 worker 設定也會誤擋、依賴 CPython 的 gc。升級 uvicorn 或 Python 時必須執行 `tests/test_storage_lock.py` 的重複啟動與多 worker 測試，都要是真正的程序 |
 | 2026-12-27 | 多個 worker 時由每個 worker 各自看 uvicorn 實際採用的設定並拒絕啟動 | 只靠使用權會有一個 worker 先開始服務，再跟著其他 worker 一起停掉 |
 | 2026-12-27 | 通道的停止紀錄寫不進受保護資料夾時改記在 `LOG_DIR`；自動恢復前先確認紀錄可以寫入。兩處都失敗時照實說明可能再次啟動 | P1-03。斷電自動恢復需要磁碟上有「正在執行」的紀錄，停止就一定要能改掉它；完全寫不進去、重開後磁碟又正常時，無法分辨斷電與停止。沒有改變使用者核定的自動恢復政策 |
 | 2026-12-27 | 子帳號 10 分鐘內合計最多刪除 50 張照片（單張加批次，依 `user_id`），也不能刪除最後一張；超過時整批拒絕。`admin` 不受限制 | 使用者核定。計數只在記憶體，服務重開後重新計算；超過的子帳號不能藉由換裝置或重新登入繼續刪除。沒有為此加入資料庫或完整的角色權限 |

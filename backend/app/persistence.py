@@ -36,7 +36,7 @@ def read_json(path: Path, valid: Callable[[Any], bool]) -> Optional[Any]:
             newly_found = _damaged.get(path) is not False
             _damaged[path] = False
         if newly_found:
-            logger.error("設定檔 %s 已損壞，暫時使用預設值（原檔會保留）: %s", path.name, exc)
+            logger.error("設定檔 %s 已損壞（原檔會保留）: %s", path.name, exc)
         return None
     _forget_damaged(path)
     return data

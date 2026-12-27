@@ -195,7 +195,7 @@
 |------|------|------|
 | GET | `/api/admin/stats` | 每日張數、取件率、自拍與版型使用次數（需登入）|
 | POST | `/api/admin/stats/reset` | 統計歸零，不影響照片（僅 `admin`）|
-| GET | `/api/admin/storage-status` | 照片磁碟的剩餘空間、是否過低，以及讀不出來的設定檔 `damaged_files`（需登入）|
+| GET | `/api/admin/storage-status` | 照片磁碟的剩餘空間、是否過低，讀不出來的設定檔 `damaged_files`，以及系統參數設定檔不能採用的原因 `settings_problem`（需登入）|
 
 ## 自拍活動與模板
 | 方法 | 端點 | 說明 |

@@ -1,8 +1,8 @@
-"""storage 的使用權：網站服務與指令列還原共用同一個鎖，同一時間只有一個程序能取得。
+"""storage 的使用權：網站服務、指令列備份與還原、清除資料共用同一個鎖，同一時間只有一個程序能取得。
 
-- 服務在動到 storage 之前取得，直到程序結束才由作業系統釋放；第二個服務、第二個 worker 與指令列還原都取不到。
-- 指令列還原在檢查備份之前取得，還原期間服務不能啟動。
-- 後台還原在服務裡執行，服務已經持有，不可也不需要再取得一次。
+- 服務在動到 storage 之前取得，直到程序結束才由作業系統釋放；第二個服務、第二個 worker 與指令列工具都取不到。
+- 指令列工具在寫入任何檔案之前取得，全部完成才釋放；期間服務不能啟動。
+- 後台的備份、還原與系統重置在服務裡執行，服務已經持有，不可也不需要再取得一次。
 
 判斷依據是作業系統的檔案鎖，不是「檔案存在」或程序編號：程序當掉、被強制結束或斷電後不會留下鎖。
 鎖檔裡的程序編號只用來寫說明。鎖檔放在 storage 的上一層：還原會整個替換 storage，上一層不變；位置只由 storage
@@ -26,6 +26,9 @@ from app import config
 
 SERVICE = "service"
 RESTORE = "restore"
+BACKUP = "backup"
+CLEAR = "clear"
+_OFFLINE = {RESTORE: "還原", BACKUP: "備份", CLEAR: "清除資料"}  # 指令列工具：服務停止時才能執行
 
 _BUSY_ERRORS = {errno.EAGAIN, errno.EWOULDBLOCK, errno.EACCES, errno.EDEADLK}
 
@@ -125,18 +128,24 @@ def _holder(fd: int) -> tuple:
 
 def _busy(fd: int, role: str) -> StorageLockError:
     holder, detail = _holder(fd)
-    if role == RESTORE:
-        if holder == RESTORE:
-            return StorageLockError(f"另一個還原正在進行{detail}，請等它完成")
+    working = _OFFLINE.get(holder)
+    if role == SERVICE:
+        if working:
+            return StorageLockError(f"指令列{working}正在進行{detail}，服務沒有啟動。請等{working}完成後再啟動")
         return StorageLockError(
-            f"網站服務正在使用這份資料{detail}，沒有還原。請先停止服務（Linux：sudo systemctl stop photobooth），"
-            "或改用後台「系統 → 備份與還原」，不必停止服務"
+            f"同一份 storage 已經有網站服務在執行{detail}，這個程序沒有啟動。只能有一個服務程序："
+            "不可使用 --workers 或 WEB_CONCURRENCY 開多個 worker，換一個埠也不行。請先停止原本的服務"
         )
-    if holder == RESTORE:
-        return StorageLockError(f"指令列還原正在進行{detail}，服務沒有啟動。請等還原完成後再啟動")
+    if working:
+        return StorageLockError(f"另一個{working}正在進行{detail}，請等它完成")
+    instead = {
+        RESTORE: "，或改用後台「系統 → 備份與還原」，不必停止服務",
+        BACKUP: "，或改用後台「系統 → 備份與還原」建立備份，不必停止服務",
+        CLEAR: "，或改用後台「系統 → 系統重置」",
+    }[role]
     return StorageLockError(
-        f"同一份 storage 已經有網站服務在執行{detail}，這個程序沒有啟動。只能有一個服務程序："
-        "不可使用 --workers 或 WEB_CONCURRENCY 開多個 worker，換一個埠也不行。請先停止原本的服務"
+        f"網站服務正在使用這份資料{detail}，沒有{_OFFLINE[role]}。請先停止服務（Linux：sudo systemctl stop photobooth；"
+        f"Windows：關閉 start.bat 的視窗或停止服務）{instead}"
     )
 
 
@@ -174,6 +183,16 @@ def hold(storage_dir: Path, role: str) -> Iterator[None]:
         yield
     finally:
         os.close(fd)  # 關閉時由作業系統釋放
+
+
+def require_known_service(storage_dir: Path, service_stopped: bool, action: str) -> None:
+    """舊版服務不會登記使用權：這份資料還沒有由目前版本啟動過時，要由人確認服務已經停止。"""
+    if service_stopped or not (storage_dir / config.ACCOUNTS_FILE.name).exists() or lock_file(storage_dir).exists():
+        return
+    raise StorageLockError(
+        f"這份資料還沒有由目前版本的服務啟動過。舊版服務不會登記使用權，無法得知它是否正在執行，所以沒有{action}。"
+        "請先停止服務，確認已經停止後，加上 --service-stopped 再執行一次"
+    )
 
 
 # ── 網站服務 ────────────────────────────────────────────────

@@ -6,6 +6,7 @@ import logging
 import os
 import secrets
 import shutil
+import signal
 import stat
 import tempfile
 import time
@@ -14,7 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, BinaryIO, Callable, Collection, Iterator, Optional
 
-from app import account_lock, auth, config, mfa_accounts, persistence, private_dir, storage_lock
+from app import account_lock, auth, config, mfa_accounts, persistence, private_dir, settings_record, storage_lock
 from app.backup_crypto import (
     BackupKeyError,
     EncryptingWriter,
@@ -24,6 +25,7 @@ from app.backup_crypto import (
 )
 from app.config import BACKUP_KEY_FILE_EXTENSION, BACKUP_SENSITIVE_FILES, STORAGE_DIR
 from app.persistence import DAMAGED_DIR_NAME, atomic_write_json
+from app.runtime_settings import REPAIR_HINT, RuntimeSettings
 
 logger = logging.getLogger(__name__)
 
@@ -112,12 +114,21 @@ def _sha256_file(path: Path) -> str:
 ProgressCallback = Callable[[int, int], None]
 
 
+def _all_paths(directory: Path) -> list[Path]:
+    """讀不進去的資料夾要拋出例外：Path.rglob 會直接略過，備份就會少了檔案卻顯示成功。"""
+    def failed(exc: OSError) -> None:
+        if not isinstance(exc, FileNotFoundError):  # 列出途中剛被刪除
+            raise exc
+
+    return [Path(parent, name) for parent, folders, files in os.walk(directory, onerror=failed) for name in (*folders, *files)]
+
+
 def collect_backup_files(storage_dir: Path = STORAGE_DIR, include_sensitive: bool = True) -> tuple[list[Path], list[str]]:
     """列出要備份的檔案，回傳 (檔案清單, 因不含敏感資料而排除的相對路徑)。"""
     storage_dir = storage_dir.resolve()
     if not storage_dir.is_dir():
         raise ValueError("找不到 storage 資料目錄")
-    paths = list(storage_dir.rglob("*"))
+    paths = _all_paths(storage_dir)
     if any(path.is_symlink() for path in paths):
         raise ValueError("storage 含有 symbolic link，請先檢查後再備份")
     files = []
@@ -173,6 +184,7 @@ def _write_archive(
     excluded: list[str],
     include_sensitive: bool,
     progress: Optional[ProgressCallback] = None,
+    offline: bool = False,
 ) -> dict[str, Any]:
     """以單次讀取同時寫入 ZIP 與計算 SHA-256，避免檔案在兩次讀取間改變造成清單不符。"""
     total = _total_size(files)
@@ -184,7 +196,9 @@ def _write_archive(
             try:
                 source = path.open("rb")
             except FileNotFoundError:
-                continue  # 備份期間被刪除的照片直接略過
+                if offline:  # 服務已經停止，不應該有檔案消失
+                    raise ValueError(f"{name} 在備份途中不見了，沒有建立備份。請確認服務與其他程式都沒有在使用這份資料") from None
+                continue  # 後台備份時服務仍在執行，途中被刪除的照片直接略過
             with source:
                 stat_result = os.fstat(source.fileno())
                 info = zipfile.ZipInfo(
@@ -214,8 +228,12 @@ def create_backup(
     encryption_key: Optional[bytes] = None,
     include_sensitive: bool = True,
     progress: Optional[ProgressCallback] = None,
+    offline: bool = False,
 ) -> Path:
-    """建立備份。提供 encryption_key 時輸出 AES-256-GCM 串流加密檔，明文不落盤。"""
+    """建立備份。提供 encryption_key 時輸出 AES-256-GCM 串流加密檔，明文不落盤。
+
+    offline：服務已經停止，檔案不可以在途中消失。
+    """
     storage_dir = storage_dir.resolve()
     destination = destination.resolve()
     if not storage_dir.is_dir():
@@ -238,10 +256,10 @@ def create_backup(
             temporary_path = Path(temporary_file.name)
             os.chmod(temporary_path, 0o600)
             if encryption_key is None:
-                _write_archive(temporary_file, storage_dir, files, excluded, include_sensitive, progress)
+                _write_archive(temporary_file, storage_dir, files, excluded, include_sensitive, progress, offline)
             else:
                 with EncryptingWriter(temporary_file, encryption_key) as writer:
-                    _write_archive(writer, storage_dir, files, excluded, include_sensitive, progress)
+                    _write_archive(writer, storage_dir, files, excluded, include_sensitive, progress, offline)
             temporary_file.flush()
             os.fsync(temporary_file.fileno())
         os.replace(temporary_path, destination)
@@ -300,7 +318,10 @@ def restore_backup(
     encryption_key: Optional[bytes] = None,
     require_encrypted: bool = False,
 ) -> Path | None:
-    """驗證並還原備份；加密備份會先完整解密驗證，任何修改都會在替換 storage 前被拒絕。"""
+    """驗證並還原備份；加密備份會先完整解密驗證，任何修改都會在替換 storage 前被拒絕。
+
+    require_encrypted：後台還原使用。只接受加密備份，也不接受系統參數不能採用的備份（見 _check_restored_settings）。
+    """
     storage_dir = storage_dir.resolve()
     archive_path = archive_path.resolve()
     if _is_within(archive_path, storage_dir):
@@ -324,7 +345,7 @@ def restore_backup(
     decrypted = _make_work_dir(storage_dir) / f"{secrets.token_hex(8)}.zip"
     try:
         decrypt_file(archive_path, decrypted, encryption_key)
-        return _restore_archive(decrypted, storage_dir)
+        return _restore_archive(decrypted, storage_dir, refuse_invalid_settings=require_encrypted)
     finally:
         _discard(decrypted)
 
@@ -749,7 +770,29 @@ def _merge_accounts(current_file: Path, restored_file: Path) -> None:
     atomic_write_json(restored_file, auth.merge_restored_accounts(current, restored))
 
 
-def _restore_archive(archive_path: Path, storage_dir: Path) -> Path | None:
+def _check_restored_settings(directory: Path, refuse: bool) -> None:
+    """備份裡的系統參數不能採用時，後台還原在替換之前就拒絕：替換後服務只能停在維護模式。
+
+    指令列還原仍可執行（可能是唯一的一份備份）；下次啟動時沿用這台主機上次確認過的設定。
+    """
+    problem = RuntimeSettings(config.SYSTEM_SETTING_SPECS, directory / config.SYSTEM_SETTINGS_FILE.name).problem_text()
+    if problem and refuse:
+        raise ValueError(f"備份裡的{problem}，沒有還原。需要這份備份時，請停止服務後用指令列還原")
+    if problem:
+        logger.warning("⚠ 備份裡的%s。啟動服務後會沿用這台主機上次確認過的設定；%s", problem, REPAIR_HINT)
+
+
+def _forget_verified_settings(archive_files: Collection[str]) -> None:
+    """備份裡沒有系統參數設定檔：之後找不到它是正常的，不可當成遺失。"""
+    if config.SYSTEM_SETTINGS_FILE.name in archive_files:
+        return
+    try:
+        settings_record.clear()
+    except (OSError, private_dir.PrivateDirError) as exc:
+        logger.warning("⚠ 上次確認過的系統參數無法清除，啟動後可能仍沿用它們：%s", exc)
+
+
+def _restore_archive(archive_path: Path, storage_dir: Path, refuse_invalid_settings: bool = False) -> Path | None:
     storage_dir.parent.mkdir(parents=True, exist_ok=True)
     if problem := restore_location_problem(storage_dir):
         raise ValueError(problem)
@@ -784,6 +827,7 @@ def _restore_archive(archive_path: Path, storage_dir: Path) -> Path | None:
                 if size != record["size"] or digest.hexdigest() != record["sha256"]:
                     raise ValueError(f"備份檔案驗證失敗: {name}")
 
+        _check_restored_settings(temporary_dir, refuse_invalid_settings)
         _sync_tree(temporary_dir)
         swapped = False
         try:
@@ -793,6 +837,7 @@ def _restore_archive(archive_path: Path, storage_dir: Path) -> Path | None:
                 _merge_accounts(storage_dir / config.ACCOUNTS_FILE.name, temporary_dir / config.ACCOUNTS_FILE.name)
                 old_moved = _swap_with_journal(storage_dir, temporary_dir, previous_dir)
                 swapped = True
+                _forget_verified_settings(archive_files)
         except InterruptedRestoreError:
             raise
         except Exception as exc:
@@ -822,28 +867,82 @@ def default_key_path(destination: Path) -> Path:
     return Path(destination).with_suffix(BACKUP_KEY_FILE_EXTENSION)
 
 
+@contextlib.contextmanager
+def _offline(role: str, service_stopped: bool, action: str) -> Iterator[None]:
+    """指令列備份與還原：在寫入任何檔案之前取得 storage 使用權，服務或其他指令正在使用時拒絕。"""
+    storage_lock.require_known_service(STORAGE_DIR, service_stopped, action)
+    with storage_lock.hold(STORAGE_DIR, role):
+        yield
+
+
 def _restore_from_cli(archive: Path, key_file: Optional[Path], service_stopped: bool) -> Path | None:
-    """先取得 storage 使用權：網站服務或另一個還原正在使用時拒絕。後台還原由服務執行，不經過這裡。"""
+    """後台還原由服務執行，不經過這裡。"""
     _refuse_reserved(STORAGE_DIR, archive, key_file)  # 要在清除上次的暫存之前
     key = load_key_file(key_file) if key_file else None
-    if (
-        not service_stopped and (STORAGE_DIR / config.ACCOUNTS_FILE.name).exists()
-        and not storage_lock.lock_file(STORAGE_DIR).exists()
-    ):
-        raise ValueError(
-            "這份資料還沒有由目前版本的服務啟動過。舊版服務不會登記使用權，無法得知它是否正在執行，所以沒有還原。"
-            "請先停止服務，確認已經停止後，加上 --service-stopped 再執行一次"
-        )
-    with storage_lock.hold(STORAGE_DIR, storage_lock.RESTORE):
+    with _offline(storage_lock.RESTORE, service_stopped, "還原"):
         if notice := recover_interrupted_restore(STORAGE_DIR):
             print(notice)
         return restore_backup(archive, STORAGE_DIR, encryption_key=key)
 
 
+def _create_from_cli(
+    destination: Path, *, encrypt: bool, key_out: Optional[Path], include_sensitive: bool, service_stopped: bool,
+) -> tuple[Path, Optional[Path]]:
+    """離線建立備份，回傳 (備份檔, 金鑰檔)。後台備份在服務裡執行，不經過這裡。"""
+    destination = destination.resolve()
+    key_path = (key_out or default_key_path(destination)).resolve() if encrypt else None
+    _check_outputs(destination, key_path)
+    with _offline(storage_lock.BACKUP, service_stopped, "建立備份"):
+        _check_outputs(destination, key_path)  # 等待使用權時，另一個備份可能剛寫好同名的檔案
+        if storage_lock.restore_unfinished(STORAGE_DIR):
+            raise ValueError("上次還原還沒有處理完，storage 可能不完整，所以沒有建立備份。請先啟動一次服務，讓它回到完整的資料")
+        with account_lock.hold_if_usable():  # 伺服器指令也會寫入 storage
+            if key_path is None:
+                return create_backup(destination, STORAGE_DIR, include_sensitive=include_sensitive, offline=True), None
+            return _create_with_new_key(destination, key_path, include_sensitive), key_path
+
+
+def _check_outputs(destination: Path, key_path: Optional[Path]) -> None:
+    storage_dir = STORAGE_DIR.resolve()
+    if destination == key_path:
+        raise ValueError("金鑰檔不可與備份檔同一路徑")
+    _refuse_reserved(storage_dir, destination, key_path)
+    if any(path is not None and _is_within(path, storage_dir) for path in (destination, key_path)):
+        raise ValueError("備份檔與金鑰檔必須儲存在 storage 目錄之外")
+    if destination.is_dir():
+        raise ValueError(f"{destination} 是資料夾，請指定備份的檔名")
+    # 蓋掉加密備份會讓原本的金鑰檔失去作用；未加密的備份寫完才整份替換，維持可以重複使用同一個檔名
+    if destination.exists() and (key_path is not None or is_encrypted_file(destination)):
+        raise ValueError(f"備份檔已存在，不會覆蓋: {destination}")
+
+
+def _create_with_new_key(destination: Path, key_path: Path, include_sensitive: bool) -> Path:
+    from app.backup_keys import build_key_file, save_new_key_file
+
+    key = new_backup_key()
+    # 先寫金鑰檔（拒絕覆蓋），避免產生無法還原的備份
+    save_new_key_file(key_path, build_key_file(key, backup_file=destination.name))
+    try:
+        return create_backup(destination, STORAGE_DIR, encryption_key=key, include_sensitive=include_sensitive, offline=True)
+    except BaseException:
+        # 開始前確認過沒有同名的檔案；剛換上正式檔名就被中斷時，兩個檔案要一起刪除，不可只留下沒有金鑰的備份
+        destination.unlink(missing_ok=True)
+        key_path.unlink(missing_ok=True)
+        raise
+
+
+def _stop_cleanly_on_sigterm() -> None:
+    """排程逾時或 kill 時照樣刪除寫到一半的備份（未加密時是照片原檔）與金鑰；預設會直接結束，什麼都不清。"""
+    def stop(*_args: Any) -> None:
+        raise SystemExit(128 + signal.SIGTERM)
+
+    signal.signal(signal.SIGTERM, stop)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="安全備份或還原拍貼機 storage 資料")
     subparsers = parser.add_subparsers(dest="command", required=True)
-    create_parser = subparsers.add_parser("create", help="建立備份")
+    create_parser = subparsers.add_parser("create", help="建立備份（必須先停止服務；服務執行中請改用後台）")
     create_parser.add_argument("destination", type=Path, help="備份輸出路徑（必須在 storage 外）")
     create_parser.add_argument(
         "--encrypt", action="store_true",
@@ -860,44 +959,31 @@ def main() -> int:
     restore_parser = subparsers.add_parser("restore", help="還原備份（自動辨識加密備份）")
     restore_parser.add_argument("archive", type=Path, help="備份 ZIP 或 .pbbak 加密備份")
     restore_parser.add_argument("--key", type=Path, default=None, help="加密備份的 .pbkey 金鑰檔")
-    restore_parser.add_argument(
-        "--service-stopped", action="store_true",
-        help="這份資料只由舊版服務使用過時需要：表示已經自行確認舊版服務停止",
-    )
+    for command in (create_parser, restore_parser):
+        command.add_argument(
+            "--service-stopped", action="store_true",
+            help="這份資料只由舊版服務使用過時需要：表示已經自行確認舊版服務停止",
+        )
     args = parser.parse_args()
 
     try:
         if args.command == "create":
-            if args.encrypt:
-                from app.backup_keys import build_key_file, save_new_key_file
-
-                key = new_backup_key()
-                key_path = (args.key_out or default_key_path(args.destination)).resolve()
-                if key_path == Path(args.destination).resolve():
-                    raise ValueError("金鑰檔不可與備份檔同一路徑")
-                _refuse_reserved(STORAGE_DIR, args.destination, key_path)
-                # 先寫金鑰檔（拒絕覆蓋），避免產生無法還原的備份
-                save_new_key_file(key_path, build_key_file(key, backup_file=Path(args.destination).name))
-                try:
-                    result = create_backup(
-                        args.destination, STORAGE_DIR, encryption_key=key,
-                        include_sensitive=not args.exclude_sensitive,
-                    )
-                except BaseException:
-                    key_path.unlink(missing_ok=True)
-                    raise
-                print(f"備份完成: {result}")
+            _stop_cleanly_on_sigterm()
+            result, key_path = _create_from_cli(
+                args.destination, encrypt=args.encrypt, key_out=args.key_out,
+                include_sensitive=not args.exclude_sensitive, service_stopped=args.service_stopped,
+            )
+            print(f"備份完成: {result}")
+            if key_path is not None:
                 print(f"金鑰檔: {key_path}（請與備份檔分開保存，遺失就無法還原這份備份）")
-            else:
-                result = create_backup(args.destination, STORAGE_DIR, include_sensitive=not args.exclude_sensitive)
-                print(f"備份完成: {result}")
         else:
             previous = _restore_from_cli(args.archive, args.key, args.service_stopped)
             print("還原完成。")
             if previous:
                 print(f"原 storage 已保留於: {previous}")
                 print("確認服務正常後，請自行安全移除這份舊資料。")
-    except (OSError, ValueError, zipfile.BadZipFile, storage_lock.StorageLockError, InterruptedRestoreError) as exc:
+    except (OSError, ValueError, zipfile.BadZipFile, storage_lock.StorageLockError, InterruptedRestoreError,
+            private_dir.PrivateDirError, account_lock.AccountLockError) as exc:
         parser.exit(1, f"錯誤: {exc}\n")
     return 0
 

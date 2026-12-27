@@ -658,6 +658,7 @@ SYSTEM_SETTING_SPECS = (
     {"key": "scan_nested_sensitive_suffixes", "guard": "protection", "label": "巢狀敏感路徑結尾", "env": "SCAN_NESTED_SENSITIVE_SUFFIXES", "kind": "list",
      "item": "scan_suffix", "default": SCAN_NESTED_SENSITIVE_SUFFIXES, "max_items": 50},
 )
+SETTINGS_RECORD_FILE_NAME = "verified-settings.json"  # 上次確認過的系統參數，放在 MFA_SECRETS_DIR（見 settings_record.py）
 SYSTEM_SETTINGS_RELOAD_INTERVAL_SECONDS = 5   # 偵測設定檔被外部修改（settings_cli）的間隔
 # 後台存取相關設定：設錯被擋在後台外時，可在伺服器上以 python -m app.settings_cli reset-access 清除
 SYSTEM_ACCESS_SETTING_KEYS = ("admin_allowed_networks", "csrf_trusted_origins", "cors_origins")

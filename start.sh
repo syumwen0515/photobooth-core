@@ -50,4 +50,4 @@ if [[ ! -f "$INSTALL_MARKER" || "$REQUIREMENTS_FILE" -nt "$INSTALL_MARKER" ]]; t
 fi
 
 cd "$PROJECT_DIR/backend"
-exec "$VENV_DIR/bin/python" -m uvicorn app.main:app --no-proxy-headers --host 0.0.0.0 --port "$PORT"
+exec "$VENV_DIR/bin/python" -m uvicorn app.main:app --no-proxy-headers --workers 1 --host 0.0.0.0 --port "$PORT"

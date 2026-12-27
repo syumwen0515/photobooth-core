@@ -84,11 +84,15 @@ def save_new_key_file(key_file: Path, content: bytes) -> None:
                 target = key_file.open("xb")
             except FileExistsError as exc:
                 raise BackupKeyError(f"金鑰檔已存在，不會覆蓋: {key_file}") from exc
-            with target:
-                os.chmod(key_file, 0o600)
-                target.write(content)
-                target.flush()
-                os.fsync(target.fileno())
+            try:
+                with target:
+                    os.chmod(key_file, 0o600)
+                    target.write(content)
+                    target.flush()
+                    os.fsync(target.fileno())
+            except BaseException:  # 寫到一半的金鑰檔不可留下：看起來像有效的金鑰，也會擋住下次使用同一個檔名
+                key_file.unlink(missing_ok=True)
+                raise
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)

@@ -85,6 +85,7 @@ def _reset_background() -> str:
 def _reset_system_settings() -> str:
     app_state.runtime_settings.reset()  # 環境變數仍優先
     app_state.apply_runtime_settings()
+    app_state.runtime_settings.save_record()
     return "已重置為預設值"
 
 

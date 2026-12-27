@@ -4,6 +4,10 @@
 
     python -m app.settings_cli reset-access
 
+設定檔損壞、無效或遺失，後台要求修復時：
+
+    python -m app.settings_cli repair
+
 ngrok Traffic Policy 寫錯、經 ngrok 連不進後台時：
 
     python -m app.settings_cli clear-ngrok-policy
@@ -29,7 +33,9 @@ import sys
 from pathlib import Path
 from typing import Iterator
 
-from app import account_lock, auth, config, master_key, mfa_accounts, ngrok_policy, private_dir, storage_lock
+from app import (
+    account_lock, auth, config, master_key, mfa_accounts, ngrok_policy, private_dir, settings_record, storage_lock,
+)
 from app.config import NGROK_TRAFFIC_POLICY_FILE, SYSTEM_ACCESS_SETTING_KEYS, SYSTEM_SETTING_SPECS, SYSTEM_SETTINGS_FILE
 from app.runtime_settings import RuntimeSettings, SettingsValidationError
 
@@ -47,10 +53,22 @@ def _write_lock() -> Iterator[None]:
 
 
 def _settings() -> RuntimeSettings:
-    return RuntimeSettings(SYSTEM_SETTING_SPECS, SYSTEM_SETTINGS_FILE)
+    return RuntimeSettings(SYSTEM_SETTING_SPECS, SYSTEM_SETTINGS_FILE, record=settings_record)
+
+
+def _repair(settings: RuntimeSettings, drop: list[str]) -> None:
+    """設定檔不能採用時重新寫入，並列出無法得知原本內容的項目；不會默默改成預設值。"""
+    print(f"{settings.problem_text()}，已" + ("以上次確認過的設定重新寫入。" if settings.problem.certain else "重新寫入仍然有效的項目。"))
+    if unknown := settings.repair(drop):
+        print("以下項目找不到原本的設定，現在是預設值，請到後台重新確認：")
+        for key in unknown:
+            print(f"  {key} = {json.dumps(settings.get(key), ensure_ascii=False)}")
 
 
 def _show(settings: RuntimeSettings) -> None:
+    if settings.problem is not None:
+        print(f"注意：{settings.problem_text()}；以下是" + ("上次確認過的設定。" if settings.problem.certain else "仍然有效的項目與預設值。")
+              + "執行 repair 可以重新寫入。")
     for item in settings.describe():
         source = "環境變數" if item["env_locked"] else ("後台設定" if item["customized"] else "預設")
         print(f"{item['key']} = {json.dumps(item['value'], ensure_ascii=False)}  [{source}: {item['env']}]")
@@ -68,6 +86,8 @@ def _reset(settings: RuntimeSettings, keys: list[str]) -> int:
     targets = [key for key in keys if key not in locked]
     if not targets:
         return 1 if locked else 0
+    if settings.problem is not None and set(SYSTEM_ACCESS_SETTING_KEYS) <= set(keys):
+        _repair(settings, targets)  # reset-access 是被擋在後台外時的救援，設定檔有問題時也要能用
     try:
         changed = settings.update({key: None for key in targets})
     except SettingsValidationError as exc:
@@ -162,6 +182,7 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("show", help="列出所有系統參數與來源")
     sub.add_parser("reset-access", help="清除 IP 白名單、信任網址與 CORS（被擋在後台外時使用）")
+    sub.add_parser("repair", help="設定檔損壞、無效或遺失時，以上次確認過的設定重新寫入；沒有時其餘項目恢復預設")
     sub.add_parser("clear-ngrok-policy", help="清除後台設定的 ngrok Traffic Policy（被 policy 擋在外面時使用）")
     reset = sub.add_parser("reset", help="把指定的參數恢復預設")
     reset.add_argument("keys", nargs="+", metavar="KEY")
@@ -189,6 +210,17 @@ def _change(args: argparse.Namespace) -> int:
             print("ngrok Traffic Policy 已清除。執行中的 ngrok 仍使用舊規則，請停止後重新啟動 ngrok（或重新啟動服務）。")
         else:
             print("目前沒有設定 ngrok Traffic Policy。")
+        return 0
+    if args.command == "repair":
+        settings = _settings()
+        if settings.problem is None:
+            print("系統參數設定檔沒有問題，不需要修復。")
+            return 0
+        if settings.restricted and (problem := _wrong_user(private_dir.path())):  # 讀不到確認紀錄，會誤以為沒有
+            print(f"沒有執行：{problem}", file=sys.stderr)
+            return 1
+        _repair(settings, [])
+        print("執行中的服務會在幾秒內自動套用。")
         return 0
     keys = list(SYSTEM_ACCESS_SETTING_KEYS) if args.command == "reset-access" else args.keys
     return _reset(_settings(), keys)

@@ -221,15 +221,18 @@ def test_camera_style_file_names_can_be_backed_up():
 
 
 def test_first_run_setup_clears_every_settings_file():
-    script = (REPO / "first_run_setup.bat").read_text(encoding="utf-8", errors="replace")
+    """實際的刪除在 app/clear_data.py，由 test_clear_data.py 以真正的檔案檢查；這裡檢查批次檔只從那裡清除。"""
+    from app import clear_data
+
+    cleared = {path for _, files, folders in clear_data._GROUPS for path in (*files, *folders)} | {config.PHOTO_CODES_FILE}
     for name in dir(config):
         value = getattr(config, name)
-        if name.endswith("_FILE") and isinstance(value, Path) and config.STORAGE_DIR in value.parents:
-            path = f'"backend\\storage\\{value.name}"'
-            # 引號和 del 之間少一個空格時 cmd 會把整串當成檔名，結果什麼都沒刪
-            assert re.search(rf"^if exist {re.escape(path)} +del /f /q {re.escape(path)}$|{re.escape(value.name)}'", script, re.M), \
-                f"{name} 沒有被清除"
-    assert not re.search(r'"del ', script)
+        if name.endswith(("_FILE", "_DIR")) and isinstance(value, Path) and config.STORAGE_DIR in value.parents:
+            assert value in cleared, f"{name} 沒有被清除"
+    script = (REPO / "first_run_setup.bat").read_text(encoding="utf-8", errors="replace")
+    commands = "\n".join(line for line in script.splitlines() if not re.match(r"(?i)\s*(rem|echo)\b", line))
+    assert "python.exe -X utf8 -m app.clear_data" in commands
+    assert "storage" not in commands and re.findall(r"(?i)\bdel .*", commands) == ["del get-pip.py"] * 2
 
 
 # ── ngrok 程序意外結束 ──

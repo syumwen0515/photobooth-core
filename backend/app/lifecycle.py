@@ -103,7 +103,9 @@ async def _system_settings_watch_task() -> None:
         try:
             if app_state.runtime_settings.reload_if_changed():
                 app_state.apply_runtime_settings()
-                logger.warning("系統參數設定檔已在伺服器上被修改，已重新載入")
+                if app_state.runtime_settings.problem is None:
+                    logger.warning("系統參數設定檔已在伺服器上被修改，已重新載入")
+            app_state.runtime_settings.save_record()
         except Exception:  # noqa: BLE001 — 讀取失敗不可讓背景工作停止
             logger.exception("✗ 系統參數設定檔重新載入失敗")
 
@@ -253,11 +255,12 @@ async def lifespan(app: FastAPI):
 async def _running():
     global cleanup_task, perf_task
     config.create_storage_dirs()
-    app_state.runtime_settings.load()  # 載入模組時可能正在還原，取得使用權後再讀一次
+    app_state.runtime_settings.load(fresh=True)  # 載入模組時可能正在還原，取得使用權後再讀一次
     app_state.apply_runtime_settings()
     for warning in config.ENVIRONMENT_WARNINGS:
         logger.warning("⚠ 環境變數：%s", warning)
     master_key.prepare()
+    app_state.runtime_settings.save_record()  # 受保護資料夾準備好之後才能寫入
     auth.init(config.ACCOUNTS_FILE)
     try:
         app_state.backup_jobs.reset_work_dir()

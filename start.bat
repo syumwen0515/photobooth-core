@@ -30,7 +30,7 @@ if errorlevel 1 (
 )
 
 cd backend
-..\python\python.exe -m uvicorn app.main:app --no-proxy-headers --host 0.0.0.0 --port %PORT%
+..\python\python.exe -m uvicorn app.main:app --no-proxy-headers --workers 1 --host 0.0.0.0 --port %PORT%
 cd /d "%~dp0"
 
 echo.

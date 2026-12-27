@@ -105,11 +105,31 @@ jobs:
             'thumbs\t.webp', 'fonts\f.ttf', 'templates\t.png', 'damaged\line_config-1.json')
           foreach ($name in $files) { Set-Content "$storage\$name" 'old data' }
           Set-Content "$storage\photo_codes.json" '{"a.jpg": "ABCDEF"}'
+          $ErrorActionPreference = 'Continue'
+          function Seeded { @($files | Where-Object { (Get-Content "$storage\$_") -ne 'old data' }).Count -eq 0 }
+          # This data was never opened by a service that takes the storage lock: a person has to confirm it is stopped
+          cmd /c "first_run_setup.bat < nul > refused.log 2>&1"
+          if ($LASTEXITCODE -ne 1 -or -not (Seeded)) { Get-Content refused.log; throw 'data of an older service must not be cleared without PB_SETUP_SERVICE_STOPPED' }
+          if (-not (Select-String -Path refused.log -SimpleMatch 'was not cleared' -Quiet)) { Get-Content refused.log; throw 'the failure must be shown' }
+          if (Select-String -Path refused.log -SimpleMatch 'Data cleared' -Quiet) { throw 'a refused clearing must not be shown as done' }
+          # No answer (nul) is a cancellation
+          $env:PB_SETUP_CLEAR_DATA = ''
+          cmd /c "first_run_setup.bat < nul > cancelled.log 2>&1"
+          if ($LASTEXITCODE -ne 0 -or -not (Seeded)) { Get-Content cancelled.log; throw 'a cancelled clearing must change nothing' }
+          if (Select-String -Path cancelled.log -SimpleMatch 'Data cleared' -Quiet) { throw 'a cancelled clearing must not be shown as done' }
+          $env:PB_SETUP_CLEAR_DATA = 'Y'
+          $env:PB_SETUP_SERVICE_STOPPED = 'Y'
           cmd /c "first_run_setup.bat < nul"
           if ($LASTEXITCODE -ne 0) { throw "first_run_setup.bat failed: $LASTEXITCODE" }
           $left = @($files | Where-Object { Test-Path "$storage\$_" })
           if ($left.Count) { throw "not cleared: $($left -join ', ')" }
           if ((Get-Content "$storage\photo_codes.json" -Raw) -ne '{}') { throw 'photo_codes.json was not reset' }
+      - name: Server commands in the README work with the embeddable Python
+        shell: powershell
+        working-directory: backend
+        run: |
+          ..\python\python.exe -X utf8 -m app.settings_cli show
+          if ($LASTEXITCODE -ne 0) { throw 'settings_cli does not start' }
       - name: Run deploy\start-service.ps1 and probe health
         shell: powershell
         env:
@@ -125,10 +145,37 @@ jobs:
               if ((Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8765/health/ready -TimeoutSec 5).StatusCode -eq 200) { $ready = $true; break }
             } catch {}
           }
+          # The real batch file and the backup command, against the running service: refused, and nothing changes
+          $ErrorActionPreference = 'Continue'
+          Set-Content 'backend\storage\incoming\ci-photo.txt' 'keep'
+          $accounts = (Get-FileHash 'backend\storage\accounts.json').Hash
+          $env:PB_SETUP_CLEAR_DATA = 'Y'
+          $env:PB_SETUP_SERVICE_STOPPED = 'Y'
+          cmd /c "first_run_setup.bat < nul > busy.log 2>&1"
+          $clearCode = $LASTEXITCODE
+          Push-Location backend
+          ..\python\python.exe -X utf8 -m app.backup create ..\ci-backup.zip *> ..\backup-busy.log
+          $backupCode = $LASTEXITCODE
+          Pop-Location
+          $kept = (Test-Path 'backend\storage\incoming\ci-photo.txt') -and (Get-FileHash 'backend\storage\accounts.json').Hash -eq $accounts
+          if ($clearCode -ne 1 -or $backupCode -ne 1 -or -not $kept -or (Test-Path ci-backup.zip)) {
+            Get-Content busy.log, backup-busy.log
+            $ready = $false
+            Write-Host "clear=$clearCode backup=$backupCode kept=$kept"
+          }
           $listen = @(Get-NetTCPConnection -LocalPort 8765 -State Listen -ErrorAction SilentlyContinue)
           $listen | Format-Table LocalAddress, LocalPort, OwningProcess
           if (-not $p.HasExited) { taskkill /T /F /PID $p.Id | Out-Null }
           Get-Content svc-err.log -Tail 40
           if (-not $ready) { throw 'service did not become ready on 127.0.0.1:8765' }
+          # Stopped: the same two commands work now
+          $env:PB_SETUP_SERVICE_STOPPED = ''
+          Push-Location backend
+          ..\python\python.exe -X utf8 -m app.backup create ..\ci-backup.zip
+          if ($LASTEXITCODE -ne 0) { throw 'offline backup failed' }
+          Pop-Location
+          cmd /c "first_run_setup.bat < nul > cleared.log 2>&1"
+          if ($LASTEXITCODE -ne 0 -or (Test-Path 'backend\storage\accounts.json')) { Get-Content cleared.log; throw 'clearing after the service stopped failed' }
+          if (-not (Test-Path 'backend\.photobooth-secrets\mfa-master-key.json')) { throw 'the two-step verification key must be kept' }
           if ($listen.Count -eq 0 -or @($listen | Where-Object LocalAddress -ne '127.0.0.1').Count) { throw 'service must listen on 127.0.0.1 only' }
           exit 0

@@ -347,6 +347,8 @@ def _unsafe_reason(port: int) -> Optional[str]:
     }
     if damaged:
         return f"設定檔損壞（{'、'.join(sorted(damaged))}），存取限制可能沒有生效"
+    if app_state.runtime_settings.problem is not None:
+        return app_state.runtime_settings.problem_text()
     try:
         if not mfa_accounts.is_enabled(config.SUPER_ADMIN_USERNAME):
             return "admin 還沒有開啟兩步驟驗證"
@@ -470,6 +472,8 @@ def start(provider: str, port: int, permit: Optional[auth.Permit]) -> Optional[s
             _blocked = None if _approval else "settings"
             save()
 
+    if app_state.runtime_settings.restricted:
+        raise TunnelError(f"{app_state.runtime_settings.problem_text()}，無法確認後台的存取限制，不能啟動對外通道", 409)
     _begin("starting", provider)
     generation = _generation
     try:

@@ -75,6 +75,7 @@ def _reload_state_after_restore() -> List[str]:
     realtime.photo_announcer.clear()
     app_state.runtime_settings.load(strict=True)
     app_state.apply_runtime_settings()
+    app_state.runtime_settings.save_record()
     pickup_codes.code_by_file.clear()
     pickup_codes.code_to_file.clear()
     pickup_codes.load_photo_codes()
@@ -188,6 +189,8 @@ async def run_restore(pending, encryption_key: bytes, username: str, request: Op
         if problem := backup.journal_problem(config.STORAGE_DIR):
             result["warnings"].append(problem)
         result["warnings"] += _keep_access_if_restore_locks_out(request, previous_access)
+        if previous_access.get("admin_allowed_networks") and not app_state.setting("admin_allowed_networks"):
+            result["warnings"].append("備份裡沒有 IP 白名單，還原後任何來源都能開啟後台登入頁。需要時請到「安全 → 存取與來源限制」重新設定")
         result["warnings"] += await _reapply_ngrok_after_restore(previous_ngrok)
         if cloudflared_manager.is_running() and connection_settings.cloudflare_settings() != previous_cloudflare:
             result["warnings"].append("Cloudflare Tunnel 設定已換成備份中的版本，請停止後重新啟動 Cloudflare Tunnel 才會生效")

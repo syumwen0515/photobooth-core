@@ -90,6 +90,7 @@ async def update_system_settings(
     except SettingsValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     app_state.apply_runtime_settings()
+    app_state.runtime_settings.save_record()
     app_state.audit_note(changed=sorted(changed))
     if changed:
         # 安全相關設定的變更以 WARNING 記錄，避免被調低的日誌等級隱藏

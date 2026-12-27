@@ -145,17 +145,21 @@ systemctl status photobooth
 
 #### 啟動被拒絕時
 
-服務啟動時會取得 storage 的使用權，直到程序結束才釋放；指令列還原使用同一個鎖。判斷依據是作業系統的檔案鎖，程序當掉或主機斷電後不必清除任何檔案。鎖檔是 storage 旁邊的 `.storage.lock`（照本指南設定時在 `/var/lib/photobooth/data/`），**請不要刪除**。
+服務啟動時會取得 storage 的使用權，直到程序結束才釋放；指令列的備份、還原與清除資料使用同一個鎖。判斷依據是作業系統的檔案鎖，程序當掉或主機斷電後不必清除任何檔案。鎖檔是 storage 旁邊的 `.storage.lock`（照本指南設定時在 `/var/lib/photobooth/data/`），**請不要刪除**。
 
 | 日誌中的訊息 | 處理方式 |
 |---|---|
 | 設定了 N 個 worker | `ExecStart` 或啟動指令的 `--workers` 改成 1 或移除；移除 `WEB_CONCURRENCY` 或設為 1 |
 | 同一份 storage 已經有網站服務在執行 | 停止訊息中那個程序（例如手動啟動的 `start.sh`、另一個 unit 或工作排程）。需要兩個獨立的活動時，各用自己的程式資料夾與 storage |
-| 指令列還原正在進行 | 等還原完成再啟動 |
+| 指令列還原（備份、清除資料）正在進行 | 等它完成再啟動 |
 | 無法確認 storage 是否正在使用 | storage 的上一層要讓服務帳號可以讀寫；鎖檔屬於別的帳號時，改回服務帳號：`sudo chown photobooth: /var/lib/photobooth/data/.storage.lock` |
 | 上次還原在替換資料時中斷，無法自動回到還原前 | 見[還原中斷](../docs/backup.md#還原中斷) |
 
 範本在 5 分鐘內連續失敗 20 次後停止重試；修正後執行 `sudo systemctl reset-failed photobooth && sudo systemctl start photobooth`。其他監督器（NSSM、工作排程器、容器）請設定類似的重試上限。
+
+多個 worker 有兩層保護。**主要的保護是上面的檔案鎖**，不論用什麼方式啟動，只有一個程序能動到資料。另一層是啟動時檢查 uvicorn 的設定，讓多 worker 直接拒絕啟動並說明原因；它只認得以 `python -m uvicorn` 或 `uvicorn` 指令啟動、而且 `Config` 物件在同一個程序裡的情況（目前鎖定 uvicorn 0.55.0，以 CPython 3.12 與 3.14 測試）。官方的 `start.sh`、`start.bat`、`start-service.ps1` 與 systemd 範本都固定一個 worker。
+
+不支援的方式：`--workers` 大於 1、`WEB_CONCURRENCY` 大於 1、gunicorn 等會開多個程序的管理程式、多個容器或主機共用一份 storage，以及負載平衡到多個程序。其中 gunicorn 這類方式不會被設定檢查認出，由檔案鎖留下一個程序，其他的啟動失敗並反覆重試，請不要使用。
 
 鎖的範圍是同一台主機、同一個實際路徑。storage 直接是掛載點、同一份資料以不同路徑掛載（例如掛進兩個容器），或放在兩台主機共用的網路磁碟時，無法可靠地擋下重複啟動，請不要這樣部署。
 
@@ -369,6 +373,8 @@ curl -s -o /dev/null -w '%{http_code}\n' https://photo.example.com/health/live
 
 ## 6. 被擋在後台外時的救援
 
+設定檔損壞、無效或遺失時，總覽或日誌會提示執行 `settings_cli repair`，見[設定檔損壞、無效或遺失時](../docs/configuration.md#設定檔損壞無效或遺失時)。
+
 後台儲存白名單或信任網址前會檢查「目前這個連線還進得來」，但換了網路、IP 變了，仍可能被擋。兩種救援方式都只需要 SSH：
 
 **方法一：用指令清除存取設定**（以服務帳號執行，避免設定檔擁有者被改掉）
@@ -433,7 +439,7 @@ sudo -u photobooth ../.venv/bin/python -m app.settings_cli reset-mfa admin
 
 ### 指令列（排程備份用）
 
-指令列備份請**先停止服務**以取得一致的快照，並以服務帳號執行；輸出路徑必須在 `backend/storage/` 外、服務帳號可寫：
+指令列備份必須**先停止服務**，服務執行中會被拒絕（不能停機時請用後台備份），並以服務帳號執行；輸出路徑必須在 `backend/storage/` 外、服務帳號可寫：
 
 ```bash
 sudo install -d -o photobooth -g photobooth -m 0700 /srv/photobooth-backups /srv/photobooth-keys   # 只需第一次
@@ -446,6 +452,8 @@ sudo systemctl start photobooth
 ```
 
 - 不加 `--encrypt` 會產生未加密 ZIP，只有 SHA-256 完整性檢查，**不加密也無法驗證來源**。
+- 舊的排程腳本若在服務執行中直接執行 `create`，更新後會失敗，請改成上面的順序。備份期間不要啟動服務：會被拒絕，連續失敗太多次後 systemd 會停止重試。
+- 加密備份不會覆蓋同名的檔案，請每次使用不同的檔名。
 - `--exclude-sensitive` 不含帳號雜湊與 LINE／ngrok 憑證。
 - 還原會把原 storage 保留在 `/var/lib/photobooth/data/.storage-pre-restore-*`。
 
@@ -496,7 +504,7 @@ sudo -u photobooth ../.venv/bin/python -m app.settings_cli mfa-check
 
 ### 退回沒有使用權保護的版本
 
-資料格式沒有改變，可以直接退回 `c835a8c`。先停止服務，確認沒有還原正在進行，而且 storage 旁邊沒有 `.storage.restoring.json`（有的話先用目前版本啟動一次，讓它處理完），再切換版本並啟動。退回後，服務執行中不可使用指令列還原，也要自行確認只有一個服務程序。舊版不認得通道的備用停止紀錄：退回前若後台出現「紀錄無法寫入」，先修正到警告消失。`.storage.lock` 可以留著。
+資料格式沒有改變，可以直接退回 `c835a8c`。退回前先確認總覽沒有系統參數設定檔的警告：舊版遇到損壞的設定檔會改用預設值，存取限制可能消失。先停止服務，確認沒有還原正在進行，而且 storage 旁邊沒有 `.storage.restoring.json`（有的話先用目前版本啟動一次，讓它處理完），再切換版本並啟動。退回後，服務執行中不可使用指令列還原，也不可執行 `first_run_setup.bat` 的清除（舊版不會檢查），也要自行確認只有一個服務程序。舊版不認得通道的備用停止紀錄：退回前若後台出現「紀錄無法寫入」，先修正到警告消失。`.storage.lock` 可以留著。
 
 ### 退回沒有再次驗證的版本
 
@@ -531,7 +539,8 @@ sudo -u photobooth ../.venv/bin/python -m app.settings_cli mfa-check
 
 Windows 範本尚未在實際的 Windows 服務環境驗證過，正式使用前請先在目標機器完整演練。
 
-1. 依 `first_run_setup.bat` 的提示把 Windows embeddable Python 解壓到 `python\`，執行 `first_run_setup.bat` 安裝依賴（新機器選 Y；要保留原有資料選 N）。
+1. 依 `first_run_setup.bat` 的提示把 Windows embeddable Python 解壓到 `python\`，執行 `first_run_setup.bat` 安裝依賴（新機器選 Y；要保留原有資料選 N）。選 Y 之前必須先停止服務；清除與保留的項目見[清除上一場活動的資料](../docs/backup.md#清除上一場活動的資料)。
+   2026-12-27 以前安裝的主機請再執行一次並選 N：嵌入版 Python 需要這次加入的路徑設定，才能執行 `python.exe -m app.…` 的指令。
 2. 為服務帳號設定[第 2.4 節](#24-環境變數檔)的環境變數（系統內容 → 環境變數，或服務監督器的設定），不要寫進指令碼。
 3. [`start-service.ps1`](start-service.ps1) 是非互動式啟動範本（單一 worker、只聽 `127.0.0.1`、埠讀 `PORT`），交給 Windows 服務監督器（例如 NSSM 或工作排程器）執行，並設定自動重啟、受限帳號與 stdout/stderr 輪替。依系統政策設定 PowerShell 執行原則。
 4. 不要用互動式的 `start.bat` 當正式服務（它聽 `0.0.0.0`）。正式服務執行中再開 `start.bat` 會被拒絕。監督器請設定重試間隔與上限，例如 NSSM 的 `AppRestartDelay`。
