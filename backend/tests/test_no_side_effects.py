@@ -10,8 +10,8 @@ from pathlib import Path
 import pytest
 
 from app import (
-    app_state, auth, backup, cloudflared_manager, config, connection_settings, line_bot, mfa_tickets, ngrok_manager,
-    photo_deletion, photo_stats, pickup_codes, restore_flow, site_settings, step_up, template_store, tunnels,
+    app_state, auth, backup, cloudflared_manager, config, connection_settings, event_mode, line_bot, mfa_tickets,
+    ngrok_manager, photo_deletion, photo_stats, pickup_codes, restore_flow, site_settings, step_up, template_store, tunnels,
 )
 from app.backup_jobs import BackupJobManager
 from app.restore_jobs import STATE_VERIFIED, PendingRestore, RestoreManager
@@ -33,7 +33,7 @@ def _tree(folder: Path) -> dict:
 
 
 @pytest.fixture
-def house(admin, tmp_path, monkeypatch):  # noqa: F811
+def house(admin, tmp_path, monkeypatch, request):  # noqa: F811
     storage, old_root = tmp_path / "house" / "storage", config.STORAGE_DIR
     storage.mkdir(parents=True)
     for name, value in vars(config).copy().items():
@@ -98,6 +98,13 @@ def house(admin, tmp_path, monkeypatch):  # noqa: F811
                         lambda path, commit: commit(lambda: launched.append("install_binary")) or str(path))
     for name in ("_wanted", "_approval", "_launched"):
         monkeypatch.setattr(tunnels, name, None)
+    callspec = getattr(request.node, "callspec", None)
+    if callspec and callspec.params.get("key", ("", ""))[1] == config.API_ADMIN_TUNNEL_EVENT_ROUTE:  # 要先有 admin 啟動過的通道
+        monkeypatch.setattr(event_mode, "_machine_id", lambda: "this-machine")
+        monkeypatch.setattr(tunnels, "_event", None)
+        monkeypatch.setattr(tunnels, "_wanted", "ngrok")
+        monkeypatch.setattr(tunnels, "_approval", tunnels._approve("ngrok", 8000))
+        tunnels.save()
 
     def snapshot():
         app_state.runtime_settings.load()
@@ -115,6 +122,7 @@ def house(admin, tmp_path, monkeypatch):  # noqa: F811
 
     admin.snapshot, admin.job = snapshot, job
     yield admin
+    (config.MFA_SECRETS_DIR / config.TUNNEL_STATE_FILE_NAME).unlink(missing_ok=True)
     pickup_codes.code_by_file.clear()
     template_store.clear_cache()
     photo_stats.clear_cache()

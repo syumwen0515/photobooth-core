@@ -7,7 +7,7 @@ from unittest.mock import patch
 import pytest
 from fastapi.testclient import TestClient
 
-from app import app_state, auth, backup, config, lifecycle, main, restore_flow
+from app import app_state, auth, backup, config, lifecycle, main, restore_flow, tunnels
 from app.backup import create_backup
 from app.backup_crypto import new_backup_key
 from app.backup_jobs import BackupJobManager
@@ -36,7 +36,8 @@ def env(tmp_path):
     )
     calls = {"restore": [], "reload": 0, "watcher": 0, "accounts_thread": []}
 
-    def fake_restore(path, storage_dir, *, encryption_key, require_encrypted):
+    def fake_restore(path, storage_dir, *, encryption_key, require_encrypted, end_event_mode):
+        assert end_event_mode is tunnels.prepare_restore
         calls["restore"].append((Path(path).read_bytes()[:8], require_encrypted, encryption_key == key))
         return tmp_path / ".storage-pre-restore-20261208-000000-abcd1234"
 

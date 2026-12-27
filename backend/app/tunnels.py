@@ -884,6 +884,7 @@ def shutdown() -> None:
         if _wanted is not None or _unsaved or settled:  # 註明是正常關閉；之前沒有寫成功的停止紀錄也再試一次
             _closed = True
             save()
+        _closing = False
 
 
 def in_use(provider: str) -> bool:
@@ -897,7 +898,7 @@ def check() -> None:
     """背景工作定時呼叫（同步）：確認應該執行的通道還在，不在就依間隔重新啟動。"""
     global _next_retry_at, _attempts, _up_since, _last_error, _compare_failed, _down_because
     generation = _generation  # 檢查途中服務關閉、系統重置或開始還原，就不可再啟動
-    if _closing:
+    if _closing or _closed:
         return
     _prune_leftovers()
     if _unsaved:
