@@ -4,7 +4,6 @@
 """
 import asyncio
 import threading
-from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import httpx2 as httpx
@@ -208,8 +207,20 @@ def test_deletion_in_progress_already_counts(staff, library, monkeypatch):  # no
 
 
 def test_many_requests_at_once_delete_exactly_the_limit(staff, library, monkeypatch):  # noqa: F811
-    """60 個單張刪除同時到達提交點，只有 50 個成功。"""
-    barrier, real = threading.Barrier(20), account_lock.acquire
+    """60 個單張刪除同時到達提交點，只有 50 個成功。和正式服務一樣都在同一個事件迴圈，前面的還在刪檔案時後面的已經在排隊。"""
+    barrier, real = threading.Barrier(4), account_lock.acquire
+    deleting, most = [], []
+
+    def unlink(names):
+        deleting.append(names)
+        most.append(len(deleting))
+        try:
+            return delete(names)
+        finally:
+            deleting.remove(names)
+
+    delete = photo_deletion._delete_files
+    monkeypatch.setattr(photo_deletion, "_delete_files", unlink)
 
     def acquire(*args):
         try:
@@ -219,9 +230,15 @@ def test_many_requests_at_once_delete_exactly_the_limit(staff, library, monkeypa
         return real(*args)
 
     monkeypatch.setattr(account_lock, "acquire", acquire)
-    with ThreadPoolExecutor(20) as pool:
-        codes = [response.status_code for response in pool.map(lambda name: single(staff, name), library[:60])]
+
+    async def together():
+        async with _http(staff) as http:
+            headers = {"X-CSRF-Token": (await http.get("/api/auth/csrf")).json()["token"]}
+            return await asyncio.gather(*(http.delete(f"{ALL}/{name}", headers=headers) for name in library[:60]))
+
+    codes = [response.status_code for response in asyncio.run(together())]
     assert (codes.count(200), codes.count(403)) == (LIMIT, 10)
+    assert max(most) > 1
     assert len(left()) == 120 - LIMIT and consistent()
 
 
