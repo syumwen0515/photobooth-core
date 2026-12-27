@@ -25,10 +25,10 @@ async def open_event_mode(
     """開啟或延長：期限從現在重新起算。每次都要密碼與新的驗證碼，不沿用 10 分鐘內的再次驗證。"""
     web.require_super_admin(pb_session, "僅 admin 可開啟或延長活動模式")
     try:
-        tunnels.require_event_mode_available()  # 不能開啟時先說明，不用掉驗證碼
+        approval = tunnels.require_event_mode_available()  # 不能開啟時先說明，不用掉驗證碼
         permit = await verification.confirm(request.password, request.code)
         async with web.sensitive_change(permit):
-            extended = tunnels.open_event_mode(request.minutes)
+            extended = tunnels.open_event_mode(request.minutes, approval)
     except tunnels.TunnelError as e:
         raise HTTPException(status_code=e.status, detail=str(e))
     app_state.audit_note(change="延長" if extended else "開啟", minutes=request.minutes)

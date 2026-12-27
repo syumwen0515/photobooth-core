@@ -353,10 +353,12 @@ def restore_backup(
     *,
     encryption_key: Optional[bytes] = None,
     require_encrypted: bool = False,
+    end_event_mode: Callable[[], None] = event_mode.drop_from_record,
 ) -> Path | None:
     """驗證並還原備份；加密備份會先完整解密驗證，任何修改都會在替換 storage 前被拒絕。
 
     require_encrypted：後台還原使用。只接受加密備份，也不接受系統參數不能採用的備份（見 _check_restored_settings）。
+    end_event_mode：替換資料之前結束對外通道的活動模式，不能確定時拋出 PrivateDirError；服務執行中要用 tunnels 的。
     """
     storage_dir = storage_dir.resolve()
     archive_path = archive_path.resolve()
@@ -368,7 +370,7 @@ def restore_backup(
     if not is_encrypted_file(archive_path):
         if require_encrypted:
             raise ValueError("只接受由後台或 --encrypt 建立的加密備份（.pbbak）")
-        return _restore_archive(archive_path, storage_dir)
+        return _restore_archive(archive_path, storage_dir, end_event_mode)
     if encryption_key is None:
         raise BackupKeyError("這是加密備份，需要提供建立備份時一起產生的金鑰檔")
     if problem := restore_location_problem(storage_dir):
@@ -381,7 +383,7 @@ def restore_backup(
     decrypted = _make_work_dir(storage_dir) / f"{secrets.token_hex(8)}.zip"
     try:
         decrypt_file(archive_path, decrypted, encryption_key)
-        return _restore_archive(decrypted, storage_dir, refuse_invalid_settings=require_encrypted)
+        return _restore_archive(decrypted, storage_dir, end_event_mode, refuse_invalid_settings=require_encrypted)
     finally:
         _discard(decrypted)
 
@@ -828,7 +830,9 @@ def _forget_verified_settings(archive_files: Collection[str]) -> None:
         logger.warning("⚠ 上次確認過的系統參數無法清除，啟動後可能仍沿用它們：%s", exc)
 
 
-def _restore_archive(archive_path: Path, storage_dir: Path, refuse_invalid_settings: bool = False) -> Path | None:
+def _restore_archive(
+    archive_path: Path, storage_dir: Path, end_event_mode: Callable[[], None], refuse_invalid_settings: bool = False,
+) -> Path | None:
     storage_dir.parent.mkdir(parents=True, exist_ok=True)
     if problem := restore_location_problem(storage_dir):
         raise ValueError(problem)
@@ -871,7 +875,7 @@ def _restore_archive(archive_path: Path, storage_dir: Path, refuse_invalid_setti
                 if manifest.get("includes_sensitive") is False:
                     _keep_current_sensitive_files(storage_dir, temporary_dir, archive_files)
                 _merge_accounts(storage_dir / config.ACCOUNTS_FILE.name, temporary_dir / config.ACCOUNTS_FILE.name)
-                event_mode.drop_from_record()
+                end_event_mode()
                 old_moved = _swap_with_journal(storage_dir, temporary_dir, previous_dir)
                 swapped = True
                 _forget_verified_settings(archive_files)
@@ -882,7 +886,7 @@ def _restore_archive(archive_path: Path, storage_dir: Path, refuse_invalid_setti
                 raise InterruptedRestoreError(f"資料已經還原，但收尾時發生錯誤（{exc}）") from exc
             if not isinstance(exc, (private_dir.PrivateDirError, account_lock.AccountLockError)):
                 raise
-            raise ValueError(f"無法安全更新帳號資料，沒有還原：{exc}") from exc
+            raise ValueError(f"無法安全更新受保護的資料，沒有還原：{exc}") from exc
         return previous_dir if old_moved else None
     finally:
         # 沒有退回成功時保留：下次啟動要靠它判斷替換到哪一步

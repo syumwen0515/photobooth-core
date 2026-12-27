@@ -75,7 +75,8 @@
     async function openEventMode() {
         const choice = document.getElementById('eventModeHours').value;
         const input = document.getElementById('eventModeCustom');
-        const hours = Number(choice === 'custom' ? input.value : choice);
+        const minutes = Math.round(Number(choice === 'custom' ? input.value : choice) * 60);
+        const hours = Math.round(minutes / 60 * 100) / 100;  // 顯示的和送出的是同一個期限
         if (!(hours >= EVENT_HOURS_MIN && hours <= EVENT_HOURS_MAX)) {
             showToast(t('event.badHours'), 'error');
             input.focus();
@@ -86,7 +87,7 @@
             { accept: t(on ? 'event.extendAccept' : 'event.openAccept', hours), requirePassword: true });
         if (!proof) return;
         await _runEventMode(async () => {
-            const res = await axios.post(EVENT_MODE_API, { ...proof, minutes: Math.round(hours * 60) });
+            const res = await axios.post(EVENT_MODE_API, { ...proof, minutes });
             showToast(t(res.data.extended ? 'event.extended' : 'event.opened', hours));
         });
     }

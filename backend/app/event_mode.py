@@ -23,14 +23,18 @@ if os.name == "nt":
 
 _MACHINE_ID_FILES = (Path("/etc/machine-id"), Path("/var/lib/dbus/machine-id"))
 _MACHINE_ID = re.compile(r"[0-9a-f]{32}")
-_TIMES = ("opened_at", "expires_at", "seen_at")
+_NUMBERS = ("opened_at", "expires_at", "seen_at", "left")
 
 
 class Event(NamedTuple):
-    """時間都是 Unix 秒數。seen_at 是最後一次確認的時間：現在比它早，代表時鐘被往回調。"""
+    """時間都是 Unix 秒數。seen_at 是最後一次確認的時間：現在比它早，代表時鐘被往回調。
+
+    left 是那個時候還剩幾秒（用不受時鐘影響的方式計算）：重開後剩餘的時間不會比它多。
+    """
     opened_at: int
     expires_at: int
     seen_at: int
+    left: int
     place: str  # 開啟當時的主機與資料夾；只在記憶體中，寫進紀錄的是查核碼
 
 
@@ -70,12 +74,15 @@ def _place(*folders: Path) -> Optional[str]:
 
 
 def host() -> Optional[str]:
-    """這台主機上的這份安裝；無法辨識時是 None。"""
-    return _place(config.MFA_SECRETS_DIR)
+    """這台主機上的這份安裝；無法辨識時是 None。
+
+    包含放備用紀錄的資料夾（tunnels.py 的 TUNNEL_REVOKED_FILE）：換掉之後就看不到「已經結束」的註記，不能再採用。
+    """
+    return _place(config.MFA_SECRETS_DIR, config.TUNNEL_REVOKED_FILE.parent)
 
 
 def place() -> Optional[str]:
-    return _place(config.MFA_SECRETS_DIR, config.STORAGE_DIR)
+    return _place(config.MFA_SECRETS_DIR, config.TUNNEL_REVOKED_FILE.parent, config.STORAGE_DIR)
 
 
 def _proof(approval: Dict[str, str], purpose: str, *content: Any) -> str:
@@ -105,7 +112,7 @@ def ended_cleanly(value: Any, approval: Dict[str, str]) -> bool:
 def opened(minutes: int, now: float) -> Optional[Event]:
     """從現在起算的新授權；無法辨識主機時不能開啟，因為之後也無法確認紀錄屬於這裡。"""
     current = place()
-    return Event(int(now), int(now) + minutes * 60, int(now), current) if current else None
+    return Event(int(now), int(now) + minutes * 60, int(now), minutes * 60, current) if current else None
 
 
 def problem(event: Event, now: float) -> Optional[str]:
@@ -117,8 +124,8 @@ def problem(event: Event, now: float) -> Optional[str]:
 
 
 def record(event: Event, approval: Dict[str, str]) -> Dict[str, Any]:
-    times = {name: getattr(event, name) for name in _TIMES}
-    return {**times, "proof": _proof(approval, "event", event.place, times)}
+    numbers = {name: getattr(event, name) for name in _NUMBERS}
+    return {**numbers, "proof": _proof(approval, "event", event.place, numbers)}
 
 
 def read(value: Any, approval: Dict[str, str], now: float) -> Tuple[Optional[Event], Optional[str]]:
@@ -128,21 +135,21 @@ def read(value: Any, approval: Dict[str, str], now: float) -> Tuple[Optional[Eve
     current = place()
     if not isinstance(value, dict) or current is None:
         return None, "unconfirmed"
-    times = {name: value.get(name) for name in _TIMES}
-    if any(type(item) is not int for item in times.values()) or not _matches(
-        value.get("proof"), _proof(approval, "event", current, times)
+    numbers = {name: value.get(name) for name in _NUMBERS}
+    if any(type(item) is not int for item in numbers.values()) or not _matches(
+        value.get("proof"), _proof(approval, "event", current, numbers)
     ):
         return None, "unconfirmed"
-    event = Event(**times, place=current)
+    event = Event(**numbers, place=current)
     longest = config.TUNNEL_EVENT_MAX_MINUTES * 60
-    if not event.opened_at <= event.seen_at <= event.expires_at <= event.opened_at + longest:
+    if not event.opened_at <= event.seen_at <= event.expires_at <= event.opened_at + longest or not 0 <= event.left <= longest:
         return None, "unconfirmed"
     reason = problem(event, now)
     return (None, reason) if reason else (event, None)
 
 
 def drop_from_record() -> None:
-    """還原備份之前，從磁碟上的紀錄拿掉活動模式：指令列還原時服務沒有執行，記憶體裡沒有可以結束的活動模式。
+    """指令列還原備份之前，從磁碟上的紀錄拿掉活動模式：服務沒有執行，記憶體裡沒有可以結束的活動模式。
 
     讀不懂的紀錄不必處理，服務啟動時不會採用。寫不進去時拋出 PrivateDirError，由呼叫端取消還原。
     """

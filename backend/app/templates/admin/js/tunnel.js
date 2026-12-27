@@ -2,7 +2,7 @@
     // 外網通道共用狀態：ngrok 與 Cloudflare 卡片、總覽、平板網址都看這份
     // ═══════════════════════════════════════════════
     const TUNNEL_LABELS = { ngrok: 'ngrok', cloudflare: 'Cloudflare Tunnel' };
-    const BLOCKED_WITH_REASON = ['unconfirmed', 'crashed', 'upgraded', 'reused'];  // 沒有自動恢復，而且不是因為改過設定
+    const BLOCKED_WITH_REASON = ['unconfirmed', 'crashed', 'upgraded', 'reused', 'leftover'];  // 沒有自動恢復，而且不是因為改過設定
     const TUNNEL_POLL_MS = 30000;
     const TUNNEL_POLL_BUSY_MS = 5000;  // 啟動中、重試中等會自己變化的狀態
     let _tunnel = null;                // 最近一次 /tunnel/status 的結果
