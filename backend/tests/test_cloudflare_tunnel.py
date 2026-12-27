@@ -351,7 +351,6 @@ class CloudflareAdminApiTests(unittest.IsolatedAsyncioTestCase):
         self.config_file = Path(self.temp.name) / "cloudflare_tunnel.json"
         self.patches = [
             patch.object(config, "CLOUDFLARE_CONFIG_FILE", self.config_file),
-            patch.object(config, "TUNNEL_STATE_FILE", Path(self.temp.name) / "tunnel_state.json"),
             patch.dict(os.environ, {}, clear=False),
         ]
         for item in self.patches:

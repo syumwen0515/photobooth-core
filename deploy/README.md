@@ -258,7 +258,7 @@ server {
 
 先在 ngrok 後台申請一個固定網域，把它設成 `PUBLIC_BASE_URL=https://<網域>`。有兩種跑法：
 
-**B1. 由後台啟動（最簡單）**：環境變數設 `NGROK_AUTHTOKEN`、`NGROK_DOMAIN`（或在後台「連線 → 外網連線（ngrok）」填），再從後台按啟動。第一次啟動時 pyngrok 會下載 ngrok 執行檔到服務帳號家目錄（`~/.config/ngrok/`），所以 2.1 建立的家目錄必須可寫、伺服器要能連外。服務停止時隧道還在執行，重啟後會自動恢復；手動停止的不會。
+**B1. 由後台啟動（最簡單）**：環境變數設 `NGROK_AUTHTOKEN`、`NGROK_DOMAIN`（或在後台「連線 → 外網連線（ngrok）」填），再從後台按啟動。第一次啟動時 pyngrok 會下載 ngrok 執行檔到服務帳號家目錄（`~/.config/ngrok/`），所以 2.1 建立的家目錄必須可寫、伺服器要能連外。服務停止時隧道還在執行，重啟後會自動恢復；手動停止的不會，啟動之後改過設定的不會，要再按一次啟動。
 
 **B2. ngrok 自己當一個 systemd 服務（建議無人看管的伺服器使用）**：依 ngrok 官方文件安裝 ngrok agent、`ngrok config add-authtoken`，再建立一個 unit 執行：
 
@@ -290,7 +290,7 @@ ngrok 不會覆寫 `X-Forwarded-For`，而是把客人真實 IP **附加在最�
 
 網域要先交給 Cloudflare 管理（免費方案即可）。在 Cloudflare 後台 Zero Trust → Networks → Tunnels 建立一個通道（類型 Cloudflared），Public Hostname 填 `photo.example.com`、服務填 `http://localhost:8000`，並把 `PUBLIC_BASE_URL` 設成 `https://photo.example.com`。有兩種跑法：
 
-**C1. 由後台啟動（最簡單）**：先在伺服器安裝 cloudflared（Debian／Ubuntu 依 [Cloudflare 套件庫說明](https://pkg.cloudflare.com/) `apt install cloudflared`），或設定 `CLOUDFLARED_BIN_DIR` 為服務帳號可寫的目錄（例如 `/var/lib/photobooth/bin`）後在後台按「下載 cloudflared」（預設的 `backend/bin` 在正式部署是 root 所有，服務帳號寫不進去）。再把 Cloudflare 畫面上的安裝指令（或其中的 Token）貼到後台「連線 → 外網連線（Cloudflare）」，或設定環境變數 `CLOUDFLARE_TUNNEL_TOKEN`，按啟動。公開網域可留空，服務會從 cloudflared 收到的設定取得；若 Cloudflare 那邊的服務不是指向這台的 `http://localhost:<埠>`，後台會提醒。服務停止時通道還在執行，重啟後會自動恢復；手動停止的不會。後台也有「快速通道」（`trycloudflare.com` 隨機網址，不需帳號），只適合測試。
+**C1. 由後台啟動（最簡單）**：先在伺服器安裝 cloudflared（Debian／Ubuntu 依 [Cloudflare 套件庫說明](https://pkg.cloudflare.com/) `apt install cloudflared`），或設定 `CLOUDFLARED_BIN_DIR` 為服務帳號可寫的目錄（例如 `/var/lib/photobooth/bin`）後在後台按「下載 cloudflared」（預設的 `backend/bin` 在正式部署是 root 所有，服務帳號寫不進去）。再把 Cloudflare 畫面上的安裝指令（或其中的 Token）貼到後台「連線 → 外網連線（Cloudflare）」，或設定環境變數 `CLOUDFLARE_TUNNEL_TOKEN`，按啟動。公開網域可留空，服務會從 cloudflared 收到的設定取得；若 Cloudflare 那邊的服務不是指向這台的 `http://localhost:<埠>`，後台會提醒。服務停止時通道還在執行，重啟後會自動恢復；手動停止的不會，啟動之後改過設定的不會，要再按一次啟動。後台也有「快速通道」（`trycloudflare.com` 隨機網址，不需帳號），只適合測試。
 
 **C2. cloudflared 自己當系統服務（建議無人看管的伺服器使用）**：`sudo cloudflared service install <Token>`，通道跟著開機自動起來；後台卡片會顯示未啟動，這是正常的，網址改由 `PUBLIC_BASE_URL` 產生。
 
@@ -467,7 +467,7 @@ sudo -u photobooth ../.venv/bin/python -m app.settings_cli mfa-check
    ```
 
 3. 看一下新版 `deploy/photobooth.service` 與本文件是否有變動；有的話同步到 `/etc/systemd/system/` 並 `sudo systemctl daemon-reload`。
-4. `sudo systemctl restart photobooth`，執行 `mfa-check`（見[第 2.7 節](#27-admin-首次設定兩步驟驗證)），並確認 `curl -s http://127.0.0.1:8000/health/ready` 回 200，並看 `sudo journalctl -u photobooth -n 50` 沒有錯誤；出現「無法壓縮混淆」代表步驟 2 的套件沒有更新。由後台啟動的通道（B1、C1）會自動恢復。
+4. `sudo systemctl restart photobooth`，執行 `mfa-check`（見[第 2.7 節](#27-admin-首次設定兩步驟驗證)），並確認 `curl -s http://127.0.0.1:8000/health/ready` 回 200，並看 `sudo journalctl -u photobooth -n 50` 沒有錯誤；出現「無法壓縮混淆」代表步驟 2 的套件沒有更新。由後台啟動的通道（B1、C1）會自動恢復；從 2026-12-27 以前的版本更新時，第一次要由 `admin` 重新按啟動，之後才會自動恢復。
 5. 重啟後所有 Session 失效，大家需重新登入（這是正常的）。
 
 **第一次升級到有兩步驟驗證的版本**：帳號與密碼不變，舊帳號會自動補上需要的欄位。`admin` 下次登入時必須完成[首次設定](#27-admin-首次設定兩步驟驗證)，請預留時間並帶著手機。子帳號照常以密碼登入。storage 若仍直接放在 root 擁有的 `backend/` 裡，服務無法建立主金鑰資料夾，後台會停止登入；請先依[第 2.3 節](#23-建立可寫目錄並設定權限)改用連結，或以 `MFA_SECRETS_DIR` 指定服務帳號可寫的位置。

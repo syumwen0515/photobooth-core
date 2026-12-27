@@ -62,21 +62,47 @@ def test_sub_account_sees_only_what_it_can_use(staff):
 
     _open(staff, "photos")
     expect(staff.locator("#clearIncomingBtn")).to_be_hidden()
-    staff.set_input_files("#incomingUploadFile", [photo_file(color) for color in ("teal", "navy", "olive")])
-    expect(staff.locator(".inc-card")).to_have_count(3)
+    staff.set_input_files("#incomingUploadFile", [photo_file(color) for color in ("teal", "navy", "olive", "maroon")])
+    expect(staff.locator(".inc-card")).to_have_count(4)
     staff.click("#incomingSelectBtn")
     staff.locator(".inc-card").nth(0).click()
     staff.locator(".inc-card").nth(1).click()
-    for password, left in (("not-my-password", 3), (STAFF_PASSWORD, 1)):
+    for password, left in (("not-my-password", 4), (STAFF_PASSWORD, 2)):
         staff.click("#incomingDeletePickedBtn")
         expect(staff.locator("#confirmCodeRow")).to_be_hidden()  # 沒有開啟兩步驟驗證：只要密碼
         staff.fill("#confirmPassword", password)
         staff.click("#confirmAcceptBtn")
         expect(staff.locator(".inc-card")).to_have_count(left)
-    staff.locator(".inc-card [data-action=delete]").click()  # 單張維持原本的確認，不必輸入密碼
+    staff.locator(".inc-card [data-action=delete]").first.click()  # 單張維持原本的確認，不必輸入密碼
     expect(staff.locator("#confirmPassword")).to_be_hidden()
     staff.click("#confirmAcceptBtn")
-    expect(staff.locator(".inc-card")).to_have_count(0)
+    expect(staff.locator(".inc-card")).to_have_count(1)
+    staff.locator(".inc-card [data-action=delete]").click()  # 最後一張只有 admin 能刪
+    staff.click("#confirmAcceptBtn")
+    expect(staff.locator("#toastErrors")).to_contain_text("子帳號不能刪除最後一張照片")
+    expect(staff.locator(".inc-card")).to_have_count(1)
+
+
+def _pick_whole_page(page, count):
+    """後台列表改成 count 張不存在的照片，再全選。"""
+    page.click("#incomingSelectBtn")
+    listing = page.request.get("/api/admin/incoming").json()
+    many = [{"filename": f"{index}.jpg", "code": "ABC123", "gallery_hidden": False} for index in range(count)]
+    page.route("**/api/admin/incoming?*", lambda route: route.fulfill(json={**listing, "photos": many, "count": count, "total": count}))
+    page.route("**/api/admin/incoming/thumb/**", lambda route: route.abort())
+    page.fill("#incomingSearch", "jpg")
+    expect(page.locator(".inc-card")).to_have_count(count)
+    page.click("#incomingPickPageBtn")
+
+
+def test_sub_account_is_told_the_limit_before_typing_a_password(staff):
+    _open(staff, "photos")
+    _pick_whole_page(staff, 51)
+    staff.click("#incomingDeletePickedBtn")
+    expect(staff.locator("#toastErrors")).to_contain_text("子帳號 10 分鐘內最多刪除 50 張照片")
+    expect(staff.locator("#confirmModal")).to_be_hidden()
+    staff.screenshot(path="/tmp/staff_limit.png")
+    _no_sideways_scroll(staff)
 
 
 def test_opening_the_gallery_asks_and_closing_does_not(new_page, staff):
@@ -172,16 +198,9 @@ def test_too_many_picked_photos_are_split_by_the_user(new_page):
     page = new_page(viewport=PHONE)
     log_in(page)
     _open(page, "photos")
-    page.click("#incomingSelectBtn")
     sent = []
     page.on("request", lambda request: sent.append(request.url) if "incoming/delete" in request.url else None)
-    listing = page.request.get("/api/admin/incoming").json()
-    many = [{"filename": f"{index}.jpg", "code": "ABC123", "gallery_hidden": False} for index in range(501)]
-    page.route("**/api/admin/incoming?*", lambda route: route.fulfill(json={**listing, "photos": many, "count": 501, "total": 501}))
-    page.route("**/api/admin/incoming/thumb/**", lambda route: route.abort())
-    page.fill("#incomingSearch", "jpg")
-    expect(page.locator(".inc-card")).to_have_count(501)
-    page.click("#incomingPickPageBtn")
+    _pick_whole_page(page, 501)
     page.click("#incomingDeletePickedBtn")
     expect(page.locator("#toastErrors")).to_contain_text("一次最多刪除 500 張")
     expect(page.locator("#confirmModal")).to_be_hidden()

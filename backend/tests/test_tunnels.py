@@ -3,19 +3,30 @@
 import json
 import threading
 import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 
 from app import (
-    app_state, auth, cloudflared_manager, config, connection_settings, main, ngrok_manager, restore_flow, tunnels, web,
+    app_state, auth, cloudflared_manager, config, connection_settings, main, mfa_accounts, ngrok_manager,
+    persistence, private_dir, restore_flow, tunnels, web,
 )
 from mfa_helpers import operator_session
+from race_helpers import Gate, interrupt
 
 NGROK_API = f"{config.API_ADMIN_PREFIX}/ngrok"
 CF_API = f"{config.API_ADMIN_PREFIX}/cloudflare"
 STATUS = config.API_ADMIN_TUNNEL_STATUS_ROUTE
+
+
+def state_file():
+    return config.MFA_SECRETS_DIR / config.TUNNEL_STATE_FILE_NAME
+
+
+def write_state(content):
+    private_dir.replace_file(config.TUNNEL_STATE_FILE_NAME, content.encode(), "測試")
 
 
 class FakeTunnel:
@@ -56,7 +67,7 @@ def fake(tmp_path, monkeypatch):
                  "CLOUDFLARE_TUNNEL_HOSTNAME", "PORT"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(tunnels.sys, "argv", ["uvicorn"])
-    for name in ("TUNNEL_STATE_FILE", "NGROK_CONFIG_FILE", "NGROK_TRAFFIC_POLICY_FILE", "CLOUDFLARE_CONFIG_FILE"):
+    for name in ("TUNNEL_STATE_LEGACY_FILE", "NGROK_CONFIG_FILE", "NGROK_TRAFFIC_POLICY_FILE", "CLOUDFLARE_CONFIG_FILE"):
         monkeypatch.setattr(config, name, tmp_path / getattr(config, name).name)
     connection_settings.save_ngrok_token("ngrok-token-value")
     tunnel = FakeTunnel()
@@ -72,9 +83,13 @@ def fake(tmp_path, monkeypatch):
     monkeypatch.setattr(cloudflared_manager, "start",
                         lambda port, *_a: {"public_url": tunnel.start("cloudflare", port)})
     monkeypatch.setattr(cloudflared_manager, "stop", lambda: tunnel.stop("cloudflare"))
+    monkeypatch.setattr(tunnels, "_unsafe_reason", lambda port: None)  # 啟動前的檢查另外測試
+    monkeypatch.setattr(tunnels, "_launched", None)
+    state_file().unlink(missing_ok=True)
     tunnels.load()
     yield tunnel
-    config.TUNNEL_STATE_FILE.unlink(missing_ok=True)
+    state_file().unlink(missing_ok=True)
+    config.TUNNEL_STATE_LEGACY_FILE.unlink(missing_ok=True)
     tunnels.load()
 
 
@@ -101,23 +116,27 @@ def test_running_tunnel_comes_back_after_a_service_restart(fake, clock, provider
 def test_manually_stopped_tunnel_stays_stopped(fake, clock):
     tunnels.start("ngrok", 8000, None)
     tunnels.stop("ngrok")
-    assert not config.TUNNEL_STATE_FILE.exists()
+    assert not state_file().exists()
     restart_service(fake)
     tunnels.check()
     assert len(fake.starts) == 1 and tunnels.status()["state"] == "stopped"
 
 
-def test_restart_on_another_port_uses_the_new_port(fake, clock, monkeypatch):
+def test_restart_on_another_port_needs_admin_again_then_uses_the_new_port(fake, clock, monkeypatch):
     tunnels.start("ngrok", 8000, None)
     monkeypatch.setattr(tunnels.sys, "argv", ["uvicorn", "app.main:app", "--port", "9001"])
     restart_service(fake)
     tunnels.check()
-    assert fake.starts[-1] == ("ngrok", 9001)
+    assert fake.starts == [("ngrok", 8000)] and tunnels.status()["state"] == "unapproved"
+    tunnels.start("ngrok", 9001, None)
+    restart_service(fake)
+    tunnels.check()
+    assert fake.starts[-1] == ("ngrok", 9001) and len(fake.starts) == 3
 
 
 @pytest.mark.parametrize("content", ["{", "[]", '{"provider": "other"}', '{"provider": null}'])
 def test_unreadable_state_file_does_not_start_anything(fake, clock, content):
-    config.TUNNEL_STATE_FILE.write_text(content)
+    write_state(content)
     tunnels.load()
     tunnels.check()
     assert fake.starts == [] and tunnels.status()["state"] == "stopped"
@@ -223,6 +242,205 @@ def test_ngrok_log_lines_change_the_connection_state(monkeypatch):
     assert ngrok_manager.is_connected()
 
 
+# ── 自動恢復的啟動授權 ───────────────────────────────────────
+
+@pytest.fixture
+def audits(monkeypatch):
+    entries = []
+    monkeypatch.setattr(app_state.audit_log, "record", lambda **entry: entries.append(entry))
+    return entries
+
+
+def _change_access(monkeypatch):
+    real = app_state.setting
+    monkeypatch.setattr(app_state, "setting", lambda key: ("10.0.0.0/8",) if key == "admin_allowed_networks" else real(key))
+
+
+CHANGES = {
+    "ngrok-token": ("ngrok", lambda _m: connection_settings.save_ngrok_token("another-token-value")),
+    "ngrok-domain": ("ngrok", lambda _m: connection_settings.save_ngrok_domain("photo.example.com")),
+    "ngrok-policy": ("ngrok", lambda _m: config.NGROK_TRAFFIC_POLICY_FILE.write_text("on_http_request: []\n", encoding="utf-8")),
+    "ngrok-env-token": ("ngrok", lambda m: m.setenv("NGROK_AUTHTOKEN", "from-the-environment")),
+    "cloudflare-mode": ("cloudflare", lambda _m: connection_settings.write_cloudflare_config({"mode": "token", "token": "t" * 30})),
+    "cloudflare-hostname": ("cloudflare", lambda _m: connection_settings.write_cloudflare_config({"mode": "quick", "hostname": "a.example.com"})),
+    "admin-access": ("ngrok", _change_access),
+    "secure-cookies": ("cloudflare", lambda m: m.setattr(config, "SECURE_COOKIES", not config.SECURE_COOKIES)),
+}
+
+
+@pytest.mark.parametrize("stopped_first", [False, True], ids=["running", "service-stopped"])
+@pytest.mark.parametrize("change", list(CHANGES))
+def test_changed_settings_end_the_approval_even_when_changed_back(fake, clock, audits, monkeypatch, change, stopped_first):
+    provider, apply = CHANGES[change]
+    tunnels.start(provider, 8000, None)
+    assert tunnels.status()["auto_recover"] is True
+    if stopped_first:
+        tunnels.shutdown()
+    with monkeypatch.context() as patch:
+        saved = {path: path.read_bytes() if path.exists() else None for path in (
+            config.NGROK_CONFIG_FILE, config.NGROK_TRAFFIC_POLICY_FILE, config.CLOUDFLARE_CONFIG_FILE)}
+        apply(patch)
+        if stopped_first:
+            tunnels.load()
+        tunnels.check()
+        status = tunnels.status()
+        assert status["auto_recover"] is False
+        assert status["state"] == ("unapproved" if stopped_first else "running")  # 執行中的不中斷
+    for path, content in saved.items():
+        path.unlink(missing_ok=True) if content is None else path.write_bytes(content)
+    restart_service(fake)
+    clock.value += 10_000
+    tunnels.check()
+    assert len(fake.starts) == 1 and tunnels.status()["state"] == "unapproved"
+    assert [entry["action"] for entry in audits] == ["對外通道的啟動授權失效"]
+    tunnels.start(provider, 8000, None)  # admin 重新確認後恢復正常
+    restart_service(fake)
+    tunnels.check()
+    assert len(fake.starts) == 3 and tunnels.status()["state"] == "running"
+
+
+def test_reconfirming_keeps_the_connection_but_not_with_other_credentials(fake, clock, monkeypatch):
+    tunnels.start("ngrok", 8000, None)
+    _change_access(monkeypatch)
+    tunnels.check()
+    assert tunnels.status()["auto_recover"] is False
+    tunnels.start("ngrok", 8000, None)  # 通道本身的設定沒變：不必中斷
+    assert tunnels.status()["auto_recover"] is True and fake.running["ngrok"]
+    connection_settings.save_ngrok_token("another-token-value")
+    with pytest.raises(tunnels.TunnelError) as error:  # 執行中的還是舊憑證，不能當成已核准新憑證
+        tunnels.start("ngrok", 8000, None)
+    assert error.value.status == 409 and "先停止再啟動" in str(error.value) and fake.running["ngrok"]
+
+
+def test_record_from_a_backup_or_an_older_version_never_starts_a_tunnel(fake, clock):
+    assert not state_file().is_relative_to(config.STORAGE_DIR)  # 不在 storage，備份帶不走
+    config.TUNNEL_STATE_LEGACY_FILE.write_text(json.dumps({"provider": "ngrok", "port": 8000, "approval": {"salt": "a", "digest": "b"}}))
+    tunnels.load()
+    clock.value += 10_000
+    tunnels.check()
+    assert fake.starts == [] and tunnels.status()["state"] == "unapproved"
+    tunnels.stop("ngrok")
+    assert not config.TUNNEL_STATE_LEGACY_FILE.exists() and tunnels.status()["state"] == "stopped"
+
+
+def test_record_without_a_valid_approval_does_not_start(fake, clock):
+    for approval in (None, {}, {"salt": "a", "digest": "b"}, {"salt": 1, "digest": 2}):
+        write_state(json.dumps({"provider": "ngrok", "port": 8000, "approval": approval}))
+        tunnels.load()
+        tunnels.check()
+        assert fake.starts == [] and tunnels.status()["state"] == "unapproved", approval
+
+
+def test_state_file_holds_no_credentials(fake):
+    connection_settings.write_cloudflare_config({"mode": "token", "token": "c" * 40})
+    for provider, token in (("ngrok", "ngrok-token-value"), ("cloudflare", "c" * 40)):
+        tunnels.start(provider, 8000, None)
+        assert token not in state_file().read_text()
+        tunnels.stop(provider)
+
+
+def test_settings_changed_while_recovering_stop_the_new_tunnel(fake, clock):
+    tunnels.start("ngrok", 8000, None)
+    restart_service(fake)
+    fake.on_start = lambda: connection_settings.save_ngrok_token("another-token-value")
+    tunnels.check()
+    assert not fake.running["ngrok"] and tunnels.status()["state"] == "unapproved"
+
+
+def test_confirming_again_wins_over_a_check_that_saw_the_old_settings(fake, clock, monkeypatch):
+    """背景檢查比對完舊授權時 admin 剛好重新確認：不可把新的授權清掉。"""
+    tunnels.start("ngrok", 8000, None)
+    _change_access(monkeypatch)
+    gate = Gate(monkeypatch, tunnels, "_end_approval")
+    interrupt(gate, tunnels.check, lambda: tunnels.start("ngrok", 8000, None))
+    assert tunnels.status()["auto_recover"] is True
+
+
+def test_recovery_results_are_audited_without_secrets(fake, clock, audits):
+    tunnels.start("ngrok", 8000, None)
+    restart_service(fake)
+    app_state.log_redactor.invalidate_secrets()
+    fake.fail = RuntimeError("agent rejected ngrok-token-value")
+    tunnels.check()
+    fake.fail = None
+    clock.value += tunnels.status()["retry_in"]
+    tunnels.check()
+    assert [(e["actor"], e["action"], e["status"]) for e in audits] == [
+        ("(系統)", "自動恢復對外通道", 500), ("(系統)", "自動恢復對外通道", 200)]
+    assert audits[0]["detail"]["reason"].startswith("agent rejected") and "ngrok-token-value" not in str(audits)
+    assert "ngrok-token-value" not in str(tunnels.status())
+
+
+def test_unexpected_error_while_recovering_counts_as_an_attempt(fake, clock, monkeypatch, audits):
+    tunnels.start("ngrok", 8000, None)
+    restart_service(fake)
+    monkeypatch.setattr(ngrok_manager, "start_tunnel", lambda *_a: {}["missing"])
+    tunnels.check()
+    status = tunnels.status()
+    assert (status["state"], status["attempt"], len(audits)) == ("retrying", 1, 1)
+
+
+UNSAFE = {
+    "damaged-access-settings": lambda m: m.setattr(persistence, "damaged_files", lambda: [config.SYSTEM_SETTINGS_FILE.name]),
+    "admin-without-mfa": lambda m: m.setattr(mfa_accounts, "is_enabled", lambda name: False),
+    "accounts-unreadable": lambda m: m.setattr(mfa_accounts, "is_enabled", _unreadable),
+    "master-key": lambda m: m.setattr(mfa_accounts, "key_problem", lambda: "missing"),
+    "private-folder": lambda m: m.setattr(mfa_accounts, "storage_problem", lambda: "permissions"),
+    "service-not-answering": lambda m: m.setattr(tunnels, "_service_responds", lambda port: False),
+}
+
+
+def _unreadable(_name):
+    raise auth.AccountsUnavailableError("x")
+
+
+@pytest.mark.parametrize("problem", list(UNSAFE))
+def test_nothing_is_opened_while_a_safety_check_fails(fake, clock, audits, monkeypatch, problem):
+    tunnels.start("ngrok", 8000, None)
+    restart_service(fake)
+    monkeypatch.setattr(tunnels, "_unsafe_reason", _real_unsafe_reason)
+    monkeypatch.setattr(mfa_accounts, "is_enabled", lambda name: True)
+    monkeypatch.setattr(tunnels, "_service_responds", lambda port: True)
+    with monkeypatch.context() as patch:
+        UNSAFE[problem](patch)
+        tunnels.check()
+        assert len(fake.starts) == 1 and tunnels.status()["state"] == "retrying"
+        assert "啟動前的檢查沒有通過" in tunnels.status()["last_error"] and audits[-1]["status"] == 500
+    clock.value += tunnels.status()["retry_in"]
+    tunnels.check()
+    assert fake.running["ngrok"] and audits[-1]["status"] == 200
+
+
+_real_unsafe_reason = tunnels._unsafe_reason
+
+
+@pytest.mark.parametrize("status, body, ours", [
+    (200, b'{"status":"live"}', True), (200, b"another program", False), (404, b'{"status":"live"}', False)])
+def test_only_this_service_on_the_port_counts_as_ready(status, body, ours):
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(status)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        assert tunnels._service_responds(server.server_port) is ours
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert tunnels._service_responds(server.server_port) is False
+
+
+def test_live_route_answers_what_the_check_expects():
+    response = TestClient(main.app).get(config.HEALTH_LIVE_ROUTE)
+    assert (response.status_code, response.json()) == (200, {"status": "live"})
+
+
 # ── H19 重複操作、重置與關閉 ─────────────────────────────────
 
 def test_only_one_operation_at_a_time(fake):
@@ -254,16 +472,17 @@ def test_reset_during_start_does_not_leave_a_tunnel_running(fake):
     with pytest.raises(tunnels.TunnelError):
         tunnels.start("ngrok", 8000, None)
     assert not fake.running["ngrok"]
-    assert tunnels.status()["state"] == "stopped" and not config.TUNNEL_STATE_FILE.exists()
+    assert tunnels.status()["state"] == "stopped" and not state_file().exists()
 
 
 def test_restore_keeps_the_current_tunnel_not_the_one_in_the_backup(fake, monkeypatch, tmp_path):
     tunnels.start("ngrok", 8000, None)
-    config.TUNNEL_STATE_FILE.write_text(json.dumps({"provider": "cloudflare", "port": 8000}))
+    config.TUNNEL_STATE_LEGACY_FILE.write_text(json.dumps({"provider": "cloudflare", "port": 8000}))
     monkeypatch.setattr(auth, "init", lambda _path: None)
     monkeypatch.setattr(connection_settings, "reload_line_bot", lambda: False)
     restore_flow._reload_state_after_restore()
-    assert json.loads(config.TUNNEL_STATE_FILE.read_text())["provider"] == "ngrok"
+    assert json.loads(state_file().read_text())["provider"] == "ngrok"
+    assert not config.TUNNEL_STATE_LEGACY_FILE.exists()
 
 
 # ── API：A4 狀態、C5 清除、C6 環境變數 ───────────────────────

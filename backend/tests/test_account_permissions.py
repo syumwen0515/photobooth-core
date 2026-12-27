@@ -104,7 +104,7 @@ class AccountPermissionTests(unittest.IsolatedAsyncioTestCase):
             reset_routes.reset_system(schemas.PasswordConfirmRequest(password="wrong-password"), pb_session=self.tokens["admin"], verification=confirmation(self.tokens["admin"])),
             incoming_routes.clear_incoming(None, pb_session=self.tokens["admin"], verification=confirmation(self.tokens["admin"])),
             incoming_routes.clear_incoming(schemas.PasswordConfirmRequest(password="wrong-password"), pb_session=self.tokens["admin"], verification=confirmation(self.tokens["admin"])),
-            incoming_routes.delete_selected_incoming(schemas.PhotosDeleteRequest(filenames=["a.jpg"], password="wrong-password"), pb_session=self.tokens["alice"], verification=confirmation(self.tokens["alice"])),
+            incoming_routes.delete_selected_incoming(schemas.PhotosDeleteRequest(filenames=["a.jpg"], password="wrong-password"), None, pb_session=self.tokens["alice"], verification=confirmation(self.tokens["alice"])),
         ):
             with self.assertRaises((HTTPException, mfa_tickets.MfaError)) as ctx:
                 await call

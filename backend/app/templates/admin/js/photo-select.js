@@ -2,6 +2,7 @@
     // 多選刪除：選取的照片換頁或搜尋後仍保留
     // ═══════════════════════════════════════════════
     const PHOTOS_DELETE_MAX = 500;  // 每次驗證最多刪除幾張；與 config.py 的 INCOMING_DELETE_MAX 相同
+    const STAFF_DELETE_MAX = 50;    // 子帳號 10 分鐘內合計最多幾張；與 config.py 的 STAFF_DELETE_LIMIT 相同
     const _picked = { active: false, names: new Set() };
 
     function setPhotoSelecting(active) {
@@ -47,6 +48,8 @@
     async function deletePickedPhotos() {
         const names = [..._picked.names];
         if (names.length > PHOTOS_DELETE_MAX) { showToast(t('photos.pickedTooMany', PHOTOS_DELETE_MAX), 'error'); return; }
+        // 先說明，不必輸入密碼才被拒絕；10 分鐘內已經刪掉的張數由伺服器計算
+        if (!_logsIsSuperAdmin && names.length > STAFF_DELETE_MAX) { showToast(t('photos.pickedStaffLimit', STAFF_DELETE_MAX), 'error'); return; }
         const elsewhere = names.filter(name => !findIncomingCard(name)).length;
         const message = [t('confirm.deletePicked', names.length)];
         if (elsewhere) message.push(t('confirm.deletePickedElsewhere', elsewhere));

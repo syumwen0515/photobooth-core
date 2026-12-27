@@ -259,8 +259,11 @@ CLOUDFLARE_TUNNEL_MODES = ("quick", "token")
 CLOUDFLARE_TOKEN_INPUT_MAX_LENGTH = 8192   # 可貼整段 cloudflared 安裝指令，只取最後的 Token
 CLOUDFLARE_HOSTNAME_INPUT_MAX_LENGTH = 300
 
-# 外網通道自動恢復（tunnels.py）：記住通道是否應該執行，重開或意外中斷後自動啟動
-TUNNEL_STATE_FILE = STORAGE_DIR / "tunnel_state.json"
+# 外網通道自動恢復（tunnels.py）：記住 admin 核准啟動過的通道，重開或意外中斷後自動啟動。
+# 放在受保護資料夾（storage 以外）：備份帶不走，還原或搬移 storage 也不會讓別台主機自動對外開放
+TUNNEL_STATE_FILE_NAME = "tunnel-state.json"
+TUNNEL_STATE_LEGACY_FILE = STORAGE_DIR / "tunnel_state.json"  # 舊版的紀錄：沒有核准的依據，只用來提醒，不會據此啟動
+TUNNEL_PROBE_TIMEOUT_SECONDS = 3  # 自動恢復前確認本機服務有回應
 TUNNEL_CHECK_INTERVAL_SECONDS = 5  # 多久檢查一次通道是否還在
 # 第幾次重試前等幾秒；全部失敗後停止並在總覽警告（合計約 30 分鐘）
 TUNNEL_RETRY_DELAYS_SECONDS = (5, 15, 30, 60, 120, 300, 300, 300, 300, 300)
@@ -271,6 +274,9 @@ API_ADMIN_TUNNEL_STATUS_ROUTE = f"{API_ADMIN_PREFIX}/tunnel/status"
 INCOMING_PAGE_SIZE_DEFAULT = 24  # 後台照片列表每頁張數
 INCOMING_PAGE_SIZE_MAX = 200
 INCOMING_DELETE_MAX = 500           # 後台一次最多刪除幾張選取的照片
+# 每個子帳號在這段時間內（滾動計算）合計最多刪除幾張，單張與批次一起算；admin 不受限制
+STAFF_DELETE_LIMIT = 50
+STAFF_DELETE_WINDOW_SECONDS = 10 * 60
 THUMB_DIR = STORAGE_DIR / "thumbs"
 FONTS_DIR  = STORAGE_DIR / "fonts"
 FONTS_META_FILE = STORAGE_DIR / "fonts_meta.json"
@@ -738,6 +744,9 @@ AUDIT_ACTION_LABELS = {
     ("POST", f"{API_ADMIN_PREFIX}/cloudflare/install"): ("下載 cloudflared", "Download cloudflared"),
     ("POST", f"{API_ADMIN_PREFIX}/cloudflare/start"): ("啟動 Cloudflare Tunnel", "Start Cloudflare Tunnel"),
     ("POST", f"{API_ADMIN_PREFIX}/cloudflare/stop"): ("停止 Cloudflare Tunnel", "Stop Cloudflare Tunnel"),
+    # 不是網頁請求：背景工作自動執行，操作者記為系統
+    ("AUTO", "tunnel/recover"): ("自動恢復對外通道", "Restart tunnel automatically"),
+    ("AUTO", "tunnel/approval"): ("對外通道的啟動授權失效", "Tunnel approval ended"),
     ("POST", f"{API_ADMIN_PREFIX}/line/config"): ("修改 LINE 設定", "Edit LINE settings"),
     ("DELETE", f"{API_ADMIN_PREFIX}/line/config"): ("清除 LINE 憑證", "Clear LINE credentials"),
     ("POST", f"{API_ADMIN_PREFIX}/line/verify"): ("重新測試 LINE 憑證", "Retest LINE credentials"),

@@ -22,7 +22,7 @@ from race_helpers import WAIT, Gate, interrupt
 from test_mfa_login import ADMIN, STAFF, _sign_in, accounts, admin, staff  # noqa: F401
 from test_mfa_races import _log_out, _same_browser, _send, writes  # noqa: F401
 from test_step_up import ACCOUNTS, CONNECTIONS, EVERY_TIME, RUNNABLE, _at, _proof, _reason, _run, world  # noqa: F401
-from test_tunnels import fake  # noqa: F401
+from test_tunnels import fake, state_file  # noqa: F401
 
 DELETE_PHOTOS, CLEAR = "/api/admin/incoming/delete", "/api/admin/incoming"
 GALLERY = "/api/admin/gallery-settings"
@@ -53,7 +53,7 @@ def test_only_admin_starts_a_tunnel_and_anyone_signed_in_stops_it(admin, staff, 
     assert _reason(_start(admin, provider)) == (403, "step_up_required")
     grant(admin.cookies["pb_session"], ACCOUNTS)  # 另一個範圍的授權不算
     assert _reason(_start(admin, provider)) == (403, "step_up_required")
-    assert not tunnel.starts and not config.TUNNEL_STATE_FILE.exists()
+    assert not tunnel.starts and not state_file().exists()
     grant(admin.cookies["pb_session"], CONNECTIONS)
     assert _start(admin, provider).status_code == 200 and tunnel.running[provider]
     assert post(staff, START[provider].replace("start", "stop")).status_code == 200  # 停止維持任何帳號都可以
@@ -94,7 +94,7 @@ def test_tunnel_that_loses_permission_while_starting_is_stopped(admin, tunnel, m
     refused = interrupt(gate, lambda: _start(admin, provider), lambda: ENDINGS[ending](admin, monkeypatch))
     assert refused.status_code in (401, 403)
     assert tunnel.starts and not any(tunnel.running.values())
-    assert not config.TUNNEL_STATE_FILE.exists() and tunnels.status()["state"] == "stopped"
+    assert not state_file().exists() and tunnels.status()["state"] == "stopped"
 
 
 def test_tunnel_is_not_launched_when_permission_ended_before(admin, tunnel, monkeypatch):  # noqa: F811

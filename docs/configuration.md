@@ -133,7 +133,6 @@ backend/
     ├── selfie_config.json     # 自拍活動開關、隱私告知、平板閒置秒數（按需生成）
     ├── line_config.json
     ├── ngrok_config.json
-    ├── tunnel_state.json      # 外網連線是否執行中，重開後用來恢復（按需生成）
     ├── photo_codes.json
     ├── index_text.json        # 首頁文字設定（按需生成）
     └── damaged/               # 讀不出來的設定檔原檔（重新儲存設定時移入，系統重置會清除）

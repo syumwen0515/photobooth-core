@@ -9,7 +9,7 @@ from typing import Optional
 
 from fastapi import HTTPException, Request
 
-from app import app_state, config
+from app import app_state, config, photo_deletion
 
 logger = logging.getLogger(__name__)
 
@@ -19,6 +19,8 @@ def _conflict() -> Optional[str]:
         return "系統重置正在進行中，請稍後再試"
     if app_state.maintenance_active or app_state.restore_jobs.is_busy():
         return "正在上傳、驗證或還原備份，請稍後再試"
+    if photo_deletion.in_progress():
+        return "正在刪除照片，請稍後再試"
     return None
 
 
@@ -36,6 +38,12 @@ def stop_confirmed_backup(request: Request) -> None:
     """管理員已確認停止備份時，在大量改動資料之前就停止，不讓備份邊讀邊被刪除檔案。"""
     if backup_stop_confirmed(request) and (job := app_state.backup_jobs.cancel_running()):
         logger.warning("⚠ 確認執行 %s %s，已停止建立中的備份 %s", request.method, request.url.path, job.filename)
+
+
+def refuse_new_backup(request: Request) -> None:
+    """通過備份保護之後才開始建立的備份：管理員還沒確認停止它，不能邊備份邊刪除。"""
+    if app_state.backup_jobs.is_running() and not backup_stop_confirmed(request):
+        raise HTTPException(status_code=409, detail="備份正在建立中，請稍後再試")
 
 
 def require_idle(request: Optional[Request] = None) -> None:
