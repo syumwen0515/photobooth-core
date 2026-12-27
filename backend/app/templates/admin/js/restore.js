@@ -267,12 +267,12 @@
 
     async function confirmRestore() {
         if (!_restorePendingId) return;
-        const password = await confirmAction(t('restore.confirmDialog'), { accept: t('restore.confirmAccept'), danger: true, requirePassword: true });
-        if (!password) return;
+        const proof = await confirmAction(t('restore.confirmDialog'), { accept: t('restore.confirmAccept'), danger: true, requirePassword: true });
+        if (!proof) return;
         const btn = document.getElementById('restoreConfirmBtn');
         btn.disabled = true;
         try {
-            await axios.post(`${RESTORE_API}/${encodeURIComponent(_restorePendingId)}/confirm`, { password });
+            await axios.post(`${RESTORE_API}/${encodeURIComponent(_restorePendingId)}/confirm`, proof);
             document.getElementById('restoreVerified').classList.add('hidden');
             _restoreRunning = true;
             _setRestoreProgress(t('restore.running'), 100);
@@ -331,11 +331,11 @@
     }
 
     async function deletePreviousStorage(name, btn) {
-        const password = await confirmAction(t('restore.previousConfirm'), { accept: t('restore.previousAccept'), danger: true, requirePassword: true });
-        if (!password) return;
+        const proof = await confirmAction(t('restore.previousConfirm'), { accept: t('restore.previousAccept'), danger: true, requirePassword: true });
+        if (!proof) return;
         btn.disabled = true;
         try {
-            await axios.post(`${RESTORE_API}/previous/${encodeURIComponent(name)}/delete`, { password });
+            await axios.post(`${RESTORE_API}/previous/${encodeURIComponent(name)}/delete`, proof);
             showToast(t('restore.previousDeleted'));
             loadPreviousStorage();
             if (_restorePendingId) loadRestoreStatus();  // 空間可能已經足夠

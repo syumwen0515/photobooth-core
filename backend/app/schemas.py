@@ -21,11 +21,24 @@ class AddAccountRequest(BaseModel):
     password: str
 
 
-class ChangePasswordRequest(BaseModel):
+class StepUpFields(BaseModel):
+    """再次驗證的第二步；沒有開啟兩步驟驗證的子帳號可以不帶。缺少密碼或驗證碼時由 step_up 說明。"""
+    code: str = Field(default="", max_length=64)
+
+
+class PasswordConfirmRequest(StepUpFields):
+    password: str = Field(min_length=1, max_length=config.PASSWORD_INPUT_MAX_LENGTH)
+
+
+class StepUpRequest(PasswordConfirmRequest):
+    scope: Literal["accounts", "connections"]
+
+
+class ChangePasswordRequest(StepUpFields):
     username: str
     new_password: str
     # 操作者自己目前的密碼（改自己或 admin 重設他人密碼都需要），防止被盜用的 session 直接換掉密碼
-    current_password: str = Field(min_length=1, max_length=config.BACKUP_PASSWORD_MAX_LENGTH)
+    current_password: str = Field(min_length=1, max_length=config.PASSWORD_INPUT_MAX_LENGTH)
 
 
 class CodeRequest(BaseModel):
@@ -39,18 +52,18 @@ class SecondFactorRequest(BaseModel):
 
 
 class MfaConfirmRequest(SecondFactorRequest):
-    password: str = Field(min_length=1, max_length=config.BACKUP_PASSWORD_MAX_LENGTH)
+    password: str = Field(min_length=1, max_length=config.PASSWORD_INPUT_MAX_LENGTH)
 
 
 class MfaResetRequest(MfaConfirmRequest):
     username: str
 
 
-class SystemSettingsUpdateRequest(BaseModel):
+class SystemSettingsUpdateRequest(StepUpFields):
     # 值保留原始 JSON 型別，由 RuntimeSettings 嚴格驗證（不接受 "10" 或 true 當作整數）；null 代表恢復預設
     values: Dict[str, Any]
     # 變更 IP 白名單、信任來源或 CORS 時必填
-    password: Optional[str] = Field(default=None, max_length=config.BACKUP_PASSWORD_MAX_LENGTH)
+    password: Optional[str] = Field(default=None, max_length=config.PASSWORD_INPUT_MAX_LENGTH)
 
 
 class LineConfigRequest(BaseModel):
@@ -67,9 +80,10 @@ class IndexTextRequest(BaseModel):
     snow_effect: Optional[Literal["auto", "on", "off"]] = None
 
 
-class GallerySettingsRequest(BaseModel):
+class GallerySettingsRequest(StepUpFields):
     enabled: bool
     watermark_text: str
+    password: Optional[str] = Field(default=None, max_length=config.PASSWORD_INPUT_MAX_LENGTH)  # 開啟相簿時才需要
 
 
 class AnnouncementSettingsRequest(BaseModel):
@@ -77,13 +91,8 @@ class AnnouncementSettingsRequest(BaseModel):
     content: str = Field(max_length=config.MAX_ANNOUNCEMENT_TEXT_LENGTH)
 
 
-class BackupCreateRequest(BaseModel):
-    password: str = Field(min_length=1, max_length=config.BACKUP_PASSWORD_MAX_LENGTH)
+class BackupCreateRequest(PasswordConfirmRequest):
     include_sensitive: bool = False
-
-
-class PasswordConfirmRequest(BaseModel):
-    password: str = Field(min_length=1, max_length=config.BACKUP_PASSWORD_MAX_LENGTH)
 
 
 class ResetRequest(PasswordConfirmRequest):
@@ -136,7 +145,7 @@ class TemplateOrderRequest(BaseModel):
     template_ids: List[str]
 
 
-class PhotosDeleteRequest(BaseModel):
+class PhotosDeleteRequest(PasswordConfirmRequest):
     filenames: List[str] = Field(min_length=1, max_length=config.INCOMING_DELETE_MAX)
 
 
@@ -152,8 +161,8 @@ class NgrokTrafficPolicyRequest(BaseModel):
     yaml: str = Field(default="", max_length=config.NGROK_TRAFFIC_POLICY_MAX_BYTES)
 
 
-class NgrokTrafficPolicySaveRequest(NgrokTrafficPolicyRequest):
-    password: Optional[str] = Field(default=None, max_length=config.BACKUP_PASSWORD_MAX_LENGTH)
+class NgrokTrafficPolicySaveRequest(NgrokTrafficPolicyRequest, StepUpFields):
+    password: Optional[str] = Field(default=None, max_length=config.PASSWORD_INPUT_MAX_LENGTH)
 
 
 class CloudflareConfigRequest(BaseModel):

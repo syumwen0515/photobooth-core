@@ -53,7 +53,7 @@ ngrok 帳號（免費帳號也有一個）在 Domains 頁面會有固定網域�
 
 ### Cloudflare Tunnel
 
-後台「連線 → 外網連線（Cloudflare）」可以啟動、停止本機的 `cloudflared`：
+後台「連線 → 外網連線（Cloudflare）」可以啟動（僅 `admin`）、停止本機的 `cloudflared`：
 
 - **快速通道**：不需 Cloudflare 帳號，按啟動就得到 `https://<隨機>.trycloudflare.com`，每次啟動都會換網址、有同時連線數限制，適合測試。
 - **具名通道**：在 Cloudflare 後台（Zero Trust → Networks → Tunnels）建立通道，Public Hostname 的服務填 `http://localhost:8000`（實際埠號後台會顯示），再把畫面上的安裝指令（或其中的 Token）貼到後台。公開網域可留空，服務會從 cloudflared 收到的設定自動取得；Token 以環境變數 `TUNNEL_TOKEN` 交給 cloudflared，不會出現在程序列表。

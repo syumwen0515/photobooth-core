@@ -47,6 +47,7 @@ def client(tmp_path, monkeypatch):
     rate_limits.selfie_request_log.clear()
     rate_limits.code_request_log.clear()
     test_client = TestClient(main.app)
+    test_client.cookies.set("pb_session", auth.create_session("admin"))  # 刪除照片在提交時核對登入本身
     test_client.headers["X-CSRF-Token"] = test_client.get("/api/auth/csrf").json()["token"]
     yield test_client
     site_settings.clear_cache()
@@ -115,6 +116,8 @@ def test_storage_warning_level_never_hides_blocked_state(client):
 
 def test_new_admin_endpoints_require_login(client, monkeypatch):
     monkeypatch.setattr(auth, "validate_session", lambda *a, **k: None)
+    client.cookies.delete("pb_session")
+    client.headers["X-CSRF-Token"] = client.get("/api/auth/csrf").json()["token"]
     assert client.get(f"{ADMIN}/storage-status").status_code == 401
     assert client.get(f"{ADMIN}/stats").status_code == 401
     assert client.post(f"{ADMIN}/stats/reset").status_code == 401

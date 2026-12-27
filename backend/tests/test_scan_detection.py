@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from fastapi.staticfiles import StaticFiles
 from uvicorn import Config
 
-from app import app_state, auth, config, main, middleware, pickup_codes, rate_limits, scan_guard
+from app import app_state, auth, config, main, middleware, pickup_codes, rate_limits, route_security, scan_guard
 
 
 class ScanDetectionTests(unittest.TestCase):
@@ -231,9 +231,12 @@ class ScanDetectionTests(unittest.TestCase):
     def test_existing_file_in_new_static_mount_is_not_intercepted(self):
         with tempfile.TemporaryDirectory() as directory:
             (Path(directory) / ".env").write_text("static content", encoding="utf-8")
-            main.app.mount("/test-static", StaticFiles(directory=directory))
+            main.app.mount("/test-static", StaticFiles(directory=directory), name="test-static")
             mount = main.app.router.routes[-1]
+            rule = route_security.Rule(route_security.PUBLIC, "test-static", "測試")
             try:
+                self.assertEqual(self.client.get("/test-static/.env").status_code, 403)  # 還沒登記分類
+                self.enterContext(patch.dict(route_security.ROUTES, {(route_security.MOUNT, "/test-static"): rule}))
                 response = self.client.get("/test-static/.env")
                 self.assertEqual(response.status_code, 200)
                 self.assertEqual(response.text, "static content")

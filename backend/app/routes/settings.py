@@ -4,11 +4,11 @@ import logging
 import re
 from typing import Any, Callable, Collection, Dict, List, Mapping, Optional
 
-from fastapi import APIRouter, Cookie, FastAPI, HTTPException, Request
+from fastapi import APIRouter, Cookie, Depends, FastAPI, HTTPException, Request
 from starlette.routing import Mount
 
-from app import app_state, config, request_security, scan_guard, schemas, web
-from app.runtime_settings import SettingsValidationError
+from app import app_state, auth, config, request_security, scan_guard, schemas, step_up, tunnels, web
+from app.runtime_settings import ACCESS, PROTECTION, SettingsValidationError
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -40,9 +40,9 @@ def _system_settings_guard(request: Request, changed: Collection[str]) -> Callab
         for sample in samples:
             if scan_guard.is_sensitive_scan_path(sample, list(values["scan_sensitive_paths"])):
                 raise SettingsValidationError(f"敏感路徑清單會擋到現有網址 {sample}，請移除對應項目")
-            for suffix in values["scan_nested_sensitive_suffixes"]:
+            for position, suffix in enumerate(values["scan_nested_sensitive_suffixes"], start=1):
                 if sample.endswith(suffix):
-                    raise SettingsValidationError(f"巢狀敏感路徑「{suffix}」會擋到現有網址 {sample}，請移除")
+                    raise SettingsValidationError(f"巢狀敏感路徑第 {position} 項會擋到現有網址 {sample}，請移除")
     return check
 
 
@@ -57,18 +57,36 @@ async def get_system_settings(request: Request, pb_session: Optional[str] = Cook
     }
 
 
+async def _authorize_settings(
+    body: schemas.SystemSettingsUpdateRequest, pb_session: Optional[str], verification: step_up.Confirmation,
+    check: Callable[[Mapping[str, Any]], None],
+) -> auth.SessionPermit:
+    """依實際送出的欄位採用最嚴格的分類：存取限制每次驗證，防護參數 10 分鐘內免重複，維運參數只需要是 admin。"""
+    settings = app_state.runtime_settings
+    guards = {settings.guard(key) for key in body.values}
+    if ACCESS in guards:
+        if not body.password:
+            raise HTTPException(status_code=400, detail="變更後台存取限制需要輸入目前的密碼")
+        settings.validate(body.values, check=check)  # 內容有誤時不要用掉驗證碼
+        return await verification.confirm(body.password, body.code)
+    if PROTECTION in guards:
+        return step_up.ScopePermit(pb_session, step_up.CONNECTIONS)
+    return auth.SessionPermit(pb_session)
+
+
 @router.put(config.API_ADMIN_SYSTEM_SETTINGS_ROUTE, tags=["System"], summary="更新系統參數（僅最高管理者，立即生效）")
 async def update_system_settings(
     body: schemas.SystemSettingsUpdateRequest, request: Request, pb_session: Optional[str] = Cookie(default=None),
+    verification: step_up.Confirmation = Depends(step_up.every_time),
 ) -> Dict[str, Any]:
     username = web.require_super_admin(pb_session, "僅 admin 可修改系統參數")
-    if any(app_state.runtime_settings.requires_password(key) for key in body.values):
-        if not body.password:
-            raise HTTPException(status_code=400, detail="變更後台存取限制需要輸入目前的密碼")
-        await web.confirm_password(username, body.password)
+    check = _system_settings_guard(request, body.values)
     try:
-        async with web.sensitive_change(pb_session):
-            changed = app_state.runtime_settings.update(body.values, check=_system_settings_guard(request, body.values))
+        permit = await _authorize_settings(body, pb_session, verification, check)
+        async with web.sensitive_change(permit):
+            changed = app_state.runtime_settings.update(body.values, check=check)
+            if changed:
+                tunnels.settings_saved()
     except SettingsValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     app_state.apply_runtime_settings()

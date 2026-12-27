@@ -7,7 +7,7 @@ import re
 import time
 
 import pytest
-from conftest import ADMIN_PASSWORD, log_in, photo_file, run_server
+from conftest import confirm_again, log_in, photo_file, run_server
 from playwright.sync_api import expect
 
 
@@ -15,11 +15,6 @@ from playwright.sync_api import expect
 def server(tmp_path_factory):
     with run_server(tmp_path_factory.mktemp("backup-server")) as url:
         yield url
-
-
-def _confirm_with_password(page):
-    page.fill("#confirmPassword", ADMIN_PASSWORD)
-    page.click("#confirmAcceptBtn")
 
 
 def _upload_photo(page, name):
@@ -35,8 +30,10 @@ def _photo_total(page):
 
 
 def _save(page, button, path):
-    with page.expect_download() as download:
+    """每次下載都要再次驗證。"""
+    with page.expect_download(timeout=60_000) as download:
         page.click(button)
+        confirm_again(page)
     download.value.save_as(path)
     return path.read_bytes()
 
@@ -47,7 +44,7 @@ def test_backup_downloads_again_then_restores(new_page, tmp_path):
     _upload_photo(page, "before.jpg")
     page.goto("/admin#backup", wait_until="domcontentloaded")
     page.click("#backupCreateBtn")
-    _confirm_with_password(page)
+    confirm_again(page)
     page.wait_for_selector("#backupReady:visible")
 
     key_file, backup_file = tmp_path / "b.pbkey", tmp_path / "b.pbbak"
@@ -57,7 +54,7 @@ def test_backup_downloads_again_then_restores(new_page, tmp_path):
     assert _save(page, "#backupDownloadBtn", backup_file) == first
 
     page.click("#backupDeleteBtn")
-    page.click("#confirmAcceptBtn")
+    confirm_again(page)
     page.wait_for_selector("#backupReady", state="hidden")
 
     _upload_photo(page, "after.jpg")
@@ -70,7 +67,7 @@ def test_backup_downloads_again_then_restores(new_page, tmp_path):
     expect(page.locator("#restoreConfirmDeadline")).to_contain_text("前確認還原")
 
     page.click("#restoreConfirmBtn")
-    _confirm_with_password(page)
+    confirm_again(page)
     page.wait_for_url("**/login**", wait_until="domcontentloaded", timeout=30_000)  # 還原後需要重新登入
     log_in(page)
     assert _photo_total(page) == 1

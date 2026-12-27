@@ -10,9 +10,9 @@ import pytest
 
 from app import (
     account_lock, app_state, auth, config, connection_settings, line_bot, main, mfa_accounts, mfa_codes, mfa_tickets,
-    web,
+    site_settings, thumbnails, web,
 )
-from mfa_helpers import BACKEND, enable, fresh_totp, post, totp
+from mfa_helpers import BACKEND, enable, fresh_totp, grant, post, totp
 from race_helpers import WAIT, Gate, interrupt
 from test_mfa_login import (  # noqa: F401 — fixture 由 pytest 依名稱取用
     ADMIN, MFA, STAFF, _client, _password, _sign_in, _signed_in, accounts, admin, staff,
@@ -181,7 +181,7 @@ def _enrolled(client):
     return totp(post(client, f"{MFA}/enroll", password=client.password, recovery_code=client.codes[0]).json()["secret"])
 
 
-# 名稱 → (請求, 提交前最後一次取得帳號鎖是第幾次)。第二步用復原碼，會先取得一次鎖
+# 名稱 → (請求, 提交前最後一次取得帳號鎖是第幾次)。用掉驗證碼或復原碼時會先取得一次鎖
 ACCOUNT_CHANGES = {
     "enroll-start": (lambda c: mfa_tickets.forget_session(c.cookies["pb_session"]) or post(c, f"{MFA}/enroll", password=c.password, recovery_code=c.codes[1]), 1),
     "enroll-confirm": (lambda c: post(c, f"{MFA}/enroll/confirm", code=c.enrolled), 1),
@@ -191,9 +191,9 @@ ACCOUNT_CHANGES = {
     "add-account": (lambda c: post(c, "/api/admin/accounts", username="new", password="new-password-1"), 1),
     "delete-account": (lambda c: _send(c, "DELETE", "/api/admin/accounts?username=other"), 1),
     "own-password": (lambda c: _send(c, "PUT", "/api/admin/accounts/password", username=c.name,
-                                     new_password="changed-password-1", current_password=c.password), 1),
+                                     new_password="changed-password-1", current_password=c.password, code=c.code), 2),
     "other-password": (lambda c: _send(c, "PUT", "/api/admin/accounts/password", username="other",
-                                       new_password="changed-password-1", current_password=c.password), 1),
+                                       new_password="changed-password-1", current_password=c.password, code=c.code), 2),
 }
 STAFF_CHANGES = {"disable"}  # admin 不能關閉自己的 MFA
 
@@ -211,6 +211,13 @@ def operator(request, accounts):
     auth.add_account("other", "other-password-1")
     enable("other")
     client.enrolled = _enrolled(client)
+    return _verified(client)
+
+
+def _verified(client):
+    """範圍類的操作已經再次驗證；每次驗證的操作準備好一組還沒用過的驗證碼。"""
+    client.code = fresh_totp(getattr(client, "name", "admin"), client.secret)
+    grant(client.cookies["pb_session"])
     return client
 
 
@@ -218,16 +225,18 @@ def operator(request, accounts):
 def test_account_change_waiting_for_the_lock_stops_after_logout(operator, monkeypatch, change):
     request, nth = ACCOUNT_CHANGES[change]
     other_device = _sign_in(operator.name, operator.password, operator.secret)
+    operator.code = fresh_totp(operator.name, operator.secret)
     first_step = []
-    if nth == 2:  # 前面用掉復原碼是當時有效的登入做的，不算在內
-        real = mfa_accounts.use_recovery_code
+    if nth == 2:  # 前面用掉驗證碼或復原碼是當時有效的登入做的，不算在內
+        def recorded(real):
+            def use(*args, **kwargs):
+                result = real(*args, **kwargs)
+                first_step.append(_saved())
+                return result
+            return use
 
-        def use(*args, **kwargs):
-            result = real(*args, **kwargs)
-            first_step.append(_saved())
-            return result
-
-        monkeypatch.setattr(mfa_accounts, "use_recovery_code", use)
+        for name in ("use_recovery_code", "verify_totp"):
+            monkeypatch.setattr(mfa_accounts, name, recorded(getattr(mfa_accounts, name)))
     before = _saved()
     sessions = set(auth._sessions)
     gate = Gate(monkeypatch, account_lock, "acquire", nth)
@@ -258,13 +267,14 @@ def test_account_change_stops_when_logout_happens_while_hashing(operator, monkey
 ], ids=["server-reset", "password-changed"])
 def test_account_change_stops_when_the_account_is_revoked(operator, monkeypatch, change, revoke):
     after = []
-    gate = Gate(monkeypatch, account_lock, "acquire")
+    request, nth = ACCOUNT_CHANGES[change]
+    gate = Gate(monkeypatch, account_lock, "acquire", nth)
 
     def meanwhile():
         revoke()
         after.append(_saved())
 
-    assert interrupt(gate, lambda: ACCOUNT_CHANGES[change][0](operator), meanwhile).status_code == 401
+    assert interrupt(gate, lambda: request(operator), meanwhile).status_code == 401
     assert _saved() == after[0]
 
 
@@ -275,6 +285,8 @@ SENSITIVE_ROUTES = {
     "delete-previous": ("POST", "/api/admin/restore/previous/old/delete", {"password": ADMIN}),
     "reset": ("POST", "/api/admin/reset", {"password": ADMIN}),
     "clear-photos": ("DELETE", "/api/admin/incoming", {"password": ADMIN}),
+    "delete-photos": ("POST", "/api/admin/incoming/delete", {"filenames": ["a.jpg"], "password": ADMIN}),
+    "open-gallery": ("POST", "/api/admin/gallery-settings", {"enabled": True, "watermark_text": "", "password": ADMIN}),
     "line-save": ("POST", "/api/admin/line/config", {"channel_secret": "s", "channel_access_token": "t"}),
     "line-clear": ("DELETE", "/api/admin/line/config", None),
     "ngrok-domain": ("POST", "/api/admin/ngrok/domain", {"domain": "photo.example.com"}),
@@ -304,6 +316,9 @@ def writes(monkeypatch):
     spy(reset, "_run_reset")
     spy(photo_library, "delete_photos", ([], []))
     spy(ngrok_policy, "save_policy_text")
+    monkeypatch.setattr(site_settings, "load_gallery_config", lambda: {"enabled": False, "watermark_text": "x"})
+    spy(site_settings, "save_gallery_config")
+    monkeypatch.setattr(thumbnails, "invalidate_public_thumbs", lambda: None)
     monkeypatch.setattr(line_bot, "check_access_token", lambda token: {"state": "ok", "detail": ""})
     for name in ("save_line_config", "clear_line_config", "save_ngrok_domain", "save_ngrok_token", "clear_ngrok_config",
                  "write_cloudflare_config", "clear_cloudflare_config"):
@@ -314,8 +329,12 @@ def writes(monkeypatch):
 @pytest.mark.parametrize("route", list(SENSITIVE_ROUTES))
 def test_sensitive_route_waiting_for_the_lock_stops_after_logout(admin, writes, monkeypatch, route):
     method, path, body = SENSITIVE_ROUTES[route]
-    gate = Gate(monkeypatch, account_lock, "acquire")
-    refused = interrupt(gate, lambda: _send(admin, method, path, **(body or {})), _log_out(admin))
+    body, nth = dict(body or {}), 1
+    _verified(admin)
+    if "password" in body:  # 每次驗證：第一次取得鎖是用掉驗證碼，第二次才是寫入
+        body["code"], nth = admin.code, 2
+    gate = Gate(monkeypatch, account_lock, "acquire", nth)
+    refused = interrupt(gate, lambda: _send(admin, method, path, **body), _log_out(admin))
     assert refused.status_code == 401, refused.text
     assert writes == []
 
@@ -415,7 +434,7 @@ def test_changes_logouts_and_cancels_together_never_deadlock(staff):
     """每一輪都讓改帳號、敏感變更、登出、取消與開始設定同時搶兩個鎖；任何死鎖都會逾時。"""
     def sensitive(session):
         async def change():
-            async with web.sensitive_change(session):
+            async with web.sensitive_change(auth.SessionPermit(session)):
                 pass
         asyncio.run(change())
 
@@ -461,6 +480,7 @@ NEEDS_PERMIT = {
     "auth": {"add_account", "delete_account", "change_password"},
     "mfa_accounts": {"verify_totp", "use_recovery_code", "regenerate_recovery_codes", "enable", "disable", "reset",
                      "use_setup_code"},
+    "tunnels": {"start"},
 }
 SERVER_ONLY = {"create_setup_code", "reset_from_server"}  # 沒有授權檢查：能在主機上以服務帳號執行指令的人才可使用
 

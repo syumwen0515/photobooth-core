@@ -2,6 +2,7 @@
 
 功能實作不放在這裡：路由在 app/routes/，共用邏輯在 app/ 各模組。
 """
+import logging
 import sys
 
 from fastapi import FastAPI
@@ -13,12 +14,14 @@ try:
 except ConfigurationError as exc:
     sys.exit(f"\n{exc}\n")  # 只顯示填錯的項目，不顯示程式錯誤訊息
 
-from app import auth_errors, lifecycle, middleware
+from app import auth_errors, lifecycle, middleware, route_security
 from app.routes import (
     accounts, backups, cloudflare, gallery, incoming, line, live, logs, mfa, ngrok, pages, pickup, reset,
     selfie, settings, site, stats, system, templates, tunnel,
 )
 from app.web import CachedStaticFiles
+
+logger = logging.getLogger(__name__)
 
 ROUTE_MODULES = (
     pages, live, system, accounts, mfa, site, backups, gallery, incoming, tunnel, ngrok, cloudflare, line, pickup,
@@ -44,6 +47,8 @@ def create_app() -> FastAPI:
         # 直接併入而不用 include_router()：掃描偵測、操作紀錄與掃描清單防呆會逐一走訪 app.router.routes，
         # 新版 FastAPI 的 include_router() 只放一個巢狀物件，看不到個別路由
         app.router.routes.extend(module.router.routes)
+    for problem in route_security.problems(app.router.routes):
+        logger.error("✗ 路由安全分類有誤，這個功能會被拒絕：%s", problem)
     return app
 
 

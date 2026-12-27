@@ -29,11 +29,14 @@
         const reason = tunnel.last_error ? t('tunnel.reason', tunnel.last_error) : '';
         const warnings = [];
         if (_tunnelStale) warnings.push(t('tunnel.stale'));
+        if (tunnel.unsaved) warnings.push(t('tunnel.unsaved'));
         if (tunnel.state === 'reconnecting') warnings.push(t('tunnel.reconnecting', label));
         if (tunnel.state === 'retrying') {
             warnings.push(t('tunnel.retrying', label, Math.min(tunnel.attempt + 1, tunnel.max_attempts), tunnel.max_attempts, tunnel.retry_in ?? 0) + reason);
         }
         if (tunnel.state === 'failed') warnings.push(t('tunnel.failed', label, tunnel.max_attempts) + reason);
+        if (tunnel.state === 'unapproved') warnings.push(t('tunnel.unapproved', label));
+        else if (tunnelIsUp(tunnel.state) && tunnel.auto_recover === false) warnings.push(t('tunnel.noAutoRecover', label));
         if (tunnel.url_changed) warnings.push(t('tunnel.urlChanged'));
         if (tunnel.temporary) warnings.push(t(tunnel.provider === 'ngrok' ? 'tunnel.temporaryNgrok' : 'tunnel.temporary'));
         return warnings;
@@ -44,21 +47,25 @@
         const el = suffix => document.getElementById(prefix + suffix);
         const state = tunnelState(provider);
         const up = tunnelIsUp(state);
-        const color = state === 'running' ? 'ok' : state === 'failed' ? 'error' : state === 'stopped' ? 'off' : 'warn';
+        const color = state === 'running' ? 'ok' : state === 'failed' || state === 'unapproved' ? 'error' : state === 'stopped' ? 'off' : 'warn';
         el('Dot').className = `status-dot status-${color}`;
         el('Status').textContent = state === 'running' ? runningText : t(`tunnel.state.${state}`);
         el('Checked').textContent = tunnelCheckedText();
         const warnings = _tunnel?.provider === provider ? tunnelWarnings() : [];
-        el('Notice').textContent = warnings.map(text => `⚠ ${text}`).join('\n');
-        el('Notice').classList.toggle('hidden', !warnings.length);
-        const waiting = state === 'retrying' || state === 'failed';
+        const waiting = ['retrying', 'failed', 'unapproved'].includes(state);
+        const reconfirm = up && _tunnel.auto_recover === false;  // 設定改過：admin 再按一次啟動，不中斷通道
+        const startable = (!up || reconfirm) && state !== 'stopping';
+        const notes = warnings.map(text => `⚠ ${text}`);
+        if (startable && !_logsIsSuperAdmin) notes.push(t('tunnel.adminOnly'));  // 伺服器端同樣限制
+        el('Notice').textContent = notes.join('\n');
+        el('Notice').classList.toggle('hidden', !notes.length);
         const startBtn = el('StartBtn'), stopBtn = el('StopBtn');
-        startBtn.classList.toggle('hidden', up || state === 'stopping');
+        startBtn.classList.toggle('hidden', !startable || !_logsIsSuperAdmin);
         stopBtn.classList.toggle('hidden', !(up || waiting || state === 'stopping'));
         if (_tunnelLocalAction) return;
         const busy = tunnelIsBusy(_tunnel?.state);
         startBtn.disabled = stopBtn.disabled = busy;
-        startBtn.textContent = state === 'starting' ? t('loading') : t(waiting ? 'tunnel.retryNow' : `${prefix}.start`);
+        startBtn.textContent = state === 'starting' ? t('loading') : t(reconfirm ? 'tunnel.reconfirm' : state === 'retrying' || state === 'failed' ? 'tunnel.retryNow' : `${prefix}.start`);
         stopBtn.textContent = state === 'stopping' ? t('loading') : t(state === 'retrying' ? 'tunnel.stopRetry' : `${prefix}.stop`);
     }
 
@@ -95,7 +102,7 @@
             loadLineConfig();
         }
         clearTimeout(_tunnelTimer);
-        const settled = ['running', 'stopped', 'failed'].includes(_tunnel?.state);
+        const settled = ['running', 'stopped', 'failed', 'unapproved'].includes(_tunnel?.state);
         _tunnelTimer = setTimeout(pollTunnelStatus, settled ? TUNNEL_POLL_MS : TUNNEL_POLL_BUSY_MS);
     }
 

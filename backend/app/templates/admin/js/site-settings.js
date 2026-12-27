@@ -24,22 +24,59 @@
             document.getElementById('galleryEnabled').checked = res.data.enabled !== false;
             document.getElementById('galleryWatermark').value = res.data.watermark_text || '';
             saveFormSnapshot('gallery');
+            applyGalleryAccess();
             setLoadState('gallery', 'ready');
         } catch (_) {
             setLoadState('gallery', 'failed');
         }
     }
 
+    // 目前是關閉的，只有 admin 能開啟（伺服器端同樣限制）
+    function applyGalleryAccess() {
+        const toggle = document.getElementById('galleryEnabled');
+        const locked = !_logsIsSuperAdmin && toggle.dataset.savedValue !== 'true';
+        toggle.disabled = locked;
+        document.getElementById('galleryAdminHint').classList.toggle('hidden', !locked);
+    }
+
+    // 儲存失敗時可能已被別人關閉：只更新開關，保留還沒儲存的浮水印文字
+    async function syncClosedGallery() {
+        try {
+            const res = await axios.get(`${API_URL}/api/admin/gallery-settings`);
+            if (res.data.enabled !== false) return;
+        } catch (_) {
+            return;
+        }
+        const toggle = document.getElementById('galleryEnabled');
+        toggle.checked = false;
+        toggle.dataset.savedValue = 'false';
+        toggle.dispatchEvent(new Event('change'));
+        setOverview({ gallery: false });
+        applyGalleryAccess();
+    }
+
     async function saveGallerySettings() {
+        const toggle = document.getElementById('galleryEnabled');
+        const enabled = toggle.checked;
+        const opening = enabled && toggle.dataset.savedValue !== 'true';
+        const proof = opening
+            ? await confirmAction(t('gallery.openConfirm'), { accept: t('gallery.openAccept'), requirePassword: true }) : {};
+        if (!proof) return;
+        // 儲存期間不能再改：否則畫面會把後來切換的開關當成已經儲存，誤報相簿已關閉
+        const watermark = document.getElementById('galleryWatermark');
+        toggle.disabled = watermark.disabled = true;
         try {
             await axios.post(`${API_URL}/api/admin/gallery-settings`, {
-                enabled: document.getElementById('galleryEnabled').checked,
-                watermark_text: document.getElementById('galleryWatermark').value.trim(),
+                enabled, watermark_text: watermark.value.trim(), ...proof,
             });
             saveFormSnapshot('gallery');
             showToast(t('msg.saved'));
         } catch (err) {
             showToast(t('err.saveFail') + errorText(err), 'error');
+            if (enabled && !opening) await syncClosedGallery();
+        } finally {
+            watermark.disabled = false;
+            applyGalleryAccess();
         }
     }
 

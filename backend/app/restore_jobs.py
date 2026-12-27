@@ -178,6 +178,10 @@ class RestoreManager:
         with self._lock:
             return bool(self._pending and self._pending.state in _BUSY_STATES)
 
+    def is_restoring(self) -> bool:
+        with self._lock:
+            return bool(self._pending and self._pending.state == STATE_RESTORING)
+
     def discard(self, owner: str) -> bool:
         with self._lock:
             pending = self._pending

@@ -395,6 +395,7 @@ def test_a_session_revoked_during_password_check_cannot_change_anything(admin, m
         auth._sessions[session] = {**auth._sessions.get(session, {}), "username": "admin",
                                    "identity": auth.identity_of(auth.find_account("admin")),
                                    "created_at": auth.datetime.now(), "last_seen_at": auth.datetime.now()}
+        body["code"] = fresh_totp("admin", admin.secret)
         assert admin.request(method, path, json=body, headers={"X-CSRF-Token": token}).status_code == 401, path
     assert changed == []
     assert auth.verify_credentials("staff", STAFF)
@@ -405,15 +406,17 @@ def test_sensitive_change_and_revocation_never_overlap(admin):
     token = admin.cookies["pb_session"]
     order = []
 
+    permit = auth.SessionPermit(token)
+
     async def scenario():
-        async with web.sensitive_change(token):
+        async with web.sensitive_change(permit):
             worker = threading.Thread(target=lambda: (mfa_accounts.reset_from_server("admin"), order.append("revoked")))
             worker.start()
             time.sleep(0.3)
             order.append("written")
         await asyncio.to_thread(worker.join)
         with pytest.raises(auth.SessionRevokedError):
-            async with web.sensitive_change(token):
+            async with web.sensitive_change(permit):
                 order.append("late write")
 
     asyncio.run(scenario())
@@ -425,7 +428,7 @@ def test_cancelled_request_does_not_keep_the_lock(admin):
         fd = await asyncio.to_thread(account_lock.acquire)
 
         async def change():
-            async with web.sensitive_change(admin.cookies["pb_session"]):
+            async with web.sensitive_change(auth.SessionPermit(admin.cookies["pb_session"])):
                 raise AssertionError("不應執行")
 
         task = asyncio.create_task(change())

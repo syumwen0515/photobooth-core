@@ -205,7 +205,7 @@ class BackupJobManager:
             finished = job.state == STATE_READY
             self._cancel_locked(job)
             if finished:
-                shutil.rmtree(job.path.parent, ignore_errors=True)
+                self._remove_files_locked(job)
             return True
 
     def _cancel_locked(self, job: BackupJob) -> None:
@@ -249,19 +249,23 @@ class BackupJobManager:
                 return None
             return job
 
-    def begin_download(self, job: BackupJob) -> None:
+    def begin_download(self, job: BackupJob) -> bool:
+        """開始下載；這份備份剛好被刪除、取代或逾時清除時回傳 False。開始之後檔案會留到下載結束。"""
         with self._lock:
+            if self._jobs.get(job.id) is not job or job.state != STATE_READY or not job.path.is_file():
+                return False
             job.downloads += 1
             job.backup_downloaded = True
+            return True
 
     def end_download(self, job: BackupJob) -> None:
-        """下載完成或中斷都會呼叫：重新計算期限；下載途中已被刪除的，這時才真的清得掉（Windows 不能刪開啟中的檔案）。"""
+        """下載完成或中斷都會呼叫：重新計算期限；下載途中已被刪除的，最後一個下載結束時清除檔案。"""
         with self._lock:
             job.downloads -= 1
             if self._jobs.get(job.id) is job and job.state == STATE_READY:
                 job.expires_at = time.time() + self.ttl_seconds
             else:
-                shutil.rmtree(job.path.parent, ignore_errors=True)
+                self._remove_files_locked(job)
 
     def delete(self, job_id: str, owner: str) -> bool:
         """刪除已建好的備份與金鑰。"""
@@ -294,7 +298,13 @@ class BackupJobManager:
     def _discard_locked(self, job: BackupJob) -> None:
         self._jobs.pop(job.id, None)
         job.key = b""
-        shutil.rmtree(job.path.parent, ignore_errors=True)
+        self._remove_files_locked(job)
+
+    @staticmethod
+    def _remove_files_locked(job: BackupJob) -> None:
+        """已經開始的下載還要讀檔案，留給最後一個 end_download() 清除；Windows 也不能刪開啟中的檔案。"""
+        if not job.downloads:
+            shutil.rmtree(job.path.parent, ignore_errors=True)
 
 
 def _size(path: Path) -> int:

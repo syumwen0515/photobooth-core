@@ -6,9 +6,10 @@ from unittest.mock import patch
 
 from fastapi import HTTPException
 
-from app import auth, config, connection_settings, ngrok_manager, ngrok_policy, schemas, settings_cli
+from app import auth, config, connection_settings, mfa_tickets, ngrok_manager, ngrok_policy, schemas, settings_cli
 from app.routes import ngrok as ngrok_routes
 from app.ngrok_policy import PolicyValidationError, parse_policy
+from mfa_helpers import confirmation, next_code, operator_session
 
 VALID = """# 註解會保留
 on_http_request:
@@ -189,7 +190,7 @@ class TrafficPolicyApiTests(unittest.IsolatedAsyncioTestCase):
         auth._save_accounts([])
         for name in ("admin", "alice"):
             auth.add_account(name, "password1234")
-        self.tokens = {n: auth.create_session(n) for n in ("admin", "alice")}
+        self.tokens = {n: operator_session(n) for n in ("admin", "alice")}
         auth._failed_logins.clear()
         self.patches = [patch.object(config, "NGROK_TRAFFIC_POLICY_FILE", self.policy_file)]
         for p in self.patches:
@@ -215,24 +216,28 @@ class TrafficPolicyApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.policy_file.exists())
 
     async def test_save_requires_password_and_valid_yaml(self):
+        with self.assertRaises(mfa_tickets.MfaError) as ctx:
+            await ngrok_routes.save_ngrok_traffic_policy(
+                schemas.NgrokTrafficPolicySaveRequest(yaml=VALID, password="wrong-password", code=next_code()), pb_session=self.tokens["admin"],
+                verification=confirmation(self.tokens["admin"]))
+        self.assertEqual((ctx.exception.status, ctx.exception.reason), (403, "wrong_password"))
         with self.assertRaises(HTTPException) as ctx:
             await ngrok_routes.save_ngrok_traffic_policy(
-                schemas.NgrokTrafficPolicySaveRequest(yaml=VALID, password="wrong-password"), pb_session=self.tokens["admin"])
-        self.assertEqual(ctx.exception.status_code, 403)
-        with self.assertRaises(HTTPException) as ctx:
-            await ngrok_routes.save_ngrok_traffic_policy(
-                schemas.NgrokTrafficPolicySaveRequest(yaml=VALID), pb_session=self.tokens["admin"])
+                schemas.NgrokTrafficPolicySaveRequest(yaml=VALID), pb_session=self.tokens["admin"],
+                verification=confirmation(self.tokens["admin"]))
         self.assertEqual(ctx.exception.status_code, 400)
         with self.assertRaises(HTTPException) as ctx:
             await ngrok_routes.save_ngrok_traffic_policy(
-                schemas.NgrokTrafficPolicySaveRequest(yaml="on_x: []", password="password1234"), pb_session=self.tokens["admin"])
+                schemas.NgrokTrafficPolicySaveRequest(yaml="on_x: []", password="password1234", code=next_code()), pb_session=self.tokens["admin"],
+                verification=confirmation(self.tokens["admin"]))
         self.assertEqual(ctx.exception.status_code, 400)
         self.assertFalse(self.policy_file.exists())
 
     async def test_save_while_stopped_and_read_back(self):
         with patch.object(ngrok_manager, "is_active", return_value=False):
             res = await ngrok_routes.save_ngrok_traffic_policy(
-                schemas.NgrokTrafficPolicySaveRequest(yaml=VALID, password="password1234"), pb_session=self.tokens["admin"])
+                schemas.NgrokTrafficPolicySaveRequest(yaml=VALID, password="password1234", code=next_code()), pb_session=self.tokens["admin"],
+                verification=confirmation(self.tokens["admin"]))
             self.assertIsNone(res["applied"])
             self.assertEqual(res["summary"], {"enabled": True, "rules": 1, "actions": ["deny"]})
             got = await ngrok_routes.get_ngrok_traffic_policy(pb_session=self.tokens["admin"])
@@ -244,7 +249,8 @@ class TrafficPolicyApiTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(ngrok_manager, "is_active", return_value=True), \
                 patch.object(ngrok_manager, "update_traffic_policy") as update:
             res = await ngrok_routes.save_ngrok_traffic_policy(
-                schemas.NgrokTrafficPolicySaveRequest(yaml=VALID, password="password1234"), pb_session=self.tokens["admin"])
+                schemas.NgrokTrafficPolicySaveRequest(yaml=VALID, password="password1234", code=next_code()), pb_session=self.tokens["admin"],
+                verification=confirmation(self.tokens["admin"]))
         self.assertTrue(res["applied"])
         update.assert_called_once_with(parse_policy(VALID))
 
@@ -252,7 +258,8 @@ class TrafficPolicyApiTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(ngrok_manager, "is_active", return_value=True), \
                 patch.object(ngrok_manager, "update_traffic_policy", side_effect=RuntimeError("ngrok 拒絕更新: plan")):
             res = await ngrok_routes.save_ngrok_traffic_policy(
-                schemas.NgrokTrafficPolicySaveRequest(yaml=VALID, password="password1234"), pb_session=self.tokens["admin"])
+                schemas.NgrokTrafficPolicySaveRequest(yaml=VALID, password="password1234", code=next_code()), pb_session=self.tokens["admin"],
+                verification=confirmation(self.tokens["admin"]))
         self.assertIs(res["applied"], False)
         self.assertIn("plan", res["apply_error"])
         self.assertTrue(self.policy_file.exists())
@@ -263,7 +270,8 @@ class TrafficPolicyApiTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(connection_settings, "load_ngrok_token", return_value="tok"), \
                 patch.object(ngrok_manager, "start_tunnel") as start:
             with self.assertRaises(HTTPException) as ctx:
-                await ngrok_routes.start_ngrok(schemas.NgrokStartRequest(), req, pb_session=self.tokens["admin"])
+                await ngrok_routes.start_ngrok(
+                    schemas.NgrokStartRequest(), req, pb_session=self.tokens["admin"], permit=auth.SessionPermit(self.tokens["admin"]))
         self.assertEqual(ctx.exception.status_code, 400)
         start.assert_not_called()
 
@@ -273,7 +281,8 @@ class TrafficPolicyApiTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(connection_settings, "load_ngrok_token", return_value="tok"), \
                 patch.object(connection_settings, "load_ngrok_domain", return_value=None), \
                 patch.object(ngrok_manager, "start_tunnel", return_value="https://x.ngrok.app") as start:
-            res = await ngrok_routes.start_ngrok(schemas.NgrokStartRequest(), req, pb_session=self.tokens["admin"])
+            res = await ngrok_routes.start_ngrok(
+                    schemas.NgrokStartRequest(), req, pb_session=self.tokens["admin"], permit=auth.SessionPermit(self.tokens["admin"]))
         self.assertTrue(res["traffic_policy"])
         start.assert_called_once_with(8000, "tok", None, parse_policy(VALID))
 

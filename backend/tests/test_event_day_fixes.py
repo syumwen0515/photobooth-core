@@ -13,7 +13,7 @@ from PIL import Image
 
 from app import (
     app_state, auth, backup, config, connection_settings, line_bot, main, middleware, ngrok_manager,
-    photo_library, pickup_codes, rate_limits, realtime, scan_guard, thumbnails, web,
+    photo_library, pickup_codes, rate_limits, realtime, scan_guard, step_up, thumbnails, web,
 )
 from app.log_store import Redactor
 from app.photo_events import PhotoAnnouncer
@@ -178,10 +178,10 @@ def reset_env(client, tmp_path, monkeypatch):
             monkeypatch.setattr(config, name, tmp_path / value.relative_to(STORAGE_DIR))
     monkeypatch.setattr(app_state.runtime_settings, "_path", tmp_path / "system_settings.json", raising=False)
 
-    async def confirmed(*args, **kwargs):
-        return None
+    async def confirmed(verification, *args, **kwargs):
+        return verification._passed()
 
-    monkeypatch.setattr(web, "confirm_password", confirmed)
+    monkeypatch.setattr(step_up.Confirmation, "confirm", confirmed)
     monkeypatch.setattr(line_bot, "reset", lambda: None)
     return client
 

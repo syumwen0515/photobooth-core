@@ -24,9 +24,10 @@ from fastapi.testclient import TestClient
 
 from app import (
     app_state, auth, cloudflared_manager, config, connection_settings, main, ngrok_manager, rate_limits,
-    request_security, scan_guard, schemas,
+    request_security, scan_guard, schemas, step_up,
 )
 from app.routes import cloudflare as cloudflare_routes, ngrok as ngrok_routes, system as system_routes
+from mfa_helpers import operator_session
 
 VISITOR = "198.51.100.4"
 OTHER_VISITOR = "198.51.100.5"
@@ -345,11 +346,11 @@ class CloudflareAdminApiTests(unittest.IsolatedAsyncioTestCase):
         auth._save_accounts([])
         for name in ("admin", "alice"):
             auth.add_account(name, "password1234")
-        self.tokens = {n: auth.create_session(n) for n in ("admin", "alice")}
+        self.tokens = {n: operator_session(n) for n in ("admin", "alice")}
+        self.permit = step_up.ScopePermit(self.tokens["admin"], step_up.CONNECTIONS)
         self.config_file = Path(self.temp.name) / "cloudflare_tunnel.json"
         self.patches = [
             patch.object(config, "CLOUDFLARE_CONFIG_FILE", self.config_file),
-            patch.object(config, "TUNNEL_STATE_FILE", Path(self.temp.name) / "tunnel_state.json"),
             patch.dict(os.environ, {}, clear=False),
         ]
         for item in self.patches:
@@ -371,16 +372,16 @@ class CloudflareAdminApiTests(unittest.IsolatedAsyncioTestCase):
     async def test_save_keeps_token_when_blank_and_validates(self):
         await cloudflare_routes.save_cloudflare_config(schemas.CloudflareConfigRequest(
             mode="token", token="cloudflared service install abcDEF123abcDEF123abc==", hostname="https://Photo.Example.com/"),
-            self.tokens["admin"])
+            self.tokens["admin"], self.permit)
         saved = json.loads(self.config_file.read_text())
         self.assertEqual(saved, {"mode": "token", "token": "abcDEF123abcDEF123abc==", "hostname": "photo.example.com"})
-        result = await cloudflare_routes.save_cloudflare_config(schemas.CloudflareConfigRequest(mode="quick"), self.tokens["admin"])
+        result = await cloudflare_routes.save_cloudflare_config(schemas.CloudflareConfigRequest(mode="quick"), self.tokens["admin"], self.permit)
         self.assertTrue(result["has_token"])
         self.assertEqual(json.loads(self.config_file.read_text())["token"], "abcDEF123abcDEF123abc==")
         self.assertNotIn("hostname", json.loads(self.config_file.read_text()))
         with self.assertRaises(HTTPException) as ctx:
             await cloudflare_routes.save_cloudflare_config(schemas.CloudflareConfigRequest(mode="token", hostname="bad host"),
-                                              self.tokens["admin"])
+                                              self.tokens["admin"], self.permit)
         self.assertEqual(ctx.exception.status_code, 400)
 
     async def test_env_token_wins(self):
@@ -394,18 +395,18 @@ class CloudflareAdminApiTests(unittest.IsolatedAsyncioTestCase):
         request = SimpleNamespace(scope={"server": ("127.0.0.1", 8000)})
         with patch.object(ngrok_manager, "is_active", lambda: False):
             with self.assertRaises(HTTPException) as ctx:
-                await cloudflare_routes.start_cloudflare(request, self.tokens["admin"])
+                await cloudflare_routes.start_cloudflare(request, self.tokens["admin"], self.permit)
         self.assertEqual(ctx.exception.status_code, 400)
 
     async def test_ngrok_and_cloudflare_are_exclusive(self):
         request = SimpleNamespace(scope={"server": ("127.0.0.1", 8000)})
         with patch.object(ngrok_manager, "is_active", lambda: True):
             with self.assertRaises(HTTPException) as ctx:
-                await cloudflare_routes.start_cloudflare(request, self.tokens["admin"])
+                await cloudflare_routes.start_cloudflare(request, self.tokens["admin"], self.permit)
         self.assertEqual(ctx.exception.status_code, 409)
         with patch.object(cloudflared_manager, "is_running", lambda: True):
             with self.assertRaises(HTTPException) as ctx:
-                await ngrok_routes.start_ngrok(schemas.NgrokStartRequest(), request, self.tokens["admin"])
+                await ngrok_routes.start_ngrok(schemas.NgrokStartRequest(), request, self.tokens["admin"], self.permit)
         self.assertEqual(ctx.exception.status_code, 409)
 
     async def test_public_url_and_origin_follow_cloudflare(self):

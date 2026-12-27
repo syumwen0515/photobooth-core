@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-from app import config, main, pickup_codes, scan_guard, web
+from app import auth, config, main, pickup_codes, scan_guard
 
 
 class IncomingPaginationTests(unittest.TestCase):
@@ -25,17 +25,17 @@ class IncomingPaginationTests(unittest.TestCase):
         self.codes = codes
         self.patches = [
             patch.object(config, "INCOMING_DIR", self.incoming),
-            patch.object(web, "require_auth", lambda _session: "admin"),
             patch.dict(pickup_codes.code_by_file, codes, clear=True),
         ]
         for item in self.patches:
             item.start()
         scan_guard._scan_request_log.clear()
         scan_guard._scan_blocked_until.clear()
-        self.client = TestClient(main.app)
+        self.client = TestClient(main.app, cookies={config.SESSION_COOKIE_NAME: auth.create_session("admin")})
 
     def tearDown(self):
         self.client.close()
+        auth._sessions.clear()
         for item in reversed(self.patches):
             item.stop()
         self.temp_dir.cleanup()
@@ -100,12 +100,8 @@ class IncomingPaginationTests(unittest.TestCase):
             self.assertEqual(self.client.get(url, params=params).status_code, 422, params)
 
     def test_requires_login(self):
-        self.patches[1].stop()
-        try:
-            res = self.client.get(f"{config.API_ADMIN_PREFIX}/incoming")
-            self.assertEqual(res.status_code, 401)
-        finally:
-            self.patches[1].start()
+        res = TestClient(main.app).get(f"{config.API_ADMIN_PREFIX}/incoming")
+        self.assertEqual(res.status_code, 401)
 
 
 if __name__ == "__main__":

@@ -14,6 +14,7 @@ from app import (
     auth, config, lifecycle, main, photo_library, photo_stats, pickup_codes, realtime, site_settings,
 )
 from app.routes import reset
+from mfa_helpers import operator_session, send_codes
 
 
 @pytest.fixture
@@ -175,8 +176,8 @@ def test_reset_deletes_only_the_chosen_copies_and_reports_the_rest(incoming, tmp
         copy.mkdir()
         (copy / "guest.jpg").write_bytes(b"12345")
     monkeypatch.setattr(reset, "_RESET_STEPS", (("incoming_photos", reset._reset_photos),))
-    token = auth.create_session(config.SUPER_ADMIN_USERNAME)
-    client = TestClient(main.app, cookies={config.SESSION_COOKIE_NAME: token})
+    token = operator_session()
+    client = send_codes(TestClient(main.app, cookies={config.SESSION_COOKIE_NAME: token}))
     client.headers["X-CSRF-Token"] = client.get("/api/auth/csrf").json()["token"]
     with patch.object(reset.web, "confirm_password", new=_accept):
         body = client.post("/api/admin/reset", json={

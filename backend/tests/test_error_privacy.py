@@ -10,7 +10,7 @@ from pydantic_core import PydanticCustomError
 from starlette.exceptions import HTTPException
 
 from app import app_state, auth, auth_errors, config, main, schemas, tunnels, web
-from mfa_helpers import enable
+from mfa_helpers import operator_session
 
 SECRET = "TOP-SECRET-VALUE"
 LOGIN = "/api/auth/login"
@@ -21,9 +21,8 @@ MFA = "/api/admin/mfa"
 def client(tmp_path, monkeypatch):
     monkeypatch.setattr(auth, "_ACCOUNTS_FILE", tmp_path / "accounts.json")
     auth.add_account("admin", "admin-password-1")
-    enable("admin")
     client = TestClient(main.app, raise_server_exceptions=False)
-    client.cookies.set(config.SESSION_COOKIE_NAME, auth.create_session("admin"))
+    client.cookies.set(config.SESSION_COOKIE_NAME, operator_session())
     client.headers["X-CSRF-Token"] = client.get("/api/auth/csrf").json()["token"]
     return client
 
@@ -129,7 +128,7 @@ def test_every_request_model_rejects_a_wrong_type_without_repeating_it(client):
 
 
 def test_configured_tokens_are_hidden_in_error_messages(client, monkeypatch):
-    """ngrok 的錯誤說明會重複設定的 Token，而啟動通道不限 admin。"""
+    """ngrok 的錯誤說明會重複設定的 Token，錯誤說明會顯示在畫面上。"""
     monkeypatch.setenv("NGROK_AUTHTOKEN", SECRET)
     app_state.log_redactor.invalidate_secrets()
 
@@ -193,7 +192,7 @@ def test_unexpected_errors_are_fixed_text_and_not_stored(client, monkeypatch):
 
 
 def test_traffic_policy_passwords_are_known_secrets(tmp_path, monkeypatch):
-    """ngrok 拒絕規則時，說明可能重複規則內容，而啟動通道不限 admin。"""
+    """ngrok 拒絕規則時，說明可能重複規則內容，錯誤說明會顯示在畫面上。"""
     path = tmp_path / "policy.yml"
     monkeypatch.setattr(config, "NGROK_TRAFFIC_POLICY_FILE", path)
     path.write_text("""on_http_request:
@@ -226,3 +225,19 @@ def test_schemas_have_no_custom_validators():
         if isinstance(model, type) and issubclass(model, BaseModel) and model is not BaseModel:
             decorators = model.__pydantic_decorators__
             assert not (decorators.field_validators or decorators.model_validators or decorators.validators), model
+
+
+@pytest.mark.parametrize("key, value, problem", [
+    ("admin_allowed_networks", ["192.0.2.0/24", SECRET], "第 2 項不是有效的 IP"),
+    ("csrf_trusted_origins", [SECRET], "第 1 項必須是完整的來源"),
+    ("cors_origins", [f"https://user:{SECRET}@example.com"], "第 1 項必須是完整的來源"),
+    ("scan_sensitive_paths", [SECRET], "第 1 項必須是以 / 開頭的路徑"),
+    ("scan_nested_sensitive_suffixes", [SECRET], "第 1 項必須是以 / 開頭的完整路徑結尾"),
+    ("scan_sensitive_paths", [f"/{SECRET}" + "x" * 300], "第 1 項過長"),
+    ("scan_nested_sensitive_suffixes", ["/admin"], "第 1 項會擋到現有網址"),
+    (SECRET, 1, "有不認得的設定"),
+])
+def test_refused_settings_name_the_item_without_repeating_it(client, key, value, problem):
+    detail = _refused(client, "PUT", config.API_ADMIN_SYSTEM_SETTINGS_ROUTE,
+                      {"values": {key: value}, "password": "admin-password-1", "code": "000000"}, status=400)
+    assert problem in detail

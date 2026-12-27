@@ -122,6 +122,10 @@
                 <label class="block text-xs text-sub font-light mb-1" data-i18n="pw.confirm">確認新密碼</label>
                 <input type="password" id="pwConfirmInput" class="wa-input" data-i18n-placeholder="pw.confirmPlaceholder">
             </div>
+            <div id="pwCodeRow" class="hidden">
+                <label for="pwCodeInput" class="block text-xs text-sub font-light mb-1" data-i18n="mfa.newCode">驗證器 App 目前的 6 位數字</label>
+                <input type="text" id="pwCodeInput" class="wa-input" maxlength="64" inputmode="numeric" autocomplete="one-time-code">
+            </div>
             <p id="pwModalErr" class="hidden text-xs text-danger font-light"></p>
         </div>
         <div class="flex justify-end gap-2 pt-1">
@@ -213,6 +217,10 @@
         <div id="confirmPasswordWrap" class="hidden mb-5">
             <label for="confirmPassword" class="block text-xs text-sub font-light mb-1" data-i18n="confirm.passwordLabel">請輸入你的密碼以確認</label>
             <input type="password" id="confirmPassword" class="wa-input w-full" autocomplete="current-password">
+            <div id="confirmCodeRow" class="hidden mt-3">
+                <label for="confirmCode" class="block text-xs text-sub font-light mb-1" data-i18n="mfa.newCode">驗證器 App 目前的 6 位數字</label>
+                <input type="text" id="confirmCode" class="wa-input w-full" maxlength="64" inputmode="numeric" autocomplete="one-time-code">
+            </div>
         </div>
         <div class="flex justify-end gap-2">
             <button id="confirmCancelBtn" type="button" class="btn-secondary"></button>

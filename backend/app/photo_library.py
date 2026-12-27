@@ -1,12 +1,13 @@
 """incoming/ 照片的共用流程：列出、發布（取件碼 + 通知後台）與刪除。
 
 相機放入的檔案先由 take_in() 改成不重複的檔名；相機放入、後台上傳與客人自拍都走 publish()；
-單張刪除、全部清空與系統重置都走 delete_photos()。
+後台的刪除由 photo_deletion 登記後呼叫 delete_photos()；系統重置直接呼叫。
 """
 
 import asyncio
 import logging
 import re
+import stat
 import time
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
@@ -23,7 +24,9 @@ def scan_incoming_names() -> List[str]:
     for p in config.INCOMING_DIR.iterdir():
         if p.suffix.lower() in config.SUPPORTED_IMAGE_FORMATS:
             try:
-                paths.append((p.name, p.stat().st_mtime))
+                info = p.stat()
+                if stat.S_ISREG(info.st_mode):
+                    paths.append((p.name, info.st_mtime))
             except (FileNotFoundError, OSError):
                 pass
     paths.sort(key=lambda x: x[1], reverse=True)
@@ -167,15 +170,25 @@ async def publish(
     return code, await realtime.photo_announcer.announce(filename, code)
 
 
+def _delete_thumbs(filename: str) -> None:
+    try:
+        thumbnails.delete_photo_thumbs(filename)
+    except OSError as exc:
+        logger.warning("縮圖刪除失敗: %s（%s）", filename, exc)
+
+
 def _forget(filenames: List[str]) -> None:
     """照片已不在：清掉縮圖、取件碼、待取件統計與公開相簿隱藏設定。"""
     for name in filenames:
+        _delete_thumbs(name)
+    forget_records(filenames)
+
+
+def forget_records(filenames: List[str]) -> None:
+    """縮圖以外的紀錄。這些資料由事件迴圈獨自修改，不可在執行緒裡呼叫。"""
+    for name in filenames:
         realtime.photo_announcer.forget(name)
         pickup_codes.forget_code(name)
-        try:
-            thumbnails.delete_photo_thumbs(name)
-        except OSError as exc:
-            logger.warning("縮圖刪除失敗: %s（%s）", name, exc)
     gallery_list_cache.clear()
     if filenames:
         pickup_codes.save_photo_codes()
@@ -188,16 +201,23 @@ def forget_missing() -> None:
     _forget([name for name in pickup_codes.code_by_file if not (config.INCOMING_DIR / name).exists()])
 
 
-def delete_photos(paths: Iterable[Path]) -> Tuple[List[str], List[str]]:
-    """刪除照片與它的縮圖、取件碼；回傳 (已刪除檔名, 失敗說明)。"""
+def delete_photos(paths: Iterable[Path], *, forget: bool = True) -> Tuple[List[str], List[str]]:
+    """刪除照片與它的縮圖、取件碼；回傳 (已刪除檔名, 失敗說明)。
+
+    forget=False 只刪除照片與縮圖，可以在執行緒裡呼叫；之後要回到事件迴圈呼叫 forget_records()。
+    """
     deleted: List[str] = []
     failures: List[str] = []
     for path in paths:
         try:
             path.unlink()
-            deleted.append(path.name)
         except OSError as exc:
             logger.warning("照片刪除失敗: %s（%s）", path.name, exc)
             failures.append(f"{path.name}: {errors.public_error(exc)}")
-    _forget(deleted)
+            continue
+        deleted.append(path.name)
+        if not forget:
+            _delete_thumbs(path.name)
+    if forget:
+        _forget(deleted)
     return deleted, failures

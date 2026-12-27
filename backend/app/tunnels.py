@@ -1,26 +1,40 @@
 """外網通道（ngrok／Cloudflare Tunnel）的啟動、停止、狀態與自動恢復。
 
-後台按下啟動後，記住「這個通道應該執行」（TUNNEL_STATE_FILE）；按停止才取消。服務重開或通道意外結束時，
-由 lifecycle 的背景工作定時呼叫 check()，依 TUNNEL_RETRY_DELAYS_SECONDS 重新啟動，全部失敗後停止並在總覽警告。
-程序還在但連線中斷時，ngrok 與 cloudflared 會自己重連，這裡只回報狀態，不重啟程序（重啟會換掉臨時網址）。
+admin 按下啟動後，記住「這個通道應該執行」以及核准當時的設定（TUNNEL_STATE_FILE_NAME）；按停止才取消。
+服務重開或通道意外結束時，由 lifecycle 的背景工作定時呼叫 check()，依 TUNNEL_RETRY_DELAYS_SECONDS 重新啟動，
+全部失敗後停止並在總覽警告。程序還在但連線中斷時，ngrok 與 cloudflared 會自己重連，這裡只回報狀態，
+不重啟程序（重啟會換掉臨時網址）。
+
+自動恢復沒有人在場，所以只在下列條件都成立時才啟動：核准的紀錄還在；憑證、網域、埠與後台存取限制和核准時
+相同（改過就失效，改回來也要重新按啟動）；帳號、兩步驟驗證與設定檔正常；本機服務有回應。
+每次自動恢復的結果都寫進操作紀錄。
 """
 
+import hashlib
+import hmac
+import http.client
 import json
 import logging
 import os
+import re
+import secrets
 import sys
 import threading
 import time
 from typing import Any, Dict, Optional
 
-from app import app_state, cloudflared_manager, config, connection_settings, ngrok_manager, ngrok_policy
-from app.persistence import atomic_write_json
+from app import (
+    app_state, auth, cloudflared_manager, config, connection_settings, errors, mfa_accounts, ngrok_manager, ngrok_policy,
+    persistence, private_dir,
+)
 
 logger = logging.getLogger(__name__)
 
 NGROK = "ngrok"
 CLOUDFLARE = "cloudflare"
 LABELS = {NGROK: "ngrok", CLOUDFLARE: "Cloudflare Tunnel"}
+_APPROVAL_FORMAT = {"salt": re.compile(r"[0-9a-f]{32}"), "digest": re.compile(r"[0-9a-f]{64}")}
+_STATE_LABEL = "外網通道的執行紀錄"
 
 
 class TunnelError(RuntimeError):
@@ -35,9 +49,15 @@ class TunnelError(RuntimeError):
 _operation_lock = threading.Lock()
 _operation: Optional[str] = None       # "starting" | "stopping"
 _operation_provider: Optional[str] = None
+_approval_lock = threading.RLock()      # 更換、結束與儲存啟動授權；在 auth.revocations 之內取得
+_settings_version = 0                   # 通道或存取設定每儲存一次加一：啟動途中改過就不算核准
+_compare_failed = False                 # 無法和核准時的設定比對；只記一次日誌
+_unsaved = False                        # 執行紀錄沒有寫進磁碟，check() 會再試
 _generation = 0                         # 重置或關閉服務時加一：進行中的啟動完成後要自己收掉
 
 _wanted: Optional[str] = None           # 應該執行的通道
+_approval: Optional[Dict[str, str]] = None  # admin 核准啟動時的設定指紋；None 代表不可自動啟動
+_launched: Optional[Dict[str, Any]] = None  # 執行中的通道啟動時使用的連線設定
 _port: Optional[int] = None
 _last_url: Optional[str] = None
 _url_changed = False                    # 自動恢復後網址換了：之前給客人的 QR code 已失效
@@ -53,38 +73,58 @@ _up_since: Optional[float] = None
 
 def load() -> None:
     """服務啟動時讀取：上次停止服務時通道正在執行，就安排立刻恢復。"""
-    global _wanted, _port, _last_url, _url_changed, _next_retry_at
+    global _wanted, _port, _last_url, _url_changed, _next_retry_at, _approval, _unsaved
     _reset_retry()
-    _wanted = _port = _last_url = None
+    _unsaved = False
+    _wanted = _port = _last_url = _approval = None
     _url_changed = False
     try:
-        data = json.loads(config.TUNNEL_STATE_FILE.read_text(encoding="utf-8"))
-    except FileNotFoundError:
+        raw = private_dir.read_file(config.TUNNEL_STATE_FILE_NAME, _STATE_LABEL)
+        legacy = raw is None and config.TUNNEL_STATE_LEGACY_FILE.exists()
+        data = json.loads(config.TUNNEL_STATE_LEGACY_FILE.read_bytes() if legacy else raw or b"null")
+    except (OSError, ValueError, private_dir.PrivateDirError) as exc:
+        logger.warning("⚠ 外網通道的執行紀錄無法讀取，不會自動恢復通道：%s", errors.public_error(exc))
         return
-    except (OSError, ValueError):
-        logger.warning("⚠ 外網通道的執行紀錄無法讀取，不會自動恢復通道")
-        return
-    if not isinstance(data, dict) or data.get("provider") not in LABELS:
+    if not isinstance(data, dict) or data.get("provider") not in list(LABELS):  # list：內容可能是任何型別
         return
     _wanted = data["provider"]
+    approval = None if legacy else data.get("approval")
+    if isinstance(approval, dict) and all(
+        isinstance(approval.get(key), str) and pattern.fullmatch(approval[key]) for key, pattern in _APPROVAL_FORMAT.items()
+    ):
+        _approval = {key: approval[key] for key in _APPROVAL_FORMAT}
     port, url = data.get("port"), data.get("url")
     _port = _startup_port() or (port if isinstance(port, int) else None)
     _last_url = url if isinstance(url, str) else None
     _url_changed = data.get("url_changed") is True
+    if _approval is None:
+        logger.warning("⚠ 上次停止服務時 %s 正在執行，但沒有 admin 的啟動授權，不會自動恢復；請由 admin 重新啟動", LABELS[_wanted])
+        return
     _next_retry_at = time.monotonic()
     logger.info(f"上次停止服務時 {LABELS[_wanted]} 正在執行，將自動恢復")
 
 
 def save() -> None:
+    """寫入執行紀錄。失敗時磁碟上還是舊的紀錄，後台持續警告，check() 會再試到成功。"""
+    global _unsaved
     try:
-        if _wanted is None:
-            config.TUNNEL_STATE_FILE.unlink(missing_ok=True)
-        else:
-            atomic_write_json(config.TUNNEL_STATE_FILE, {
-                "provider": _wanted, "port": _port, "url": _last_url, "url_changed": _url_changed,
-            }, indent=None)
+        config.TUNNEL_STATE_LEGACY_FILE.unlink(missing_ok=True)  # 含還原舊備份帶回來的；留著也不會據此啟動
     except OSError as exc:
-        logger.warning(f"⚠ 外網通道的執行紀錄無法儲存，服務重開後不會自動恢復：{exc}")
+        logger.warning("⚠ 舊版的外網通道紀錄無法刪除：%s", exc)
+    with _approval_lock:
+        try:
+            if _wanted is None:
+                private_dir.delete_file(config.TUNNEL_STATE_FILE_NAME)
+            else:
+                private_dir.replace_file(config.TUNNEL_STATE_FILE_NAME, json.dumps({
+                    "provider": _wanted, "port": _port, "url": _last_url, "url_changed": _url_changed, "approval": _approval,
+                }).encode("utf-8"), _STATE_LABEL)
+        except (OSError, private_dir.PrivateDirError) as exc:
+            if not _unsaved:
+                logger.warning("⚠ 外網通道的執行紀錄無法儲存，服務重開後的自動恢復可能不正確：%s", exc)
+            _unsaved = True
+        else:
+            _unsaved = False
 
 
 def _startup_port() -> Optional[int]:
@@ -96,6 +136,109 @@ def _startup_port() -> Optional[int]:
         if value.isdigit():
             return int(value)
     return None
+
+
+# ── 啟動授權 ────────────────────────────────────────────────
+
+def _connection(provider: str, port: Optional[int]) -> Dict[str, Any]:
+    """決定通道連到哪裡、用誰的身分連線的設定。"""
+    if provider == NGROK:
+        return {"provider": provider, "port": port, "token": connection_settings.load_ngrok_token(),
+                "domain": connection_settings.load_ngrok_domain()}
+    mode, token, hostname = connection_settings.cloudflare_settings()
+    return {"provider": provider, "port": port, "mode": mode, "token": token, "hostname": hostname}
+
+
+def _digest(salt: str, provider: str, port: Optional[int]) -> str:
+    """核准的內容：連線設定，加上決定誰能從外面進入後台的設定。只留指紋，不保存 Token。"""
+    content = {
+        "connection": _connection(provider, port),
+        "policy": ngrok_policy.load_policy_text(config.NGROK_TRAFFIC_POLICY_FILE) if provider == NGROK else "",
+        "access": {key: app_state.setting(key) for key in config.SYSTEM_ACCESS_SETTING_KEYS},
+        "deployment": [config.PRODUCTION_MODE, config.SECURE_COOKIES, sorted(map(str, config.TRUSTED_PROXY_IPS))],
+    }
+    return hmac.new(salt.encode("ascii"), json.dumps(content, sort_keys=True, default=str).encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def _approve(provider: str, port: int) -> Dict[str, str]:
+    salt = secrets.token_hex(16)
+    return {"salt": salt, "digest": _digest(salt, provider, port)}
+
+
+def _still_approved(approval: Optional[Dict[str, str]], provider: str, port: Optional[int]) -> bool:
+    return approval is not None and hmac.compare_digest(approval["digest"], _digest(approval["salt"], provider, port))
+
+
+def _audit(route: str, status: int, **detail: Any) -> None:
+    app_state.audit_log.record(
+        actor="(系統)", ip="", method="AUTO", path="", route=route, action=config.AUDIT_ACTION_LABELS[("AUTO", route)][0],
+        status=status, detail=detail,
+    )
+
+
+def _end_approval(provider: str, ended: Dict[str, str]) -> None:
+    """設定和核准時不同：不再自動啟動，改回來也要由 admin 重新確認。執行中的通道不中斷。"""
+    global _approval
+    with _approval_lock:
+        if _approval is not ended:  # 檢查期間 admin 剛好重新確認，或已經按了停止
+            return
+        _reset_retry()
+        _approval = None
+        save()
+    logger.warning("⚠ %s 的憑證、網域、埠或後台存取設定在啟動之後改變，不會再自動恢復；請由 admin 重新確認", LABELS[provider])
+    _audit("tunnel/approval", 200, provider=LABELS[provider], reason="設定改變")
+
+
+def settings_saved() -> None:
+    """通道或存取設定寫入後，在同一個提交點呼叫：和核准時不同就立刻失效。
+
+    只靠 check() 定時比對的話，兩次檢查之間改掉又改回來不會被發現。主機上的指令改設定仍由 check() 處理。
+    """
+    global _settings_version
+    with _approval_lock:
+        _settings_version += 1
+        provider, approval = _wanted, _approval
+        if provider is None or approval is None:
+            return
+        try:
+            approved = _still_approved(approval, provider, _port)
+        except Exception:  # noqa: BLE001 — 無法確認就當作改變了
+            logger.exception("外網通道的設定無法和核准時比對")
+            approved = False
+        if not approved:
+            _end_approval(provider, approval)
+
+
+def _unsafe_reason(port: int) -> Optional[str]:
+    """沒有人在場時不可對外開放的狀況；訊息會顯示在後台，不含秘密。"""
+    damaged = set(persistence.damaged_files()) & {
+        path.name for path in (config.SYSTEM_SETTINGS_FILE, config.NGROK_CONFIG_FILE, config.CLOUDFLARE_CONFIG_FILE)
+    }
+    if damaged:
+        return f"設定檔損壞（{'、'.join(sorted(damaged))}），存取限制可能沒有生效"
+    try:
+        if not mfa_accounts.is_enabled(config.SUPER_ADMIN_USERNAME):
+            return "admin 還沒有開啟兩步驟驗證"
+    except auth.AccountsUnavailableError:
+        return "帳號資料無法讀取"
+    if mfa_accounts.storage_problem() or mfa_accounts.key_problem():
+        return "兩步驟驗證的主金鑰無法使用"
+    if not _service_responds(port):
+        return f"本機服務沒有在埠 {port} 回應"
+    return None
+
+
+def _service_responds(port: int) -> bool:
+    """通道會把流量轉到這個埠；確認在聽的是這個服務，不是別的程式。"""
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=config.TUNNEL_PROBE_TIMEOUT_SECONDS)
+    try:
+        connection.request("GET", config.HEALTH_LIVE_ROUTE)
+        response = connection.getresponse()
+        return response.status == 200 and json.loads(response.read(1024)) == {"status": "live"}
+    except (OSError, http.client.HTTPException, ValueError):
+        return False
+    finally:
+        connection.close()
 
 
 def _reset_retry() -> None:
@@ -127,7 +270,12 @@ def _end() -> None:
 
 
 def _launch(provider: str, port: int) -> Optional[str]:
-    """依目前儲存的設定啟動通道，回傳公開網址（具名通道可能取不到）。"""
+    """依目前儲存的設定啟動通道，回傳公開網址（具名通道可能取不到）。已經在執行時只回傳網址。"""
+    global _launched
+    connection = _connection(provider, port)
+    already_running = _running(provider)
+    if already_running and _launched is not None and _launched != connection:
+        raise TunnelError(f"{LABELS[provider]} 的設定已經改變，執行中的還是舊設定；請先停止再啟動", 409)
     other = CLOUDFLARE if provider == NGROK else NGROK
     if _running(other):
         raise TunnelError(f"{LABELS[other]} 執行中，請先停止再啟動 {LABELS[provider]}", 409)
@@ -141,6 +289,13 @@ def _launch(provider: str, port: int) -> Optional[str]:
         except ngrok_policy.PolicyValidationError as exc:
             # 不在防護規則壞掉時默默以「沒有防護」啟動
             raise TunnelError(f"ngrok Traffic Policy 有誤，請先修正：{exc}", 400) from exc
+        if already_running:  # 重新確認：先前可能只存檔、沒有套用成功，核准之前要確定執行中的是目前的規則
+            try:
+                ngrok_manager.update_traffic_policy(policy)
+            except RuntimeError as exc:
+                raise TunnelError(
+                    "目前的防護規則無法套用到執行中的 ngrok，請先停止再啟動："
+                    f"{app_state.log_redactor.hide_known_secrets(str(exc))}", 409) from exc
         try:
             url = ngrok_manager.start_tunnel(port, token, connection_settings.load_ngrok_domain(), policy)
         except RuntimeError as exc:
@@ -156,6 +311,8 @@ def _launch(provider: str, port: int) -> Optional[str]:
     if generation != _generation:
         _stop_process(provider)
         raise TunnelError("啟動已取消", 409)
+    if not already_running:
+        _launched = connection
     return url
 
 
@@ -166,44 +323,73 @@ def _stop_process(provider: str) -> None:
         cloudflared_manager.stop()
 
 
-def start(provider: str, port: int) -> Optional[str]:
-    """後台按下啟動（同步，可能需要數十秒）；成功後記住要保持執行。"""
-    global _wanted, _port, _last_url, _url_changed, _up_since
+def start(provider: str, port: int, permit: Optional[auth.Permit]) -> Optional[str]:
+    """後台按下啟動（同步，可能需要數十秒）；成功後記住要保持執行。
+
+    permit 在啟動前與啟動後各確認一次：啟動途中登出、被撤銷或授權過期時，剛啟動的通道會停掉，也不會被記住。
+    """
+    def remember() -> None:
+        global _wanted, _port, _last_url, _url_changed, _up_since, _approval
+        with _approval_lock:
+            if generation != _generation:  # 等待提交時系統重置或服務關閉
+                raise TunnelError("啟動已取消", 409)
+            _reset_retry()
+            _wanted, _port, _last_url, _url_changed, _up_since = provider, port, url, False, time.monotonic()
+            _approval = approval if version == _settings_version else None
+            save()
+
     _begin("starting", provider)
+    generation = _generation
     try:
+        auth.commit(permit, lambda: None)
+        already_running = _running(provider)
+        version = _settings_version
+        approval = _approve(provider, port)  # 啟動途中改了設定時，核准的仍是啟動前的設定
         url = _launch(provider, port)
-        _reset_retry()
-        _wanted, _port, _last_url, _url_changed, _up_since = provider, port, url, False, time.monotonic()
-        save()
+        try:
+            auth.commit(permit, remember)
+        except Exception:
+            if not already_running:
+                _stop_process(provider)
+            raise
         return url
     finally:
         _end()
 
 
 def stop(provider: str) -> None:
-    """後台按下停止：不再自動恢復。"""
+    """後台按下停止：不再自動恢復。紀錄寫不進磁碟時仍會停止通道，但要讓操作的人知道。"""
     _begin("stopping", provider)
     try:
         _forget_wanted(provider)
         _stop_process(provider)
+        if _unsaved:
+            raise TunnelError(
+                f"{LABELS[provider]} 已停止，但停止的紀錄無法寫入磁碟；在恢復正常之前，服務重開後可能會再次啟動。"
+                "系統會繼續重試，請檢查受保護資料夾與磁碟空間"
+            )
     finally:
         _end()
 
 
 def _forget_wanted(provider: str) -> None:
-    global _wanted, _last_url, _url_changed
-    if _wanted == provider:
-        _wanted = _last_url = None
-        _url_changed = False
-        _reset_retry()
-        save()
+    global _wanted, _last_url, _url_changed, _approval
+    with _approval_lock:
+        if _wanted == provider:
+            _wanted = _last_url = _approval = None
+            _url_changed = False
+            _reset_retry()
+            save()
+        elif _unsaved:
+            save()
 
 
 def forget(provider: str) -> None:
     """系統重置：不等進行中的操作，直接停止並取消自動恢復。"""
     global _generation
-    _generation += 1
-    _forget_wanted(provider)
+    with _approval_lock:  # 和 remember() 互斥：進行中的啟動不可在這之後又寫回授權
+        _generation += 1
+        _forget_wanted(provider)
     save()  # 沒有應該執行的通道時會刪除紀錄檔
     if _running(provider):
         _stop_process(provider)
@@ -227,10 +413,21 @@ def in_use(provider: str) -> bool:
 
 def check() -> None:
     """背景工作定時呼叫（同步）：確認應該執行的通道還在，不在就依間隔重新啟動。"""
-    global _next_retry_at, _attempts, _up_since, _last_error
+    global _next_retry_at, _attempts, _up_since, _last_error, _compare_failed
+    if _unsaved:
+        save()
     provider = _wanted
     if provider is None or _operation_lock.locked():
         return
+    approval = _approval
+    try:
+        if approval is not None and not _still_approved(approval, provider, _port):
+            _end_approval(provider, approval)
+        _compare_failed = False
+    except Exception:  # noqa: BLE001 — 中斷時由 _recover() 計入失敗次數；執行中的不受影響
+        if not _compare_failed:
+            logger.exception("✗ 無法確認 %s 的設定是否和啟動時相同，確認之前不會自動恢復", LABELS[provider])
+        _compare_failed = True
     now = time.monotonic()
     if _running(provider):
         if provider == CLOUDFLARE:
@@ -241,7 +438,7 @@ def check() -> None:
             _attempts = 0
         return
     _up_since = None
-    if _gave_up:
+    if _gave_up or _approval is None:
         return
     if _next_retry_at is None:
         delay = config.TUNNEL_RETRY_DELAYS_SECONDS[min(_attempts, len(config.TUNNEL_RETRY_DELAYS_SECONDS) - 1)]
@@ -261,15 +458,39 @@ def _recover(provider: str) -> None:
     except TunnelError:
         return
     try:
-        if _wanted != provider:
+        approval, port = _approval, _port or config.NGROK_DEFAULT_PORT
+        if _wanted != provider or approval is None:
             return
         _attempts += 1
+
+        def approved() -> bool:  # 改掉又改回來時指紋相同，但授權已經換掉或結束
+            return _approval is approval and _still_approved(approval, provider, _port)
+
         try:
-            url = _launch(provider, _port or config.NGROK_DEFAULT_PORT)
-        except TunnelError as exc:
+            if reason := _unsafe_reason(port):
+                raise TunnelError(f"啟動前的檢查沒有通過：{reason}")
+            if not approved():  # 檢查途中改了設定
+                _end_approval(provider, approval)
+                return
+            url = _launch(provider, port)
+            confirmed = False
+            try:
+                confirmed = approved()  # 啟動途中改了設定
+            finally:
+                if not confirmed:  # 包含無法確認而拋出例外
+                    _stop_process(provider)
+            if not confirmed:
+                _end_approval(provider, approval)
+                return
+        except Exception as error:  # noqa: BLE001 — 任何失敗都要計入重試次數並留下紀錄
+            if not isinstance(error, TunnelError):
+                logger.exception("✗ %s 自動恢復時發生錯誤", LABELS[provider])
             if _wanted != provider:
                 return
-            _last_error = str(exc)
+            exc = str(error) if isinstance(error, TunnelError) else errors.public_error(error)
+            _last_error = exc
+            _audit("tunnel/recover", 500, provider=LABELS[provider], attempt=_attempts,
+                   reason=app_state.log_redactor.hide_known_secrets(exc))
             if _attempts >= len(config.TUNNEL_RETRY_DELAYS_SECONDS):
                 _gave_up, _next_retry_at = True, None
                 logger.error(f"✗ {LABELS[provider]} 自動重試 {_attempts} 次都失敗，已停止重試：{exc}")
@@ -285,6 +506,7 @@ def _recover(provider: str) -> None:
         _last_url = url or _last_url
         save()
         logger.info(f"✓ {LABELS[provider]} 已自動恢復")
+        _audit("tunnel/recover", 200, provider=LABELS[provider], attempt=_attempts, url_changed=_url_changed)
     finally:
         _end()
 
@@ -309,6 +531,8 @@ def status() -> Dict[str, Any]:
         state = "running" if _connected(running) else "reconnecting"
     elif _wanted is None:
         state = "stopped"
+    elif _approval is None:
+        state = "unapproved"
     else:
         state = "failed" if _gave_up else "retrying"
     next_retry_at = _next_retry_at
@@ -319,6 +543,8 @@ def status() -> Dict[str, Any]:
         "public_base_url": connection_settings.get_public_base_url(),
         "temporary": state in ("running", "reconnecting") and _is_temporary(provider),
         "url_changed": _url_changed,
+        "unsaved": _unsaved,
+        "auto_recover": _wanted is not None and _approval is not None,
         "attempt": _attempts,
         "max_attempts": len(config.TUNNEL_RETRY_DELAYS_SECONDS),
         "retry_in": max(0, round(next_retry_at - time.monotonic())) if state == "retrying" and next_retry_at else None,

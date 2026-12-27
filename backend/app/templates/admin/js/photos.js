@@ -329,12 +329,12 @@
         const message = [t('confirm.clearAll', total)];
         if (query) message.push(t('confirm.clearAllSearch'));
         if (unusable) message.push(t('confirm.clearAllUnusable', unusable));
-        const password = await confirmAction(message.join('\n'), {
+        const proof = await confirmAction(message.join('\n'), {
             accept: total ? t('photos.clearAccept', total) : t('photos.clearUnusableAccept'), danger: true, requirePassword: true,
         });
-        if (!password) return;
+        if (!proof) return;
         try {
-            const res = await axios.delete(`${API_URL}/api/admin/incoming`, { data: { password } });
+            const res = await axios.delete(`${API_URL}/api/admin/incoming`, { data: proof });
             _incoming.seen.clear();
             setPhotoSelecting(false);
             setIncomingNewHint(0);

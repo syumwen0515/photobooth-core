@@ -9,7 +9,7 @@
         const url = tunnelIsUp(state) ? _tunnel.public_url || '' : '';
         renderTunnelCard('ngrok', 'ngrok', t('status.running'));
 
-        // Token 與網域只有 admin 能修改，子帳號以既有設定啟動
+        // Token 與網域只有 admin 能修改
         const editable = _logsIsSuperAdmin && !tunnelIsUp(state) && !tunnelIsBusy(state);
         ['ngrokTokenRow', 'ngrokDomainRow', 'ngrokActions'].forEach(id => {
             document.getElementById(id).classList.toggle('hidden', !editable);
@@ -78,7 +78,7 @@
 
     function startNgrok() {
         return runTunnelAction('ngrok', 'StartBtn', 'err.ngrokStartFail', async () => {
-            if (_logsIsSuperAdmin) await storeNgrokSettings();
+            await storeNgrokSettings();
             const res = await axios.post(`${API_URL}/api/admin/ngrok/start`, {});
             if (res.data.message) showToast(res.data.message);
         });

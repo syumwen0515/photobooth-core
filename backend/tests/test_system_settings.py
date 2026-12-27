@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from app import app_state, auth, config, connection_settings, main, rate_limits, restore_flow, scan_guard
 from app.config import SYSTEM_SETTING_SPECS
 from app.runtime_settings import RuntimeSettings, SettingsValidationError
+from mfa_helpers import operator_session, send_codes
 
 
 class RuntimeSettingsUnitTests(unittest.TestCase):
@@ -106,7 +107,7 @@ class SystemSettingsApiTests(unittest.TestCase):
         self.temp_dir.cleanup()
 
     def login(self, username="admin"):
-        token = auth.create_session(username)
+        token = operator_session(username)
         self.tokens.append(token)
         self.client.cookies.set(config.SESSION_COOKIE_NAME, token)
         return self.client.get("/api/auth/csrf").json()["token"]
@@ -224,8 +225,8 @@ class AccessSettingsApiTests(unittest.TestCase):
         self.temp_dir.cleanup()
 
     def client(self, ip):
-        client = TestClient(main.app, client=(ip, 1234))
-        token = auth.create_session("admin")
+        client = send_codes(TestClient(main.app, client=(ip, 1234)))
+        token = operator_session()
         self.tokens.append(token)
         client.cookies.set(config.SESSION_COOKIE_NAME, token)
         return client, client.get("/api/auth/csrf").json()["token"]
@@ -254,7 +255,7 @@ class AccessSettingsApiTests(unittest.TestCase):
         other = TestClient(main.app, client=("203.0.113.5", 1234))
         self.assertEqual(other.get("/login").status_code, 403)
         self.assertEqual(other.get("/api/auth/csrf").status_code, 403)
-        # 不需密碼的設定照常儲存
+        # 不需要每次輸入密碼的設定照常儲存
         self.assertEqual(self.put(client, csrf, {"login_rate_limit": 20}, password=None).status_code, 200)
 
     def test_direct_local_access_is_rescue_but_proxied_loopback_is_not(self):

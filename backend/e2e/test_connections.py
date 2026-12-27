@@ -5,7 +5,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from conftest import log_in
+from conftest import confirm_again, log_in
 
 STATUS = "**/api/admin/tunnel/status"
 URL = "https://photo.example.com"
@@ -82,6 +82,26 @@ def test_tunnel_buttons_follow_the_state(admin):
     expect(start).to_have_text("啟動 ngrok")
 
 
+def test_tunnel_that_will_not_restart_by_itself_says_so(admin):
+    start, notice = admin.locator("#ngrokStartBtn"), admin.locator("#ngrokNotice")
+    admin.show("ngrok", **RUNNING, auto_recover=True)
+    expect(start).to_be_hidden()
+    admin.refresh(**RUNNING, auto_recover=False)  # 啟動後改過設定：連線照舊，但要重新確認
+    expect(notice).to_contain_text("目前的連線不受影響")
+    expect(start).to_have_text("恢復自動重新連線")
+    expect(admin.locator("#ngrokStopBtn")).to_be_visible()
+    assert admin.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    admin.screenshot(path="/tmp/tunnel_reconfirm.png")
+    admin.refresh(**{**RUNNING, "state": "unapproved", "public_url": None, "auto_recover": False})
+    expect(notice).to_contain_text("請由 admin 重新啟動")
+    expect(start).to_have_text("啟動 ngrok")
+    admin.screenshot(path="/tmp/tunnel_unapproved.png")
+    admin.show("overview", **{**RUNNING, "state": "unapproved", "public_url": None, "auto_recover": False})
+    expect(admin.locator("#ovAttention")).to_contain_text("ngrok 沒有執行")
+    admin.refresh(**STOPPED, unsaved=True)
+    expect(admin.locator("#ovAttention")).to_contain_text("對外連線的紀錄無法寫入磁碟")
+
+
 def test_ngrok_settings_are_saved_and_cleared_without_starting(admin):
     admin.show("ngrok", **STOPPED)
     admin.fill("#ngrokTokenInput", "e2e-token-value")
@@ -90,6 +110,7 @@ def test_ngrok_settings_are_saved_and_cleared_without_starting(admin):
     admin.refresh(**STOPPED)
     expect(admin.locator("#ngrokActions")).to_have_attribute("data-unsaved", re.compile("2"))
     admin.click("#ngrokSaveBtn")
+    confirm_again(admin)
     expect(admin.locator("#ngrokTokenSaved")).to_be_visible()
     expect(admin.locator("#ngrokTokenInput")).to_have_value("")
     expect(admin.locator("#ngrokDomainInput")).to_have_value("e2e.example.com")

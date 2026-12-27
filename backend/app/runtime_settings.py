@@ -28,25 +28,31 @@ class SettingsValidationError(ValueError):
 
 LIST_ITEM_MAX_LENGTH = 200
 
+# 儲存時的再次驗證，由嚴格到寬鬆
+ACCESS = "access"          # 誰能進入後台：每次驗證
+PROTECTION = "protection"  # 登入次數、掃描封鎖等防護：10 分鐘內免重複
+OPERATIONS = "operations"  # 磁碟空間提醒等維運：只需要是 admin
 
+
+# 錯誤訊息會回傳給瀏覽器，所以只說是第幾項、有什麼問題，不重複輸入的內容
 def _normalize_network(value: str) -> str:
     try:
         return str(ipaddress.ip_network(value, strict=False))
     except ValueError as exc:
-        raise SettingsValidationError(f"「{value}」不是有效的 IP 或 CIDR 網段") from exc
+        raise SettingsValidationError("不是有效的 IP 或 CIDR 網段") from exc
 
 
 def _normalize_origin(value: str) -> str:
     try:
         return normalize_origin(value)
     except ValueError as exc:
-        raise SettingsValidationError(str(exc)) from exc
+        raise SettingsValidationError("必須是完整的來源，例如 https://photo.example.com（不含路徑，也不能使用 *）") from exc
 
 
 def _normalize_scan_path(value: str) -> str:
     path = value.lower().rstrip("/")
     if not path.startswith("/") or path == "/*" or "*" in path[:-1] or "//" in path:
-        raise SettingsValidationError(f"「{value}」必須是以 / 開頭的路徑，只能在結尾使用 *")
+        raise SettingsValidationError("必須是以 / 開頭的路徑，只能在結尾使用 *")
     return path
 
 
@@ -54,7 +60,7 @@ def _normalize_scan_suffix(value: str) -> str:
     path = value.lower().rstrip("/")
     if (not path.startswith("/") or "*" in path or "//" in path
             or any(part in (".", "..") for part in path.split("/"))):
-        raise SettingsValidationError(f"「{value}」必須是以 / 開頭的完整路徑結尾，不能使用 *")
+        raise SettingsValidationError("必須是以 / 開頭的完整路徑結尾，不能使用 *")
     return path
 
 
@@ -92,8 +98,9 @@ class RuntimeSettings:
             return spec["env"] in self._environ
         return bool(self._environ.get(spec["env"], "").strip())
 
-    def requires_password(self, key: str) -> bool:
-        return bool(self._specs.get(key, {}).get("password"))
+    def guard(self, key: str) -> str:
+        """儲存這個參數需要的再次驗證；沒有標示或不認得的參數採用最嚴格的。"""
+        return self._specs.get(key, {}).get("guard", ACCESS)
 
     def describe(self) -> list[Dict[str, Any]]:
         items = []
@@ -112,7 +119,7 @@ class RuntimeSettings:
             elif spec["kind"] == "list":
                 item.update(
                     value=list(self._values[key]), default=list(spec["default"]),
-                    item=spec["item"], max_items=spec["max_items"], password=bool(spec.get("password")),
+                    item=spec["item"], max_items=spec["max_items"], password=self.guard(key) == ACCESS,
                 )
             else:
                 item["choices"] = list(spec["choices"])
@@ -133,7 +140,7 @@ class RuntimeSettings:
     def _validate(self, key: str, value: Any) -> Any:
         spec = self._specs.get(key)
         if spec is None:
-            raise SettingsValidationError(f"未知的設定：{key}")
+            raise SettingsValidationError("有不認得的設定，請重新整理頁面後再試")
         label = self._label(spec)
         if spec["kind"] == "int":
             if isinstance(value, bool) or not isinstance(value, int):
@@ -148,16 +155,16 @@ class RuntimeSettings:
                 raise SettingsValidationError(f"「{label}」必須是文字清單")
             normalize = LIST_ITEM_NORMALIZERS[spec["item"]]
             result: list[str] = []
-            for raw in value:
+            for position, raw in enumerate(value, start=1):
                 raw = raw.strip()
                 if not raw:
                     continue
                 if len(raw) > LIST_ITEM_MAX_LENGTH:
-                    raise SettingsValidationError(f"「{label}」的項目過長（最多 {LIST_ITEM_MAX_LENGTH} 字元）")
+                    raise SettingsValidationError(f"「{label}」第 {position} 項過長（最多 {LIST_ITEM_MAX_LENGTH} 字元）")
                 try:
                     item = normalize(raw)
                 except SettingsValidationError as exc:
-                    raise SettingsValidationError(f"「{label}」：{exc}") from exc
+                    raise SettingsValidationError(f"「{label}」第 {position} 項{exc}") from exc
                 if item not in result:
                     result.append(item)
             if len(result) > spec["max_items"]:
@@ -204,7 +211,7 @@ class RuntimeSettings:
             try:
                 stored[key] = self._validate(key, value)
             except SettingsValidationError as exc:
-                logger.warning("略過無效的系統參數：%s", exc)
+                logger.warning("略過無效的系統參數 %s：%s", key, exc)
         with self._lock:
             self._stored = stored
             self._values = self._effective(stored)
@@ -219,6 +226,34 @@ class RuntimeSettings:
                 values[key] = stored[key]
         return values
 
+    def _apply(self, changes: Mapping[str, Any],
+               check: Optional[Callable[[Mapping[str, Any]], None]]) -> tuple[Dict[str, Any], Dict[str, Any]]:
+        """套用後要保存的內容與完整設定值；有任何一項無效就拋出例外。呼叫時持有 _lock。"""
+        if not isinstance(changes, Mapping) or not changes:
+            raise SettingsValidationError("沒有要儲存的設定")
+        stored = dict(self._stored)
+        for key, value in changes.items():
+            if key not in self._specs:
+                raise SettingsValidationError("有不認得的設定，請重新整理頁面後再試")
+            if self.env_locked(key):
+                raise SettingsValidationError(
+                    f"「{self._label(self._specs[key])}」由環境變數 {self._specs[key]['env']} 設定，無法在後台修改"
+                )
+            if value is None:
+                stored.pop(key, None)
+            else:
+                stored[key] = self._validate(key, value)
+        new_values = self._effective(stored)
+        if check is not None:
+            check(new_values)
+        return stored, new_values
+
+    def validate(self, changes: Mapping[str, Any],
+                 check: Optional[Callable[[Mapping[str, Any]], None]] = None) -> None:
+        """只檢查，不儲存。"""
+        with self._lock:
+            self._apply(changes, check)
+
     def update(self, changes: Mapping[str, Any],
                check: Optional[Callable[[Mapping[str, Any]], None]] = None) -> Dict[str, Any]:
         """驗證並儲存變更；回傳實際改變的 {key: (舊值, 新值)}。
@@ -226,24 +261,8 @@ class RuntimeSettings:
         值為 None 代表恢復預設。被環境變數鎖定的參數不可修改。全部通過驗證才會寫入。
         check 收到套用後的完整設定值，可拋出 SettingsValidationError 拒絕這次變更（例如防止把自己鎖在外面）。
         """
-        if not isinstance(changes, Mapping) or not changes:
-            raise SettingsValidationError("沒有要儲存的設定")
         with self._lock:
-            stored = dict(self._stored)
-            for key, value in changes.items():
-                if key not in self._specs:
-                    raise SettingsValidationError(f"未知的設定：{key}")
-                if self.env_locked(key):
-                    raise SettingsValidationError(
-                        f"「{self._label(self._specs[key])}」由環境變數 {self._specs[key]['env']} 設定，無法在後台修改"
-                    )
-                if value is None:
-                    stored.pop(key, None)
-                else:
-                    stored[key] = self._validate(key, value)
-            new_values = self._effective(stored)
-            if check is not None:
-                check(new_values)
+            stored, new_values = self._apply(changes, check)
             if stored != self._stored:
                 atomic_write_json(self._path, stored)
                 self._file_signature = self._signature()

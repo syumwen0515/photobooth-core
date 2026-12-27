@@ -173,6 +173,9 @@ SESSION_COOKIE_MAX_AGE_SECONDS = SESSION_MAX_TTL_HOURS * 3600
 INITIAL_ADMIN_PASSWORD = os.getenv("PB_INITIAL_ADMIN_PASSWORD", "").strip()
 INITIAL_ADMIN_PASSWORD_MIN_LENGTH = 12
 ACCOUNT_PASSWORD_MIN_LENGTH = 12
+ACCOUNT_PASSWORD_MAX_LENGTH = 256
+# 再次驗證時接受的長度。比新密碼的上限寬：以前沒有上限，已經設得更長的帳號才能驗證並改掉密碼
+PASSWORD_INPUT_MAX_LENGTH = 4096
 
 # 兩步驟驗證（MFA）。規格的由來見 AGENTS.md 決策表與 docs/security.md，這些數值刻意不開放在後台調整。
 # 主金鑰、設定授權碼與帳號鎖檔放在這個資料夾：必須在 storage 之外，才不會和加密後的內容一起進備份
@@ -211,6 +214,8 @@ MFA_PENDING_SECONDS = 5 * 60         # 密碼正確後，輸入驗證碼的期�
 MFA_SETUP_SECONDS = 15 * 60          # 設定授權碼與「設定專用」憑證的期限
 MFA_ENROLLMENT_SECONDS = 10 * 60     # 後台設定或更換手機時，尚未確認的金鑰保留多久
 MFA_RECOVERY_GRANT_SECONDS = 15 * 60  # 使用復原碼後，可以更換手機一次的期限
+STEP_UP_SECONDS = 10 * 60            # 再次驗證後，同一範圍免重複驗證的期限；操作不會延長
+BACKUP_DOWNLOAD_GRANT_SECONDS = 60   # 再次驗證後，開始下載備份的期限；只能用一次
 MFA_ATTEMPT_LIMIT = 5                # 同一來源輸錯幾次就暫停
 MFA_ATTEMPT_PAUSE_SECONDS = 10 * 60
 MFA_ACCOUNT_WINDOW_SECONDS = 60 * 60  # 同一帳號（所有來源合計）的計算時間與暫停時間
@@ -254,8 +259,11 @@ CLOUDFLARE_TUNNEL_MODES = ("quick", "token")
 CLOUDFLARE_TOKEN_INPUT_MAX_LENGTH = 8192   # 可貼整段 cloudflared 安裝指令，只取最後的 Token
 CLOUDFLARE_HOSTNAME_INPUT_MAX_LENGTH = 300
 
-# 外網通道自動恢復（tunnels.py）：記住通道是否應該執行，重開或意外中斷後自動啟動
-TUNNEL_STATE_FILE = STORAGE_DIR / "tunnel_state.json"
+# 外網通道自動恢復（tunnels.py）：記住 admin 核准啟動過的通道，重開或意外中斷後自動啟動。
+# 放在受保護資料夾（storage 以外）：備份帶不走，還原或搬移 storage 也不會讓別台主機自動對外開放
+TUNNEL_STATE_FILE_NAME = "tunnel-state.json"
+TUNNEL_STATE_LEGACY_FILE = STORAGE_DIR / "tunnel_state.json"  # 舊版的紀錄：沒有核准的依據，只用來提醒，不會據此啟動
+TUNNEL_PROBE_TIMEOUT_SECONDS = 3  # 自動恢復前確認本機服務有回應
 TUNNEL_CHECK_INTERVAL_SECONDS = 5  # 多久檢查一次通道是否還在
 # 第幾次重試前等幾秒；全部失敗後停止並在總覽警告（合計約 30 分鐘）
 TUNNEL_RETRY_DELAYS_SECONDS = (5, 15, 30, 60, 120, 300, 300, 300, 300, 300)
@@ -266,6 +274,9 @@ API_ADMIN_TUNNEL_STATUS_ROUTE = f"{API_ADMIN_PREFIX}/tunnel/status"
 INCOMING_PAGE_SIZE_DEFAULT = 24  # 後台照片列表每頁張數
 INCOMING_PAGE_SIZE_MAX = 200
 INCOMING_DELETE_MAX = 500           # 後台一次最多刪除幾張選取的照片
+# 每個子帳號在這段時間內（滾動計算）合計最多刪除幾張，單張與批次一起算；admin 不受限制
+STAFF_DELETE_LIMIT = 50
+STAFF_DELETE_WINDOW_SECONDS = 10 * 60
 THUMB_DIR = STORAGE_DIR / "thumbs"
 FONTS_DIR  = STORAGE_DIR / "fonts"
 FONTS_META_FILE = STORAGE_DIR / "fonts_meta.json"
@@ -556,12 +567,12 @@ BACKUP_SENSITIVE_FILES = tuple(
                  CLOUDFLARE_CONFIG_FILE)
 )
 API_ADMIN_BACKUP_ROUTE = f"{API_ADMIN_PREFIX}/backup"
-BACKUP_PASSWORD_MAX_LENGTH = 256
 BACKUP_MEDIA_TYPE = "application/octet-stream"
 # 備份建立中執行會改動 storage 的管理操作時：先回 409 警告，admin 帶此標頭確認後才執行，操作成功後停止備份
 BACKUP_CANCEL_CONFIRM_HEADER = "X-Backup-Cancel-Confirm"
 # 不影響備份內容、建立中仍可直接執行的管理端狀態變更（字首比對）
 BACKUP_GUARD_EXEMPT_PREFIXES = (
+    f"{API_ADMIN_PREFIX}/step-up",  # 不改動資料；接著執行的操作會再檢查一次
     API_ADMIN_BACKUP_ROUTE,
     f"{API_ADMIN_PREFIX}/restore/previous/",
     f"{API_ADMIN_PREFIX}/ngrok/start",
@@ -594,46 +605,46 @@ SYSTEM_SETTINGS_FILE = STORAGE_DIR / "system_settings.json"
 API_ADMIN_SYSTEM_SETTINGS_ROUTE = f"{API_ADMIN_PREFIX}/system-settings"
 API_ADMIN_LOGS_ROUTE = f"{API_ADMIN_PREFIX}/logs"
 API_ADMIN_LOGS_DOWNLOAD_ROUTE = f"{API_ADMIN_PREFIX}/logs/download"
-# label、unit 與後台畫面相同，錯誤訊息用它們說明是哪一欄（tests 會比對畫面文字）
+# guard：儲存時的再次驗證（見 runtime_settings）。label、unit 與後台畫面相同，錯誤訊息用它們說明是哪一欄（tests 會比對畫面文字）
 SYSTEM_SETTING_SPECS = (
-    {"key": "login_rate_limit", "label": "登入速率限制", "unit": "次／分鐘", "env": "LOGIN_RATE_LIMIT", "kind": "int",
+    {"key": "login_rate_limit", "guard": "protection", "label": "登入速率限制", "unit": "次／分鐘", "env": "LOGIN_RATE_LIMIT", "kind": "int",
      "default": LOGIN_RATE_LIMIT, "min": 5, "max": 100, "ui_scale": 1},
-    {"key": "selfie_rate_limit", "label": "自拍合成速率限制", "unit": "次／分鐘", "env": "SELFIE_RATE_LIMIT", "kind": "int",
+    {"key": "selfie_rate_limit", "guard": "protection", "label": "自拍合成速率限制", "unit": "次／分鐘", "env": "SELFIE_RATE_LIMIT", "kind": "int",
      "default": SELFIE_RATE_LIMIT, "min": 1, "max": 120, "ui_scale": 1},
-    {"key": "public_rate_limit", "label": "取件與自拍頁瀏覽上限", "unit": "次／分鐘", "env": "PUBLIC_RATE_LIMIT", "kind": "int",
+    {"key": "public_rate_limit", "guard": "protection", "label": "取件與自拍頁瀏覽上限", "unit": "次／分鐘", "env": "PUBLIC_RATE_LIMIT", "kind": "int",
      "default": PUBLIC_RATE_LIMIT, "min": 30, "max": 5000, "ui_scale": 1},
-    {"key": "pickup_fail_limit", "label": "取件碼錯誤上限", "unit": "次", "env": "PICKUP_FAIL_LIMIT", "kind": "int",
+    {"key": "pickup_fail_limit", "guard": "protection", "label": "取件碼錯誤上限", "unit": "次", "env": "PICKUP_FAIL_LIMIT", "kind": "int",
      "default": PICKUP_FAIL_LIMIT, "min": 3, "max": 100, "ui_scale": 1},
-    {"key": "pickup_fail_window_seconds", "label": "取件碼錯誤計算時間", "unit": "分鐘", "env": "PICKUP_FAIL_WINDOW_SECONDS", "kind": "int",
+    {"key": "pickup_fail_window_seconds", "guard": "protection", "label": "取件碼錯誤計算時間", "unit": "分鐘", "env": "PICKUP_FAIL_WINDOW_SECONDS", "kind": "int",
      "default": PICKUP_FAIL_WINDOW_SECONDS, "min": 60, "max": 24 * 60 * 60, "ui_scale": 60},
-    {"key": "pickup_block_duration_seconds", "label": "取件暫停時間", "unit": "分鐘", "env": "PICKUP_BLOCK_DURATION_SECONDS", "kind": "int",
+    {"key": "pickup_block_duration_seconds", "guard": "protection", "label": "取件暫停時間", "unit": "分鐘", "env": "PICKUP_BLOCK_DURATION_SECONDS", "kind": "int",
      "default": PICKUP_BLOCK_DURATION_SECONDS, "min": 60, "max": 24 * 60 * 60, "ui_scale": 60},
-    {"key": "scan_detect_window_seconds", "label": "掃描偵測時間", "unit": "秒", "env": "SCAN_DETECT_WINDOW_SECONDS", "kind": "int",
+    {"key": "scan_detect_window_seconds", "guard": "protection", "label": "掃描偵測時間", "unit": "秒", "env": "SCAN_DETECT_WINDOW_SECONDS", "kind": "int",
      "default": SCAN_DETECT_WINDOW_SECONDS, "min": 10, "max": 3600, "ui_scale": 1},
-    {"key": "scan_block_threshold", "label": "掃描封鎖門檻", "unit": "次", "env": "SCAN_BLOCK_THRESHOLD", "kind": "int",
+    {"key": "scan_block_threshold", "guard": "protection", "label": "掃描封鎖門檻", "unit": "次", "env": "SCAN_BLOCK_THRESHOLD", "kind": "int",
      "default": SCAN_BLOCK_THRESHOLD, "min": 2, "max": 100, "ui_scale": 1},
-    {"key": "scan_not_found_threshold", "label": "不存在網址的上限", "unit": "次", "env": "SCAN_NOT_FOUND_THRESHOLD", "kind": "int",
+    {"key": "scan_not_found_threshold", "guard": "protection", "label": "不存在網址的上限", "unit": "次", "env": "SCAN_NOT_FOUND_THRESHOLD", "kind": "int",
      "default": SCAN_NOT_FOUND_THRESHOLD, "min": 5, "max": 1000, "ui_scale": 1},
-    {"key": "scan_block_duration_seconds", "label": "掃描封鎖時間", "unit": "秒", "env": "SCAN_BLOCK_DURATION_SECONDS", "kind": "int",
+    {"key": "scan_block_duration_seconds", "guard": "protection", "label": "掃描封鎖時間", "unit": "秒", "env": "SCAN_BLOCK_DURATION_SECONDS", "kind": "int",
      "default": SCAN_BLOCK_DURATION_SECONDS, "min": 30, "max": 24 * 60 * 60, "ui_scale": 1},
-    {"key": "min_free_storage_bytes", "label": "暫停自拍的剩餘空間", "unit": "MB", "env": "MIN_FREE_STORAGE_BYTES", "kind": "int",
+    {"key": "min_free_storage_bytes", "guard": "operations", "label": "暫停自拍的剩餘空間", "unit": "MB", "env": "MIN_FREE_STORAGE_BYTES", "kind": "int",
      "default": MIN_FREE_STORAGE_BYTES, "min": 0, "max": 1024 ** 4, "ui_scale": 1024 * 1024},
-    {"key": "low_storage_warning_bytes", "label": "磁碟空間提醒值", "unit": "MB", "env": "LOW_STORAGE_WARNING_BYTES", "kind": "int",
+    {"key": "low_storage_warning_bytes", "guard": "operations", "label": "磁碟空間提醒值", "unit": "MB", "env": "LOW_STORAGE_WARNING_BYTES", "kind": "int",
      "default": LOW_STORAGE_WARNING_BYTES, "min": 0, "max": 1024 ** 4, "ui_scale": 1024 * 1024},
-    {"key": "backup_restore_window_seconds", "label": "還原上傳時限", "unit": "分鐘", "env": "BACKUP_RESTORE_WINDOW_SECONDS", "kind": "int",
+    {"key": "backup_restore_window_seconds", "guard": "operations", "label": "還原上傳時限", "unit": "分鐘", "env": "BACKUP_RESTORE_WINDOW_SECONDS", "kind": "int",
      "default": BACKUP_RESTORE_WINDOW_SECONDS, "min": 5 * 60, "max": 24 * 60 * 60, "ui_scale": 60},
-    {"key": "log_level", "label": "日誌等級", "env": "LOG_LEVEL", "kind": "choice",
+    {"key": "log_level", "guard": "operations", "label": "日誌等級", "env": "LOG_LEVEL", "kind": "choice",
      "default": LOG_LEVEL, "choices": LOG_LEVEL_CHOICES},
-    # 清單型設定：password=True 表示儲存時須重新輸入密碼（會影響誰能進入後台或讀取 API）
-    {"key": "admin_allowed_networks", "label": "管理員 IP 白名單", "env": "ADMIN_ALLOWED_NETWORKS", "kind": "list", "item": "network",
-     "default": tuple(str(network) for network in ADMIN_ALLOWED_NETWORKS), "max_items": 64, "password": True},
-    {"key": "csrf_trusted_origins", "label": "額外信任的後台網址", "env": "CSRF_TRUSTED_ORIGINS", "kind": "list", "item": "origin",
-     "default": CSRF_TRUSTED_ORIGINS, "max_items": 32, "password": True},
-    {"key": "cors_origins", "label": "允許跨來源讀取的網址（CORS）", "env": "CORS_ORIGINS", "kind": "list", "item": "origin",
-     "default": tuple(CORS_ORIGINS), "max_items": 32, "password": True},
-    {"key": "scan_sensitive_paths", "label": "敏感路徑", "env": "SCAN_SENSITIVE_PATHS", "kind": "list", "item": "scan_path",
+    # 清單型設定；access 會影響誰能進入後台或讀取 API
+    {"key": "admin_allowed_networks", "guard": "access", "label": "管理員 IP 白名單", "env": "ADMIN_ALLOWED_NETWORKS", "kind": "list", "item": "network",
+     "default": tuple(str(network) for network in ADMIN_ALLOWED_NETWORKS), "max_items": 64},
+    {"key": "csrf_trusted_origins", "guard": "access", "label": "額外信任的後台網址", "env": "CSRF_TRUSTED_ORIGINS", "kind": "list", "item": "origin",
+     "default": CSRF_TRUSTED_ORIGINS, "max_items": 32},
+    {"key": "cors_origins", "guard": "access", "label": "允許跨來源讀取的網址（CORS）", "env": "CORS_ORIGINS", "kind": "list", "item": "origin",
+     "default": tuple(CORS_ORIGINS), "max_items": 32},
+    {"key": "scan_sensitive_paths", "guard": "protection", "label": "敏感路徑", "env": "SCAN_SENSITIVE_PATHS", "kind": "list", "item": "scan_path",
      "default": SCAN_SENSITIVE_PATHS, "max_items": 200},
-    {"key": "scan_nested_sensitive_suffixes", "label": "巢狀敏感路徑結尾", "env": "SCAN_NESTED_SENSITIVE_SUFFIXES", "kind": "list",
+    {"key": "scan_nested_sensitive_suffixes", "guard": "protection", "label": "巢狀敏感路徑結尾", "env": "SCAN_NESTED_SENSITIVE_SUFFIXES", "kind": "list",
      "item": "scan_suffix", "default": SCAN_NESTED_SENSITIVE_SUFFIXES, "max_items": 50},
 )
 SYSTEM_SETTINGS_RELOAD_INTERVAL_SECONDS = 5   # 偵測設定檔被外部修改（settings_cli）的間隔
@@ -668,7 +679,6 @@ AUDIT_LOGIN_ROUTES = frozenset({
 AUDIT_PATH_PREFIXES = (API_ADMIN_PREFIX + "/", API_AUTH_PREFIX + "/")
 AUDIT_GET_ROUTES = frozenset({
     f"{API_ADMIN_BACKUP_ROUTE}/{{job_id}}/download",
-    f"{API_ADMIN_BACKUP_ROUTE}/{{job_id}}/key",
     API_ADMIN_LOGS_DOWNLOAD_ROUTE,
     API_ADMIN_AUDIT_DOWNLOAD_ROUTE,
 })
@@ -693,6 +703,7 @@ AUDIT_ACTION_LABELS = {
     ("POST", f"{API_ADMIN_PREFIX}/mfa/recovery-codes"): ("重新產生復原碼", "Regenerate recovery codes"),
     ("POST", f"{API_ADMIN_PREFIX}/mfa/disable"): ("關閉兩步驟驗證", "Turn off two-step verification"),
     ("POST", f"{API_ADMIN_PREFIX}/mfa/reset"): ("重設兩步驟驗證", "Reset two-step verification"),
+    ("POST", f"{API_ADMIN_PREFIX}/step-up"): ("再次驗證", "Verify again"),
     ("POST", f"{API_ADMIN_PREFIX}/accounts"): ("新增帳號", "Add account"),
     ("PUT", f"{API_ADMIN_PREFIX}/accounts/password"): ("修改密碼", "Change password"),
     ("DELETE", f"{API_ADMIN_PREFIX}/accounts"): ("刪除帳號", "Delete account"),
@@ -704,7 +715,8 @@ AUDIT_ACTION_LABELS = {
     ("POST", API_ADMIN_BACKUP_ROUTE): ("建立加密備份", "Create encrypted backup"),
     ("DELETE", f"{API_ADMIN_BACKUP_ROUTE}/{{job_id}}"): ("取消或刪除備份", "Cancel or delete backup"),
     ("GET", f"{API_ADMIN_BACKUP_ROUTE}/{{job_id}}/download"): ("下載備份檔", "Download backup file"),
-    ("GET", f"{API_ADMIN_BACKUP_ROUTE}/{{job_id}}/key"): ("下載備份金鑰檔", "Download backup key file"),
+    ("POST", f"{API_ADMIN_BACKUP_ROUTE}/{{job_id}}/download"): ("下載備份前的再次驗證", "Verify before backup download"),
+    ("POST", f"{API_ADMIN_BACKUP_ROUTE}/{{job_id}}/key"): ("下載備份金鑰檔", "Download backup key file"),
     ("POST", API_ADMIN_RESTORE_UPLOAD_ROUTE): ("上傳待還原備份", "Upload backup to restore"),
     ("POST", f"{API_ADMIN_RESTORE_ROUTE}/{{pending_id}}/key"): ("提供還原金鑰", "Provide restore key"),
     ("DELETE", API_ADMIN_RESTORE_UPLOAD_ROUTE): ("取消待還原備份", "Cancel pending restore"),
@@ -732,6 +744,9 @@ AUDIT_ACTION_LABELS = {
     ("POST", f"{API_ADMIN_PREFIX}/cloudflare/install"): ("下載 cloudflared", "Download cloudflared"),
     ("POST", f"{API_ADMIN_PREFIX}/cloudflare/start"): ("啟動 Cloudflare Tunnel", "Start Cloudflare Tunnel"),
     ("POST", f"{API_ADMIN_PREFIX}/cloudflare/stop"): ("停止 Cloudflare Tunnel", "Stop Cloudflare Tunnel"),
+    # 不是網頁請求：背景工作自動執行，操作者記為系統
+    ("AUTO", "tunnel/recover"): ("自動恢復對外通道", "Restart tunnel automatically"),
+    ("AUTO", "tunnel/approval"): ("對外通道的啟動授權失效", "Tunnel approval ended"),
     ("POST", f"{API_ADMIN_PREFIX}/line/config"): ("修改 LINE 設定", "Edit LINE settings"),
     ("DELETE", f"{API_ADMIN_PREFIX}/line/config"): ("清除 LINE 憑證", "Clear LINE credentials"),
     ("POST", f"{API_ADMIN_PREFIX}/line/verify"): ("重新測試 LINE 憑證", "Retest LINE credentials"),

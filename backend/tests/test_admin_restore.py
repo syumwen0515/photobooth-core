@@ -13,6 +13,7 @@ from app.backup_crypto import new_backup_key
 from app.backup_jobs import BackupJobManager
 from app.backup_keys import build_key_file
 from app.restore_jobs import RestoreManager
+from mfa_helpers import operator_session, send_codes
 
 ROUTE = config.API_ADMIN_RESTORE_ROUTE
 UPLOAD = config.API_ADMIN_RESTORE_UPLOAD_ROUTE
@@ -78,8 +79,10 @@ _shared = None
 def _client(username="admin"):
     client = _shared  # 共用同一個事件迴圈；切換帳號時清除 cookie
     client.cookies.clear()
-    client.cookies.set(config.SESSION_COOKIE_NAME, auth.create_session(username))
+    client.cookies.set(config.SESSION_COOKIE_NAME, operator_session(username))
     csrf = client.get("/api/auth/csrf").json()["token"]
+    if username == "admin" and "request" not in vars(client):
+        send_codes(client)
     return client, {"X-CSRF-Token": csrf}
 
 
@@ -404,6 +407,24 @@ def test_restore_is_cancelled_when_an_operation_does_not_finish(env):
             break
         time.sleep(0.02)
     assert manager.last_result["state"] == "done"
+
+
+def test_restore_stops_only_the_backup_that_was_confirmed(env):
+    backup_file, _, _ = env
+    client, headers = _client()
+    pending = _verified(client, headers, backup_file)
+    first, later = app_state.backup_jobs.prepare("admin", False), []
+
+    def replaced(*_args):
+        app_state.backup_jobs.cancel_running(first.id)
+        later.append(app_state.backup_jobs.prepare("admin", False))
+        return True
+
+    with patch.object(auth, "verify_credentials", side_effect=replaced):
+        refused = client.post(f"{config.API_ADMIN_RESTORE_ROUTE}/{pending['id']}/confirm", json={"password": "pw"},
+                              headers={**headers, config.BACKUP_CANCEL_CONFIRM_HEADER: "1"})
+    assert refused.status_code == 409 and later[0].state == "running"
+    assert app_state.restore_jobs.pending_for("admin").state == "verified"
 
 
 def test_restore_waits_for_reset_and_invalid_request_keeps_backup(env):

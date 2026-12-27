@@ -5,6 +5,13 @@
     let _mfa = null;       // 自己的狀態
     let _mfaDialog = null;  // 開啟中的視窗：{ action, step, username, recovery }
 
+    // 再次驗證要不要顯示驗證碼欄，取決於自己有沒有開啟兩步驟驗證；還不知道時先問伺服器
+    async function mfaStateReady() {
+        if (!_mfa) await loadMfa();
+        if (!_mfa) showToast(t('stepUp.stateUnknown'), 'error');
+        return Boolean(_mfa);
+    }
+
     async function loadMfa() {
         try {
             _mfa = (await axios.get(MFA_API)).data;

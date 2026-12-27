@@ -92,9 +92,7 @@
             const btn = event.target.closest('[data-previous-name]');
             if (btn) deletePreviousStorage(btn.dataset.previousName, btn);
         });
-        document.getElementById('backupDownloadBtn').addEventListener('click', () => {
-            downloadBackup(document.getElementById('backupReady').dataset.jobId);
-        });
+        document.getElementById('backupDownloadBtn').addEventListener('click', downloadBackup);
         document.getElementById('pwCancelBtn').addEventListener('click', closePwModal);
         document.getElementById('confirmAcceptBtn').addEventListener('click', () => settleConfirmation(true));
         document.getElementById('confirmCancelBtn').addEventListener('click', () => settleConfirmation(false));
