@@ -160,11 +160,12 @@ async def _approve_deletion(
         async with web.sensitive_change(permit):
             storage_jobs.refuse_started_job(request)
             if wanted is None:
-                storage_jobs.stop_confirmed_backup(request)
                 # 不能使用的格式（HEIC 等）也是客人的照片，一起刪除
                 formats = (*config.SUPPORTED_IMAGE_FORMATS, *config.UNSUPPORTED_MEDIA_FORMATS)
                 wanted = [path.name for path in config.INCOMING_DIR.iterdir() if path.suffix.lower() in formats]
-            return photo_deletion.reserve(permit.identity, wanted)
+            deletion = photo_deletion.reserve(permit.identity, wanted)
+            storage_jobs.stop_confirmed_backup(request)  # 確定要刪除了，才停止確認過的備份
+            return deletion
     except photo_deletion.DeletionRefused as exc:
         raise _refuse(exc) from exc
 

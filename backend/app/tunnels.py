@@ -16,6 +16,7 @@ import http.client
 import json
 import logging
 import os
+import re
 import secrets
 import sys
 import threading
@@ -32,6 +33,7 @@ logger = logging.getLogger(__name__)
 NGROK = "ngrok"
 CLOUDFLARE = "cloudflare"
 LABELS = {NGROK: "ngrok", CLOUDFLARE: "Cloudflare Tunnel"}
+_APPROVAL_FORMAT = {"salt": re.compile(r"[0-9a-f]{32}"), "digest": re.compile(r"[0-9a-f]{64}")}
 _STATE_LABEL = "外網通道的執行紀錄"
 
 
@@ -49,6 +51,7 @@ _operation: Optional[str] = None       # "starting" | "stopping"
 _operation_provider: Optional[str] = None
 _approval_lock = threading.RLock()      # 更換、結束與儲存啟動授權；在 auth.revocations 之內取得
 _settings_version = 0                   # 通道或存取設定每儲存一次加一：啟動途中改過就不算核准
+_compare_failed = False                 # 無法和核准時的設定比對；只記一次日誌
 _unsaved = False                        # 執行紀錄沒有寫進磁碟，check() 會再試
 _generation = 0                         # 重置或關閉服務時加一：進行中的啟動完成後要自己收掉
 
@@ -82,12 +85,14 @@ def load() -> None:
     except (OSError, ValueError, private_dir.PrivateDirError) as exc:
         logger.warning("⚠ 外網通道的執行紀錄無法讀取，不會自動恢復通道：%s", errors.public_error(exc))
         return
-    if not isinstance(data, dict) or data.get("provider") not in LABELS:
+    if not isinstance(data, dict) or data.get("provider") not in list(LABELS):  # list：內容可能是任何型別
         return
     _wanted = data["provider"]
     approval = None if legacy else data.get("approval")
-    if isinstance(approval, dict) and all(isinstance(approval.get(key), str) for key in ("salt", "digest")):
-        _approval = {key: approval[key] for key in ("salt", "digest")}
+    if isinstance(approval, dict) and all(
+        isinstance(approval.get(key), str) and pattern.fullmatch(approval[key]) for key, pattern in _APPROVAL_FORMAT.items()
+    ):
+        _approval = {key: approval[key] for key in _APPROVAL_FORMAT}
     port, url = data.get("port"), data.get("url")
     _port = _startup_port() or (port if isinstance(port, int) else None)
     _last_url = url if isinstance(url, str) else None
@@ -319,12 +324,15 @@ def start(provider: str, port: int, permit: Optional[auth.Permit]) -> Optional[s
     def remember() -> None:
         global _wanted, _port, _last_url, _url_changed, _up_since, _approval
         with _approval_lock:
+            if generation != _generation:  # 等待提交時系統重置或服務關閉
+                raise TunnelError("啟動已取消", 409)
             _reset_retry()
             _wanted, _port, _last_url, _url_changed, _up_since = provider, port, url, False, time.monotonic()
             _approval = approval if version == _settings_version else None
             save()
 
     _begin("starting", provider)
+    generation = _generation
     try:
         auth.commit(permit, lambda: None)
         already_running = _running(provider)
@@ -372,8 +380,9 @@ def _forget_wanted(provider: str) -> None:
 def forget(provider: str) -> None:
     """系統重置：不等進行中的操作，直接停止並取消自動恢復。"""
     global _generation
-    _generation += 1
-    _forget_wanted(provider)
+    with _approval_lock:  # 和 remember() 互斥：進行中的啟動不可在這之後又寫回授權
+        _generation += 1
+        _forget_wanted(provider)
     save()  # 沒有應該執行的通道時會刪除紀錄檔
     if _running(provider):
         _stop_process(provider)
@@ -397,15 +406,21 @@ def in_use(provider: str) -> bool:
 
 def check() -> None:
     """背景工作定時呼叫（同步）：確認應該執行的通道還在，不在就依間隔重新啟動。"""
-    global _next_retry_at, _attempts, _up_since, _last_error
+    global _next_retry_at, _attempts, _up_since, _last_error, _compare_failed
     if _unsaved:
         save()
     provider = _wanted
     if provider is None or _operation_lock.locked():
         return
     approval = _approval
-    if approval is not None and not _still_approved(approval, provider, _port):
-        _end_approval(provider, approval)
+    try:
+        if approval is not None and not _still_approved(approval, provider, _port):
+            _end_approval(provider, approval)
+        _compare_failed = False
+    except Exception:  # noqa: BLE001 — 中斷時由 _recover() 計入失敗次數；執行中的不受影響
+        if not _compare_failed:
+            logger.exception("✗ 無法確認 %s 的設定是否和啟動時相同，確認之前不會自動恢復", LABELS[provider])
+        _compare_failed = True
     now = time.monotonic()
     if _running(provider):
         if provider == CLOUDFLARE:

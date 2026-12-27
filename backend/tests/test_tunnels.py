@@ -407,6 +407,34 @@ def test_recovery_that_cannot_confirm_the_approval_leaves_nothing_running(fake, 
     assert tunnels.status()["state"] == "running"
 
 
+def test_settings_that_stay_unreadable_use_up_the_retries(fake, clock, monkeypatch, audits, caplog):
+    """每次檢查的第一個比對就失敗：同樣要間隔重試、寫入操作紀錄，最後停止。"""
+    tunnels.start("ngrok", 8000, None)
+    restart_service(fake)
+    with monkeypatch.context() as patch:
+        patch.setattr(tunnels, "_digest", _disk_error)
+        for _ in range(3):
+            tunnels.check()
+        assert tunnels.status()["attempt"] == 1  # 5 秒檢查一次，但要等間隔才算下一次
+        for _ in range(30):
+            clock.value += 1000
+            tunnels.check()
+        status = tunnels.status()
+        assert status["state"] == "failed" and status["last_error"] and len(fake.starts) == 1
+        assert len(audits) == status["max_attempts"] and {entry["status"] for entry in audits} == {500}
+        assert caplog.text.count("無法確認 ngrok 的設定") == 1
+
+
+def test_unreadable_settings_do_not_interrupt_a_running_tunnel(fake, clock, monkeypatch):
+    tunnels.start("ngrok", 8000, None)
+    with monkeypatch.context() as patch:
+        patch.setattr(tunnels, "_digest", _disk_error)
+        tunnels.check()
+        assert tunnels.status()["state"] == "running"
+    tunnels.check()
+    assert tunnels.status()["auto_recover"] is True
+
+
 def test_reconfirming_keeps_the_connection_but_not_with_other_credentials(fake, clock, monkeypatch):
     tunnels.start("ngrok", 8000, None)
     _change_access(monkeypatch)
@@ -432,7 +460,8 @@ def test_record_from_a_backup_or_an_older_version_never_starts_a_tunnel(fake, cl
 
 
 def test_record_without_a_valid_approval_does_not_start(fake, clock):
-    for approval in (None, {}, {"salt": "a", "digest": "b"}, {"salt": 1, "digest": 2}):
+    for approval in (None, {}, {"salt": "a", "digest": "b"}, {"salt": 1, "digest": 2},
+                     {"salt": "鹽" * 32, "digest": "指" * 64}, {"salt": "a" * 32, "digest": "b" * 63}, ["a"], "a"):
         write_state(json.dumps({"provider": "ngrok", "port": 8000, "approval": approval}))
         tunnels.load()
         tunnels.check()
@@ -581,6 +610,25 @@ def test_reset_during_start_does_not_leave_a_tunnel_running(fake):
         tunnels.start("ngrok", 8000, None)
     assert not fake.running["ngrok"]
     assert tunnels.status()["state"] == "stopped" and not state_file().exists()
+
+
+@pytest.mark.parametrize("end", ["reset", "shutdown"])
+def test_reset_or_shutdown_before_the_start_is_recorded_wins(fake, clock, monkeypatch, end):
+    """通道已經啟動、正要記住時重置或關閉服務：不可在之後又寫回啟動授權。"""
+    gate = Gate(monkeypatch, auth, "commit", 2)  # 第 1 次是啟動前的確認，第 2 次是記住
+    failed = []
+
+    def start():
+        try:
+            tunnels.start("ngrok", 8000, None)
+        except tunnels.TunnelError as error:
+            failed.append(error.status)
+
+    interrupt(gate, start, (lambda: tunnels.forget("ngrok")) if end == "reset" else tunnels.shutdown)
+    assert failed == [409] and not fake.running["ngrok"] and not state_file().exists()
+    clock.value += 10_000
+    tunnels.check()
+    assert len(fake.starts) == 1 and tunnels.status()["state"] == "stopped"
 
 
 def test_restore_keeps_the_current_tunnel_not_the_one_in_the_backup(fake, monkeypatch, tmp_path):

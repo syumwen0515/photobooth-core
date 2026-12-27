@@ -50,6 +50,7 @@ async def backup_running_guard(request: Request, call_next):
         return JSONResponse({"detail": "管理員正在建立備份，請等備份完成後再操作"}, status_code=409)
     if not storage_jobs.backup_stop_confirmed(request):
         return JSONResponse({"detail": "備份正在建立中，執行此操作會停止備份", "backup_running": True}, status_code=409)
+    request.state.confirmed_backup = job  # 確認的是這一份；提交時換成別份就不算確認過
     status = 500
     try:
         response = await call_next(request)
