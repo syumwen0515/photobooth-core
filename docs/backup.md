@@ -87,12 +87,20 @@ python -m app.backup restore /secure/backups/photobooth-2026-12-01.zip
 
 ### 還原中斷
 
-替換 storage 之前會先在旁邊寫下 `.storage.restoring.json`，完成後刪除。途中被強制結束或斷電時，下次啟動服務或執行還原會依它自動回到還原前的資料，並刪除解密與解壓的暫存；已經替換完成的則保留還原後的內容。
+替換 storage 之前會先在旁邊寫下 `.storage.restoring.json`，完成後刪除。途中被強制結束或斷電時，下次啟動服務或執行還原會依它處理：
+
+- 替換還沒完成：回到還原前的資料。
+- 確認替換已經完成：保留還原後的內容。
+- 無法確定是哪一種：拒絕啟動，不改變任何檔案。
+
+解密與解壓的暫存都在 storage 旁邊的 `.storage.restore-work/`，會一併清除，請不要把其他檔案放進去。舊版留下的 `.storage-restore-*` 不會自動刪除，日誌會提醒。
+
+Linux 會先把還原的內容與資料夾的改變寫進磁碟，再刪除紀錄。Windows 只會先寫入檔案內容，資料夾的改變由檔案系統自行記錄；剛還原完就斷電時，請在重開後確認照片與設定。磁碟本身故障或寫入快取沒有斷電保護時，不保證能回復，請保留備份檔。
 
 無法自動處理時（例如檔案被其他程式占用），服務與還原都會拒絕執行，資料不會再改變：
 
 1. 不要刪除任何檔案。先關閉可能占用 storage 的程式（防毒掃描、檔案總管、同步軟體），再啟動一次服務。
-2. 仍然失敗時，先把 storage 的上一層整個複製到別處，再查看 `.storage.restoring.json`：`previous` 是還原前的資料夾，`new` 是備份解出來的資料夾，`entries` 是備份裡的項目。
+2. 仍然失敗時，先把 storage 的上一層整個複製到別處，再查看 `.storage.restoring.json`：`previous` 是還原前的資料夾，`new` 是 `.storage.restore-work/` 裡備份解出來的資料夾，`entries` 是備份裡的項目，`old` 是還原前的項目。
 3. 目標是讓 `storage` 只含還原前的項目：把 `storage` 裡來自備份的項目搬回 `new` 的資料夾，再把 `previous` 裡的項目搬回 `storage`。確認後刪除 `.storage.restoring.json`，再啟動服務。
 
 確認服務與資料正常後，再依組織的備份政策安全清理舊 storage。備份不包含可重建的縮圖快取，也不包含讀不出來而另外保留的設定檔（`storage/damaged/`）。

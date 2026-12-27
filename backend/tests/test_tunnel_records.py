@@ -126,12 +126,15 @@ def test_ended_approval_that_reached_only_the_backup_place_stays_ended(fake, clo
     assert (status["state"], status["blocked"], len(fake.starts)) == ("unapproved", "settings", 1)
 
 
-def test_unreadable_note_means_the_approval_is_not_certain(fake, clock, audits):  # noqa: F811
+@pytest.mark.parametrize("note", [
+    "{", "[]", '{"approvals": null, "reason": "stopped"}', '{"approvals": [], "reason": "stopped"}',
+    '{"approvals": [1], "reason": "stopped"}', '{"approvals": ["short"], "reason": "stopped"}',
+    '{"approvals": ["00000000000000000000000000000000"], "reason": "other"}',
+])
+def test_damaged_note_means_the_approval_is_not_certain(fake, clock, audits, note):  # noqa: F811
     tunnels.start("ngrok", 8000, None)
-    config.TUNNEL_REVOKED_FILE.write_text("{", encoding="utf-8")
-    restart_note = config.TUNNEL_REVOKED_FILE.read_bytes()
     tunnels.shutdown()
-    config.TUNNEL_REVOKED_FILE.write_bytes(restart_note)
+    config.TUNNEL_REVOKED_FILE.write_text(note, encoding="utf-8")
     tunnels.load()
     tunnels.check()
     status = tunnels.status()
@@ -204,6 +207,35 @@ def test_reset_does_not_report_success_while_the_record_remains(fake, clock, mon
             step()
         assert not fake.running[provider]
     assert step() == "已清除" and not state_file().exists()
+
+
+def test_start_whose_record_may_have_been_written_is_ended_by_stop(admin, fake, clock, monkeypatch):  # noqa: F811
+    """啟動的紀錄已經換好，只有最後同步失敗：磁碟上可能是新授權，停止時不可當成沒有紀錄。"""
+    real = private_dir.replace_file
+
+    def written_but_failed(*args):
+        real(*args)
+        _broken(errno.EIO)()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(private_dir, "replace_file", written_but_failed)
+        tunnels.start("ngrok", 8000, None)
+        assert tunnels.status()["unsaved"] and state_file().exists()
+        patch.setattr(private_dir, "delete_file", _broken(errno.EIO))
+        assert "重開後不會自動啟動" in admin.post(f"{NGROK_API}/stop").json()["detail"]
+        assert config.TUNNEL_REVOKED_FILE.exists() and tunnels.status()["record_certain"]
+        with monkeypatch.context() as inner:  # 備用紀錄沒有確實寫進磁碟時不可說已經確定
+            inner.setattr(persistence, "sync_dir", _broken_sync)
+            tunnels.check()
+            assert not tunnels.status()["record_certain"]
+        tunnels.check()
+        restart_service_without_saving(fake)
+    tunnels.check()
+    assert len(fake.starts) == 1 and tunnels.status()["state"] == "stopped"
+
+
+def _broken_sync(_directory):
+    raise OSError(errno.EIO, "I/O error")
 
 
 def test_note_holds_no_credentials(fake, monkeypatch):  # noqa: F811

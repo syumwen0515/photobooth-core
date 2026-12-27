@@ -78,6 +78,16 @@ def set_damaged_aside(path: Path, *, keep_warning: bool = False) -> None:
             _damaged.pop(path, None)
 
 
+def sync_dir(directory: Path) -> None:
+    """把資料夾裡的新增、改名與刪除寫進磁碟，斷電後才不會消失。Windows 不能開啟資料夾，由檔案系統自行記錄。"""
+    if os.name != "nt":
+        fd = os.open(directory, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
 def atomic_write_text(path: Path, content: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary_path = None

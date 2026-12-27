@@ -128,7 +128,7 @@ class EncryptedBackupTests(unittest.TestCase):
         with self.assertRaises(BackupIntegrityError):
             restore_backup(tampered_path, self.storage, encryption_key=self.key)
         self.assertEqual((self.storage / "incoming" / "photo.jpg").read_bytes(), b"photo-data" * 1000)
-        self.assertEqual([p.name for p in self.root.iterdir() if p.name.startswith(".storage-restore")], [])
+        self.assertEqual([p.name for p in self.root.iterdir() if p.name == ".storage.restore-work"], [])
 
     def test_decrypt_then_rezip_cannot_be_restored_as_encrypted(self):
         """解開再重新壓縮的檔案不再是有效的加密備份。"""

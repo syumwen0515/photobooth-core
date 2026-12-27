@@ -195,7 +195,7 @@ backend/app/
 
 - `storage/gallery_hidden.json` — 不公開的照片檔名；刪除照片時一併移除
 
-- `storage` 旁邊的 `.storage.lock`（使用權）與 `.storage.restoring.json`（替換途中才有）—— 載入模組時不可建立 `storage` 的資料夾，要等服務取得使用權後由 `config.create_storage_dirs()` 建立
+- `storage` 旁邊的 `.storage.lock`（使用權）與 `.storage.restoring.json`（替換途中才有）、`.storage.restore-work/`（還原的暫存，啟動時清空）—— 載入模組時不可建立 `storage` 的資料夾，要等服務取得使用權後由 `config.create_storage_dirs()` 建立
 
 - `LOG_DIR` 的 `tunnel-revoked.json` — 下面的紀錄無法更新時，註明哪一次啟動授權已經結束
 - 受保護資料夾的 `tunnel-state.json` — admin 核准啟動的通道、當時設定的指紋與上次的網址，由 `tunnels.py` 寫入；不在 `storage/` 內，備份帶不走。舊版的 `storage/tunnel_state.json` 只用來提醒，不會據此啟動
@@ -274,7 +274,7 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 | 日期 | 決策 | 原因 |
 |------|------|------|
 | 2026-12-27 | 服務與 CLI 還原共用一個 storage 使用權（`storage_lock.py`）：作業系統檔案鎖，放在 storage 的上一層，服務持有到程序結束。取得順序是使用權 → 帳號鎖 → `auth.revocations` | P1-01、P1-02。PID 檔與「檔案存在」在當機後會誤判；鎖放在 storage 裡會被還原換掉，放在 `MFA_SECRETS_DIR` 則會因環境變數不同而鎖到不同的檔案。服務關閉時不提早釋放，因為背景執行緒可能還在寫檔 |
-| 2026-12-27 | 替換 storage 前先寫下復原紀錄，中斷後一律回到還原前；紀錄看不懂或無法復原時拒絕啟動 | 兩次改名之間斷電時 storage 不存在，原本下次啟動會建立一份空的資料與新的 admin |
+| 2026-12-27 | 替換 storage 前先寫下復原紀錄；替換未完成時回到還原前，確認已完成時保留還原後的內容，無法確定時拒絕啟動 | 兩次改名之間斷電時 storage 不存在，原本下次啟動會建立一份空的資料與新的 admin |
 | 2026-12-27 | 多個 worker 時由每個 worker 各自看 uvicorn 實際採用的設定並拒絕啟動 | 只靠使用權會有一個 worker 先開始服務，再跟著其他 worker 一起停掉 |
 | 2026-12-27 | 通道的停止紀錄寫不進受保護資料夾時改記在 `LOG_DIR`；自動恢復前先確認紀錄可以寫入。兩處都失敗時照實說明可能再次啟動 | P1-03。斷電自動恢復需要磁碟上有「正在執行」的紀錄，停止就一定要能改掉它；完全寫不進去、重開後磁碟又正常時，無法分辨斷電與停止。沒有改變使用者核定的自動恢復政策 |
 | 2026-12-27 | 子帳號 10 分鐘內合計最多刪除 50 張照片（單張加批次，依 `user_id`），也不能刪除最後一張；超過時整批拒絕。`admin` 不受限制 | 使用者核定。計數只在記憶體，服務重開後重新計算；超過的子帳號不能藉由換裝置或重新登入繼續刪除。沒有為此加入資料庫或完整的角色權限 |

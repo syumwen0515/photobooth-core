@@ -84,6 +84,24 @@ def hold(timeout: Optional[float] = None) -> Iterator[None]:
         release(fd)
 
 
+@contextlib.contextmanager
+def hold_if_usable() -> Iterator[None]:
+    """寫入 storage、但不能因為受保護資料夾有問題就停擺的操作使用（救援指令、處理中斷的還原）。
+
+    資料夾還不存在時改為擋住建立，和還原相同；資料夾有問題時沒有鎖可用，但這時還原也會拒絕替換 storage。
+    """
+    if not private_dir.exists():
+        with hold_creation():
+            if not private_dir.exists():
+                yield
+                return
+    if private_dir.problem() is not None:
+        yield
+        return
+    with hold():
+        yield
+
+
 def _open_creation_lock(directory: Path) -> int:
     """在受保護資料夾的上一層取得鎖並回傳檔案描述元；別人持有時拋出 OSError。結束後不留下檔案。"""
     if os.name == "nt":

@@ -12,6 +12,7 @@ __pycache__/
 backend/storage
 backend/.storage-pre-restore-*/
 backend/.storage-restore-*
+backend/.storage.restore-work/
 backend/.storage.lock
 backend/.storage.restoring.json
 *.photobooth-backup.zip

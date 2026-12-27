@@ -26,7 +26,7 @@ import secrets
 import sys
 import threading
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Dict, FrozenSet, Optional
 
 from app import (
     app_state, auth, cloudflared_manager, config, connection_settings, errors, mfa_accounts, ngrok_manager, ngrok_policy,
@@ -72,7 +72,7 @@ _settings_version = 0                   # 通道或存取設定每儲存一次�
 _compare_failed = False                 # 無法和核准時的設定比對；只記一次日誌
 _unsaved = False                        # 執行紀錄沒有寫進磁碟，check() 會再試
 _save_problem: Optional[str] = None     # 寫不進去的原因，見 _DISK_PROBLEMS
-_on_disk: Optional[str] = None          # 磁碟上的紀錄附的是哪一次授權（salt）；讀不出來時是 _UNKNOWN
+_on_disk: FrozenSet[str] = frozenset()  # 磁碟上可能是哪幾次授權（salt）：寫入失敗時新舊都有可能；讀不出來時是 _UNKNOWN
 _revoked = False                        # 磁碟上的舊授權已經在 TUNNEL_REVOKED_FILE 註明結束
 _blocked: Optional[str] = None          # 不自動恢復的原因，見 _BLOCKED
 _closing = False                        # 正常關閉服務；沒有這個記號就是當掉、被強制結束或斷電
@@ -101,7 +101,8 @@ def load() -> None:
     global _on_disk, _revoked, _blocked, _closing, _down_because
     _reset_retry()
     _unsaved = _revoked = _closing = _url_changed = False
-    _wanted = _port = _last_url = _approval = _save_problem = _on_disk = _blocked = None
+    _wanted = _port = _last_url = _approval = _save_problem = _blocked = None
+    _on_disk = frozenset()
     _down_because = ""
     try:
         raw = private_dir.read_file(config.TUNNEL_STATE_FILE_NAME, _STATE_LABEL)
@@ -109,7 +110,7 @@ def load() -> None:
         if legacy:
             raw = config.TUNNEL_STATE_LEGACY_FILE.read_bytes()
     except (OSError, private_dir.PrivateDirError) as exc:
-        _on_disk = _UNKNOWN
+        _on_disk = frozenset([_UNKNOWN])
         _block("unreadable", errors.public_error(exc))
         return
     if raw is None:
@@ -119,7 +120,7 @@ def load() -> None:
         if not isinstance(data, dict) or data.get("provider") not in list(LABELS):  # list：內容可能是任何型別
             raise ValueError("內容格式不正確")
     except (ValueError, RecursionError) as exc:
-        _on_disk = _UNKNOWN
+        _on_disk = frozenset([_UNKNOWN])
         _block("damaged", errors.public_error(exc))
         return
     approval = None if legacy else data.get("approval")
@@ -127,8 +128,8 @@ def load() -> None:
         isinstance(approval.get(key), str) and pattern.fullmatch(approval[key]) for key, pattern in _APPROVAL_FORMAT.items()
     ):
         approval = {key: approval[key] for key in _APPROVAL_FORMAT}
-        _on_disk = approval["salt"]
-        ended = _ended_elsewhere(_on_disk)
+        _on_disk = frozenset([approval["salt"]])
+        ended = _ended_elsewhere(approval["salt"])
         if ended == "stopped":
             logger.warning("⚠ %s 上次已經停止，但當時紀錄無法更新；依備用紀錄維持停止", LABELS[data["provider"]])
             save()
@@ -165,9 +166,12 @@ def _ended_elsewhere(salt: str) -> Optional[str]:
     """這次授權是否已經在備用紀錄註明結束；備用紀錄讀不出來時不當成有效。"""
     try:
         data = json.loads(config.TUNNEL_REVOKED_FILE.read_bytes())
-        if data["approval"] not in (salt, _UNKNOWN):
-            return None
-        return "settings" if data["reason"] == "settings" else "stopped"
+        approvals, reason = data["approvals"], data["reason"]
+        if reason not in ("stopped", "settings") or not isinstance(approvals, list) or not approvals or not all(
+            item == _UNKNOWN or _APPROVAL_FORMAT["salt"].fullmatch(item) for item in approvals
+        ):
+            return "unconfirmed"
+        return reason if salt in approvals or _UNKNOWN in approvals else None
     except FileNotFoundError:
         return None
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
@@ -195,20 +199,24 @@ def save() -> None:
             if not _unsaved:
                 logger.warning("⚠ 外網通道的執行紀錄無法儲存，服務重開後的自動恢復可能不正確：%s", exc)
             _unsaved, _save_problem = True, _disk_problem(exc)
-            _revoked = _on_disk not in (None, current) and _note_revoked(_on_disk)
+            if current:  # 可能已經換成新的，只是最後一步失敗
+                _on_disk |= {current}
+            ended = _on_disk - {current}
+            _revoked = bool(ended) and _note_revoked(ended)
         else:
-            _unsaved, _save_problem, _on_disk, _revoked = False, None, current, False
+            _unsaved, _save_problem, _on_disk, _revoked = False, None, frozenset([current] if current else []), False
             try:
                 config.TUNNEL_REVOKED_FILE.unlink(missing_ok=True)
             except OSError as exc:  # 註明的是舊授權，留著不影響新的
                 logger.warning("⚠ 外網通道的備用紀錄無法刪除：%s", exc)
 
 
-def _note_revoked(salt: Optional[str]) -> bool:
+def _note_revoked(approvals: FrozenSet[str]) -> bool:
     try:
         persistence.atomic_write_json(config.TUNNEL_REVOKED_FILE, {
-            "approval": salt, "reason": "stopped" if _wanted is None else "settings",
+            "approvals": sorted(approvals), "reason": "stopped" if _wanted is None else "settings",
         })
+        persistence.sync_dir(config.TUNNEL_REVOKED_FILE.parent)
         return True
     except OSError as exc:
         if not _revoked:
@@ -243,7 +251,7 @@ def record_problem() -> Optional[str]:
 
 
 def _stop_is_certain() -> bool:
-    return not _unsaved or _revoked or _on_disk in (None, _approval["salt"] if _approval else None)
+    return not _unsaved or _revoked or not _on_disk - {_approval["salt"] if _approval else None}
 
 
 def _startup_port() -> Optional[int]:

@@ -175,8 +175,12 @@ async def run_restore(pending, encryption_key: bytes, username: str, request: Op
             backup.restore_backup, pending.path, config.STORAGE_DIR,
             encryption_key=encryption_key, require_encrypted=True,
         ))
+        storage_uncertain = True  # 已經替換，重新載入之前不可恢復服務
         result["warnings"] = await loop.run_in_executor(None, _load_accounts)
         result["warnings"] += _reload_state_after_restore()
+        storage_uncertain = False
+        if problem := backup.journal_problem(config.STORAGE_DIR):
+            result["warnings"].append(problem)
         result["warnings"] += _keep_access_if_restore_locks_out(request, previous_access)
         result["warnings"] += await _reapply_ngrok_after_restore(previous_ngrok)
         if cloudflared_manager.is_running() and connection_settings.cloudflare_settings() != previous_cloudflare:
@@ -196,7 +200,11 @@ async def run_restore(pending, encryption_key: bytes, username: str, request: Op
         storage_uncertain = True
         result["error"] = f"{errors.public_error(exc)}。網站維持在維護模式，處理後請重新啟動服務"
         logger.critical("✗ 備份還原失敗，而且無法回到還原前，網站維持在維護模式：%s", exc)
-    except Exception as exc:  # noqa: BLE001 — 失敗時 storage 維持原狀，錯誤回報後台
+    except Exception as exc:  # noqa: BLE001 — 還沒有替換時 storage 維持原狀，錯誤回報後台
+        if storage_uncertain:  # 記憶體裡還是還原前的取件碼與設定，繼續服務會蓋掉還原的資料
+            result["error"] = "資料已經還原，但重新載入失敗。網站維持在維護模式，請重新啟動服務"
+            logger.critical("✗ 資料已經還原，但重新載入失敗，網站維持在維護模式", exc_info=True)
+            return
         result["error"] = errors.public_error(exc) if isinstance(exc, (ValueError, OSError)) else "還原失敗"
         logger.exception("✗ 備份還原失敗，storage 維持原狀")
     finally:

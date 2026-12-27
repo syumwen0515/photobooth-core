@@ -31,6 +31,7 @@ STORAGE_LOCK_SUFFIX = ".lock"
 STORAGE_LOCK_TIMEOUT_SECONDS = 3.0
 STORAGE_LOCK_POLL_SECONDS = 0.1
 STORAGE_LOCK_INFO_BYTES = 512  # 鎖檔開頭的說明（哪個程序、何時開始）；Windows 鎖住的是它後面的位置
+RESTORE_WORK_DIR_SUFFIX = ".restore-work"  # 還原的暫存資料夾，裡面的東西只由還原建立，啟動服務時清空
 RESTORE_JOURNAL_SUFFIX = ".restoring.json"  # 替換 storage 期間才存在的紀錄，中斷後依它回到還原前
 
 # 檔案類型設定

@@ -190,6 +190,11 @@ def hold_for_service(storage_dir: Path) -> Iterator[None]:
 
 def service_problem() -> Optional[str]:
     """服務執行中定期檢查：鎖檔被刪除或換掉後，別的程序就不會被擋下。"""
-    if _service_fd is None or _service_file is None or _still_in_place(_service_fd, _service_file):
+    if _service_fd is None or _service_file is None:
         return None
+    try:
+        if _still_in_place(_service_fd, _service_file):
+            return None
+    except OSError as exc:
+        return f"無法確認 storage 的鎖檔 {_service_file} 是否還在（{exc.strerror or exc}），請檢查這個資料夾與磁碟"
     return f"storage 的鎖檔 {_service_file} 被刪除或換掉了，已無法阻止重複啟動或指令列還原。請盡快重新啟動服務"
