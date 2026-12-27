@@ -827,6 +827,8 @@ def test_process_that_cannot_be_checked_is_never_taken_as_gone(child, monkeypatc
         raise PermissionError("測試")
 
     monkeypatch.setattr(leftover_process, "_started", denied)
+    if os.name == "nt":
+        monkeypatch.setattr(leftover_process, "_open", denied)
     assert leftover_process.identify(child.pid) == {"pid": child.pid, "started": None}
     assert not leftover_process.is_gone(known) and leftover_process.end(known) == leftover_process.UNKNOWN
     for damaged in ({}, [], 7, {"pid": child.pid, "started": None}, {"pid": None, "started": None}):
@@ -1016,10 +1018,10 @@ def test_copied_record_never_ends_the_process_of_the_other_installation(running,
     """同一台主機上，把受保護資料夾複製到另一份安裝：那個程序正在為原本的安裝服務。"""
     monkeypatch.setattr(tunnels.ngrok_manager, "process_id", lambda: child.pid)
     tunnels.start("ngrok", 8000, None)
-    copied = tmp_path / "copied"
-    shutil.copytree(config.MFA_SECRETS_DIR, copied)
-    original = config.MFA_SECRETS_DIR
-    monkeypatch.setattr(config, "MFA_SECRETS_DIR", copied)
+    original, content = config.MFA_SECRETS_DIR, state_file().read_text(encoding="utf-8")
+    monkeypatch.setattr(config, "MFA_SECRETS_DIR", tmp_path / "copied")
+    tunnels.private_dir.ensure()  # Windows 上直接複製的資料夾權限不對，連讀都不會讀
+    write_state(content)
     tunnels.load()
     assert child.poll() is None and not recovered(running)
     assert tunnels.status()["leftover"] is True  # 只提醒
