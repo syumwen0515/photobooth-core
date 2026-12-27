@@ -17,7 +17,9 @@ os.environ["MFA_SECRETS_DIR"] = str(_test_root / "secrets")
 # 測試比對的是原始碼；送給瀏覽器的壓縮版由 test_page_minify.py 與 e2e/ 檢查
 os.environ["RELOAD_ADMIN_HTML"] = "true"
 
-from app import auth, master_key, mfa_limits, mfa_tickets, photo_stats  # noqa: E402
+from app import auth, config, master_key, mfa_limits, mfa_tickets, photo_stats  # noqa: E402
+
+config.create_storage_dirs()  # 正式環境由服務啟動時建立；多數測試不經過完整的啟動
 
 
 def _project_data() -> dict:

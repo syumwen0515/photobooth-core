@@ -22,7 +22,7 @@ Windows 請照樣保留引號，否則數字後面會多一個空格。ngrok 會
 |------|--------|------|
 | `SECURE_COOKIES` | `false` | 設為 `true` 時 Session Cookie 加上 `Secure` flag，透過 ngrok HTTPS 部署時必須啟用 |
 | `HSTS_INCLUDE_SUBDOMAINS` | `false` | 以 HTTPS 連線時，要求瀏覽器對同網域底下的所有子網域也只用 HTTPS。確定所有子網域都支援 HTTPS 才開啟，否則它們會打不開 |
-| `PRODUCTION_MODE` | `false` | 啟用時要求 Secure cookie、HTTPS 公開網址及 `WEB_CONCURRENCY=1`；不驗證實際 TLS 配置或 CLI 指定的 worker 數量 |
+| `PRODUCTION_MODE` | `false` | 啟用時要求 Secure cookie、HTTPS 公開網址及 `WEB_CONCURRENCY=1`；不驗證實際 TLS 配置 |
 | `ADMIN_ALLOWED_NETWORKS` | 空（停用） | 逗號分隔 IPv4／IPv6 位址或 CIDR；限制登入、管理 API／頁面、原圖及管理 WebSocket，來源依可信代理規則解析（後台可調） |
 | `CSRF_TRUSTED_ORIGINS` | 空 | 額外允許的精確 HTTP(S) Origin，逗號分隔、不含路徑；公開網址與正在使用的 ngrok 網址亦受信任（後台可調） |
 | `PORT` | `8000` | 伺服器監聽埠；`start.sh` / `start.bat` 與 ngrok 預設埠共用 |
@@ -58,7 +58,7 @@ Windows 請照樣保留引號，否則數字後面會多一個空格。ngrok 會
 | `BACKUP_WORK_DIR` | `backend/backup_work` | 後台建立備份與還原上傳（`restore/` 子目錄）的暫存目錄，必須在 storage 之外；啟動時會清空。需有足夠空間容納一份完整備份，還原約需備份大小的三倍 |
 | `MIN_FREE_STORAGE_BYTES` | `104857600`（100 MiB） | storage 磁碟剩餘空間低於此值時 `/health/ready` 回 503，並暫停客人自拍合成（後台可調） |
 | `LOW_STORAGE_WARNING_BYTES` | `2147483648`（2 GiB） | 剩餘空間低於此值時，後台總覽顯示提醒；`0` 為不提醒（後台可調） |
-| `WEB_CONCURRENCY` | `1` | 僅供 `PRODUCTION_MODE` 檢查；不是 1 時拒絕啟動（本服務只支援單一 worker）|
+| `WEB_CONCURRENCY` | `1` | 只支援單一 worker；大於 1 時任何模式都拒絕啟動|
 | `TRUSTED_PROXY_IPS` | 空（不信任） | 逗號分隔的可信代理 IP 或網段，設定後才信任 `X-Forwarded-For`；例如 `127.0.0.1,::1`（放在 nginx 後方時使用）|
 
 掃描探測相關的 `SCAN_*` 變數見[下一節](#掃描探測的變數)。

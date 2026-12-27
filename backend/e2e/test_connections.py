@@ -100,6 +100,11 @@ def test_tunnel_that_will_not_restart_by_itself_says_so(admin):
     expect(admin.locator("#ovAttention")).to_contain_text("ngrok 沒有執行")
     admin.refresh(**STOPPED, unsaved=True)
     expect(admin.locator("#ovAttention")).to_contain_text("對外連線的紀錄無法寫入磁碟")
+    admin.refresh(**STOPPED, unsaved=True, save_problem="disk_full", record_certain=True)
+    expect(admin.locator("#ovAttention")).to_contain_text("已停止的通道在服務重開後不會自動啟動")
+    expect(admin.locator("#ovAttention")).to_contain_text("磁碟空間不足")
+    admin.refresh(**STOPPED, blocked="damaged")
+    expect(admin.locator("#ovAttention")).to_contain_text("執行紀錄已損壞")
 
 
 def test_ngrok_settings_are_saved_and_cleared_without_starting(admin):

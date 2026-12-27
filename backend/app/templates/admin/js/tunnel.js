@@ -29,13 +29,17 @@
         const reason = tunnel.last_error ? t('tunnel.reason', tunnel.last_error) : '';
         const warnings = [];
         if (_tunnelStale) warnings.push(t('tunnel.stale'));
-        if (tunnel.unsaved) warnings.push(t('tunnel.unsaved'));
+        if (tunnel.unsaved) {
+            warnings.push(t(tunnel.record_certain ? 'tunnel.unsavedCertain' : 'tunnel.unsaved') 
+                + (tunnel.save_problem ? t('tunnel.reason', t(`tunnel.disk.${tunnel.save_problem}`)) : ''));
+        }
+        if (['damaged', 'unreadable'].includes(tunnel.blocked)) warnings.push(t(`tunnel.blocked.${tunnel.blocked}`));
         if (tunnel.state === 'reconnecting') warnings.push(t('tunnel.reconnecting', label));
         if (tunnel.state === 'retrying') {
             warnings.push(t('tunnel.retrying', label, Math.min(tunnel.attempt + 1, tunnel.max_attempts), tunnel.max_attempts, tunnel.retry_in ?? 0) + reason);
         }
         if (tunnel.state === 'failed') warnings.push(t('tunnel.failed', label, tunnel.max_attempts) + reason);
-        if (tunnel.state === 'unapproved') warnings.push(t('tunnel.unapproved', label));
+        if (tunnel.state === 'unapproved') warnings.push(t(tunnel.blocked === 'unconfirmed' ? 'tunnel.blocked.unconfirmed' : 'tunnel.unapproved', label));
         else if (tunnelIsUp(tunnel.state) && tunnel.auto_recover === false) warnings.push(t('tunnel.noAutoRecover', label));
         if (tunnel.url_changed) warnings.push(t('tunnel.urlChanged'));
         if (tunnel.temporary) warnings.push(t(tunnel.provider === 'ngrok' ? 'tunnel.temporaryNgrok' : 'tunnel.temporary'));

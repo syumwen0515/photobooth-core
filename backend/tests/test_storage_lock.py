@@ -1,0 +1,521 @@
+"""storage 使用權：以真正的多個程序測試服務、指令列還原與重複啟動的互斥，以及還原被強制結束後的恢復。"""
+import io
+import json
+import os
+import socket
+import subprocess
+import sys
+import threading
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+import httpx2 as httpx
+import pytest
+from PIL import Image
+
+from app import app_state, auth, backup, config, lifecycle, master_key, restore_flow, storage_lock
+from app.backup_crypto import new_backup_key
+from app.backup_keys import build_key_file
+from mfa_helpers import BACKEND, enable, fresh_totp, run_cli, run_python
+
+ADMIN = "admin-password-1"
+posix_only = pytest.mark.skipif(os.name == "nt", reason="只適用 Linux／macOS 的檔案權限或符號連結")
+windows_only = pytest.mark.skipif(os.name != "nt", reason="只有 Windows 會因為檔案開啟中而不能改名")
+
+
+def _environment(root: Path) -> dict:
+    env = {
+        **os.environ, "PB_TEST_STORAGE_DIR": str(root / "storage"), "MFA_SECRETS_DIR": str(root / "private"),
+        "LOG_DIR": str(root / "logs"), "BACKUP_WORK_DIR": str(root / "backup_work"), "PB_INITIAL_ADMIN_PASSWORD": ADMIN,
+        "SECURE_COOKIES": "false", "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1",
+    }
+    env.pop("WEB_CONCURRENCY", None)
+    return env
+
+
+def _photo(color: str) -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGB", (64, 48), color).save(buffer, "JPEG")
+    return buffer.getvalue()
+
+
+def _fill(storage: Path, name: str, code: str) -> None:
+    (storage / "incoming").mkdir(parents=True, exist_ok=True)
+    (storage / "incoming" / name).write_bytes(_photo("teal"))
+    (storage / "photo_codes.json").write_text(json.dumps({name: code}), encoding="utf-8")
+    (storage / "index_text.json").write_text(json.dumps({"title": code}), encoding="utf-8")
+
+
+def _content(storage: Path) -> dict:
+    return {path.relative_to(storage).as_posix(): path.read_bytes() for path in storage.rglob("*") if path.is_file()}
+
+
+OLD, NEW = "1700000000000_old.jpg", "1700000000001_backup.jpg"
+
+
+@pytest.fixture
+def host(tmp_path):
+    """目前的 storage 有一張照片，備份裡是另一張；回傳 (資料夾, 環境變數)。"""
+    _fill(tmp_path / "source", NEW, "BACKUP")
+    backup.create_backup(tmp_path / "b.zip", tmp_path / "source")
+    _fill(tmp_path / "storage", OLD, "HJKMNP")
+    return tmp_path, _environment(tmp_path)
+
+
+def _free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def _launch(env: dict, *options: str, app: str = "app.main:app") -> tuple:
+    port = _free_port()
+    process = subprocess.Popen(
+        [sys.executable, "-m", "uvicorn", app, "--no-proxy-headers", "--host", "127.0.0.1", "--port", str(port), *options],
+        cwd=BACKEND, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
+    )
+    process.lines = []
+    process.reader = threading.Thread(target=lambda: process.lines.extend(process.stdout), daemon=True)
+    process.reader.start()
+    return process, f"http://127.0.0.1:{port}"
+
+
+def _output(process) -> str:
+    process.reader.join(20)
+    return "".join(process.lines)
+
+
+def _wait_until_live(process, url: str) -> bool:
+    """等到開始服務（True）或程序結束（False）。"""
+    deadline = time.monotonic() + 60
+    while process.poll() is None:
+        try:
+            return httpx.get(f"{url}/health/live", timeout=2).status_code == 200
+        except httpx.TransportError:
+            assert time.monotonic() < deadline, "".join(process.lines)
+            time.sleep(0.05)
+    return False
+
+
+@contextmanager
+def _service(env: dict, *options: str):
+    process, url = _launch(env, *options)
+    try:
+        assert _wait_until_live(process, url), _output(process)
+        yield process, url
+    finally:
+        process.terminate()
+        process.wait(30)
+
+
+def _refused_start(env: dict, *options: str) -> str:
+    process, url = _launch(env, *options)
+    try:
+        assert not _wait_until_live(process, url), "不應該開始服務"
+        return _output(process)
+    finally:
+        if process.poll() is None:
+            process.kill()
+
+
+def _restore(env: dict, archive: Path, *options: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, "-m", "app.backup", "restore", str(archive), *options], cwd=BACKEND, env=env,
+        capture_output=True, text=True, encoding="utf-8", timeout=90, check=False,
+    )
+
+
+# 指令列還原停在指定的地方：第 {nth} 次改名之前；測試送出一行後繼續
+PAUSED_RESTORE = """
+import os, sys
+from app import backup
+real, count = backup._replace_with_retry, [0]
+def replace(source, destination):
+    count[0] += 1
+    if {by_entries} and count[0] == 1:
+        raise PermissionError(13, 'in use')
+    if count[0] == {nth}:
+        print('paused', flush=True)
+        sys.stdin.readline()
+    real(source, destination)
+backup._replace_with_retry = replace
+sys.argv = ['backup', 'restore', {archive!r}]
+sys.exit(backup.main())
+"""
+
+
+def _paused_restore(root: Path, env: dict, nth: int = 1, by_entries: bool = False) -> subprocess.Popen:
+    process = run_python(PAUSED_RESTORE.format(archive=str(root / "b.zip"), nth=nth, by_entries=by_entries), env)
+    line = process.stdout.readline().strip()
+    assert line == "paused", process.communicate()
+    return process
+
+
+# ── 服務與還原互斥 ───────────────────────────────────────────
+
+def test_restore_is_refused_while_the_service_runs(host):
+    root, env = host
+    with _service(env):
+        before = _content(root / "storage")
+        refused = _restore(env, root / "b.zip")
+        assert refused.returncode == 1 and "網站服務正在使用這份資料" in refused.stderr
+        assert _content(root / "storage") == before
+        assert not list(root.glob(".storage-*restore-*"))
+        # 核定可以和服務同時執行的指令不受影響（reset-mfa、mfa-setup-code 另見 test_mfa_processes.py）
+        assert run_cli("mfa-check", env=env).returncode == 0
+        assert run_cli("mfa-setup-code", env=env).returncode == 0
+        assert run_cli("reset-access", env=env).returncode == 0
+    done = _restore(env, root / "b.zip")
+    assert done.returncode == 0, done.stderr
+    assert json.loads((root / "storage" / "photo_codes.json").read_text()) == {NEW: "BACKUP"}
+
+
+@pytest.mark.parametrize("nth", [1, 2], ids=["before-the-swap", "while-storage-is-missing"])
+def test_service_does_not_start_during_a_restore(host, nth):
+    root, env = host
+    restore = _paused_restore(root, env, nth)
+    try:
+        assert (root / "storage").exists() == (nth == 1)
+        output = _refused_start(env)
+        assert "指令列還原正在進行" in output
+        assert (root / "storage").exists() == (nth == 1)  # 沒有建立新的空資料夾擋住還原
+        assert not (root / "private").exists()
+        code = "from app import settings_cli\nimport sys\nsys.exit(settings_cli.main(['show']))"
+        assert run_python(code, env).wait(60) == 0
+        assert (root / "storage").exists() == (nth == 1)
+    finally:
+        output, errors = restore.communicate("\n", timeout=60)
+    assert restore.returncode == 0, errors
+    assert set(_content(root / "storage")) == {f"incoming/{NEW}", "photo_codes.json", "index_text.json"}
+    with _service(env) as (_, url):
+        assert httpx.get(f"{url}/api/photo/BACKUP").status_code == 200
+        assert httpx.get(f"{url}/api/photo/HJKMNP").status_code == 404
+
+
+def test_only_one_of_two_restores_runs(host):
+    root, env = host
+    first = _paused_restore(root, env)
+    second = _restore(env, root / "b.zip")
+    assert second.returncode == 1 and "另一個還原正在進行" in second.stderr
+    output, errors = first.communicate("\n", timeout=60)
+    assert first.returncode == 0, errors
+    assert len(list(root.glob(".storage-pre-restore-*"))) == 1
+
+
+def test_data_only_used_by_an_older_service_needs_an_explicit_confirmation(host):
+    root, env = host
+    (root / "storage" / "accounts.json").write_text("[]", encoding="utf-8")
+    refused = _restore(env, root / "b.zip")
+    assert refused.returncode == 1 and "--service-stopped" in refused.stderr
+    assert not (root / ".storage.lock").exists()  # 拒絕之後再試一次也不會放行
+    assert _restore(env, root / "b.zip").returncode == 1
+    confirmed = _restore(env, root / "b.zip", "--service-stopped")
+    assert confirmed.returncode == 0, confirmed.stderr
+
+
+# ── 重複啟動與多 worker ──────────────────────────────────────
+
+def test_only_one_of_two_services_starting_together_runs(host):
+    root, env = host
+    services = [_launch(env) for _ in range(2)]
+    try:
+        live = [_wait_until_live(*service) for service in services]
+        assert sorted(live) == [False, True]
+        loser = services[live.index(False)][0]
+        assert "已經有網站服務在執行" in _output(loser) and loser.returncode == 3
+        winner = services[live.index(True)]
+        assert httpx.get(f"{winner[1]}/health/ready").status_code == 200
+        # 持有的程序被強制結束後，不必清除任何檔案就能再啟動
+        winner[0].kill()
+        winner[0].wait(20)
+        with _service(env):
+            pass
+    finally:
+        for process, _ in services:
+            if process.poll() is None:
+                process.kill()
+
+
+def test_services_with_their_own_storage_run_side_by_side(tmp_path):
+    with _service(_environment(tmp_path / "a")), _service(_environment(tmp_path / "b")) as (_, url):
+        assert httpx.get(f"{url}/health/ready").status_code == 200
+
+
+@posix_only
+def test_another_path_to_the_same_storage_is_the_same_storage(host):
+    root, env = host
+    (root / "alias").symlink_to(root / "storage")
+    with _service(env):
+        assert "已經有網站服務在執行" in _refused_start(
+            {**env, "PB_TEST_STORAGE_DIR": str(root / "alias"), "MFA_SECRETS_DIR": str(root / "other")})
+
+
+@pytest.mark.parametrize("options, variables", [
+    (("--workers", "2"), {}), ((), {"WEB_CONCURRENCY": "3"}),
+    ((), {"WEB_CONCURRENCY": "2", "PRODUCTION_MODE": "true", "SECURE_COOKIES": "true", "PUBLIC_BASE_URL": "https://a.example.com"}),
+], ids=["option", "environment", "production"])
+def test_no_worker_serves_when_more_than_one_is_requested(host, options, variables):
+    root, env = host
+    before = _content(root / "storage")
+    process, url = _launch({**env, **variables}, *options)
+    try:
+        process.wait(60)  # 整個服務會自己結束，不會一直重新建立 worker
+    finally:
+        process.kill()
+    output = _output(process)
+    assert "worker" in output and "只支援" in output and "Application startup complete" not in output
+    assert output.count("Started server process") <= 3
+    assert _content(root / "storage") == before and not (root / "private").exists()
+
+
+def test_a_single_worker_still_works(host):
+    _, env = host
+    with _service(env, "--workers", "1") as (_, url):
+        assert httpx.get(f"{url}/health/ready").status_code == 200
+
+
+# ── 還原被強制結束 ───────────────────────────────────────────
+
+# 一次改名：第 1、2 次。逐項搬移（Windows 有檔案開啟中）：第 1 次失敗，舊資料 3 項、新資料 3 項
+@pytest.mark.parametrize("by_entries, nth", [(False, 1), (False, 2), *((True, nth) for nth in range(2, 8))])
+def test_killed_restore_goes_back_to_the_data_before_it(host, by_entries, nth):
+    root, env = host
+    before = _content(root / "storage")
+    restore = _paused_restore(root, env, nth, by_entries)
+    (root / ".storage-restore-0123.zip").write_bytes(b"decrypted")
+    restore.kill()
+    restore.communicate()
+    assert (root / ".storage.restoring.json").exists()
+    with _service(env) as (_, url):  # 鎖已經釋放；服務啟動時先回到還原前
+        assert httpx.get(f"{url}/api/photo/HJKMNP").status_code == 200
+        assert httpx.get(f"{url}/api/photo/BACKUP").status_code == 404
+    after = _content(root / "storage")
+    assert {name: after[name] for name in before} == before
+    assert not list(root.glob(".storage*restor*"))  # 紀錄、解壓到一半與解密後的暫存都清掉了
+
+
+@pytest.mark.parametrize("by_entries", [False, True])
+def test_restore_killed_right_after_the_swap_keeps_the_restored_data(host, monkeypatch, by_entries):
+    root, _ = host
+    storage = root / "storage"
+    new_dir = root / ".storage-restore-x"
+    (root / "source").rename(new_dir)
+    expected = _content(new_dir)
+    if by_entries:
+        monkeypatch.setattr(backup, "_swap_storage", lambda *paths: backup._swap_entries(*paths) or True)
+
+    def killed(self, **_options):
+        raise SystemExit
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", killed)
+        # atomic_write_* 會清除自己的暫存檔，這裡只模擬最後刪除紀錄之前結束
+        patch.setattr(backup, "atomic_write_json", lambda path, data: path.write_text(json.dumps(data), encoding="utf-8"))
+        with pytest.raises(SystemExit):
+            backup._swap_with_journal(storage, new_dir, root / ".storage-pre-restore-x")
+    assert "已經是還原後的內容" in backup.recover_interrupted_restore(storage)
+    assert _content(storage) == expected and not list(root.glob(".storage-restore-*"))
+    assert backup.recover_interrupted_restore(storage) is None
+
+
+def test_going_back_can_itself_be_interrupted(host, monkeypatch):
+    root, env = host
+    before = _content(root / "storage")
+    restore = _paused_restore(root, env, 6, by_entries=True)
+    restore.kill()
+    restore.communicate()
+    real = backup._replace_with_retry
+    for allowed in (0, 1, 2, 3):
+        left = [allowed]
+
+        def limited(source, destination):
+            if not left[0]:
+                raise PermissionError(13, "in use")
+            left[0] -= 1
+            real(source, destination)
+
+        monkeypatch.setattr(backup, "_replace_with_retry", limited)
+        try:
+            backup.recover_interrupted_restore(root / "storage")
+            break
+        except backup.InterruptedRestoreError as exc:
+            assert "請先不要刪除" in str(exc)
+    monkeypatch.setattr(backup, "_replace_with_retry", real)
+    backup.recover_interrupted_restore(root / "storage")
+    assert _content(root / "storage") == before
+
+
+@pytest.mark.parametrize("content", ["{", "[]", '{"new": "../x", "previous": "y", "entries": []}'])
+def test_service_does_not_start_on_a_restore_it_cannot_understand(host, content):
+    root, env = host
+    before = _content(root / "storage")
+    (root / ".storage.restoring.json").write_text(content, encoding="utf-8")
+    assert "無法自動回到還原前" in _refused_start(env)
+    assert _content(root / "storage") == before and (root / ".storage.restoring.json").exists()
+
+
+def test_failed_swap_goes_back_at_once(host, monkeypatch):
+    root, _ = host
+    before = _content(root / "storage")
+    real = backup._replace_with_retry
+
+    def interrupted(source, destination):
+        if destination == root / "storage" and ".storage-restore-" in source.name:
+            raise KeyboardInterrupt  # 替換到一半按下 Ctrl+C
+        real(source, destination)
+
+    monkeypatch.setattr(backup, "_replace_with_retry", interrupted)
+    monkeypatch.setattr(config, "MFA_SECRETS_DIR", root / "private")
+    with pytest.raises(KeyboardInterrupt):
+        backup.restore_backup(root / "b.zip", root / "storage")
+    assert _content(root / "storage") == before and not list(root.glob(".storage*restor*"))
+
+
+@windows_only
+def test_file_in_use_on_windows_leaves_everything_as_it_was(host):
+    root, env = host
+    before = _content(root / "storage")
+    holder = run_python(f"source = open({str(root / 'storage' / 'incoming' / OLD)!r}, 'rb')\nprint('open', flush=True)\ninput()", env)
+    assert holder.stdout.readline().strip() == "open"
+    refused = _restore(env, root / "b.zip")
+    holder.communicate("\n", timeout=30)
+    assert refused.returncode == 1 and _content(root / "storage") == before
+    assert not list(root.glob(".storage*restor*"))
+    assert _restore(env, root / "b.zip").returncode == 0
+
+
+# ── 鎖本身無法使用 ───────────────────────────────────────────
+
+def test_unusable_lock_refuses_both_sides(host):
+    root, env = host
+    before = _content(root / "storage")
+    (root / ".storage.lock").mkdir()
+    assert "無法確認 storage 是否正在使用" in _refused_start(env)
+    refused = _restore(env, root / "b.zip")
+    assert refused.returncode == 1 and "無法確認 storage 是否正在使用" in refused.stderr
+    assert _content(root / "storage") == before
+
+
+@posix_only
+@pytest.mark.skipif(os.name != "nt" and os.geteuid() == 0, reason="root 不受資料夾權限限制")
+def test_folder_that_cannot_be_written_refuses_with_the_reason(host):
+    root, _ = host
+    root.chmod(0o500)
+    try:
+        with pytest.raises(storage_lock.StorageLockError, match="鎖檔位置"), storage_lock.hold(root / "storage", storage_lock.SERVICE):
+            pass
+    finally:
+        root.chmod(0o700)
+
+
+def test_missing_folder_refuses(tmp_path):
+    with pytest.raises(storage_lock.StorageLockError, match="無法開啟鎖檔"):
+        with storage_lock.hold(tmp_path / "missing" / "storage", storage_lock.RESTORE):
+            pass
+
+
+@posix_only
+def test_lock_file_may_not_be_a_link(tmp_path):
+    (tmp_path / "elsewhere").write_text("keep")
+    (tmp_path / ".storage.lock").symlink_to(tmp_path / "elsewhere")
+    with pytest.raises(storage_lock.StorageLockError), storage_lock.hold(tmp_path / "storage", storage_lock.SERVICE):
+        pass
+    assert (tmp_path / "elsewhere").read_text() == "keep"
+
+
+@posix_only
+def test_running_service_notices_that_the_lock_file_is_gone(tmp_path, monkeypatch):
+    for name, value in (("_service_fd", None), ("_service_file", None), ("_serving", False)):
+        monkeypatch.setattr(storage_lock, name, value)
+    with storage_lock.hold_for_service(tmp_path / "storage"):
+        assert storage_lock.service_problem() is None
+        with pytest.raises(storage_lock.StorageLockError), storage_lock.hold_for_service(tmp_path / "storage"):
+            pass
+        (tmp_path / ".storage.lock").unlink()
+        assert "重新啟動服務" in storage_lock.service_problem()
+    os.close(storage_lock._service_fd)
+
+
+def test_worker_count_comes_from_the_server_not_the_command_line(monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["uvicorn", "app.main:app", "--workers", "4"])
+    lifecycle._require_single_worker()  # 只有文字不算
+    settings = lifecycle.UvicornConfig("app.main:app", workers=2, log_config=None)
+    with pytest.raises(RuntimeError, match="2 個 worker"):
+        lifecycle._require_single_worker()
+    settings.reload = True  # uvicorn 重新載入模式會忽略 workers
+    lifecycle._require_single_worker()
+
+
+# ── 後台還原 ─────────────────────────────────────────────────
+
+def _post(client, path, **options):
+    response = client.post(path, headers={"X-CSRF-Token": client.get("/api/auth/csrf").json()["token"]}, **options)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_web_restore_on_a_real_server_keeps_the_lock_and_the_accounts(host, monkeypatch):
+    root, env = host
+    monkeypatch.setattr(config, "MFA_SECRETS_DIR", root / "private")
+    monkeypatch.setattr(config, "ACCOUNTS_FILE", root / "storage" / "accounts.json")
+    monkeypatch.setattr(auth, "_ACCOUNTS_FILE", root / "storage" / "accounts.json")
+    master_key.prepare()
+    auth.add_account("admin", ADMIN)
+    secret, recovery = enable("admin")
+    key = new_backup_key()
+    backup.create_backup(root / "b.pbbak", root / "source", encryption_key=key, include_sensitive=False)
+    with _service(env) as (_, url), httpx.Client(base_url=url, timeout=30) as admin:
+        def log_in():
+            _post(admin, "/api/auth/login", json={"username": "admin", "password": ADMIN})
+            _post(admin, "/api/auth/mfa/verify", json={"code": fresh_totp("admin", secret)})
+
+        log_in()
+        assert admin.get("/api/photo/HJKMNP").status_code == 200
+        pending = _post(admin, config.API_ADMIN_RESTORE_UPLOAD_ROUTE, content=(root / "b.pbbak").read_bytes())["pending"]
+        restore = f"{config.API_ADMIN_RESTORE_ROUTE}/{pending['id']}"
+        _post(admin, f"{restore}/key", json={"content": build_key_file(key).decode()})
+
+        def wait_for(ready):
+            deadline = time.monotonic() + 30
+            while True:
+                status = admin.get(config.API_ADMIN_RESTORE_STATUS_ROUTE)
+                if ready(status):
+                    return
+                assert time.monotonic() < deadline, status.text
+                time.sleep(0.1)
+
+        wait_for(lambda status: status.json()["pending"]["state"] == "verified")
+        _post(admin, f"{restore}/confirm", json={"password": ADMIN, "code": fresh_totp("admin", secret)})
+        deadline = time.monotonic() + 30
+        while admin.get("/api/photo/BACKUP").status_code != 200:
+            assert time.monotonic() < deadline
+            time.sleep(0.1)
+        assert admin.get("/api/photo/HJKMNP").status_code == 404
+        # 服務仍持有使用權：替換 storage 不影響
+        assert _restore(env, root / "b.zip").returncode == 1
+        assert "已經有網站服務在執行" in _refused_start(env)
+        assert admin.get("/api/admin/incoming").status_code == 401  # 還原後要重新登入，兩步驟驗證照舊
+        log_in()
+        assert admin.get("/api/admin/incoming").json()["total"] == 1
+    assert len(auth.find_account("admin")["mfa"]["recovery"]) == len(recovery)
+    assert len(list(root.glob(".storage-pre-restore-*"))) == 1 and not (root / ".storage.restoring.json").exists()
+
+
+def test_restore_that_cannot_go_back_stays_in_maintenance(monkeypatch, tmp_path):
+    """無法回到還原前時，不可重新開放網站，也不可建立空的資料夾。"""
+    import asyncio
+    from types import SimpleNamespace
+
+    def broken(*_args, **_options):
+        raise backup.InterruptedRestoreError("上次還原在替換資料時中斷")
+
+    created, results = [], []
+    monkeypatch.setattr(app_state, "maintenance_active", False)
+    monkeypatch.setattr(backup, "restore_backup", broken)
+    monkeypatch.setattr(config, "create_storage_dirs", lambda: created.append(1))
+    monkeypatch.setattr(lifecycle, "start_incoming_watcher", lambda loop: created.append(2))
+    monkeypatch.setattr(app_state.restore_jobs, "finish", lambda _pending, result: results.append(result))
+    asyncio.run(restore_flow.run_restore(SimpleNamespace(path=tmp_path / "x", filename="x"), b"", "admin"))
+    assert app_state.maintenance_active is True and created == []
+    assert results[0]["state"] != "done" and "維護模式" in results[0]["error"]

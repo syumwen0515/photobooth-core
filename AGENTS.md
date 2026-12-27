@@ -75,7 +75,7 @@ $env:LINE_CHANNEL_ACCESS_TOKEN="your_line_token"
 
 `start.sh` / `start.bat` 以 `PORT` 環境變數指定監聽埠（預設 8000）。回歸測試位於 `backend/tests/`，於 `backend/` 下執行 `python -m pytest -q tests`。
 
-`PRODUCTION_MODE=true` 時啟動必須設定 `SECURE_COOKIES=true`、HTTPS `PUBLIC_BASE_URL` 和單一 worker；此檢查不驗證代理 TLS、公開網路或 CLI 指定的 worker 數量。`deploy/` 是 Linux／Windows 服務與營運範本，實際監控、告警、加密備份及定期還原演練須由營運方設定。以 CLI 備份與還原前須停止服務與照片寫入（後台備份／還原會自行處理）；不自動刪照。
+`PRODUCTION_MODE=true` 時啟動必須設定 `SECURE_COOKIES=true`、HTTPS `PUBLIC_BASE_URL` 和單一 worker；此檢查不驗證代理 TLS 或公開網路。多個 worker 與重複啟動在任何模式都會被拒絕（`storage_lock.py`、`lifecycle._require_single_worker()`）。`deploy/` 是 Linux／Windows 服務與營運範本，實際監控、告警、加密備份及定期還原演練須由營運方設定。以 CLI 備份與還原前須停止服務與照片寫入（服務執行中 CLI 還原會被拒絕；後台備份／還原會自行處理）；不自動刪照。
 
 啟動必須停用 Uvicorn 代理標頭處理（`--no-proxy-headers`），以保留原始連線來源供 `get_client_ip()` 判斷；其他部署框架亦不得先改寫 ASGI client。`TRUSTED_PROXY_IPS` 只列明確可信的直接反向代理 IP，代理必須在 `X-Forwarded-For` 覆寫或附加真實來源，服務從右邊往左取第一個非可信代理的位址；多層代理須全部列入 `TRUSTED_PROXY_IPS`。此選項亦停用 `X-Forwarded-Proto`：TLS 終止於代理時應確認絕對 URL／轉址（必要時由代理改寫 `Location`），並啟用 `SECURE_COOKIES`。
 
@@ -115,6 +115,7 @@ backend/app/
 ├── scan_guard.py    ← 掃描探測偵測與暫時封鎖
 ├── auth.py          ← 密碼雜湊（PBKDF2）、Session、帳號 CRUD；寫入帳號一律經 `edit_accounts()`，撤銷與寫入的先後由 `revocations` 決定
 ├── auth_errors.py   ← 帳號、鎖與 MFA 例外對應的 HTTP 回應（路由不必各自處理）；422 與錯誤訊息不含敏感內容
+├── storage_lock.py  ← storage 的使用權：服務與 CLI 還原互斥、擋下重複啟動；鎖的取得順序寫在檔案開頭
 ├── account_lock.py  ← 跨程序的帳號檔案鎖（服務、伺服器指令與還原共用）
 ├── private_dir.py  windows_acl.py ← 受保護資料夾：建立、讀寫與權限檢查（Linux／Windows）
 ├── master_key.py    ← MFA 主金鑰與驗證器金鑰的加解密
@@ -194,6 +195,9 @@ backend/app/
 
 - `storage/gallery_hidden.json` — 不公開的照片檔名；刪除照片時一併移除
 
+- `storage` 旁邊的 `.storage.lock`（使用權）與 `.storage.restoring.json`（替換途中才有）—— 載入模組時不可建立 `storage` 的資料夾，要等服務取得使用權後由 `config.create_storage_dirs()` 建立
+
+- `LOG_DIR` 的 `tunnel-revoked.json` — 下面的紀錄無法更新時，註明哪一次啟動授權已經結束
 - 受保護資料夾的 `tunnel-state.json` — admin 核准啟動的通道、當時設定的指紋與上次的網址，由 `tunnels.py` 寫入；不在 `storage/` 內，備份帶不走。舊版的 `storage/tunnel_state.json` 只用來提醒，不會據此啟動
 
 **活動統計：**
@@ -269,6 +273,10 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 
 | 日期 | 決策 | 原因 |
 |------|------|------|
+| 2026-12-27 | 服務與 CLI 還原共用一個 storage 使用權（`storage_lock.py`）：作業系統檔案鎖，放在 storage 的上一層，服務持有到程序結束。取得順序是使用權 → 帳號鎖 → `auth.revocations` | P1-01、P1-02。PID 檔與「檔案存在」在當機後會誤判；鎖放在 storage 裡會被還原換掉，放在 `MFA_SECRETS_DIR` 則會因環境變數不同而鎖到不同的檔案。服務關閉時不提早釋放，因為背景執行緒可能還在寫檔 |
+| 2026-12-27 | 替換 storage 前先寫下復原紀錄，中斷後一律回到還原前；紀錄看不懂或無法復原時拒絕啟動 | 兩次改名之間斷電時 storage 不存在，原本下次啟動會建立一份空的資料與新的 admin |
+| 2026-12-27 | 多個 worker 時由每個 worker 各自看 uvicorn 實際採用的設定並拒絕啟動 | 只靠使用權會有一個 worker 先開始服務，再跟著其他 worker 一起停掉 |
+| 2026-12-27 | 通道的停止紀錄寫不進受保護資料夾時改記在 `LOG_DIR`；自動恢復前先確認紀錄可以寫入。兩處都失敗時照實說明可能再次啟動 | P1-03。斷電自動恢復需要磁碟上有「正在執行」的紀錄，停止就一定要能改掉它；完全寫不進去、重開後磁碟又正常時，無法分辨斷電與停止。沒有改變使用者核定的自動恢復政策 |
 | 2026-12-27 | 子帳號 10 分鐘內合計最多刪除 50 張照片（單張加批次，依 `user_id`），也不能刪除最後一張；超過時整批拒絕。`admin` 不受限制 | 使用者核定。計數只在記憶體，服務重開後重新計算；超過的子帳號不能藉由換裝置或重新登入繼續刪除。沒有為此加入資料庫或完整的角色權限 |
 | 2026-12-27 | 刪除照片分成兩步（`photo_deletion.py`）：提交點只登記，檔案在執行緒刪除，取件碼等紀錄回到事件迴圈更新 | 原本刪除期間整個服務都要等：量測刪除 500 張約 0.5 秒，磁碟越慢越久。背景工作不需要撤銷鎖，所以不會互相等待；登記之後才登出的，這一次仍會做完 |
 | 2026-12-27 | 通道自動恢復需要 `admin` 的啟動授權：紀錄放在受保護資料夾，附上當時設定的指紋；後台儲存設定時立刻比對、改變即失效，主機上的指令改設定由每 5 秒的檢查發現；恢復前檢查設定檔、兩步驟驗證與本機服務，結果寫入操作紀錄 | 使用者核定。自動恢復沒有人在場，不能由備份、搬移的 `storage` 或改過的設定觸發對外開放。改回原設定也要重新確認 |

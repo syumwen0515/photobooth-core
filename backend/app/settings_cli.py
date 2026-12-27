@@ -22,6 +22,7 @@ admin 第一次設定兩步驟驗證，或手機與復原碼都遺失時：
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import sys
@@ -30,6 +31,14 @@ from pathlib import Path
 from app import account_lock, auth, config, master_key, mfa_accounts, ngrok_policy, private_dir
 from app.config import NGROK_TRAFFIC_POLICY_FILE, SYSTEM_ACCESS_SETTING_KEYS, SYSTEM_SETTING_SPECS, SYSTEM_SETTINGS_FILE
 from app.runtime_settings import RuntimeSettings, SettingsValidationError
+
+
+def _write_lock() -> contextlib.AbstractContextManager:
+    """還原替換 storage 期間不可寫入設定，否則會寫進正要換掉的資料夾，或擋住新的資料夾就位。
+
+    受保護資料夾有問題時照常執行：這些指令是被擋在後台外時的救援方式。
+    """
+    return account_lock.hold() if private_dir.problem() is None else contextlib.nullcontext()
 
 
 def _settings() -> RuntimeSettings:
@@ -158,10 +167,18 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.command in ("mfa-setup-code", "reset-mfa", "mfa-check"):
         return _mfa_command(args.command, getattr(args, "username", None))
-    settings = _settings()
     if args.command == "show":
-        _show(settings)
+        _show(_settings())
         return 0
+    try:
+        with _write_lock():
+            return _change(args)
+    except account_lock.AccountLockError as exc:
+        print(f"沒有執行：{exc}", file=sys.stderr)
+        return 1
+
+
+def _change(args: argparse.Namespace) -> int:
     if args.command == "clear-ngrok-policy":
         if ngrok_policy.clear_policy(NGROK_TRAFFIC_POLICY_FILE):
             print("ngrok Traffic Policy 已清除。執行中的 ngrok 仍使用舊規則，請停止後重新啟動 ngrok（或重新啟動服務）。")
@@ -169,7 +186,7 @@ def main(argv: list[str] | None = None) -> int:
             print("目前沒有設定 ngrok Traffic Policy。")
         return 0
     keys = list(SYSTEM_ACCESS_SETTING_KEYS) if args.command == "reset-access" else args.keys
-    return _reset(settings, keys)
+    return _reset(_settings(), keys)
 
 
 if __name__ == "__main__":

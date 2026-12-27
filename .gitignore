@@ -11,6 +11,9 @@ __pycache__/
 # 不加結尾斜線：正式部署時 backend/storage 是符號連結（deploy/README.md 2.3）
 backend/storage
 backend/.storage-pre-restore-*/
+backend/.storage-restore-*
+backend/.storage.lock
+backend/.storage.restoring.json
 *.photobooth-backup.zip
 backend/backup_work/
 # 兩步驟驗證的主金鑰與設定授權碼（MFA_SECRETS_DIR）

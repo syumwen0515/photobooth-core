@@ -167,7 +167,7 @@
 ## 外網連線狀態
 | 方法 | 端點 | 說明 |
 |------|------|------|
-| GET | `/api/admin/tunnel/status` | ngrok 與 Cloudflare 共用的狀態：執行中、重試中、已中斷、網址、確認時間（後台每 30 秒查詢，不延長登入時間）|
+| GET | `/api/admin/tunnel/status` | ngrok 與 Cloudflare 共用的狀態：執行中、重試中、已中斷、網址、確認時間，以及停止紀錄是否已寫入磁碟（`unsaved`、`save_problem`、`record_certain`）與沒有自動恢復的原因（`blocked`）（後台每 30 秒查詢，不延長登入時間）|
 
 ## LINE BOT
 | 方法 | 端點 | 說明 |

@@ -1,6 +1,9 @@
 [Unit]
 Description=PhotoBooth Core
 After=network.target
+# 啟動一直失敗時停下來（設定錯誤、重複啟動），不要無限重啟；原因看 journalctl -u photobooth
+StartLimitIntervalSec=300
+StartLimitBurst=20
 
 [Service]
 Type=simple

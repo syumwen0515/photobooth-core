@@ -16,7 +16,7 @@ from app import account_lock, auth, config, mfa_tickets, page_minify
 
 class CachedStaticFiles(StaticFiles):
     def __init__(self, *args, cache_control: str = config.STATIC_CACHE_CONTROL, **kwargs):
-        super().__init__(*args, **kwargs)
+        super().__init__(*args, check_dir=False, **kwargs)  # 資料夾在服務啟動、取得 storage 使用權之後才建立
         self.cache_control = cache_control
 
     async def get_response(self, path, scope):

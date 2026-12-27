@@ -1,6 +1,7 @@
 """服務的啟動與關閉、背景工作與資料夾監聽。"""
 
 import asyncio
+import gc
 import logging
 import os
 import threading
@@ -11,10 +12,12 @@ from typing import Any, Dict, Optional
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI
+from uvicorn.config import Config as UvicornConfig
 
 from app import (
     app_state, auth, backup, config, connection_settings, line_bot, master_key, mfa_accounts, mfa_limits, mfa_tickets,
-    photo_library, photo_stats, pickup_codes, rate_limits, realtime, scan_guard, settings_files, thumbnails, tunnels,
+    photo_library, photo_stats, pickup_codes, rate_limits, realtime, scan_guard, settings_files, storage_lock, thumbnails,
+    tunnels,
 )
 from app.watcher import start_watcher
 
@@ -61,6 +64,7 @@ async def _remove_orphan_thumbs() -> None:
 
 async def _session_watch_task() -> None:
     """其他程序（伺服器指令）改過帳號時，讓閒置的後台連線也在幾秒內失效，並記下重設。"""
+    lock_problem_logged = False
     while True:
         try:
             await realtime.manager.disconnect_revoked()
@@ -69,6 +73,10 @@ async def _session_watch_task() -> None:
             pass  # 連線已經關閉；帳號資料恢復後才繼續比對
         except Exception:  # noqa: BLE001 — 檢查失敗不可讓背景工作停止
             logger.exception("✗ 登入狀態檢查失敗")
+        problem = storage_lock.service_problem()
+        if problem and not lock_problem_logged:
+            logger.error("✗ %s", problem)
+        lock_problem_logged = problem is not None
         await asyncio.sleep(config.SESSION_CHECK_INTERVAL_SECONDS)
 
 
@@ -176,6 +184,20 @@ def _validate_production_config() -> None:
         raise RuntimeError("正式環境只支援單一 worker")
 
 
+def _require_single_worker() -> None:
+    """uvicorn 開了多個 worker 時，每一個都拒絕啟動，不會有一個留下來服務；uvicorn 主程序看到啟動失敗就會結束。
+
+    看的是 uvicorn 實際採用的設定（包含 --workers、WEB_CONCURRENCY 與程式指定的），不是命令列文字。
+    其他伺服器或重複啟動由 storage 的使用權擋下。
+    """
+    workers = max((item.workers for item in gc.get_objects() if type(item) is UvicornConfig and not item.reload), default=1)
+    if workers > 1:
+        raise RuntimeError(
+            f"設定了 {workers} 個 worker，服務沒有啟動。登入與防護狀態在單一程序的記憶體裡，只支援一個 worker："
+            "請把 --workers 改成 1（或移除），並移除 WEB_CONCURRENCY 或設為 1"
+        )
+
+
 # 執行中的 Watchdog 與背景工作（/health/ready 檢查它們是否還活著）
 incoming_observer: Any = None
 cleanup_task: Optional["asyncio.Task[None]"] = None
@@ -213,8 +235,26 @@ def stop_incoming_watcher() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    try:
+        _validate_production_config()
+        _require_single_worker()
+        # 之後才可以動到 storage；被強制結束時由作業系統釋放
+        with storage_lock.hold_for_service(config.STORAGE_DIR):
+            if notice := backup.recover_interrupted_restore(config.STORAGE_DIR):
+                logger.warning("⚠ %s", notice)
+            async with _running():
+                yield
+    except (storage_lock.StorageLockError, backup.InterruptedRestoreError) as exc:
+        logger.error("✗ %s", exc)
+        raise
+
+
+@asynccontextmanager
+async def _running():
     global cleanup_task, perf_task
-    _validate_production_config()
+    config.create_storage_dirs()
+    app_state.runtime_settings.load()  # 載入模組時可能正在還原，取得使用權後再讀一次
+    app_state.apply_runtime_settings()
     for warning in config.ENVIRONMENT_WARNINGS:
         logger.warning("⚠ 環境變數：%s", warning)
     master_key.prepare()

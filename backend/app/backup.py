@@ -2,6 +2,7 @@ import argparse
 import contextlib
 import hashlib
 import json
+import logging
 import os
 import secrets
 import shutil
@@ -13,7 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, BinaryIO, Callable, Collection, Iterator, Optional
 
-from app import account_lock, auth, config, mfa_accounts, private_dir
+from app import account_lock, auth, config, mfa_accounts, private_dir, storage_lock
 from app.backup_crypto import (
     BackupKeyError,
     EncryptingWriter,
@@ -23,6 +24,8 @@ from app.backup_crypto import (
 )
 from app.config import BACKUP_KEY_FILE_EXTENSION, BACKUP_SENSITIVE_FILES, STORAGE_DIR
 from app.persistence import DAMAGED_DIR_NAME, atomic_write_json
+
+logger = logging.getLogger(__name__)
 
 _MANIFEST_PATH = ".photobooth-backup/manifest.json"
 _FORMAT_VERSION = 1
@@ -434,6 +437,98 @@ def _swap_storage(storage_dir: Path, new_dir: Path, previous_dir: Path) -> bool:
     return True
 
 
+# ── 替換到一半中斷 ───────────────────────────────────────────
+
+class InterruptedRestoreError(RuntimeError):
+    """上次還原在替換資料時中斷，而且無法自動回到還原前；繼續執行可能遺失資料。"""
+
+
+def _journal_file(storage_dir: Path) -> Path:
+    return storage_dir.with_name(f".{storage_dir.name}{config.RESTORE_JOURNAL_SUFFIX}")
+
+
+def _sync_dir(directory: Path) -> None:
+    if os.name != "nt":  # Windows 不能開啟資料夾
+        fd = os.open(directory, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def _swap_with_journal(storage_dir: Path, new_dir: Path, previous_dir: Path) -> bool:
+    """替換前先記下要怎麼回復；程序在任何一步被強制結束，下次啟動服務或還原時都能回到還原前。"""
+    journal = _journal_file(storage_dir)
+    atomic_write_json(journal, {
+        "new": new_dir.name, "previous": previous_dir.name, "entries": sorted(entry.name for entry in new_dir.iterdir()),
+    })
+    _sync_dir(storage_dir.parent)
+    try:
+        moved = _swap_storage(storage_dir, new_dir, previous_dir)
+        _sync_dir(storage_dir.parent)
+    except BaseException:  # 包含 Ctrl+C
+        _undo_swap(storage_dir, journal)
+        raise
+    journal.unlink()
+    return moved
+
+
+def _undo_swap(storage_dir: Path, journal: Path) -> bool:
+    """依紀錄回到還原前；已經替換完成時維持完成的結果。重複執行的結果相同。回傳是否退回。"""
+    try:
+        record = json.loads(journal.read_text(encoding="utf-8"))
+        names, entries = (record["new"], record["previous"]), record["entries"]
+        if not all(isinstance(name, str) and PurePosixPath(name).name == name for name in (*names, *entries)):
+            raise ValueError("內容格式不正確")
+        new_dir, previous_dir = (storage_dir.parent / name for name in names)
+        completed = not new_dir.exists() or (bool(entries) and not any(new_dir.iterdir()))
+        if not completed and previous_dir.exists():
+            if not storage_dir.exists():
+                _replace_with_retry(previous_dir, storage_dir)
+            else:
+                _move_entries_back(storage_dir, new_dir, previous_dir, entries)
+        _sync_dir(storage_dir.parent)
+        journal.unlink()
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise InterruptedRestoreError(
+            f"上次還原在替換資料時中斷，無法自動回到還原前（{exc}）。資料都還在 {storage_dir.parent}："
+            f"還原前的在 {pre_restore_prefix(storage_dir)}* 資料夾。請先不要刪除任何檔案，"
+            "確認沒有程式占用後再執行一次；仍然失敗時依 docs/backup.md「還原中斷」處理"
+        ) from exc
+    return not completed
+
+
+def _move_entries_back(storage_dir: Path, new_dir: Path, previous_dir: Path, entries: list[str]) -> None:
+    for name in entries:
+        if (storage_dir / name).exists() and not (new_dir / name).exists():  # 已經搬進來的新資料
+            _replace_with_retry(storage_dir / name, new_dir / name)
+    for entry in sorted(previous_dir.iterdir()):
+        if os.path.lexists(storage_dir / entry.name):
+            raise FileExistsError(f"{entry.name} 在兩個資料夾都有")
+        _replace_with_retry(entry, storage_dir / entry.name)
+    previous_dir.rmdir()
+
+
+def recover_interrupted_restore(storage_dir: Path = STORAGE_DIR) -> str | None:
+    """處理上次被強制結束的還原，並刪除它留下的暫存（可能含解密後的備份）。必須持有 storage 使用權。"""
+    storage_dir = storage_dir.resolve()
+    journal = _journal_file(storage_dir)
+    notice = None
+    if journal.exists():
+        notice = (
+            "上次還原在替換資料時中斷，已回到還原前的資料；需要時請重新還原" if _undo_swap(storage_dir, journal)
+            else "上次還原在完成時中斷；資料已經是還原後的內容"
+        )
+    prefix = f".{storage_dir.name}-restore-"
+    for entry in list(storage_dir.parent.iterdir()) if storage_dir.parent.is_dir() else []:
+        if entry.name.startswith(prefix) and not entry.is_symlink():
+            try:
+                shutil.rmtree(entry) if entry.is_dir() else entry.unlink()
+            except OSError as exc:
+                logger.warning("⚠ 上次還原留下的暫存無法刪除，請手動刪除 %s：%s", entry, exc)
+    return notice
+
+
 def pre_restore_prefix(storage_dir: Path = STORAGE_DIR) -> str:
     return f".{storage_dir.resolve().name}-pre-restore-"
 
@@ -577,12 +672,13 @@ def _restore_archive(archive_path: Path, storage_dir: Path) -> Path | None:
                 if manifest.get("includes_sensitive") is False:
                     _keep_current_sensitive_files(storage_dir, temporary_dir, archive_files)
                 _merge_accounts(storage_dir / config.ACCOUNTS_FILE.name, temporary_dir / config.ACCOUNTS_FILE.name)
-                old_moved = _swap_storage(storage_dir, temporary_dir, previous_dir)
+                old_moved = _swap_with_journal(storage_dir, temporary_dir, previous_dir)
         except (private_dir.PrivateDirError, account_lock.AccountLockError) as exc:
             raise ValueError(f"無法安全更新帳號資料，沒有還原：{exc}") from exc
         return previous_dir if old_moved else None
     finally:
-        if temporary_dir.exists():
+        # 沒有退回成功時保留：下次啟動要靠它判斷替換到哪一步
+        if temporary_dir.exists() and not _journal_file(storage_dir).exists():
             shutil.rmtree(temporary_dir)
 
 
@@ -598,6 +694,22 @@ def load_key_file(path: Path) -> bytes:
 
 def default_key_path(destination: Path) -> Path:
     return Path(destination).with_suffix(BACKUP_KEY_FILE_EXTENSION)
+
+
+def _restore_from_cli(archive: Path, key: Optional[bytes], service_stopped: bool) -> Path | None:
+    """先取得 storage 使用權：網站服務或另一個還原正在使用時拒絕。後台還原由服務執行，不經過這裡。"""
+    if (
+        not service_stopped and (STORAGE_DIR / config.ACCOUNTS_FILE.name).exists()
+        and not storage_lock.lock_file(STORAGE_DIR).exists()
+    ):
+        raise ValueError(
+            "這份資料還沒有由目前版本的服務啟動過。舊版服務不會登記使用權，無法得知它是否正在執行，所以沒有還原。"
+            "請先停止服務，確認已經停止後，加上 --service-stopped 再執行一次"
+        )
+    with storage_lock.hold(STORAGE_DIR, storage_lock.RESTORE):
+        if notice := recover_interrupted_restore(STORAGE_DIR):
+            print(notice)
+        return restore_backup(archive, STORAGE_DIR, encryption_key=key)
 
 
 def main() -> int:
@@ -620,6 +732,10 @@ def main() -> int:
     restore_parser = subparsers.add_parser("restore", help="還原備份（自動辨識加密備份）")
     restore_parser.add_argument("archive", type=Path, help="備份 ZIP 或 .pbbak 加密備份")
     restore_parser.add_argument("--key", type=Path, default=None, help="加密備份的 .pbkey 金鑰檔")
+    restore_parser.add_argument(
+        "--service-stopped", action="store_true",
+        help="這份資料只由舊版服務使用過時需要：表示已經自行確認舊版服務停止",
+    )
     args = parser.parse_args()
 
     try:
@@ -648,12 +764,12 @@ def main() -> int:
                 print(f"備份完成: {result}")
         else:
             key = load_key_file(args.key) if args.key else None
-            previous = restore_backup(args.archive, STORAGE_DIR, encryption_key=key)
+            previous = _restore_from_cli(args.archive, key, args.service_stopped)
             print("還原完成。")
             if previous:
                 print(f"原 storage 已保留於: {previous}")
                 print("確認服務正常後，請自行安全移除這份舊資料。")
-    except (OSError, ValueError, zipfile.BadZipFile) as exc:
+    except (OSError, ValueError, zipfile.BadZipFile, storage_lock.StorageLockError, InterruptedRestoreError) as exc:
         parser.exit(1, f"錯誤: {exc}\n")
     return 0
 

@@ -42,8 +42,7 @@ async def _wait_for_thumbnails() -> None:
 
 
 def _ensure_storage_dirs() -> None:
-    for directory in (config.INCOMING_DIR, config.BG_DIR, config.THUMB_DIR, config.FONTS_DIR, config.TEMPLATES_DIR):
-        directory.mkdir(parents=True, exist_ok=True)
+    config.create_storage_dirs()
 
 
 def _load_accounts() -> List[str]:
@@ -159,7 +158,7 @@ async def run_restore(pending, encryption_key: bytes, username: str, request: Op
         "warnings": [],
         "error": None,
     }
-    watcher_stopped = False
+    watcher_stopped = storage_uncertain = False
     settle = app_state.restore_jobs.finish
     app_state.maintenance_active = True
     logger.warning(f"⚠ {username} 開始還原備份，進入維護模式")
@@ -193,18 +192,22 @@ async def run_restore(pending, encryption_key: bytes, username: str, request: Op
         settle = app_state.restore_jobs.release
         result["error"] = str(exc)
         logger.warning("⚠ %s", exc)
+    except backup.InterruptedRestoreError as exc:
+        storage_uncertain = True
+        result["error"] = f"{errors.public_error(exc)}。網站維持在維護模式，處理後請重新啟動服務"
+        logger.critical("✗ 備份還原失敗，而且無法回到還原前，網站維持在維護模式：%s", exc)
     except Exception as exc:  # noqa: BLE001 — 失敗時 storage 維持原狀，錯誤回報後台
         result["error"] = errors.public_error(exc) if isinstance(exc, (ValueError, OSError)) else "還原失敗"
         logger.exception("✗ 備份還原失敗，storage 維持原狀")
     finally:
         result["finished_at"] = time.time()
         try:
-            if watcher_stopped:
+            if watcher_stopped and not storage_uncertain:
                 _ensure_storage_dirs()
                 lifecycle.start_incoming_watcher(loop)
         except Exception:  # noqa: BLE001
             logger.exception("✗ 還原後無法重新啟動資料夾監聽")
             result["warnings"].append("資料夾監聽無法重新啟動，請重新啟動服務")
         # 先解除維護模式再公布結果：後台看到「完成」後立即重新整理時不會再碰到維護頁
-        app_state.maintenance_active = False
+        app_state.maintenance_active = storage_uncertain
         settle(pending, result)
