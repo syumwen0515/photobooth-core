@@ -153,6 +153,7 @@ backend/app/
 ├── line_bot.py      ← LINE Webhook handler（stateless，透過 init() 注入依賴）
 │
 ├── backup.py        ← 備份／驗證／還原 CLI（可加密，自動辨識加密檔）
+├── backup_outputs.py ← 指令列備份與金鑰的輸出位置：保留位置、覆寫規則、不覆蓋的提交方式；新增 storage 以外的資料夾時要加進 `_reserved`
 ├── backup_crypto.py ← 備份串流認證加密（AES-256-GCM 分段 STREAM 構造）
 ├── backup_jobs.py   ← 後台建立加密備份的工作管理：期限內可重複下載、手動或逾時刪除
 ├── backup_keys.py   ← 每份備份專屬的 .pbkey 金鑰檔格式（伺服器不保存金鑰）
@@ -280,6 +281,7 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 | 2026-12-27 | 替換 storage 前先寫下復原紀錄；替換未完成時回到還原前，確認已完成時保留還原後的內容，無法確定時拒絕啟動 | 兩次改名之間斷電時 storage 不存在，原本下次啟動會建立一份空的資料與新的 admin |
 | 2026-12-27 | CLI 備份與 `first_run_setup.bat` 的清除也要取得 storage 使用權；服務執行中一律拒絕，不做線上版的 CLI 備份 | PR 74 第二輪審查。批次檔原本直接刪檔案，服務執行中也照刪；檢查後再由批次檔刪除會有空隙，所以刪除改在持有鎖的 Python 程序裡做。線上備份後台已經有 |
 | 2026-12-27 | 系統參數有任何一項安全設定無效，就整份不採用，沿用 `verified-settings.json`；沒有這份紀錄時限制後台與對外通道，但不停止拍照與取件 | PR 74 第二輪審查。原本略過無效的項目，IP 白名單可能變成沒有限制。紀錄放在 storage 外，才能分辨首次安裝與設定檔遺失 |
+| 2026-12-27 | CLI 備份預設不覆蓋任何檔案；`--overwrite` 只取代逐一比對過 SHA-256 的未加密備份，不能和 `--encrypt` 並用。正式檔名以硬連結（Windows 用改名）放上，已存在就失敗 | P1-07。原本只擋加密備份，未加密備份會蓋掉任何一般檔案，包含金鑰檔與主金鑰。先檢查再 `os.replace` 之間有空隙；失敗時只刪除自己建立的檔案（比對 inode） |
 | 2026-12-27 | **技術債**：`_require_single_worker()` 以 `gc.get_objects()` 尋找 `UvicornConfig`，暫時保留 | uvicorn 沒有提供 worker 查詢自己設定的公開介面。它只負責提早給出清楚的訊息，資料一致性由 `storage_lock` 的檔案鎖保證，不可只依賴它。限制：只認得同一程序裡的 uvicorn `Config`（gunicorn 等不適用）、沒有使用的多 worker 設定也會誤擋、依賴 CPython 的 gc。升級 uvicorn 或 Python 時必須執行 `tests/test_storage_lock.py` 的重複啟動與多 worker 測試，都要是真正的程序 |
 | 2026-12-27 | 多個 worker 時由每個 worker 各自看 uvicorn 實際採用的設定並拒絕啟動 | 只靠使用權會有一個 worker 先開始服務，再跟著其他 worker 一起停掉 |
 | 2026-12-27 | 通道的停止紀錄寫不進受保護資料夾時改記在 `LOG_DIR`；自動恢復前先確認紀錄可以寫入。兩處都失敗時照實說明可能再次啟動 | P1-03。斷電自動恢復需要磁碟上有「正在執行」的紀錄，停止就一定要能改掉它；完全寫不進去、重開後磁碟又正常時，無法分辨斷電與停止。沒有改變使用者核定的自動恢復政策 |

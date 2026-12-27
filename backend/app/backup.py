@@ -11,11 +11,14 @@ import stat
 import tempfile
 import time
 import zipfile
+import zlib
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, BinaryIO, Callable, Collection, Iterator, Optional
 
-from app import account_lock, auth, config, mfa_accounts, persistence, private_dir, settings_record, storage_lock
+from app import (
+    account_lock, auth, backup_outputs, config, mfa_accounts, persistence, private_dir, settings_record, storage_lock,
+)
 from app.backup_crypto import (
     BackupKeyError,
     EncryptingWriter,
@@ -93,14 +96,6 @@ def upload_space_problem(archive_size: int, work_dir: Path, storage_dir: Path, m
         space_problem(work_dir, archive_size * 2 + margin, "無法上傳這份備份")
         or space_problem(storage_parent, archive_size * 2 + margin, "無法還原這份備份")
     )
-
-
-def _is_within(path: Path, parent: Path) -> bool:
-    try:
-        path.relative_to(parent)
-        return True
-    except ValueError:
-        return False
 
 
 def _sha256_file(path: Path) -> str:
@@ -229,23 +224,30 @@ def create_backup(
     include_sensitive: bool = True,
     progress: Optional[ProgressCallback] = None,
     offline: bool = False,
+    overwrite: bool = False,
 ) -> Path:
     """建立備份。提供 encryption_key 時輸出 AES-256-GCM 串流加密檔，明文不落盤。
 
     offline：服務已經停止，檔案不可以在途中消失。
+    overwrite：可以取代同名的未加密備份，但要先完整驗證過；預設不取代任何既有的檔案。
     """
     storage_dir = storage_dir.resolve()
     destination = destination.resolve()
     if not storage_dir.is_dir():
         raise ValueError("找不到 storage 資料目錄")
-    if _is_within(destination, storage_dir):
+    if backup_outputs.is_inside(destination, storage_dir):
         raise ValueError("備份檔必須儲存在 storage 目錄之外")
     _refuse_reserved(storage_dir, destination)
+    replaceable = None
+    if os.path.lexists(destination):
+        if not overwrite:
+            raise ValueError(f"{destination} 已經存在，不會覆蓋")
+        replaceable = _verify_replaceable(destination)
     files, excluded = collect_backup_files(storage_dir, include_sensitive)
     _check_file_count(storage_dir, files, excluded, include_sensitive)
 
     destination.parent.mkdir(parents=True, exist_ok=True)
-    temporary_path = None
+    temporary_path = written = None
     try:
         with tempfile.NamedTemporaryFile(
             dir=destination.parent,
@@ -262,11 +264,41 @@ def create_backup(
                     _write_archive(writer, storage_dir, files, excluded, include_sensitive, progress, offline)
             temporary_file.flush()
             os.fsync(temporary_file.fileno())
-        os.replace(temporary_path, destination)
+            written = os.fstat(temporary_file.fileno())
+        backup_outputs.commit(temporary_path, destination, replaceable)
+    except BaseException:
+        if replaceable is None:  # 剛放上正式檔名就被中斷；取代既有備份時舊的已經不在，保留完整的新備份
+            backup_outputs.remove_own(destination, written)
+        raise
     finally:
         if temporary_path is not None:
             temporary_path.unlink(missing_ok=True)
     return destination
+
+
+def _verify_replaceable(path: Path) -> backup_outputs.Fingerprint:
+    """確認既有的檔案是完整的未加密備份（逐一比對 SHA-256），回傳它的識別資料；其他任何檔案都拋出 ValueError。"""
+    if not stat.S_ISREG(os.lstat(path).st_mode):
+        raise ValueError(f"{path} 不是一般檔案，不會覆蓋")
+    if is_encrypted_file(path):  # 取代後，原本的金鑰檔就沒有對應的備份
+        raise ValueError(f"{path} 是加密備份，不會覆蓋")
+    try:
+        with path.open("rb") as source:
+            verified = backup_outputs.fingerprint(os.fstat(source.fileno()))
+            if source.read(4) != b"PK\x03\x04":
+                raise ValueError("不是備份檔")
+            with zipfile.ZipFile(source) as archive:
+                members, manifest, archive_files = _validate_archive(archive)
+                for name in archive_files:
+                    digest = hashlib.sha256()
+                    with archive.open(members[name]) as content:
+                        while chunk := content.read(_CHUNK_SIZE):
+                            digest.update(chunk)
+                    if digest.hexdigest() != manifest["files"][name]["sha256"]:
+                        raise ValueError(f"備份檔案驗證失敗: {name}")
+    except (ValueError, RuntimeError, EOFError, zipfile.BadZipFile, zlib.error) as exc:
+        raise ValueError(f"{path} 不是完整的未加密備份，不會覆蓋（{exc}）") from exc
+    return verified
 
 
 # Windows 上「\\」是路徑分隔、「:」代表磁碟機或資料流；在 Linux 是合法檔名（例如相機的 IMG 12:30.jpg）
@@ -324,7 +356,7 @@ def restore_backup(
     """
     storage_dir = storage_dir.resolve()
     archive_path = archive_path.resolve()
-    if _is_within(archive_path, storage_dir):
+    if backup_outputs.is_inside(archive_path, storage_dir):
         raise ValueError("備份檔必須位於 storage 目錄之外")
     _refuse_reserved(storage_dir, archive_path)
     if not archive_path.is_file():
@@ -475,7 +507,7 @@ def _refuse_reserved(storage_dir: Path, *paths: Optional[Path]) -> None:
     """備份與金鑰不可使用還原的暫存資料夾（會自動清空）、鎖檔與還原紀錄。"""
     reserved = (_work_dir(storage_dir.resolve()), storage_lock.lock_file(storage_dir), storage_lock.restore_journal(storage_dir))
     for path in paths:
-        if path is not None and any(_is_within(Path(path).resolve(), item) for item in reserved):
+        if path is not None and any(backup_outputs.is_inside(Path(path).resolve(), item) for item in reserved):
             raise ValueError(f"{path} 是系統使用的鎖檔、還原紀錄或暫存資料夾，請把備份與金鑰放在別處")
 
 
@@ -887,33 +919,44 @@ def _restore_from_cli(archive: Path, key_file: Optional[Path], service_stopped: 
 
 def _create_from_cli(
     destination: Path, *, encrypt: bool, key_out: Optional[Path], include_sensitive: bool, service_stopped: bool,
+    overwrite: bool = False,
 ) -> tuple[Path, Optional[Path]]:
     """離線建立備份，回傳 (備份檔, 金鑰檔)。後台備份在服務裡執行，不經過這裡。"""
-    destination = destination.resolve()
-    key_path = (key_out or default_key_path(destination)).resolve() if encrypt else None
-    _check_outputs(destination, key_path)
+    if encrypt and overwrite:
+        raise ValueError("加密備份每次都有新的金鑰，不能使用 --overwrite；請指定新的檔名")
+    checked = _check_outputs(destination, encrypt, key_out, overwrite)
     with _offline(storage_lock.BACKUP, service_stopped, "建立備份"):
-        _check_outputs(destination, key_path)  # 等待使用權時，另一個備份可能剛寫好同名的檔案
+        # 等待使用權時可能改變：另一個備份剛寫好同名的檔案，或資料夾被換成連結
+        if _check_outputs(destination, encrypt, key_out, overwrite) != checked:
+            raise ValueError(f"{destination} 的位置在等待時改變了，沒有建立備份")
+        destination, key_path = checked
         if storage_lock.restore_unfinished(STORAGE_DIR):
             raise ValueError("上次還原還沒有處理完，storage 可能不完整，所以沒有建立備份。請先啟動一次服務，讓它回到完整的資料")
         with account_lock.hold_if_usable():  # 伺服器指令也會寫入 storage
             if key_path is None:
-                return create_backup(destination, STORAGE_DIR, include_sensitive=include_sensitive, offline=True), None
+                return create_backup(
+                    destination, STORAGE_DIR, include_sensitive=include_sensitive, offline=True, overwrite=overwrite,
+                ), None
             return _create_with_new_key(destination, key_path, include_sensitive), key_path
 
 
-def _check_outputs(destination: Path, key_path: Optional[Path]) -> None:
+def _check_outputs(
+    destination: Path, encrypt: bool, key_out: Optional[Path], overwrite: bool,
+) -> tuple[Path, Optional[Path]]:
+    """回傳備份與金鑰的實際位置；不能使用時拋出 ValueError。只檢查，不寫入。"""
     storage_dir = STORAGE_DIR.resolve()
-    if destination == key_path:
+
+    def checked(path: Path) -> Path:
+        return backup_outputs.resolve(Path(path), storage_dir, _work_dir(storage_dir), pre_restore_prefix(storage_dir))
+
+    destination = checked(destination)
+    key_path = checked(key_out or default_key_path(destination)) if encrypt else None
+    if key_path is not None and backup_outputs.same_place(destination, key_path):
         raise ValueError("金鑰檔不可與備份檔同一路徑")
-    _refuse_reserved(storage_dir, destination, key_path)
-    if any(path is not None and _is_within(path, storage_dir) for path in (destination, key_path)):
-        raise ValueError("備份檔與金鑰檔必須儲存在 storage 目錄之外")
-    if destination.is_dir():
-        raise ValueError(f"{destination} 是資料夾，請指定備份的檔名")
-    # 蓋掉加密備份會讓原本的金鑰檔失去作用；未加密的備份寫完才整份替換，維持可以重複使用同一個檔名
-    if destination.exists() and (key_path is not None or is_encrypted_file(destination)):
-        raise ValueError(f"備份檔已存在，不會覆蓋: {destination}")
+    for path in (destination, key_path):
+        if path is not None and os.path.lexists(path) and not (overwrite and path == destination):
+            raise ValueError(f"{path} 已經存在，不會覆蓋" + ("" if encrypt else "；要重複使用同一個檔名，請加上 --overwrite"))
+    return destination, key_path
 
 
 def _create_with_new_key(destination: Path, key_path: Path, include_sensitive: bool) -> Path:
@@ -922,12 +965,11 @@ def _create_with_new_key(destination: Path, key_path: Path, include_sensitive: b
     key = new_backup_key()
     # 先寫金鑰檔（拒絕覆蓋），避免產生無法還原的備份
     save_new_key_file(key_path, build_key_file(key, backup_file=destination.name))
+    saved = os.lstat(key_path)
     try:
         return create_backup(destination, STORAGE_DIR, encryption_key=key, include_sensitive=include_sensitive, offline=True)
-    except BaseException:
-        # 開始前確認過沒有同名的檔案；剛換上正式檔名就被中斷時，兩個檔案要一起刪除，不可只留下沒有金鑰的備份
-        destination.unlink(missing_ok=True)
-        key_path.unlink(missing_ok=True)
+    except BaseException:  # 沒有完成時 create_backup 不留下備份檔；只刪除自己寫的金鑰
+        backup_outputs.remove_own(key_path, saved)
         raise
 
 
@@ -953,6 +995,10 @@ def main() -> int:
         help="金鑰檔輸出路徑（預設為備份檔同名的 .pbkey）；請與備份檔分開保存",
     )
     create_parser.add_argument(
+        "--overwrite", action="store_true",
+        help="可以取代同名的未加密備份（先完整驗證，新的寫完才取代）；加密備份、金鑰與其他檔案一律不取代",
+    )
+    create_parser.add_argument(
         "--exclude-sensitive", action="store_true",
         help="不包含帳號密碼雜湊、LINE 憑證、ngrok 設定（含 Traffic Policy）與 Cloudflare Tunnel Token",
     )
@@ -972,6 +1018,7 @@ def main() -> int:
             result, key_path = _create_from_cli(
                 args.destination, encrypt=args.encrypt, key_out=args.key_out,
                 include_sensitive=not args.exclude_sensitive, service_stopped=args.service_stopped,
+                overwrite=args.overwrite,
             )
             print(f"備份完成: {result}")
             if key_path is not None:

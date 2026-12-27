@@ -11,7 +11,7 @@ from pathlib import Path
 import httpx2 as httpx
 import pytest
 
-from app import backup, clear_data, config, persistence, storage_lock
+from app import backup, backup_outputs, clear_data, config, persistence, storage_lock
 from app.backup_crypto import new_backup_key
 from app.backup_keys import build_key_file, parse_key_file, save_new_key_file
 from mfa_helpers import BACKEND, run_python
@@ -216,13 +216,322 @@ def _existing(root: Path) -> dict:
 @pytest.mark.parametrize("args", [
     ("old.pbbak", "--encrypt"), ("old.pbbak", "--encrypt", "--key-out", "other.pbkey"), ("old.pbbak",),
     ("new.pbbak", "--encrypt", "--key-out", "old.pbkey"), ("new.pbbak", "--encrypt", "--key-out", "new.pbbak"), (".",),
-], ids=["same-pair", "other-key", "plain-over-encrypted", "existing-key", "key-is-backup", "folder"])
+    ("old.zip",), ("old.zip", "--encrypt"), ("new.pbkey", "--encrypt"), ("new.zip", "--encrypt", "--key-out", "old.zip"),
+], ids=["same-pair", "other-key", "plain-over-encrypted", "existing-key", "key-is-backup", "folder",
+        "plain", "encrypted-over-plain", "key-has-the-same-name", "key-over-plain"])
 def test_existing_backup_and_key_are_never_overwritten(used, args):
     root, env = used
     kept = _existing(root)
     refused = _run(env, *CREATE, *(arg if arg.startswith("--") else root / "out" / arg for arg in args))
     assert refused.returncode == 1 and "錯誤" in refused.stderr
     assert _content(root / "out") == kept
+
+
+# ── 輸出位置（backup_outputs.py）─────────────────────────────
+
+def _damaged_copies(folder: Path) -> list:
+    """看起來像備份、但不能還原的檔案。"""
+    good = (folder / "old.zip").read_bytes()
+    photo = good.index(b"photo-data") if b"photo-data" in good else 200
+    contents = {
+        "cut.zip": good[:-30], "changed.zip": good[:photo] + bytes([good[photo] ^ 1]) + good[photo + 1:],
+        "junk-in-front.zip": b"x" * 10 + good, "empty.zip": b"",
+    }
+    for name, content in contents.items():
+        (folder / name).write_bytes(content)
+    with zipfile.ZipFile(folder / "photos.zip", "w") as archive:  # 別的程式做的 ZIP
+        archive.writestr("holiday.jpg", b"mine")
+    with zipfile.ZipFile(folder / "wrong-hash.zip", "w") as archive:
+        archive.writestr("incoming/a.jpg", b"evil")
+        archive.writestr(backup._MANIFEST_PATH, json.dumps(
+            {"format_version": 1, "files": {"incoming/a.jpg": {"size": 4, "sha256": "0" * 64}}}))
+    return [*contents, "photos.zip", "wrong-hash.zip"]
+
+
+def test_overwrite_only_replaces_a_verified_plain_backup(used):
+    root, env = used
+    _existing(root)
+    out = root / "out"
+    names = [*_damaged_copies(out), "old.pbbak", "old.pbkey", "notes.txt", "key-copy.json"]
+    (out / "notes.txt").write_text("不是備份")
+    (out / "key-copy.json").write_bytes((root / "private" / config.MFA_KEY_FILE_NAME).read_bytes())  # 另外保存的主金鑰
+    kept = _content(out)
+    for name in names:
+        for options in ([], ["--overwrite"]):
+            refused = _run(env, *CREATE, out / name, *options)
+            assert refused.returncode == 1 and "不會覆蓋" in refused.stderr, (name, options, refused)
+            assert _content(out) == kept
+    refused = _run(env, *CREATE, out / "old.zip", "--overwrite", "--encrypt")
+    assert refused.returncode == 1 and "--overwrite" in refused.stderr and _content(out) == kept
+    # 完整的未加密備份可以取代，而且新的可以還原
+    done = _run(env, *CREATE, out / "old.zip", "--overwrite")
+    assert done.returncode == 0, done.stderr
+    after = _content(out)
+    assert after.pop("old.zip") != kept.pop("old.zip") and after == kept
+    photo = root / "storage" / "incoming" / OLD
+    content = photo.read_bytes()
+    photo.unlink()
+    assert _restore(env, out / "old.zip").returncode == 0 and photo.read_bytes() == content
+
+
+def test_overwrite_of_a_name_that_does_not_exist_yet(used):
+    """同一行排程指令，第一次執行也要能用。"""
+    root, env = used
+    for _ in range(2):
+        assert _run(env, *CREATE, root / "daily.zip", "--overwrite").returncode == 0
+        assert OLD in str(zipfile.ZipFile(root / "daily.zip").namelist())
+
+
+RESERVED = {
+    "protected-new": "private/new.zip", "protected-key": f"private/{config.MFA_KEY_FILE_NAME}", "protected": "private",
+    "protected-lock": f"private{config.MFA_CREATION_LOCK_SUFFIX}", "logs": "logs/new.zip", "web-work": "work/new.zip",
+    "password": "password.txt", "tools": "bin/new.zip", "previous": ".storage-pre-restore-1/new.zip",
+    "lock": ".storage.lock", "journal": ".storage.restoring.json", "restore-work": ".storage.restore-work/a/new.zip",
+    "storage": "storage/new.zip", "account": "storage/accounts.json", "dots": "out/../private/new.zip",
+}
+
+
+@pytest.mark.parametrize("name", list(RESERVED.values()), ids=list(RESERVED))
+def test_reserved_places_are_refused_for_backup_and_key(used, name):
+    root, env = used
+    env = {**env, "LOG_DIR": str(root / "logs"), "BACKUP_WORK_DIR": str(root / "work"), "CLOUDFLARED_BIN_DIR": str(root / "bin"),
+           "PB_INITIAL_ADMIN_PASSWORD_FILE": str(root / "password.txt")}
+    (root / "out").mkdir()
+    before = _content(root)
+    for args in ([root / name], [root / name, "--overwrite"], [root / "out" / "n.pbbak", "--encrypt", "--key-out", root / name]):
+        refused = _run(env, *CREATE, *args)
+        assert refused.returncode == 1 and re.search("放在別處|storage 目錄之外", refused.stderr), refused
+        assert _content(root) == before
+
+
+def _link(link: Path, target: Path) -> None:
+    """Windows 用 junction（不需要特別權限），其他系統用符號連結。"""
+    if os.name == "nt":
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], check=True, capture_output=True)
+    else:
+        link.symlink_to(target)
+
+
+def test_links_do_not_lead_around_the_rules(used):
+    root, env = used
+    kept = _existing(root)
+    _link(root / "way", root / "private")
+    _link(root / "other", root / "out")
+    protected = _content(root / "private")
+    for target, message in ((root / "way" / "new.zip", "MFA_SECRETS_DIR"), (root / "way", "是連結"),
+                            (root / "other" / "old.zip", "不會覆蓋")):
+        refused = _run(env, *CREATE, target)
+        assert refused.returncode == 1 and message in refused.stderr, refused
+    refused = _run(env, *CREATE, root / "out" / "x.pbbak", "--encrypt", "--key-out", root / "other" / "x.pbbak")
+    assert refused.returncode == 1 and "同一路徑" in refused.stderr
+    assert _content(root / "private") == protected and _content(root / "out") == kept
+    assert _run(env, *CREATE, root / "other" / "new.zip").returncode == 0  # 經過連結的一般資料夾照樣可用
+    assert (root / "out" / "new.zip").exists()
+
+
+@posix_only
+def test_a_link_as_the_file_name_is_refused(used):
+    root, env = used
+    kept = _existing(root)
+    (root / "daily.zip").symlink_to(root / "out" / "old.zip")
+    (root / "dangling.zip").symlink_to(root / "out" / "nothing.zip")
+    for name in ("daily.zip", "dangling.zip"):
+        refused = _run(env, *CREATE, root / name, "--overwrite")
+        assert refused.returncode == 1 and "是連結" in refused.stderr
+    assert _content(root / "out") == kept and (root / "daily.zip").is_symlink()
+
+
+def test_hard_links_keep_their_content(used):
+    """輪替時以硬連結保留舊備份：取代一個名稱，另一個名稱的內容不變。金鑰的硬連結仍然是金鑰。"""
+    root, env = used
+    kept = _existing(root)
+    os.link(root / "out" / "old.zip", root / "out" / "yesterday.zip")
+    os.link(root / "private" / config.MFA_KEY_FILE_NAME, root / "out" / "linked.zip")
+    try:
+        assert _run(env, *CREATE, root / "out" / "linked.zip", "--overwrite").returncode == 1
+        assert os.path.samefile(root / "out" / "linked.zip", root / "private" / config.MFA_KEY_FILE_NAME)
+    finally:
+        (root / "out" / "linked.zip").unlink()
+    assert _run(env, *CREATE, root / "out" / "old.zip", "--overwrite").returncode == 0
+    assert (root / "out" / "yesterday.zip").read_bytes() == kept["old.zip"] != (root / "out" / "old.zip").read_bytes()
+
+
+def test_names_that_differ_only_in_case(used):
+    root, env = used
+    (root / "out").mkdir()
+    before = _content(root)
+    for name in (".STORAGE.restoring.json", ".Storage.Restore-Work/x.zip"):  # 還不存在的位置，不分大小寫都不能用
+        assert "放在別處" in _run(env, *CREATE, root / name).stderr
+    refused = _run(env, *CREATE, root / "out" / "a.PBKEY", "--encrypt")
+    assert refused.returncode == 1 and "同一路徑" in refused.stderr
+    if (root / "PRIVATE").exists():  # 不分大小寫的磁碟
+        assert "MFA_SECRETS_DIR" in _run(env, *CREATE, root / "PRIVATE" / "x.zip").stderr
+    assert _content(root) == before
+
+
+@pytest.mark.skipif(os.name != "nt", reason="只有 Windows 有裝置名稱與資料流")
+@pytest.mark.parametrize("name", ["nul", "con.zip", "old.zip:hidden", "old.pbkey."])
+def test_windows_special_names(used, name):
+    root, env = used
+    kept = _existing(root)
+    assert _run(env, *CREATE, f"{root}\\out\\{name}").returncode == 1
+    assert _content(root / "out") == kept
+
+
+# 停在已經檢查過輸出位置、正要取得使用權的地方
+WAITING = """
+import sys
+from app import backup, storage_lock
+real = storage_lock._acquire
+def waiting(*args):
+    print('paused', flush=True)
+    sys.stdin.readline()
+    return real(*args)
+storage_lock._acquire = waiting
+sys.argv = ['backup', *{args!r}]
+sys.exit(backup.main())
+"""
+
+
+def _fail(process) -> str:
+    _, errors = process.communicate("\n", timeout=60)
+    assert process.returncode == 1, errors
+    return errors
+
+
+@pytest.mark.parametrize("code", ["waiting", "writing"])
+@pytest.mark.parametrize("change", ["new-file", "key", "replaced", "removed", "same-size"])
+def test_destination_that_changes_before_the_backup_is_finished(used, code, change):
+    """等待使用權，或正在寫入備份時，別人改變了目的地：別人的檔案保留，不當成成功。"""
+    root, env = used
+    _existing(root)
+    out = root / "out"
+    args = {"new-file": ["new.zip"], "key": ["new.pbbak", "--encrypt"]}.get(change, ["old.zip", "--overwrite"])
+    args = ["create", str(out / args[0]), *args[1:]]
+    process = run_python((WAITING if code == "waiting" else PAUSED).format(tool="backup", args=args), env)
+    assert process.stdout.readline().strip() == "paused", process.communicate()
+    target = {"new-file": "new.zip", "key": "new.pbkey"}.get(change, "old.zip")
+    if change == "removed":
+        (out / target).unlink()
+    elif change == "same-size":
+        content = bytearray((out / target).read_bytes())
+        content[-1:] = b"x"
+        content[60:64] = b"xxxx"
+        (out / target).write_bytes(content)
+    else:
+        (out / "theirs").write_bytes(b"someone else")
+        os.replace(out / "theirs", out / target)
+    theirs = {name: data for name, data in _content(out).items() if not name.endswith(".tmp")}
+    if change == "key" and code == "writing":  # 自己寫的金鑰已經被換掉：備份雖然完成，對方的檔案不變
+        process.communicate("\n", timeout=60)
+        assert (out / "new.pbkey").read_bytes() == b"someone else"
+        return
+    if change == "removed" and code == "waiting":  # 開始前就不在了，等於建立新的
+        _finish(process)
+        assert zipfile.ZipFile(out / target).testzip() is None
+        return
+    assert "錯誤" in _fail(process)
+    assert _content(out) == theirs
+
+
+def test_two_backups_to_the_same_name(used, tmp_path):
+    """兩份 storage 各有自己的鎖，可以真正同時備份到同一個檔名：只有一個成功，內容完整。"""
+    root, env = used
+    other = tmp_path / "other"
+    for name in ("storage", "private"):
+        (other / name).mkdir(parents=True, mode=0o700)
+    (other / "storage" / "incoming").mkdir()
+    (other / "storage" / "incoming" / "other.jpg").write_bytes(b"other")
+    second = {**env, "PB_TEST_STORAGE_DIR": str(other / "storage"), "MFA_SECRETS_DIR": str(tmp_path / "none")}
+    for encrypt in ([], ["--encrypt"]):
+        target = root / f"same{len(encrypt)}.zip"
+        processes = [
+            _paused(env, "backup", "create", target, *encrypt, *(["--key-out", root / "k1.pbkey"] if encrypt else [])),
+            _paused(second, "backup", "create", target, *encrypt, *(["--key-out", root / "k2.pbkey"] if encrypt else [])),
+        ]
+        for process in processes:
+            process.stdin.write("\n")
+            process.stdin.flush()
+        results = [process.communicate(timeout=60) for process in processes]
+        codes = [process.returncode for process in processes]
+        assert sorted(codes) == [0, 1], results
+        winner = codes.index(0)
+        photo = [OLD, "other.jpg"][winner]
+        if encrypt:  # 留下的金鑰就是成功那一份的
+            assert [path.name for path in root.glob("k?.pbkey")] == [f"k{winner + 1}.pbkey"]
+            key = parse_key_file((root / f"k{winner + 1}.pbkey").read_bytes())[0]
+            assert backup.inspect_backup(target, key, tmp_path / "w")["photo_count"] >= 1
+        else:
+            with zipfile.ZipFile(target) as archive:
+                assert archive.testzip() is None and f"incoming/{photo}" in archive.namelist()
+    assert not list(root.glob(".same*"))
+
+
+@pytest.mark.parametrize("how", ["killed", "disk-full"])
+def test_failed_overwrite_leaves_the_old_backup_restorable(used, how):
+    root, env = used
+    kept = _existing(root)
+    target = root / "out" / "old.zip"
+    if how == "killed":
+        process = _paused(env, "backup", "create", target, "--overwrite")
+        process.kill()
+        process.communicate(timeout=60)
+    else:
+        process = run_python(DISK_FULL.format(target=str(target), options=["--overwrite"]), env)
+        assert "No space left" in process.communicate(timeout=60)[1]
+        assert _content(root / "out") == kept
+    assert process.returncode != 0 and target.read_bytes() == kept["old.zip"]
+    assert _restore(env, target).returncode == 0 and (root / "storage" / "incoming" / NEW).exists()
+
+
+def test_disk_without_hard_links(tmp_path, monkeypatch):
+    """exFAT 隨身碟：一樣不覆蓋，失敗時不留下占位的空檔案。"""
+    def no_link(*_args, **_options):
+        raise OSError(95, "Operation not supported")
+
+    monkeypatch.setattr(os, "link", no_link)
+    temporary, target = tmp_path / "t.tmp", tmp_path / "b.zip"
+    temporary.write_bytes(b"new")
+    backup_outputs._claim_and_replace(temporary, target)
+    assert target.read_bytes() == b"new" and not temporary.exists()
+    temporary.write_bytes(b"newer")
+    with pytest.raises(ValueError, match="不會覆蓋"):
+        backup_outputs.commit(temporary, target)
+    assert target.read_bytes() == b"new"
+    monkeypatch.setattr(backup_outputs.os, "replace", lambda *_a: (_ for _ in ()).throw(OSError(5, "I/O error")))
+    with pytest.raises(OSError):
+        backup_outputs._claim_and_replace(temporary, tmp_path / "c.zip")
+    assert not (tmp_path / "c.zip").exists()
+
+
+def test_cleanup_only_removes_its_own_file(tmp_path):
+    (tmp_path / "a").write_bytes(b"mine")
+    own = os.lstat(tmp_path / "a")
+    (tmp_path / "b").write_bytes(b"theirs")
+    os.replace(tmp_path / "b", tmp_path / "a")
+    backup_outputs.remove_own(tmp_path / "a", own)
+    assert (tmp_path / "a").read_bytes() == b"theirs"
+    backup_outputs.remove_own(tmp_path / "a", os.lstat(tmp_path / "a"))
+    backup_outputs.remove_own(tmp_path / "a", own)
+    assert not (tmp_path / "a").exists()
+
+
+def test_folder_that_is_swapped_for_a_link_while_writing(tmp_path):
+    for name in ("storage/incoming", "out", "elsewhere"):
+        (tmp_path / name).mkdir(parents=True)
+    (tmp_path / "storage" / "incoming" / "a").write_bytes(b"photo")
+
+    def swap(*_args):
+        if not (tmp_path / "moved").exists():
+            try:
+                (tmp_path / "out").rename(tmp_path / "moved")
+            except PermissionError:  # Windows：裡面有開啟中的檔案時不能改名，本來就換不掉
+                pytest.skip("這個系統不允許在寫入途中更換資料夾")
+            _link(tmp_path / "out", tmp_path / "elsewhere")
+
+    with pytest.raises(ValueError, match="換成別的位置"):
+        backup.create_backup(tmp_path / "out" / "b.zip", tmp_path / "storage", progress=swap)
+    assert not list((tmp_path / "elsewhere").iterdir())
 
 
 def test_output_inside_storage_is_refused_before_anything_is_written(used):
@@ -239,10 +548,10 @@ def test_plain_backup_may_reuse_a_name_but_only_after_it_is_complete(used, monke
     root, env = used
     kept = _existing(root)
     code = PAUSED.replace("return real(*args, **options)", "raise OSError(28, 'No space left on device')")
-    failing = run_python(code.format(tool="backup", args=["create", str(root / "out" / "old.zip")]), env)
+    failing = run_python(code.format(tool="backup", args=["create", str(root / "out" / "old.zip"), "--overwrite"]), env)
     _, errors = failing.communicate("\n", timeout=60)
     assert failing.returncode == 1 and "No space left" in errors and _content(root / "out") == kept
-    assert _run(env, *CREATE, root / "out" / "old.zip").returncode == 0
+    assert _run(env, *CREATE, root / "out" / "old.zip", "--overwrite").returncode == 0
     with zipfile.ZipFile(root / "out" / "old.zip") as archive:
         assert f"incoming/{OLD}" in archive.namelist()
 
@@ -319,14 +628,14 @@ def test_stopped_right_after_the_final_name_removes_both_files(used, monkeypatch
     """備份剛換上正式檔名就被中斷：不可只刪掉金鑰，留下永遠解不開的備份。"""
     root, _ = used
     monkeypatch.setattr(backup, "STORAGE_DIR", root / "storage")
-    real = os.replace
+    real = backup_outputs.commit
 
-    def replace(source, destination):
-        real(source, destination)
-        if str(destination).endswith("new.pbbak"):
-            raise KeyboardInterrupt
+    def commit(*args):
+        real(*args)
+        assert (root / "new.pbbak").exists()
+        raise KeyboardInterrupt
 
-    monkeypatch.setattr(backup.os, "replace", replace)
+    monkeypatch.setattr(backup_outputs, "commit", commit)
     with pytest.raises(KeyboardInterrupt):
         backup._create_with_new_key(root / "new.pbbak", root / "new.pbkey", True)
     assert not list(root.glob("*new.pb*"))

@@ -453,7 +453,8 @@ sudo systemctl start photobooth
 
 - 不加 `--encrypt` 會產生未加密 ZIP，只有 SHA-256 完整性檢查，**不加密也無法驗證來源**。
 - 舊的排程腳本若在服務執行中直接執行 `create`，更新後會失敗，請改成上面的順序。備份期間不要啟動服務：會被拒絕，連續失敗太多次後 systemd 會停止重試。
-- 加密備份不會覆蓋同名的檔案，請每次使用不同的檔名。
+- 備份預設不覆蓋任何既有的檔案，請每次使用不同的檔名，例如 `$(date +%F-%H%M).pbbak`。**以前以固定檔名建立未加密備份的排程，更新後會失敗**：改用不同檔名，或加上 `--overwrite`，它只會取代驗證過的未加密備份。見[輸出位置與覆寫](../docs/backup.md#輸出位置與覆寫)。
+- 不要把備份放在日誌資料夾、受保護資料夾或 `backup_work/`，指令會拒絕。環境變數檔有改變這些位置時，指令要帶上同一個值。
 - `--exclude-sensitive` 不含帳號雜湊與 LINE／ngrok 憑證。
 - 還原會把原 storage 保留在 `/var/lib/photobooth/data/.storage-pre-restore-*`。
 
