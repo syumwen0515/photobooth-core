@@ -201,6 +201,24 @@ def test_login_that_ends_right_after_verification_changes_nothing(house, monkeyp
         assert refused.status_code == 401
 
 
+@pytest.mark.parametrize("provider, scope, key, extra", [
+    ("ngrok", CONNECTIONS, ("POST", "/api/admin/ngrok/token"), {}),
+    ("ngrok", CONNECTIONS, ("POST", "/api/admin/ngrok/domain"), {"domain": "new.example.com"}),
+    ("cloudflare", CONNECTIONS, ("POST", "/api/admin/cloudflare/config"), {"hostname": "new.example.com"}),
+    ("ngrok", None, ("PUT", "/api/admin/ngrok/traffic-policy"), {}),
+    ("cloudflare", None, ("PUT", "/api/admin/system-settings"), {}),
+])
+def test_saving_a_setting_ends_the_tunnel_approval_at_once(house, monkeypatch, provider, scope, key, extra):  # noqa: F811
+    monkeypatch.setattr(tunnels, "_port", 8000)
+    monkeypatch.setattr(tunnels, "_wanted", provider)
+    monkeypatch.setattr(tunnels, "_approval", tunnels._approve(provider, 8000))
+    if scope:
+        grant(house.cookies["pb_session"], scope)
+    done = _call(house, house, scope, key, **extra, **({} if scope else _proof(house, key)))
+    assert done.status_code == 200, done.text
+    assert tunnels._wanted == provider and tunnels._approval is None
+
+
 @pytest.mark.parametrize("scope, key", SCOPED_CASES)
 def test_scoped_operation_after_logout_changes_nothing(house, scope, key):  # noqa: F811
     grant(house.cookies["pb_session"], scope)

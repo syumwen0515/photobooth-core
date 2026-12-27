@@ -29,6 +29,7 @@
         const reason = tunnel.last_error ? t('tunnel.reason', tunnel.last_error) : '';
         const warnings = [];
         if (_tunnelStale) warnings.push(t('tunnel.stale'));
+        if (tunnel.unsaved) warnings.push(t('tunnel.unsaved'));
         if (tunnel.state === 'reconnecting') warnings.push(t('tunnel.reconnecting', label));
         if (tunnel.state === 'retrying') {
             warnings.push(t('tunnel.retrying', label, Math.min(tunnel.attempt + 1, tunnel.max_attempts), tunnel.max_attempts, tunnel.retry_in ?? 0) + reason);

@@ -47,7 +47,9 @@ class TunnelError(RuntimeError):
 _operation_lock = threading.Lock()
 _operation: Optional[str] = None       # "starting" | "stopping"
 _operation_provider: Optional[str] = None
-_approval_lock = threading.Lock()       # 更換與結束啟動授權
+_approval_lock = threading.RLock()      # 更換、結束與儲存啟動授權；在 auth.revocations 之內取得
+_settings_version = 0                   # 通道或存取設定每儲存一次加一：啟動途中改過就不算核准
+_unsaved = False                        # 執行紀錄沒有寫進磁碟，check() 會再試
 _generation = 0                         # 重置或關閉服務時加一：進行中的啟動完成後要自己收掉
 
 _wanted: Optional[str] = None           # 應該執行的通道
@@ -68,8 +70,9 @@ _up_since: Optional[float] = None
 
 def load() -> None:
     """服務啟動時讀取：上次停止服務時通道正在執行，就安排立刻恢復。"""
-    global _wanted, _port, _last_url, _url_changed, _next_retry_at, _approval
+    global _wanted, _port, _last_url, _url_changed, _next_retry_at, _approval, _unsaved
     _reset_retry()
+    _unsaved = False
     _wanted = _port = _last_url = _approval = None
     _url_changed = False
     try:
@@ -97,16 +100,26 @@ def load() -> None:
 
 
 def save() -> None:
+    """寫入執行紀錄。失敗時磁碟上還是舊的紀錄，後台持續警告，check() 會再試到成功。"""
+    global _unsaved
     try:
-        config.TUNNEL_STATE_LEGACY_FILE.unlink(missing_ok=True)  # 含還原舊備份帶回來的
-        if _wanted is None:
-            private_dir.delete_file(config.TUNNEL_STATE_FILE_NAME)
+        config.TUNNEL_STATE_LEGACY_FILE.unlink(missing_ok=True)  # 含還原舊備份帶回來的；留著也不會據此啟動
+    except OSError as exc:
+        logger.warning("⚠ 舊版的外網通道紀錄無法刪除：%s", exc)
+    with _approval_lock:
+        try:
+            if _wanted is None:
+                private_dir.delete_file(config.TUNNEL_STATE_FILE_NAME)
+            else:
+                private_dir.replace_file(config.TUNNEL_STATE_FILE_NAME, json.dumps({
+                    "provider": _wanted, "port": _port, "url": _last_url, "url_changed": _url_changed, "approval": _approval,
+                }).encode("utf-8"), _STATE_LABEL)
+        except (OSError, private_dir.PrivateDirError) as exc:
+            if not _unsaved:
+                logger.warning("⚠ 外網通道的執行紀錄無法儲存，服務重開後的自動恢復可能不正確：%s", exc)
+            _unsaved = True
         else:
-            private_dir.replace_file(config.TUNNEL_STATE_FILE_NAME, json.dumps({
-                "provider": _wanted, "port": _port, "url": _last_url, "url_changed": _url_changed, "approval": _approval,
-            }).encode("utf-8"), _STATE_LABEL)
-    except (OSError, private_dir.PrivateDirError) as exc:
-        logger.warning("⚠ 外網通道的執行紀錄無法儲存，服務重開後的自動恢復可能不正確：%s", exc)
+            _unsaved = False
 
 
 def _startup_port() -> Optional[int]:
@@ -169,6 +182,26 @@ def _end_approval(provider: str, ended: Dict[str, str]) -> None:
         save()
     logger.warning("⚠ %s 的憑證、網域、埠或後台存取設定在啟動之後改變，不會再自動恢復；請由 admin 重新確認", LABELS[provider])
     _audit("tunnel/approval", 200, provider=LABELS[provider], reason="設定改變")
+
+
+def settings_saved() -> None:
+    """通道或存取設定寫入後，在同一個提交點呼叫：和核准時不同就立刻失效。
+
+    只靠 check() 定時比對的話，兩次檢查之間改掉又改回來不會被發現。主機上的指令改設定仍由 check() 處理。
+    """
+    global _settings_version
+    with _approval_lock:
+        _settings_version += 1
+        provider, approval = _wanted, _approval
+        if provider is None or approval is None:
+            return
+        try:
+            approved = _still_approved(approval, provider, _port)
+        except Exception:  # noqa: BLE001 — 無法確認就當作改變了
+            logger.exception("外網通道的設定無法和核准時比對")
+            approved = False
+        if not approved:
+            _end_approval(provider, approval)
 
 
 def _unsafe_reason(port: int) -> Optional[str]:
@@ -288,13 +321,14 @@ def start(provider: str, port: int, permit: Optional[auth.Permit]) -> Optional[s
         with _approval_lock:
             _reset_retry()
             _wanted, _port, _last_url, _url_changed, _up_since = provider, port, url, False, time.monotonic()
-            _approval = approval
+            _approval = approval if version == _settings_version else None
             save()
 
     _begin("starting", provider)
     try:
         auth.commit(permit, lambda: None)
         already_running = _running(provider)
+        version = _settings_version
         approval = _approve(provider, port)  # 啟動途中改了設定時，核准的仍是啟動前的設定
         url = _launch(provider, port)
         try:
@@ -309,11 +343,16 @@ def start(provider: str, port: int, permit: Optional[auth.Permit]) -> Optional[s
 
 
 def stop(provider: str) -> None:
-    """後台按下停止：不再自動恢復。"""
+    """後台按下停止：不再自動恢復。紀錄寫不進磁碟時仍會停止通道，但要讓操作的人知道。"""
     _begin("stopping", provider)
     try:
         _forget_wanted(provider)
         _stop_process(provider)
+        if _unsaved:
+            raise TunnelError(
+                f"{LABELS[provider]} 已停止，但停止的紀錄無法寫入磁碟；在恢復正常之前，服務重開後可能會再次啟動。"
+                "系統會繼續重試，請檢查受保護資料夾與磁碟空間"
+            )
     finally:
         _end()
 
@@ -325,6 +364,8 @@ def _forget_wanted(provider: str) -> None:
             _wanted = _last_url = _approval = None
             _url_changed = False
             _reset_retry()
+            save()
+        elif _unsaved:
             save()
 
 
@@ -357,6 +398,8 @@ def in_use(provider: str) -> bool:
 def check() -> None:
     """背景工作定時呼叫（同步）：確認應該執行的通道還在，不在就依間隔重新啟動。"""
     global _next_retry_at, _attempts, _up_since, _last_error
+    if _unsaved:
+        save()
     provider = _wanted
     if provider is None or _operation_lock.locked():
         return
@@ -397,12 +440,24 @@ def _recover(provider: str) -> None:
         if _wanted != provider or approval is None:
             return
         _attempts += 1
+
+        def approved() -> bool:  # 改掉又改回來時指紋相同，但授權已經換掉或結束
+            return _approval is approval and _still_approved(approval, provider, _port)
+
         try:
             if reason := _unsafe_reason(port):
                 raise TunnelError(f"啟動前的檢查沒有通過：{reason}")
+            if not approved():  # 檢查途中改了設定
+                _end_approval(provider, approval)
+                return
             url = _launch(provider, port)
-            if not _still_approved(approval, provider, _port):  # 啟動途中改了設定
-                _stop_process(provider)
+            confirmed = False
+            try:
+                confirmed = approved()  # 啟動途中改了設定
+            finally:
+                if not confirmed:  # 包含無法確認而拋出例外
+                    _stop_process(provider)
+            if not confirmed:
                 _end_approval(provider, approval)
                 return
         except Exception as error:  # noqa: BLE001 — 任何失敗都要計入重試次數並留下紀錄
@@ -466,6 +521,7 @@ def status() -> Dict[str, Any]:
         "public_base_url": connection_settings.get_public_base_url(),
         "temporary": state in ("running", "reconnecting") and _is_temporary(provider),
         "url_changed": _url_changed,
+        "unsaved": _unsaved,
         "auto_recover": _wanted is not None and _approval is not None,
         "attempt": _attempts,
         "max_attempts": len(config.TUNNEL_RETRY_DELAYS_SECONDS),

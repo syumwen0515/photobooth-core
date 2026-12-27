@@ -155,10 +155,10 @@ def _refuse(exc: photo_deletion.DeletionRefused) -> HTTPException:
 async def _approve_deletion(
     request: Request, permit: auth.Permit, wanted: Optional[List[str]],
 ) -> photo_deletion.Deletion:
-    """提交點：登入仍有效、沒有剛開始的備份，而且沒有超過子帳號的限制，才登記刪除。wanted=None 代表全部。"""
+    """提交點：登入仍有效、沒有剛開始的備份、還原或重置，而且沒有超過子帳號的限制，才登記刪除。wanted=None 代表全部。"""
     try:
         async with web.sensitive_change(permit):
-            storage_jobs.refuse_new_backup(request)
+            storage_jobs.refuse_started_job(request)
             if wanted is None:
                 storage_jobs.stop_confirmed_backup(request)
                 # 不能使用的格式（HEIC 等）也是客人的照片，一起刪除

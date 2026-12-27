@@ -7,7 +7,7 @@ from typing import Any, Callable, Collection, Dict, List, Mapping, Optional
 from fastapi import APIRouter, Cookie, Depends, FastAPI, HTTPException, Request
 from starlette.routing import Mount
 
-from app import app_state, auth, config, request_security, scan_guard, schemas, step_up, web
+from app import app_state, auth, config, request_security, scan_guard, schemas, step_up, tunnels, web
 from app.runtime_settings import ACCESS, PROTECTION, SettingsValidationError
 
 logger = logging.getLogger(__name__)
@@ -85,6 +85,8 @@ async def update_system_settings(
         permit = await _authorize_settings(body, pb_session, verification, check)
         async with web.sensitive_change(permit):
             changed = app_state.runtime_settings.update(body.values, check=check)
+            if changed:
+                tunnels.settings_saved()
     except SettingsValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     app_state.apply_runtime_settings()

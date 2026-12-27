@@ -79,7 +79,7 @@
 
 哪些端點需要、屬於哪一類，見[管理 API 安全分類](admin-api.md)。「每次」的端點在自己的 body 附上 `password` 與 `code`（改密碼是 `current_password` 與 `code`；沒有開啟兩步驟驗證的子帳號不必附 `code`）。`code` 是驗證器目前的 6 位數字，登入或其他操作用過的不能再用，也不接受復原碼。
 
-沒有通過時不會執行，並回 `403`：`{"reason": "step_up_required", "scope": "accounts"}`；`scope` 為 `null` 代表要在這個請求附上密碼與驗證碼。密碼或驗證碼不正確時，`reason` 是 `wrong_password`、`wrong_code`、`used_code` 或 `paused`。
+沒有通過時不會執行，並回 `403`：`{"reason": "step_up_required", "scope": "accounts"}`；沒有 `scope` 代表要在這個請求附上密碼與驗證碼。密碼或驗證碼不正確時，`reason` 是 `wrong_password`、`wrong_code`、`used_code` 或 `paused`。
 
 ## 帳號管理
 | 方法 | 端點 | 說明 |

@@ -66,6 +66,7 @@ async def save_cloudflare_config(
             else:
                 cfg.pop("hostname", None)
             connection_settings.write_cloudflare_config(cfg)
+            tunnels.settings_saved()
     except OSError as e:
         logger.error(f"Cloudflare Tunnel 設定儲存失敗: {e}")
         raise HTTPException(status_code=500, detail="Cloudflare Tunnel 設定儲存失敗")
@@ -86,6 +87,7 @@ async def clear_cloudflare_config(
     try:
         async with web.sensitive_change(permit):
             connection_settings.clear_cloudflare_config()
+            tunnels.settings_saved()
     except OSError as e:
         logger.error(f"Cloudflare Tunnel 憑證清除失敗: {e}")
         raise HTTPException(status_code=500, detail="Cloudflare Tunnel 憑證清除失敗")

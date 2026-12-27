@@ -40,8 +40,16 @@ def stop_confirmed_backup(request: Request) -> None:
         logger.warning("⚠ 確認執行 %s %s，已停止建立中的備份 %s", request.method, request.url.path, job.filename)
 
 
-def refuse_new_backup(request: Request) -> None:
-    """通過備份保護之後才開始建立的備份：管理員還沒確認停止它，不能邊備份邊刪除。"""
+def refuse_started_job(request: Request) -> None:
+    """等待驗證或帳號鎖的期間，別人可能已經開始整體操作；刪除照片在提交點再確認一次。
+
+    上傳與驗證備份不影響照片，也允許同時進行好幾個刪除，所以不用 require_idle()。
+    備份則是管理員還沒確認停止它時拒絕，不能邊備份邊刪除。
+    """
+    if app_state.reset_active:
+        raise HTTPException(status_code=409, detail="系統重置正在進行中，請稍後再試")
+    if app_state.maintenance_active or app_state.restore_jobs.is_restoring():
+        raise HTTPException(status_code=409, detail="正在還原備份，請稍後再試")
     if app_state.backup_jobs.is_running() and not backup_stop_confirmed(request):
         raise HTTPException(status_code=409, detail="備份正在建立中，請稍後再試")
 

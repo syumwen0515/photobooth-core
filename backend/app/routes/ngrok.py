@@ -43,6 +43,7 @@ async def save_ngrok_domain(
     try:
         async with web.sensitive_change(permit):
             connection_settings.save_ngrok_domain(domain)
+            tunnels.settings_saved()
     except auth_errors.HANDLED:
         raise
     except Exception as e:
@@ -64,6 +65,7 @@ async def save_ngrok_token(
     try:
         async with web.sensitive_change(permit):
             connection_settings.save_ngrok_token(request.auth_token.strip())
+            tunnels.settings_saved()
         return {"message": "ngrok Auth Token 已儲存"}
     except auth_errors.HANDLED:
         raise
@@ -84,6 +86,7 @@ async def clear_ngrok_config(
     try:
         async with web.sensitive_change(permit):
             connection_settings.clear_ngrok_config()
+            tunnels.settings_saved()
     except OSError as e:
         logger.error(f"ngrok 憑證清除失敗: {e}")
         raise HTTPException(status_code=500, detail="ngrok 憑證清除失敗")
@@ -144,6 +147,7 @@ async def save_ngrok_traffic_policy(
     try:
         async with web.sensitive_change(permit):
             ngrok_policy.save_policy_text(request.yaml, config.NGROK_TRAFFIC_POLICY_FILE)
+            tunnels.settings_saved()
             app_state.log_redactor.invalidate_secrets()
     except OSError as e:
         logger.error(f"ngrok Traffic Policy 儲存失敗: {e}")

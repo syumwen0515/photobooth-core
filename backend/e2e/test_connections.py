@@ -98,6 +98,8 @@ def test_tunnel_that_will_not_restart_by_itself_says_so(admin):
     admin.screenshot(path="/tmp/tunnel_unapproved.png")
     admin.show("overview", **{**RUNNING, "state": "unapproved", "public_url": None, "auto_recover": False})
     expect(admin.locator("#ovAttention")).to_contain_text("ngrok 沒有執行")
+    admin.refresh(**STOPPED, unsaved=True)
+    expect(admin.locator("#ovAttention")).to_contain_text("對外連線的紀錄無法寫入磁碟")
 
 
 def test_ngrok_settings_are_saved_and_cleared_without_starting(admin):

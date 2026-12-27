@@ -92,6 +92,7 @@ def _reload_state_after_restore() -> List[str]:
     mfa_limits.clear()
     connection_settings.reload_line_bot()
     settings_files.check()
+    tunnels.settings_saved()
     tunnels.save()  # 備份當時的通道狀態不適用於現在：維持還原前正在執行（或沒有執行）的通道
     return warnings
 

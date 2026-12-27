@@ -13,6 +13,8 @@ from app import (
     account_lock, app_state, auth, config, main, photo_deletion, photo_library, photo_stats, pickup_codes, site_settings,
     step_up, thumbnails,
 )
+from app.routes import incoming
+from app.restore_jobs import STATE_RESTORING, STATE_UPLOADING
 from mfa_helpers import fresh_totp, post
 from race_helpers import WAIT, Gate, interrupt
 from test_mfa_login import ADMIN, STAFF, _password, accounts, admin, staff  # noqa: F401
@@ -303,6 +305,28 @@ def test_backup_started_during_verification_stops_the_deletion(admin, library, m
     late = interrupt(gate, lambda: batch(admin, library[:5]),
                      lambda: monkeypatch.setattr(app_state.backup_jobs, "is_running", lambda: True))
     assert late.status_code == 409 and len(left()) == 120
+
+
+@pytest.mark.parametrize("scope", ["單張", "批次", "清空"])
+@pytest.mark.parametrize("job", ["重置", "維護", "還原"])
+def test_reset_or_restore_that_started_first_stops_the_deletion(admin, library, monkeypatch, scope, job):  # noqa: F811
+    """刪除已通過 middleware 與驗證、還沒到提交點時，重置或還原先開始。"""
+    begin = {
+        "重置": lambda: monkeypatch.setattr(app_state, "reset_active", True),
+        "維護": lambda: monkeypatch.setattr(app_state, "maintenance_active", True),
+        "還原": lambda: monkeypatch.setattr(app_state.restore_jobs, "_pending", SimpleNamespace(state=STATE_RESTORING)),
+    }[job]
+    delete = {
+        "單張": lambda: single(admin, library[0]), "批次": lambda: batch(admin, library[:5]),
+        "清空": lambda: _send(admin, "DELETE", ALL, **_proof(admin)),
+    }[scope]
+    late = interrupt(Gate(monkeypatch, incoming, "_approve_deletion"), delete, begin)
+    assert late.status_code == 409 and len(left()) == 120 and consistent()
+
+
+def test_uploading_a_backup_does_not_stop_deletions(admin, library, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(app_state.restore_jobs, "_pending", SimpleNamespace(state=STATE_UPLOADING))
+    assert single(admin, library[0]).status_code == 200
 
 
 # ── 不阻塞服務、不死結 ──

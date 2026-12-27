@@ -299,6 +299,114 @@ def test_changed_settings_end_the_approval_even_when_changed_back(fake, clock, a
     assert len(fake.starts) == 3 and tunnels.status()["state"] == "running"
 
 
+def _disk_error(*_args):
+    raise OSError("磁碟無法寫入")
+
+
+@pytest.mark.parametrize("change", list(CHANGES))
+def test_change_undone_between_two_checks_still_ends_the_approval(fake, clock, monkeypatch, change):
+    """儲存設定的當下就失效，不等下一次定時檢查。"""
+    provider, apply = CHANGES[change]
+    tunnels.start(provider, 8000, None)
+    paths = (config.NGROK_CONFIG_FILE, config.NGROK_TRAFFIC_POLICY_FILE, config.CLOUDFLARE_CONFIG_FILE)
+    saved = {path: path.read_bytes() if path.exists() else None for path in paths}
+    tunnels.settings_saved()  # 儲存了相同的內容：不算改變
+    assert tunnels.status()["auto_recover"] is True
+    with monkeypatch.context() as patch:
+        apply(patch)
+        tunnels.settings_saved()
+    for path, content in saved.items():
+        path.unlink(missing_ok=True) if content is None else path.write_bytes(content)
+    tunnels.settings_saved()
+    restart_service(fake)
+    clock.value += 10_000
+    tunnels.check()
+    assert len(fake.starts) == 1 and tunnels.status()["state"] == "unapproved"
+
+
+@pytest.mark.parametrize("recovering", [False, True], ids=["admin-start", "recovery"])
+def test_change_undone_during_a_start_is_not_approved(fake, clock, recovering):
+    def change_and_undo():
+        for token in ("another-token-value", "ngrok-token-value"):
+            connection_settings.save_ngrok_token(token)
+            tunnels.settings_saved()
+
+    if recovering:
+        tunnels.start("ngrok", 8000, None)
+        restart_service(fake)
+    fake.on_start = change_and_undo
+    if recovering:
+        tunnels.check()
+        assert not fake.running["ngrok"] and tunnels.status()["state"] == "unapproved"
+    else:
+        tunnels.start("ngrok", 8000, None)
+        assert tunnels.status()["auto_recover"] is False
+
+
+def test_settings_that_cannot_be_compared_end_the_approval(fake, monkeypatch):
+    tunnels.start("ngrok", 8000, None)
+    with monkeypatch.context() as patch:
+        patch.setattr(tunnels, "_digest", _disk_error)
+        tunnels.settings_saved()
+    assert tunnels.status()["auto_recover"] is False
+
+
+@pytest.mark.parametrize("provider, api", [("ngrok", NGROK_API), ("cloudflare", CF_API)])
+def test_stop_that_cannot_be_recorded_still_stops_and_says_so(admin, fake, clock, monkeypatch, provider, api):
+    """磁碟上還是舊的紀錄：通道要停、操作的人要知道、後台持續警告，恢復後自動補寫。"""
+    tunnels.start(provider, 8000, None)
+    with monkeypatch.context() as patch:
+        patch.setattr(private_dir, "delete_file", _disk_error)
+        refused = admin.post(f"{api}/stop")
+        assert refused.status_code == 500 and "已停止，但停止的紀錄無法寫入磁碟" in refused.json()["detail"]
+        assert not fake.running[provider] and state_file().exists()
+        tunnels.check()
+        assert admin.get(STATUS).json()["unsaved"] is True
+        assert admin.post(f"{api}/stop").status_code == 500  # 再按一次也不能說成功
+    tunnels.check()
+    assert tunnels.status()["unsaved"] is False and not state_file().exists()
+    restart_service(fake)
+    tunnels.check()
+    assert len(fake.starts) == 1 and tunnels.status()["state"] == "stopped"
+
+
+def test_old_record_that_cannot_be_deleted_does_not_keep_the_approval(fake, clock, monkeypatch):
+    tunnels.start("ngrok", 8000, None)
+    config.TUNNEL_STATE_LEGACY_FILE.mkdir()  # unlink 會失敗
+    try:
+        tunnels.stop("ngrok")
+        assert not state_file().exists() and tunnels.status()["unsaved"] is False
+    finally:
+        config.TUNNEL_STATE_LEGACY_FILE.rmdir()
+
+
+@pytest.mark.parametrize("when", ["before", "after"])
+def test_recovery_that_cannot_confirm_the_approval_leaves_nothing_running(fake, clock, monkeypatch, audits, when):
+    tunnels.start("ngrok", 8000, None)
+    restart_service(fake)
+    real, broken = tunnels._digest, []
+
+    def digest(*args):
+        if broken:
+            raise OSError("讀不到設定")
+        return real(*args)
+
+    monkeypatch.setattr(tunnels, "_digest", digest)
+    if when == "before":
+        monkeypatch.setattr(tunnels, "_unsafe_reason", lambda port: broken.append(1))
+    else:
+        fake.on_start = lambda: broken.append(1)
+    tunnels.check()
+    assert not fake.running["ngrok"] and len(fake.starts) == (1 if when == "before" else 2)
+    assert tunnels.status()["state"] == "retrying" and audits[-1]["status"] == 500
+    broken.clear()
+    monkeypatch.setattr(tunnels, "_unsafe_reason", lambda port: None)
+    fake.on_start = None
+    clock.value += 10_000
+    tunnels.check()
+    assert tunnels.status()["state"] == "running"
+
+
 def test_reconfirming_keeps_the_connection_but_not_with_other_credentials(fake, clock, monkeypatch):
     tunnels.start("ngrok", 8000, None)
     _change_access(monkeypatch)
