@@ -197,7 +197,7 @@ backend/app/
 
 - `storage` 旁邊的 `.storage.lock`（使用權）與 `.storage.restoring.json`（替換途中才有）、`.storage.restore-work/`（還原的暫存，啟動時清空）—— 載入模組時不可建立 `storage` 的資料夾，要等服務取得使用權後由 `config.create_storage_dirs()` 建立
 
-- `LOG_DIR` 的 `tunnel-revoked.json` — 下面的紀錄無法更新時，註明哪一次啟動授權已經結束
+- `LOG_DIR` 的 `tunnel-revoked-*.json`（檔名依受保護資料夾的路徑） — 下面的紀錄無法更新時，註明哪一次啟動授權已經結束
 - 受保護資料夾的 `tunnel-state.json` — admin 核准啟動的通道、當時設定的指紋與上次的網址，由 `tunnels.py` 寫入；不在 `storage/` 內，備份帶不走。舊版的 `storage/tunnel_state.json` 只用來提醒，不會據此啟動
 
 **活動統計：**

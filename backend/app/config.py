@@ -3,6 +3,7 @@
 包含所有系統級配置、常數和環境變數
 """
 
+import hashlib
 import os
 import re
 from pathlib import Path
@@ -269,7 +270,10 @@ CLOUDFLARE_HOSTNAME_INPUT_MAX_LENGTH = 300
 TUNNEL_STATE_FILE_NAME = "tunnel-state.json"
 TUNNEL_STATE_LEGACY_FILE = STORAGE_DIR / "tunnel_state.json"  # 舊版的紀錄：沒有核准的依據，只用來提醒，不會據此啟動
 # 上面的紀錄無法更新時，改在這裡註明哪一次授權已經結束（不在同一個資料夾，也不進備份）
-TUNNEL_REVOKED_FILE = LOG_DIR / "tunnel-revoked.json"
+# 檔名帶有受保護資料夾路徑的雜湊：兩份各自獨立的服務共用 LOG_DIR 時，不會刪掉或蓋掉對方的紀錄
+TUNNEL_REVOKED_FILE = LOG_DIR / (
+    f"tunnel-revoked-{hashlib.sha256(os.path.normcase(MFA_SECRETS_DIR.resolve()).encode()).hexdigest()[:12]}.json"
+)
 TUNNEL_PROBE_TIMEOUT_SECONDS = 3  # 自動恢復前確認本機服務有回應
 TUNNEL_CHECK_INTERVAL_SECONDS = 5  # 多久檢查一次通道是否還在
 # 第幾次重試前等幾秒；全部失敗後停止並在總覽警告（合計約 30 分鐘）

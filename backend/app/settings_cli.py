@@ -29,7 +29,7 @@ import sys
 from pathlib import Path
 from typing import Iterator
 
-from app import account_lock, auth, backup, config, master_key, mfa_accounts, ngrok_policy, private_dir
+from app import account_lock, auth, config, master_key, mfa_accounts, ngrok_policy, private_dir, storage_lock
 from app.config import NGROK_TRAFFIC_POLICY_FILE, SYSTEM_ACCESS_SETTING_KEYS, SYSTEM_SETTING_SPECS, SYSTEM_SETTINGS_FILE
 from app.runtime_settings import RuntimeSettings, SettingsValidationError
 
@@ -41,13 +41,9 @@ def _write_lock() -> Iterator[None]:
     受保護資料夾有問題時照常執行：這些指令是被擋在後台外時的救援方式。
     """
     with account_lock.hold_if_usable():
-        _refuse_unfinished_restore()
+        if storage_lock.restore_journal(config.STORAGE_DIR).exists():
+            raise account_lock.AccountLockError(mfa_accounts.RESTORE_UNFINISHED)
         yield
-
-
-def _refuse_unfinished_restore() -> None:
-    if backup.restore_unfinished():
-        raise account_lock.AccountLockError("上次還原還沒有處理完。請先啟動一次服務，讓它回到完整的資料，再執行這個指令")
 
 
 def _settings() -> RuntimeSettings:
@@ -174,13 +170,6 @@ def main(argv: list[str] | None = None) -> int:
     reset_mfa.add_argument("username", metavar="帳號名稱")
     sub.add_parser("mfa-check", help="檢查主金鑰、資料夾權限與帳號資料（只檢查，不修改）")
     args = parser.parse_args(argv)
-    if args.command == "reset-mfa":
-        try:
-            with _write_lock():  # 還原處理到一半時改帳號，之後退回會把這次修改蓋掉
-                pass
-        except account_lock.AccountLockError as exc:
-            print(f"沒有執行：{exc}", file=sys.stderr)
-            return 1
     if args.command in ("mfa-setup-code", "reset-mfa", "mfa-check"):
         return _mfa_command(args.command, getattr(args, "username", None))
     if args.command == "show":

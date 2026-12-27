@@ -52,6 +52,12 @@ def lock_file(storage_dir: Path) -> Path:
     return storage_dir.with_name(f".{storage_dir.name}{config.STORAGE_LOCK_SUFFIX}")
 
 
+def restore_journal(storage_dir: Path) -> Path:
+    """替換 storage 期間才存在的紀錄；沒有還原在進行時還存在，代表上次中斷後還沒有處理。"""
+    storage_dir = storage_dir.resolve()
+    return storage_dir.with_name(f".{storage_dir.name}{config.RESTORE_JOURNAL_SUFFIX}")
+
+
 def _cannot_confirm(path: Path, reason: str) -> StorageLockError:
     return StorageLockError(
         f"無法確認 storage 是否正在使用，沒有繼續執行：{reason}。鎖檔位置：{path}。"

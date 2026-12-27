@@ -202,6 +202,9 @@ def save() -> None:
             if current:  # 可能已經換成新的，只是最後一步失敗
                 _on_disk |= {current}
             ended = _on_disk - {current}
+            if _wanted is None and not ended:  # 磁碟上沒有任何授權，沒有要改掉的紀錄
+                _unsaved, _save_problem, _revoked = False, None, False
+                return
             _revoked = bool(ended) and _note_revoked(ended)
         else:
             _unsaved, _save_problem, _on_disk, _revoked = False, None, frozenset([current] if current else []), False
@@ -251,7 +254,8 @@ def record_problem() -> Optional[str]:
 
 
 def _stop_is_certain() -> bool:
-    return not _unsaved or _revoked or not _on_disk - {_approval["salt"] if _approval else None}
+    """寫不進原本的位置，但已經確實寫進備用位置。通道執行中時不算：這時要提醒的是它可能不會自動恢復。"""
+    return _revoked and _approval is None
 
 
 def _startup_port() -> Optional[int]:

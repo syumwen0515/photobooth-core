@@ -445,12 +445,27 @@ def test_lost_new_data_with_storage_moved_away_goes_back(host, empty_folder_left
     assert _content(root / "storage") == before
 
 
-@pytest.mark.parametrize("case", ["nothing-left", "new-data-lost", "old-data-split"])
+@pytest.mark.parametrize("case", [
+    "nothing-left", "new-data-lost", "old-data-split", "only-new-data-left", "owner-unclear", "old-item-lost",
+])
 def test_unknown_state_is_left_alone(host, case):
     root, env = host
     previous = root / ".storage-pre-restore-x"
-    if case == "nothing-left":
+    new_dir = root / ".storage.restore-work" / "x"
+    if case in ("nothing-left", "only-new-data-left"):
         (root / "storage").rename(root / "elsewhere")
+        if case == "only-new-data-left":
+            (new_dir / "incoming").mkdir(parents=True)
+            (new_dir / "incoming" / NEW).write_bytes(b"new")
+    elif case == "owner-unclear":  # incoming 是舊的還是備份的？兩個資料夾都沒有另一份
+        new_dir.mkdir(parents=True)
+        (new_dir / "photo_codes.json").write_text("{}")
+        previous.mkdir()
+        (root / "storage" / "index_text.json").rename(previous / "index_text.json")
+    elif case == "old-item-lost":
+        (root / "storage").rename(previous)
+        (previous / "index_text.json").rename(root / "elsewhere")
+        new_dir.mkdir(parents=True)
     elif case == "new-data-lost":
         (root / "storage" / "incoming").rename(root / "elsewhere")
     else:  # 逐項搬移到一半，備份解出來的資料夾被刪除
@@ -460,15 +475,38 @@ def test_unknown_state_is_left_alone(host, case):
     before = _content(root)
     assert "無法自動回到還原前" in _refused_start(env)
     after = _content(root)
-    assert {name: after[name] for name in before} == before and (root / "storage").exists() == (case != "nothing-left")
+    assert {name: after[name] for name in before} == before and (root / "storage").exists() == (
+        case not in ("nothing-left", "only-new-data-left", "old-item-lost"))
 
 
-def test_archive_inside_the_work_folder_is_refused(host):
+@pytest.mark.parametrize("inside", ["archive", "key"])
+def test_files_inside_the_work_folder_are_refused_before_it_is_cleared(host, inside):
     root, env = host
-    (root / ".storage.restore-work").mkdir()
-    (root / "b.zip").rename(root / ".storage.restore-work" / "b.zip")
-    result = _restore(env, root / ".storage.restore-work" / "b.zip")
-    assert result.returncode == 1 and (root / "storage" / "incoming" / OLD).exists()
+    work = root / ".storage.restore-work"
+    work.mkdir()
+    key = new_backup_key()
+    archive = (work if inside == "archive" else root) / "b.pbbak"
+    key_file = (work if inside == "key" else root) / "b.pbkey"
+    # 直接建立在暫存資料夾裡會被拒絕，所以先建立再搬進去
+    backup.create_backup(root / "made.pbbak", root / "source", encryption_key=key)
+    (root / "made.pbbak").rename(archive)
+    key_file.write_bytes(build_key_file(key))
+    kept = archive.read_bytes(), key_file.read_bytes()
+    result = _restore(env, archive, "--key", str(key_file))
+    assert result.returncode == 1 and "暫存資料夾" in result.stderr
+    assert (archive.read_bytes(), key_file.read_bytes()) == kept and (root / "storage" / "incoming" / OLD).exists()
+
+
+def test_backup_is_not_written_into_the_work_folder(host):
+    root, env = host
+    work = root / ".storage.restore-work"
+    for options in ([str(work / "b.zip")], [str(root / "c.pbbak"), "--encrypt", "--key-out", str(work / "c.pbkey")]):
+        result = subprocess.run(
+            [sys.executable, "-m", "app.backup", "create", *options], cwd=BACKEND, env=env,
+            capture_output=True, text=True, encoding="utf-8", timeout=60, check=False,
+        )
+        assert result.returncode == 1 and "暫存資料夾" in result.stderr
+    assert not work.exists() and not (root / "c.pbbak").exists()
 
 
 @pytest.mark.parametrize("private", ["healthy", "missing", "broken"])
@@ -481,14 +519,35 @@ def test_settings_command_does_not_write_into_an_unfinished_restore(host, privat
         (root / "private").write_text("not a folder")
     (root / "storage").rename(root / ".storage-pre-restore-x")
     _journal(root)
-    for command in (["reset-access"], ["reset-mfa", "admin"]):
-        result = run_cli(*command, env=env)
-        assert result.returncode == 1 and "上次還原還沒有處理完" in result.stderr
+    result = run_cli("reset-access", env=env)
+    assert result.returncode == 1 and "上次還原還沒有處理完" in result.stderr
     assert not (root / "storage").exists()
     backup_note = root / ".storage.restoring.json"
     backup_note.unlink()
     (root / ".storage-pre-restore-x").rename(root / "storage")
     assert run_cli("reset-access", env=env).returncode == 0  # 平時不受影響
+
+
+def test_reset_mfa_checks_for_an_unfinished_restore_inside_the_account_lock(host, monkeypatch):
+    """檢查和寫入在同一個鎖裡：等待鎖的期間才開始、又中斷的還原也要擋下。"""
+    root, env = host
+    with _service(env):
+        pass
+    accounts = root / "storage" / config.ACCOUNTS_FILE.name
+    before = accounts.read_bytes()
+    monkeypatch.setattr(config, "STORAGE_DIR", root / "storage")
+    monkeypatch.setattr(config, "MFA_SECRETS_DIR", root / "private")
+    waiting = run_python(
+        "import sys; from app import account_lock, settings_cli\n"
+        "real = account_lock.acquire\n"
+        "def acquire(*args):\n"
+        "    print('waiting', flush=True); sys.stdin.readline(); return real(*args)\n"
+        "account_lock.acquire = acquire\n"
+        "sys.exit(settings_cli.main(['reset-mfa', 'admin']))", env)
+    assert waiting.stdout.readline().strip() == "waiting"
+    _journal(root)
+    _, stderr = waiting.communicate("\n", timeout=60)
+    assert waiting.returncode == 1 and "上次還原還沒有處理完" in stderr and accounts.read_bytes() == before
 
 
 def test_settings_command_waits_for_a_restore_on_a_new_host(host):
@@ -657,7 +716,11 @@ def test_web_restore_on_a_real_server_keeps_the_lock_and_the_accounts(host, monk
     assert len(list(root.glob(".storage-pre-restore-*"))) == 1 and not (root / ".storage.restoring.json").exists()
 
 
-@pytest.mark.parametrize("step", ["restore", "reload"])
+def _fails(*_args, **_options):
+    raise RuntimeError("讀不出來")
+
+
+@pytest.mark.parametrize("step", ["restore", "accounts", "settings", "codes"])
 def test_restore_that_cannot_go_back_stays_in_maintenance(monkeypatch, tmp_path, step):
     """無法回到還原前，或已經替換卻不能重新載入時，不可重新開放網站，也不可建立空的資料夾。"""
     import asyncio
@@ -672,10 +735,48 @@ def test_restore_that_cannot_go_back_stays_in_maintenance(monkeypatch, tmp_path,
         monkeypatch.setattr(backup, "restore_backup", broken)
     else:
         monkeypatch.setattr(backup, "restore_backup", lambda *_args, **_options: tmp_path)
-        monkeypatch.setattr(restore_flow, "_load_accounts", lambda: 1 / 0)
-    monkeypatch.setattr(config, "create_storage_dirs", lambda: created.append(1))
+        monkeypatch.setattr(auth, "init", _fails if step == "accounts" else lambda _path: None)
+        if step == "settings":
+            monkeypatch.setattr(app_state.runtime_settings, "load", _fails)
+        monkeypatch.setattr(restore_flow.pickup_codes, "load_photo_codes", _fails)
+    monkeypatch.setattr(config, "create_storage_dirs", lambda: created.append(1) if step in ("restore", "accounts") else None)
     monkeypatch.setattr(lifecycle, "start_incoming_watcher", lambda loop: created.append(2))
     monkeypatch.setattr(app_state.restore_jobs, "finish", lambda _pending, result: results.append(result))
     asyncio.run(restore_flow.run_restore(SimpleNamespace(path=tmp_path / "x", filename="x"), b"", "admin"))
     assert app_state.maintenance_active is True and created == []
     assert results[0]["state"] != "done" and "維護模式" in results[0]["error"]
+
+
+def test_cancelled_restore_waits_for_the_swap_and_stays_in_maintenance(monkeypatch, tmp_path):
+    """服務關閉時取消還原：替換資料的執行緒還沒結束之前，不可解除維護模式、重啟監聽或宣告結束。"""
+    import asyncio
+    from types import SimpleNamespace
+
+    started, release = threading.Event(), threading.Event()
+    events = []
+
+    def replacing(*_args, **_options):
+        started.set()
+        assert release.wait(20)
+        events.append("replaced")
+        return tmp_path
+
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        task = loop.create_task(restore_flow.run_restore(SimpleNamespace(path=tmp_path / "x", filename="x"), b"", "admin"))
+        assert await loop.run_in_executor(None, started.wait, 20)
+        for _ in range(2):  # 重複取消也一樣
+            task.cancel()
+            await asyncio.sleep(0.05)
+        assert not task.done() and events == [] and app_state.maintenance_active
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    monkeypatch.setattr(app_state, "maintenance_active", False)
+    monkeypatch.setattr(backup, "restore_backup", replacing)
+    monkeypatch.setattr(config, "create_storage_dirs", lambda: events.append("dirs"))
+    monkeypatch.setattr(lifecycle, "start_incoming_watcher", lambda _loop: events.append("watcher"))
+    monkeypatch.setattr(app_state.restore_jobs, "finish", lambda _pending, _result: events.append("settled"))
+    asyncio.run(scenario())
+    assert events == ["replaced", "settled"] and app_state.maintenance_active is True

@@ -1,6 +1,7 @@
 """後台還原：維護模式、替換 storage 後重新載入狀態。"""
 
 import asyncio
+import contextlib
 import functools
 import logging
 import time
@@ -45,18 +46,24 @@ def _ensure_storage_dirs() -> None:
     config.create_storage_dirs()
 
 
-def _load_accounts() -> List[str]:
-    """補齊舊備份缺少的帳號欄位。會等待帳號鎖，也可能需要計算密碼雜湊，不可在事件迴圈中直接呼叫。"""
+async def _finish_even_if_cancelled(future: "asyncio.Future[Any]") -> Any:
+    """取消不會停止已經在替換資料的執行緒：等它有結果才往下走，否則會在替換途中恢復服務。"""
     try:
-        auth.init(config.ACCOUNTS_FILE)
-    except Exception as exc:  # noqa: BLE001
-        logger.exception("帳號資料載入失敗")
-        return [f"帳號資料載入失敗: {errors.public_error(exc)}"]
-    return []
+        return await asyncio.shield(future)
+    except asyncio.CancelledError:
+        while not future.done():
+            with contextlib.suppress(asyncio.CancelledError):
+                await asyncio.wait([future])
+        if not future.cancelled():
+            future.exception()  # 已經取得，避免日誌出現沒有人處理的例外
+        raise
 
 
 def _reload_state_after_restore() -> List[str]:
-    """storage 被替換後，重新載入所有記憶體快取與設定（帳號另由 _load_accounts 載入）；回傳非致命警告。"""
+    """storage 被替換後，重新載入所有記憶體快取與設定（帳號另由 auth.init 載入）；回傳非致命警告。
+
+    存取限制或取件碼不能載入時拋出例外，和服務啟動時一樣不可繼續：會用錯的限制，或重新指派取件碼。
+    """
     warnings: List[str] = []
     _ensure_storage_dirs()
     persistence.clear_damaged()
@@ -66,19 +73,12 @@ def _reload_state_after_restore() -> List[str]:
     app_state.log_redactor.invalidate_secrets()
     photo_library.gallery_list_cache.clear()
     realtime.photo_announcer.clear()
-    try:
-        app_state.runtime_settings.load()
-        app_state.apply_runtime_settings()
-    except Exception as exc:  # noqa: BLE001
-        logger.exception("系統參數載入失敗")
-        warnings.append(f"系統參數載入失敗: {errors.public_error(exc)}")
+    app_state.runtime_settings.load()
+    app_state.apply_runtime_settings()
     pickup_codes.code_by_file.clear()
     pickup_codes.code_to_file.clear()
-    try:
-        pickup_codes.load_photo_codes()
-        photo_library.take_in_existing()
-    except RuntimeError as exc:
-        warnings.append(str(exc))
+    pickup_codes.load_photo_codes()
+    photo_library.take_in_existing()
     try:
         thumbnails.sync_wm_font_cache()
     except Exception as exc:  # noqa: BLE001
@@ -171,13 +171,19 @@ async def run_restore(pending, encryption_key: bytes, username: str, request: Op
         previous_access = _current_access_settings()
         previous_ngrok = (connection_settings.load_ngrok_domain(), connection_settings.load_ngrok_token())
         previous_cloudflare = connection_settings.cloudflare_settings()
-        previous = await loop.run_in_executor(None, functools.partial(
+        replacing = loop.run_in_executor(None, functools.partial(
             backup.restore_backup, pending.path, config.STORAGE_DIR,
             encryption_key=encryption_key, require_encrypted=True,
         ))
+        try:
+            previous = await _finish_even_if_cancelled(replacing)
+        except asyncio.CancelledError:
+            storage_uncertain = True  # 服務正在關閉；資料可能已經替換，但還沒有重新載入
+            raise
         storage_uncertain = True  # 已經替換，重新載入之前不可恢復服務
-        result["warnings"] = await loop.run_in_executor(None, _load_accounts)
-        result["warnings"] += _reload_state_after_restore()
+        # 補齊舊備份缺少的帳號欄位：會等待帳號鎖，也可能需要計算密碼雜湊
+        await _finish_even_if_cancelled(loop.run_in_executor(None, auth.init, config.ACCOUNTS_FILE))
+        result["warnings"] = _reload_state_after_restore()
         storage_uncertain = False
         if problem := backup.journal_problem(config.STORAGE_DIR):
             result["warnings"].append(problem)
@@ -202,7 +208,10 @@ async def run_restore(pending, encryption_key: bytes, username: str, request: Op
         logger.critical("✗ 備份還原失敗，而且無法回到還原前，網站維持在維護模式：%s", exc)
     except Exception as exc:  # noqa: BLE001 — 還沒有替換時 storage 維持原狀，錯誤回報後台
         if storage_uncertain:  # 記憶體裡還是還原前的取件碼與設定，繼續服務會蓋掉還原的資料
-            result["error"] = "資料已經還原，但重新載入失敗。網站維持在維護模式，請重新啟動服務"
+            result["error"] = (
+                f"資料已經還原，但重新載入失敗（{errors.public_error(exc)}）。網站維持在維護模式，請重新啟動服務；"
+                "仍然不能啟動時，停止服務後用指令列還原另一份備份"
+            )
             logger.critical("✗ 資料已經還原，但重新載入失敗，網站維持在維護模式", exc_info=True)
             return
         result["error"] = errors.public_error(exc) if isinstance(exc, (ValueError, OSError)) else "還原失敗"

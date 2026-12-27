@@ -75,6 +75,8 @@ def test_stop_that_cannot_be_recorded_anywhere_never_claims_to_be_final(admin, f
         restart_service(fake)
         tunnels.check()
         assert len(fake.starts) == 1 and "唯讀" in tunnels.status()["last_error"]
+        # 沒有寫進備用位置，畫面不可說重開後不會啟動
+        assert tunnels.status()["unsaved"] and not tunnels.status()["record_certain"]
 
 
 def test_known_limit_disk_that_recovers_only_after_the_restart(fake, clock, monkeypatch):  # noqa: F811
@@ -236,6 +238,17 @@ def test_start_whose_record_may_have_been_written_is_ended_by_stop(admin, fake, 
 
 def _broken_sync(_directory):
     raise OSError(errno.EIO, "I/O error")
+
+
+def test_services_sharing_a_log_folder_have_their_own_note(tmp_path):
+    names = set()
+    for name in ("a", "b", "a"):
+        process = run_python("from app import config; print(config.TUNNEL_REVOKED_FILE)", {
+            **os.environ, "LOG_DIR": str(tmp_path / "logs"), "MFA_SECRETS_DIR": str(tmp_path / name),
+            "PB_TEST_STORAGE_DIR": str(tmp_path / f"storage-{name}"),
+        })
+        names.add(process.communicate(timeout=60)[0].strip())
+    assert len(names) == 2 and all(str(tmp_path / "logs") in name for name in names)
 
 
 def test_note_holds_no_credentials(fake, monkeypatch):  # noqa: F811

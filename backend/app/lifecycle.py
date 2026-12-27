@@ -188,7 +188,7 @@ def _require_single_worker() -> None:
     """uvicorn 開了多個 worker 時，每一個都拒絕啟動，不會有一個留下來服務；uvicorn 主程序看到啟動失敗就會結束。
 
     看的是 uvicorn 實際採用的設定（包含 --workers、WEB_CONCURRENCY 與程式指定的），不是命令列文字。
-    其他伺服器或重複啟動由 storage 的使用權擋下。
+    同一個程序裡任何一份多 worker 的設定都算，包含建立後沒有使用的；寧可誤擋，也不漏掉。其他伺服器或重複啟動由 storage 的使用權擋下。
     """
     workers = max((item.workers for item in gc.get_objects() if type(item) is UvicornConfig and not item.reload), default=1)
     if workers > 1:
