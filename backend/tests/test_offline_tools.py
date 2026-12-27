@@ -107,6 +107,21 @@ def test_everything_else_is_refused_while_a_tool_works(used, first):
         assert httpx.get(f"{url}/health/ready").status_code == 200
 
 
+@pytest.mark.parametrize("tool", ["backup", "clear"])
+def test_server_commands_do_not_write_while_a_tool_works(used, tool):
+    """可以和服務同時執行的指令，也不能在備份或清除途中改變資料。"""
+    root, env = used
+    before = _content(root / "storage")
+    process = _start(tool, root, env)
+    try:
+        for command in (("reset-access",), ("reset", "pickup_fail_limit"), ("repair",)):
+            refused = _run(env, "app.settings_cli", *command)
+            assert refused.returncode == 1, (command, refused)
+            assert _content(root / "storage") == before
+    finally:
+        _finish(process)
+
+
 def test_tools_are_refused_while_the_service_runs(host):  # noqa: F811
     root, env = host
     with _service(env):
