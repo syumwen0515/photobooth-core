@@ -272,9 +272,9 @@ TUNNEL_STATE_LABEL = "外網通道的執行紀錄"
 TUNNEL_STATE_LEGACY_FILE = STORAGE_DIR / "tunnel_state.json"  # 舊版的紀錄：沒有核准的依據，只用來提醒，不會據此啟動
 # 上面的紀錄無法更新時，改在這裡註明哪一次授權已經結束（不在同一個資料夾，也不進備份）
 # 檔名帶有受保護資料夾路徑的雜湊：兩份各自獨立的服務共用 LOG_DIR 時，不會刪掉或蓋掉對方的紀錄
-TUNNEL_REVOKED_FILE = LOG_DIR / (
-    f"tunnel-revoked-{hashlib.sha256(os.path.normcase(MFA_SECRETS_DIR.resolve()).encode()).hexdigest()[:12]}.json"
-)
+_SECRETS_DIR_TAG = hashlib.sha256(os.path.normcase(MFA_SECRETS_DIR.resolve()).encode()).hexdigest()[:12]
+TUNNEL_REVOKED_FILE = LOG_DIR / f"tunnel-revoked-{_SECRETS_DIR_TAG}.json"
+TUNNEL_PROCESS_FILE = LOG_DIR / f"tunnel-process-{_SECRETS_DIR_TAG}.json"  # 同上：改記執行中的通道程序，服務當掉後才找得到並結束它
 TUNNEL_PROBE_TIMEOUT_SECONDS = 3  # 自動恢復前確認本機服務有回應
 TUNNEL_CHECK_INTERVAL_SECONDS = 5  # 多久檢查一次通道是否還在
 # 第幾次重試前等幾秒；全部失敗後停止並在總覽警告（合計約 30 分鐘）

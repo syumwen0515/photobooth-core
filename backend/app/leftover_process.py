@@ -4,12 +4,15 @@
 中間編號被別的程式拿去用時也不會誤傷。確定已經不在和無法確認是兩回事，無法確認時不可當成已經結束。
 """
 
+import json
 import os
 import select
 import signal
 import time
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
+
+from app import config, event_mode, private_dir
 
 if os.name == "nt":
     import ctypes
@@ -32,6 +35,7 @@ GONE = "gone"        # 已經不在執行，或這個編號已經是別的程式
 ENDED = "ended"      # 還在執行，已經結束它
 FAILED = "failed"    # 確定還在執行，但結束不了
 UNKNOWN = "unknown"  # 無法確認是否還在執行
+WARNING = "上次的通道程序沒有確定結束，可能仍然對外開放；請在主機上結束 ngrok 或 cloudflared"
 
 _WAIT_SECONDS = 5
 
@@ -175,3 +179,45 @@ def end(record: Any) -> str:
         return (_end_windows if os.name == "nt" else _end_linux)(record["pid"], record["started"])
     except OSError:
         return UNKNOWN
+
+
+# ── 通道的紀錄 ──────────────────────────────────────────────
+
+def end_ours(record: Any) -> str:
+    """同 end()，但紀錄是從別份安裝複製過來的（或無法確認）時，不可結束那個程序：它可能正在服務別人。"""
+    if record is None:
+        return GONE
+    owner = record.get("owner") if isinstance(record, dict) else None
+    if owner is None or owner != event_mode.installation():
+        return GONE if is_gone(record) else UNKNOWN
+    return end(record)
+
+
+def recorded(state: Dict[str, Any]) -> List[Any]:
+    """執行紀錄（TUNNEL_STATE_FILE_NAME）裡的通道程序。"""
+    others = state.get("leftovers")
+    return [*(others if isinstance(others, list) else [others]), state.get("process")]
+
+
+def noted() -> List[Any]:
+    """執行紀錄寫不進去時記在 LOG_DIR 的通道程序。讀不出來時是一筆無法確認的紀錄。"""
+    try:
+        records = json.loads(config.TUNNEL_PROCESS_FILE.read_bytes())
+        return records if isinstance(records, list) else [records]
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError, RecursionError):
+        return [{}]
+
+
+def end_all() -> bool:
+    """服務沒有執行時，由清除資料的指令在刪除紀錄之前呼叫；回傳是否都已經結束。"""
+    records = noted()
+    raw = private_dir.read_file(config.TUNNEL_STATE_FILE_NAME, config.TUNNEL_STATE_LABEL) if private_dir.exists() else None
+    try:
+        state = json.loads(raw or b"null")
+    except (ValueError, RecursionError):  # 內容損壞：沒有編號可以找
+        state = None
+    if isinstance(state, dict):
+        records += recorded(state)
+    return all([end_ours(record) in (GONE, ENDED) for record in records])

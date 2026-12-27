@@ -41,6 +41,8 @@ def _require_tunnel_record() -> None:
     """憑證可能來自環境變數，清除設定不代表通道不會再啟動：停止的紀錄沒有寫入就不能回報成功。"""
     if problem := tunnels.record_problem():
         raise ValueError(f"通道已停止，但{problem}")
+    if problem := tunnels.leftover_problem():
+        raise ValueError(problem)
 
 
 def _reset_ngrok() -> str:

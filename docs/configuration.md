@@ -40,7 +40,7 @@ Windows 請照樣保留引號，否則數字後面會多一個空格。ngrok 會
 | `LINE_CHANNEL_ACCESS_TOKEN` | — | LINE Channel Access Token（同上，兩個都設定才生效）|
 | `LOG_LEVEL` | `INFO` | 日誌等級：`DEBUG` / `INFO` / `WARNING` / `ERROR`（後台可調） |
 | `LOG_FILE_ENABLED` | `true` | 是否另寫日誌檔供後台「系統 → 系統日誌」檢視；`false` 時只輸出到終端機／journald |
-| `LOG_DIR` | `backend/logs` | 日誌檔目錄（服務帳號需可寫；放在 storage 以外）。裡面有 `tunnel-revoked-*.json` 時不要刪除，也不要更換目錄：它代表已停止的通道還沒能記到原本的位置，處理完會自動刪除 |
+| `LOG_DIR` | `backend/logs` | 日誌檔目錄（服務帳號需可寫；放在 storage 以外）。裡面有 `tunnel-revoked-*.json` 或 `tunnel-process-*.json` 時不要刪除，也不要更換目錄：它代表通道的停止紀錄或程序編號還沒能記到原本的位置，處理完會自動刪除 |
 | `LOG_FILE_MAX_BYTES` | `2097152`（2 MiB） | 單一日誌檔上限，超過即輪替（至少 64 KiB） |
 | `LOG_FILE_BACKUP_COUNT` | `5` | 保留的舊日誌檔份數（1–20） |
 | `AUDIT_LOG_MAX_BYTES` | `2097152`（2 MiB） | 後台操作紀錄 `LOG_DIR/audit.log` 單檔上限，超過即輪替（至少 64 KiB） |

@@ -73,6 +73,12 @@ def _place(*folders: Path) -> Optional[str]:
         return None
 
 
+def installation() -> Optional[str]:
+    """這台主機上的這份安裝的代號，不透露路徑：通道程序的紀錄被複製到別份安裝時，不可去結束別人的程序。"""
+    current = _place(config.MFA_SECRETS_DIR)
+    return hashlib.sha256(current.encode("utf-8")).hexdigest() if current else None
+
+
 def host() -> Optional[str]:
     """這台主機上的這份安裝；無法辨識時是 None。
 

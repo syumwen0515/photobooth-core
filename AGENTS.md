@@ -148,7 +148,7 @@ backend/app/
 ├── settings_cli.py  ← 伺服器上查看／重設系統參數（被擋在後台外時 reset-access）
 ├── tunnels.py       ← ngrok 與 Cloudflare 共用的啟動／停止、重開後恢復、中斷重試與狀態（只從這裡操作通道）
 ├── event_mode.py    ← 活動模式與正常結束紀錄的格式與查核（何時採用由 tunnels.py 決定）
-├── leftover_process.py ← 辨認並結束服務當掉後還在執行的通道程序（編號加啟動時間）
+├── leftover_process.py ← 辨認並結束服務當掉後還在執行的通道程序（編號加啟動時間，只處理這份安裝的）
 ├── ngrok_manager.py ← pyngrok 隧道生命週期（含 Traffic Policy 即時更新、程序存活檢查）
 ├── ngrok_policy.py  ← 後台編輯的 ngrok Traffic Policy YAML：驗證、儲存、範本
 ├── cloudflared_manager.py ← Cloudflare Tunnel：cloudflared 子程序、輸出解析（網址／ingress）、下載驗證
@@ -203,6 +203,7 @@ backend/app/
 - `storage` 旁邊的 `.storage.lock`（使用權）與 `.storage.restoring.json`（替換途中才有）、`.storage.restore-work/`（還原的暫存，啟動時清空）—— 載入模組時不可建立 `storage` 的資料夾，要等服務取得使用權後由 `config.create_storage_dirs()` 建立
 
 - `LOG_DIR` 的 `tunnel-revoked-*.json`（檔名依受保護資料夾的路徑） — 下面的紀錄無法更新時，註明哪一次啟動授權已經結束、活動模式已經結束，或正常結束的紀錄已經用過
+- `LOG_DIR` 的 `tunnel-process-*.json` — 下面的紀錄無法更新時，記下執行中的通道程序，服務當掉後才找得到並結束它
 - 受保護資料夾的 `tunnel-state.json` — admin 核准啟動的通道、當時設定的指紋、上次的網址、活動模式、正常結束紀錄與通道程序的編號，由 `tunnels.py` 寫入；不在 `storage/` 內，備份帶不走。舊版的 `storage/tunnel_state.json` 只用來提醒，不會據此啟動
 
 **活動統計：**

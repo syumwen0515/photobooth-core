@@ -17,7 +17,9 @@ import sys
 from pathlib import Path
 from typing import Callable, List, Tuple
 
-from app import account_lock, auth, backup, config, mfa_accounts, persistence, private_dir, settings_record, storage_lock
+from app import (
+    account_lock, auth, backup, config, leftover_process, mfa_accounts, persistence, private_dir, settings_record, storage_lock,
+)
 
 CLEARED, FAILED, CANCELLED = 0, 1, 3  # first_run_setup.bat 依結束代碼顯示結果
 
@@ -89,6 +91,9 @@ def _unlink(path: Path) -> None:
 
 
 def _cancel_tunnel_approval() -> None:
+    if not leftover_process.end_all():  # 紀錄刪掉之後就找不到它了
+        raise OSError(leftover_process.WARNING)
+    config.TUNNEL_PROCESS_FILE.unlink(missing_ok=True)
     if private_dir.exists():
         private_dir.delete_file(config.TUNNEL_STATE_FILE_NAME)
     config.TUNNEL_REVOKED_FILE.unlink(missing_ok=True)  # 註明的是上面那份授權，已經沒有作用

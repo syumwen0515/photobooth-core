@@ -11,7 +11,10 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from app import app_state, auth, backup, config, connection_settings, event_mode, leftover_process, main, restore_flow, tunnels
+from app import (
+    app_state, auth, backup, clear_data, config, connection_settings, event_mode, leftover_process, main, restore_flow, tunnels,
+)
+from app.routes import reset
 from mfa_helpers import next_code, operator_session, run_python
 from race_helpers import Gate, interrupt
 from test_tunnel_records import _break_everything, _break_folder, _no_revoked_note, restart_service_without_saving as crash  # noqa: F401
@@ -27,6 +30,7 @@ PASSWORD = "operator-password"
 def _no_notice():
     yield
     (config.MFA_SECRETS_DIR / config.TUNNEL_POLICY_NOTICE_FILE_NAME).unlink(missing_ok=True)
+    config.TUNNEL_PROCESS_FILE.unlink(missing_ok=True)
 
 
 @pytest.fixture
@@ -801,7 +805,7 @@ def test_another_program_with_the_same_number_is_not_touched(fake, clock, monkey
 
 def test_leftover_that_cannot_be_ended_is_reported(running, monkeypatch, audits):
     monkeypatch.setattr(leftover_process, "end", lambda _known: leftover_process.FAILED)
-    write_state(json.dumps({**record(), "process": {"pid": 12345, "started": "x"}, "leftovers": []}))
+    write_state(json.dumps({**record(), "process": {**record()["process"], "pid": 12345}}))
     crash(running)
     assert tunnels.status()["leftover"] is True
     assert (audits[0]["action"], audits[0]["status"]) == ("結束上次留下的通道程序", 500)
@@ -904,12 +908,161 @@ def test_stop_keeps_the_record_until_the_process_is_gone(running, monkeypatch, c
     tunnels.start("ngrok", 8000, None)
     with monkeypatch.context() as patch:
         patch.setattr(leftover_process, "end", lambda one: leftover_process.FAILED if one else leftover_process.GONE)
-        tunnels.stop("ngrok")
+        for _ in range(2):  # 再按一次也不能說成功
+            with pytest.raises(tunnels.TunnelError, match="無法確認 ngrok 已經停止"):
+                tunnels.stop("ngrok")
         assert tunnels.status()["leftover"] is True and record()["leftovers"][0]["pid"] == child.pid
+        assert record()["approval"] is None
         crash(running)
         assert tunnels.status()["leftover"] is True and tunnels.status()["state"] == "stopped"
     crash(running)
     assert child.wait(timeout=10) is not None and not state_file().exists()
+
+
+def _disk_full_after_the_launch(patch, fake, broken):
+    """啟動前寫得進去，通道啟動之後才開始失敗。"""
+    fake.on_start = lambda: broken(patch, errno.ENOSPC)
+
+
+@pytest.mark.parametrize("how", ["start", "recover"])
+def test_process_is_found_after_a_crash_when_only_the_backup_place_works(event, clock, monkeypatch, child, how):
+    monkeypatch.setattr(tunnels.ngrok_manager, "process_id", lambda: child.pid)
+    if how == "recover":
+        crash(event)
+    else:
+        tunnels.stop("ngrok")
+    with monkeypatch.context() as patch:
+        _disk_full_after_the_launch(patch, event, _break_folder)
+        tunnels.check() if how == "recover" else tunnels.start("ngrok", 8000, None)
+        assert event.running["ngrok"] and tunnels.status()["unsaved"] and config.TUNNEL_PROCESS_FILE.exists()
+    event.on_start = None
+    crash(event)
+    assert child.wait(timeout=10) is not None and tunnels.status()["leftover"] is False
+    if how == "start":
+        assert not recovered(event)
+    tunnels.save()
+    assert not config.TUNNEL_PROCESS_FILE.exists()
+
+
+@pytest.mark.parametrize("how", ["start", "recover"])
+def test_tunnel_whose_process_cannot_be_recorded_is_stopped(event, clock, monkeypatch, child, audits, how):
+    """兩個位置都記不下程序：服務當掉後找不到它，所以不能讓它繼續對外開放。"""
+    monkeypatch.setattr(tunnels.ngrok_manager, "process_id", lambda: child.pid)
+    if how == "recover":
+        crash(event)
+    else:
+        tunnels.stop("ngrok")
+    with monkeypatch.context() as patch:
+        _disk_full_after_the_launch(patch, event, _break_everything)
+        if how == "recover":
+            tunnels.check()
+            assert "程序編號無法寫入" in tunnels.status()["last_error"] and tunnels.status()["state"] == "retrying"
+        else:
+            with pytest.raises(tunnels.TunnelError, match="程序編號無法寫入"):
+                tunnels.start("ngrok", 8000, None)
+            assert tunnels.status()["state"] == "stopped"
+        assert not event.running["ngrok"] and child.wait(timeout=10) is not None
+
+
+def test_confirming_a_running_tunnel_does_not_stop_it_when_the_disk_fails(running, monkeypatch):
+    """程序編號早就記在磁碟上了。"""
+    with monkeypatch.context() as patch:
+        _break_everything(patch)
+        tunnels.start("ngrok", 8000, None)
+        assert running.running["ngrok"] and tunnels.status()["unsaved"]
+
+
+@pytest.mark.parametrize("how", ["ended", "expired"])
+def test_event_mode_that_ends_right_before_the_recovery_is_recorded(event, clock, monkeypatch, how):
+    """啟動後的檢查已經通過，取得鎖之前活動模式結束：這次恢復不算數。"""
+    crash(event)
+    real, calls = tunnels._still_approved, []
+
+    def approved(*arguments):
+        calls.append(1)
+        result = real(*arguments)
+        if len(calls) == 4:  # 檢查開始、啟動之前、啟動之後、鎖裡面
+            tunnels.end_event_mode() if how == "ended" else later(clock, 9 * HOUR)
+        return result
+
+    monkeypatch.setattr(tunnels, "_still_approved", approved)
+    tunnels.check()
+    assert len(calls) == 4 and not event.running["ngrok"] and tunnels.status()["blocked"] == "crashed"
+
+
+def test_no_automatic_restart_while_an_older_process_may_still_run(running, clock, monkeypatch, child):
+    """上次的程序結束不了，admin 自己啟動了新的；新的中斷之後，不可由背景工作再開一個。"""
+    monkeypatch.setattr(tunnels.ngrok_manager, "process_id", lambda: child.pid)
+    tunnels.start("ngrok", 8000, None)
+    monkeypatch.setattr(tunnels.ngrok_manager, "process_id", lambda: None)
+    real = leftover_process.end
+    monkeypatch.setattr(leftover_process, "end", lambda one: leftover_process.FAILED if (one or {}).get("pid") == child.pid else real(one))
+    crash(running)
+    tunnels.start("ngrok", 8000, None)
+    starts = len(running.starts)
+    running.running["ngrok"] = False
+    for _ in range(3):
+        tunnels.check()
+        later(clock, 60)
+    assert len(running.starts) == starts and "沒有確定結束" in tunnels.status()["last_error"]
+    child.kill()
+    child.wait()
+    later(clock, 600)
+    tunnels.check()
+    assert running.running["ngrok"] and tunnels.status()["leftover"] is False
+
+
+def test_copied_record_never_ends_the_process_of_the_other_installation(running, monkeypatch, child, tmp_path):
+    """同一台主機上，把受保護資料夾複製到另一份安裝：那個程序正在為原本的安裝服務。"""
+    monkeypatch.setattr(tunnels.ngrok_manager, "process_id", lambda: child.pid)
+    tunnels.start("ngrok", 8000, None)
+    copied = tmp_path / "copied"
+    shutil.copytree(config.MFA_SECRETS_DIR, copied)
+    original = config.MFA_SECRETS_DIR
+    monkeypatch.setattr(config, "MFA_SECRETS_DIR", copied)
+    tunnels.load()
+    assert child.poll() is None and not recovered(running)
+    assert tunnels.status()["leftover"] is True  # 只提醒
+    assert not leftover_process.end_all() and child.poll() is None
+    monkeypatch.setattr(config, "MFA_SECRETS_DIR", original)
+    crash(running)
+    assert child.wait(timeout=10) is not None
+
+
+def test_leftover_is_the_reason_event_mode_ended(event, monkeypatch, audits):
+    with monkeypatch.context() as patch:
+        patch.setattr(leftover_process, "end", lambda _one: leftover_process.FAILED)
+        crash(event)
+    assert tunnels.status()["event_ended"] == "leftover"
+    assert reasons(audits, "活動模式結束") == ["上次留下的通道程序還沒有確定結束"]
+
+
+def test_damaged_process_note_is_a_warning(fake):
+    config.TUNNEL_PROCESS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    config.TUNNEL_PROCESS_FILE.write_text("{", encoding="utf-8")
+    tunnels.load()
+    assert tunnels.status()["leftover"] is True
+    tunnels.start("ngrok", 8000, None)
+    assert tunnels.status()["leftover"] is False and not config.TUNNEL_PROCESS_FILE.exists()
+
+
+def test_clearing_the_data_ends_the_leftover_process_first(running, monkeypatch, child):
+    monkeypatch.setattr(tunnels.ngrok_manager, "process_id", lambda: child.pid)
+    tunnels.start("ngrok", 8000, None)
+    with monkeypatch.context() as patch:
+        patch.setattr(leftover_process, "end", lambda _one: leftover_process.FAILED)
+        with pytest.raises(OSError, match="沒有確定結束"):
+            clear_data._cancel_tunnel_approval()
+        assert state_file().exists()
+    clear_data._cancel_tunnel_approval()
+    assert child.wait(timeout=10) is not None and not state_file().exists()
+
+
+def test_reset_reports_a_process_that_may_still_run(running, monkeypatch):
+    with monkeypatch.context() as patch:
+        patch.setattr(leftover_process, "end", lambda _one: leftover_process.FAILED)
+        with pytest.raises(ValueError, match="沒有確定結束"):
+            reset._reset_ngrok()
 
 
 # ── API：權限、再次驗證與期限 ────────────────────────────────

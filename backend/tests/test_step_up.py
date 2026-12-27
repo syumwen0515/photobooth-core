@@ -111,6 +111,7 @@ def world(admin, writes, monkeypatch):  # noqa: F811
     monkeypatch.setattr(tunnels, "_wanted", None)  # 其他測試可能留下啟動中的通道
     monkeypatch.setattr(tunnels, "_launch", lambda *args: writes.append("launch") or "https://x.example.com")
     monkeypatch.setattr(tunnels, "save", lambda: None)
+    monkeypatch.setattr(tunnels, "_process_recorded", lambda: True)  # 沒有真的寫入，也就沒有記下程序
     monkeypatch.setattr(tunnels, "require_event_mode_available", lambda: None)
     monkeypatch.setattr(tunnels, "open_event_mode", lambda minutes, _approval: writes.append("event mode") or False)
     monkeypatch.setattr(cloudflared_manager, "install_binary", lambda path, commit: commit(lambda: writes.append("install")) or path)

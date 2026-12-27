@@ -33,6 +33,7 @@ import secrets
 import sys
 import threading
 import time
+from pathlib import Path
 from typing import Any, Dict, FrozenSet, List, Optional
 
 from app import (
@@ -67,7 +68,7 @@ _EVENT_OVER = "event_over"  # 備用紀錄：授權還有效，但磁碟上的�
 _EVENT_ENDED = {
     "expired": "到期", "ended": "提早結束", "stopped": "停止通道", "settings": "設定改變", "restarted": "以不同的設定重新啟動通道",
     "restored": "還原備份", "clock": "系統時間往回調", "unsaved": "授權紀錄無法寫入磁碟",
-    "unconfirmed": "授權紀錄損壞，或不屬於這台主機與這份資料",
+    "unconfirmed": "授權紀錄損壞，或不屬於這台主機與這份資料", "leftover": "上次留下的通道程序還沒有確定結束",
 }
 SAFE, EVENT = "safe", "event"
 _MODE_TEXT = {SAFE: "安全模式", EVENT: "活動模式"}
@@ -111,6 +112,7 @@ _wanted: Optional[str] = None           # 應該執行的通道
 _approval: Optional[Dict[str, str]] = None  # admin 核准啟動時的設定指紋；None 代表不可自動啟動
 _process: Optional[Dict[str, Any]] = None   # 通道程序的編號與啟動時間：服務當掉後用來結束留下的程序
 _leftovers: List[Dict[str, Any]] = []   # 還沒有確定結束的舊程序，可能還對外開放；確定結束前不自動恢復
+_processes_on_disk: Optional[List[Dict[str, Any]]] = None  # 已經寫進磁碟的 _leftovers 與 _process；和現在不同時代表還沒有寫入
 _launched: Optional[Dict[str, Any]] = None  # 執行中的通道啟動時使用的連線設定
 _port: Optional[int] = None
 _last_url: Optional[str] = None
@@ -129,7 +131,7 @@ def load() -> None:
     """服務啟動時讀取：上次停止服務時通道正在執行，就安排立刻恢復。無法確認授權仍然有效時不恢復。"""
     global _wanted, _port, _last_url, _url_changed, _next_retry_at, _approval, _unsaved, _save_problem
     global _on_disk, _revoked, _blocked, _closing, _closed, _down_because, _event, _event_deadline, _event_saved_at, _event_ended
-    global _process, _leftovers, _event_on_disk, _event_noted, _event_clock
+    global _process, _leftovers, _event_on_disk, _event_noted, _event_clock, _processes_on_disk
     _reset_retry()
     _load_notice()
     _event = _event_ended = None
@@ -137,7 +139,8 @@ def load() -> None:
     _wanted = _port = _last_url = _approval = _save_problem = _blocked = None
     _on_disk = frozenset()
     _down_because = ""
-    _process, _leftovers = None, []
+    _process, _leftovers, _processes_on_disk = None, [], None
+    _end_leftovers(NGROK, leftover_process.noted())
     try:
         raw = private_dir.read_file(config.TUNNEL_STATE_FILE_NAME, config.TUNNEL_STATE_LABEL)
         legacy = raw is None and config.TUNNEL_STATE_LEGACY_FILE.exists()
@@ -158,8 +161,7 @@ def load() -> None:
         _block("damaged", errors.public_error(exc))
         return
     if not legacy:
-        others = data.get("leftovers")
-        _end_leftovers(data["provider"], [*(others if isinstance(others, list) else [others]), data.get("process")])
+        _end_leftovers(data["provider"], leftover_process.recorded(data))
     if not legacy and data.get("approval") is None and data.get("ended") == "stopped":
         save()  # 按下停止之後、程序結束之前當掉：上面已經處理完，刪除紀錄
         return
@@ -218,7 +220,7 @@ def load() -> None:
 def _end_leftovers(provider: str, records: List[Any]) -> None:
     """不論之後能不能恢復，上次留下的通道都要先結束：否則安全模式下客人仍然連得進來，恢復時也會有兩個。"""
     for record in records:
-        result = leftover_process.end(record)
+        result = leftover_process.end_ours(record)
         if result == leftover_process.GONE:
             continue
         known = record if isinstance(record, dict) else {}
@@ -227,7 +229,10 @@ def _end_leftovers(provider: str, records: List[Any]) -> None:
         if result == leftover_process.ENDED:
             logger.warning("⚠ 上次異常結束時留下的 %s 還在執行，已經結束", label)
         else:
-            _leftovers.append({"provider": name, "pid": known.get("pid"), "started": known.get("started")})
+            entry = {"provider": name, "owner": known.get("owner"), "pid": known.get("pid"), "started": known.get("started")}
+            if entry in _leftovers:
+                continue
+            _leftovers.append(entry)
             logger.error("✗ 上次留下的 %s（程序編號 %s）%s，可能還對外開放；請在主機上確認並結束它", label, known.get("pid"),
                          "無法結束" if result == leftover_process.FAILED else "無法確認是否還在執行")
         _audit("tunnel/leftover", 200 if result == leftover_process.ENDED else 500, provider=label)
@@ -241,7 +246,7 @@ def _remember_process(provider: str) -> None:
     except Exception:  # noqa: BLE001 — 只影響當掉之後的清理，不可讓啟動失敗
         logger.exception("無法取得通道程序的編號")
         pid = None
-    current = {"provider": provider, **leftover_process.identify(pid)}
+    current = {"provider": provider, "owner": event_mode.installation(), **leftover_process.identify(pid)}
     if current["started"] is None:
         logger.warning("⚠ 無法辨認 %s 的程序；服務當掉後要由 admin 確認它是否還在執行", LABELS[provider])
     if _process and _process["started"] and _process != current and not leftover_process.is_gone(_process):
@@ -249,21 +254,30 @@ def _remember_process(provider: str) -> None:
     _process = current
 
 
-def _settle_process(provider: str) -> bool:
-    """通道停止後，確認記住的程序真的結束；還沒有的話留在紀錄裡。原本沒有記住程序時回傳 False，否則由呼叫端 save()。"""
-    global _process
-    known = _process
-    if known is None or known["provider"] != provider:
-        return False
+def _settle_process(provider: str) -> Optional[bool]:
+    """通道停止後，確認這個通道的程序（包含以前留下的）真的結束，還沒有的話留在紀錄裡。
+
+    回傳是否都已經結束；原本沒有記住程序時是 None，否則由呼叫端 save()。
+    """
+    global _process, _leftovers
+    current = _process if _process and _process["provider"] == provider else None
+    older = [known for known in _leftovers if known["provider"] == provider]
+    if current is None and not older:
+        return None
     # 啟動時就無法辨認的，只能相信管理程式回報已經停止
-    remaining = known["started"] and leftover_process.end(known) in (leftover_process.FAILED, leftover_process.UNKNOWN)
+    records = [*older, *([current] if current and current["started"] else [])]
+    remaining = [known for known in records if leftover_process.end_ours(known) in (leftover_process.FAILED, leftover_process.UNKNOWN)]
     with _approval_lock:
-        if _process is known:
+        if _process is current:
             _process = None
-            if remaining:
-                logger.error("✗ %s 的程序（編號 %s）沒有結束，可能還對外開放；請在主機上結束它", LABELS[provider], known["pid"])
-                _leftovers.append(known)
-    return True
+        _leftovers = [known for known in _leftovers if known not in older] + remaining
+    for known in remaining:
+        logger.error("✗ %s 的程序（編號 %s）沒有確定結束，可能還對外開放；請在主機上結束它", LABELS[provider], known["pid"])
+    return not remaining
+
+
+def leftover_problem() -> Optional[str]:
+    return leftover_process.WARNING if _leftovers else None
 
 
 def _prune_leftovers() -> None:
@@ -281,7 +295,7 @@ def _prune_leftovers() -> None:
 def _refuse(reason: str) -> None:
     """啟動服務時決定不恢復：同時結束授權，之後正常重開也不會恢復。"""
     global _approval, _blocked
-    if _finish_event("unsaved"):
+    if _finish_event("leftover" if reason == "leftover" else "unsaved"):
         _audit_event_end()
     _approval, _blocked = None, reason
     save()
@@ -317,7 +331,7 @@ def _ended_elsewhere(salt: str) -> Optional[str]:
 
 def save() -> None:
     """寫入執行紀錄。失敗時磁碟上還是舊的紀錄，後台持續警告，check() 會再試到成功。"""
-    global _unsaved, _save_problem, _on_disk, _revoked, _event, _event_saved_at, _event_on_disk, _event_noted
+    global _unsaved, _save_problem, _on_disk, _revoked, _event, _event_saved_at, _event_on_disk, _event_noted, _processes_on_disk
     try:
         config.TUNNEL_STATE_LEGACY_FILE.unlink(missing_ok=True)  # 含還原舊備份帶回來的；留著也不會據此啟動
     except OSError as exc:
@@ -328,8 +342,8 @@ def save() -> None:
             seen = max(_event.seen_at, int(time.time()), int(_event_expected_now()))
             left = max(0, int(_event_deadline - time.monotonic()))
             _event = _event._replace(seen_at=min(seen, _event.expires_at), left=min(_event.left, left))
+        left_running = [*_leftovers, *([_process] if _process else [])]
         try:
-            left_running = [*_leftovers, *([_process] if _process else [])]
             if _wanted is None and not left_running:
                 private_dir.delete_file(config.TUNNEL_STATE_FILE_NAME)
             else:
@@ -349,6 +363,8 @@ def save() -> None:
                 _on_disk |= {current}
             ended = _on_disk - {current}
             _event_on_disk = _event_on_disk or _event is not None
+            if left_running and left_running != _processes_on_disk and _write_beside(config.TUNNEL_PROCESS_FILE, left_running):
+                _processes_on_disk = left_running
             if _wanted is None and not ended:  # 磁碟上沒有任何授權，沒有要改掉的紀錄
                 _unsaved, _save_problem, _revoked = False, None, False
                 return
@@ -361,10 +377,29 @@ def save() -> None:
         else:
             _unsaved, _save_problem, _on_disk, _revoked = False, None, frozenset([current] if current else []), False
             _event_saved_at, _event_on_disk, _event_noted = time.monotonic(), _event is not None, False
-            try:
-                config.TUNNEL_REVOKED_FILE.unlink(missing_ok=True)
-            except OSError as exc:  # 註明的是舊授權，留著不影響新的
-                logger.warning("⚠ 外網通道的備用紀錄無法刪除：%s", exc)
+            _processes_on_disk = left_running
+            for note in (config.TUNNEL_REVOKED_FILE, config.TUNNEL_PROCESS_FILE):
+                try:
+                    note.unlink(missing_ok=True)
+                except OSError as exc:  # 註明的是舊授權與舊程序，留著不影響新的
+                    logger.warning("⚠ 外網通道的備用紀錄無法刪除：%s", exc)
+
+
+def _process_recorded() -> bool:
+    """執行中的通道程序已經記在磁碟上；沒有的話，服務當掉後找不到它，會繼續對外開放。"""
+    return _process is None or (_processes_on_disk is not None and _process in _processes_on_disk)
+
+
+_NOT_RECORDED = "通道的程序編號無法寫入磁碟，服務當掉後會無法結束它，所以已經停止通道。請檢查受保護資料夾、日誌資料夾與磁碟空間"
+
+
+def _write_beside(path: Path, content: Any) -> bool:
+    try:
+        persistence.atomic_write_json(path, content)
+        persistence.sync_dir(path.parent)
+        return True
+    except OSError:
+        return False
 
 
 def _write_note(approvals: FrozenSet[str], reason: str) -> bool:
@@ -804,6 +839,9 @@ def start(provider: str, port: int, permit: Optional[auth.Permit]) -> Optional[s
             if _approval is None:
                 event_ended = _finish_event("settings") or event_ended
             save()
+            if not _process_recorded():
+                _forget_wanted(provider)
+                raise TunnelError(_NOT_RECORDED)
         if event_ended:
             _audit_event_end()
 
@@ -822,6 +860,8 @@ def start(provider: str, port: int, permit: Optional[auth.Permit]) -> Optional[s
         except Exception:
             if not already_running:
                 _stop_process(provider)
+                if _settle_process(provider) is not None:
+                    save()
             raise
         return url
     finally:
@@ -834,8 +874,14 @@ def stop(provider: str) -> None:
     try:
         _forget_wanted(provider)
         _stop_process(provider)
-        if _settle_process(provider):
+        ended = _settle_process(provider)
+        if ended is not None:
             save()
+        if ended is False:
+            raise TunnelError(
+                f"無法確認 {LABELS[provider]} 已經停止，客人可能仍然連得進來。不會再自動恢復；"
+                "請再按一次停止，或在主機上結束 ngrok 或 cloudflared"
+            )
         if problem := record_problem():
             raise TunnelError(f"{LABELS[provider]} 已停止，但{problem}")
     finally:
@@ -879,7 +925,7 @@ def shutdown() -> None:
     for provider in LABELS:
         if _running(provider):
             _stop_process(provider)
-        settled = _settle_process(provider) or settled
+        settled = _settle_process(provider) is not None or settled
     with _approval_lock:
         if _wanted is not None or _unsaved or settled:  # 註明是正常關閉；之前沒有寫成功的停止紀錄也再試一次
             _closed = True
@@ -965,6 +1011,9 @@ def _recover(provider: str, generation: int) -> None:
         try:
             if reason := _unsafe_reason(port):
                 raise TunnelError(f"啟動前的檢查沒有通過：{reason}")
+            _settle_process(provider)  # 連線已經中斷但程序還在時，先結束它，不可同時有兩個
+            if _leftovers:
+                raise TunnelError(f"啟動前的檢查沒有通過：{leftover_problem()}")
             save()  # 紀錄不能寫入時，之前的停止可能也沒有寫進去；而且啟動後按停止也留不下紀錄
             if _unsaved:
                 raise TunnelError(f"啟動前的檢查沒有通過：執行紀錄無法寫入（{_DISK_PROBLEMS[_save_problem or 'disk_error']}）")
@@ -972,12 +1021,29 @@ def _recover(provider: str, generation: int) -> None:
                 _end_approval(provider, approval, refused)
                 return
             url = _launch(provider, port, generation)
-            refused = "settings"
+            recovered = False
             try:
                 refused = refusal()  # 啟動途中改變
+                if not refused:
+                    with _approval_lock:  # 提早結束、手動停止、還原與關閉服務都要取得這個鎖：在裡面再確認一次才算數
+                        if generation != _generation:
+                            raise TunnelError("啟動已取消", 409)
+                        refused = refusal()
+                        if not refused:
+                            changed = bool(url and _last_url and url != _last_url)
+                            _last_url, _url_changed = url or _last_url, _url_changed or changed
+                            _remember_process(provider)
+                            save()
+                            if not _process_recorded():
+                                raise TunnelError(_NOT_RECORDED)
+                            after, mode, _down_because = _down_because, _mode(), ""
+                            _next_retry_at, _last_error, _up_since = None, None, time.monotonic()
+                            recovered = True
             finally:
-                if refused:  # 包含無法確認而拋出例外
+                if not recovered:  # 包含無法確認而拋出例外
                     _stop_process(provider)
+                    if _settle_process(provider) is not None:
+                        save()
             if refused:
                 _end_approval(provider, approval, refused)
                 return
@@ -1001,23 +1067,10 @@ def _recover(provider: str, generation: int) -> None:
             _next_retry_at = time.monotonic() + delay
             logger.warning(f"⚠ {LABELS[provider]} 第 {_attempts} 次自動重試失敗，{delay} 秒後再試：{exc}")
             return
-        with _approval_lock:
-            cancelled = generation != _generation or _approval is not approval
-            if not cancelled:
-                _next_retry_at, _last_error, _up_since = None, None, time.monotonic()
-                if url and _last_url and url != _last_url:
-                    _url_changed = True
-                    logger.warning(f"⚠ {LABELS[provider]} 恢復後網址改變，之前的 QR code 與 LINE Webhook 網址已失效")
-                _last_url = url or _last_url
-                _remember_process(provider)
-                save()
-        if cancelled:
-            _stop_process(provider)
-            return
+        if changed:
+            logger.warning(f"⚠ {LABELS[provider]} 恢復後網址改變，之前的 QR code 與 LINE Webhook 網址已失效")
         logger.info(f"✓ {LABELS[provider]} 已自動恢復")
-        _audit("tunnel/recover", 200, provider=LABELS[provider], attempt=_attempts, after=_down_because,
-               mode=_MODE_TEXT[_mode()], url_changed=_url_changed)
-        _down_because = ""
+        _audit("tunnel/recover", 200, provider=LABELS[provider], attempt=_attempts, after=after, mode=_MODE_TEXT[mode], url_changed=_url_changed)
     finally:
         _end()
 
