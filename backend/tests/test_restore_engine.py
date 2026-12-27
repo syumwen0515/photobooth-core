@@ -81,7 +81,7 @@ def test_size_guard_aborts_copy(tmp_path, storage):
             restore_backup(archive_path, storage)
     assert real_validate is backup._validate_archive
     assert (storage / "incoming" / "a.jpg").read_bytes() == b"new-photo"
-    assert not any(p.name.startswith(".storage-restore-") for p in tmp_path.iterdir())
+    assert not any(p.name == ".storage.restore-work" for p in tmp_path.iterdir())
 
 
 def test_windows_style_rename_failure_falls_back_to_per_entry_swap(tmp_path, storage, key):

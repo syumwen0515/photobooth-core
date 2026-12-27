@@ -121,7 +121,14 @@
             row.classList.add('ov-row-warn');
             attention.push(row);
         }
-        (_ov.storage?.damaged_files || []).forEach(name => {
+        const settingsProblem = _ov.storage?.settings_problem;
+        if (settingsProblem) {
+            const row = _ovRow(t(settingsProblem.restricted ? 'ov.warn.settingsRestricted' : 'ov.warn.settings',
+                t(`settings.problem.${settingsProblem.reason}`)));
+            row.classList.add('ov-row-warn');
+            attention.push(row);
+        }
+        (_ov.storage?.damaged_files || []).filter(name => !settingsProblem || name !== 'system_settings.json').forEach(name => {
             const page = DAMAGED_FILE_PAGES[name];
             const text = t(DAMAGED_FILE_WARNINGS[name] || 'ov.warn.damaged', t(`damaged.${name}`));
             const row = page && isPageAvailable(page) ? _ovRow(text, t('ov.check'), page) : _ovRow(text);
@@ -146,7 +153,7 @@
         });
         tunnelWarnings().forEach(text => {
             const row = _ovRow(text, t('ov.check'), _ov.tunnel?.provider || 'ngrok');
-            if (_ov.tunnelStale || !['running', 'stopped'].includes(_ov.tunnel?.state)) row.classList.add('ov-row-warn');
+            if (_ov.tunnelStale || _ov.tunnel?.unsaved || ['damaged', 'unreadable'].includes(_ov.tunnel?.blocked) || !['running', 'stopped'].includes(_ov.tunnel?.state)) row.classList.add('ov-row-warn');
             attention.push(row);
         });
         _ov.lineWarnings.forEach(text => attention.push(_ovRow(text, t('ov.check'), 'line')));

@@ -5,7 +5,12 @@
 2. storage 內的設定檔（後台儲存）。
 3. config.py 的預設值。
 
-設定檔只保存後台改過、且未被環境變數鎖定的參數；讀取時無效或超出範圍的值會被忽略並記錄警告。
+設定檔只保存後台改過、且未被環境變數鎖定的參數。
+
+讀取時的原則（啟動、重新載入與還原後相同）：安全設定（guard 是 access 或 protection）有任何一項不能採用，整份檔案就不採用，
+改用上次確認過的設定；執行中在記憶體，重新啟動後在 settings_record。兩者都沒有時，有效的項目照用、其他是預設值，並標示為
+restricted：後台只能在伺服器本機開啟、不能修改參數，也不能啟動對外通道，直到在伺服器上執行 settings_cli repair。
+不認得的項目與無效的維運參數只忽略並記錄警告；被環境變數鎖定的項目不看檔案內容。
 """
 from __future__ import annotations
 
@@ -14,7 +19,7 @@ import logging
 import os
 import threading
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, Mapping, Optional
+from typing import Any, Callable, Dict, Iterable, List, Mapping, NamedTuple, Optional, Tuple
 
 from app.origins import normalize_origin
 from app.persistence import atomic_write_json, read_json
@@ -24,6 +29,20 @@ logger = logging.getLogger(__name__)
 
 class SettingsValidationError(ValueError):
     pass
+
+
+class Problem(NamedTuple):
+    """設定檔不能採用的原因。"""
+    reason: str             # PROBLEMS 的鍵
+    keys: Tuple[str, ...]   # 檔案裡不能採用的安全設定
+    certain: bool           # 正在使用上次確認過的設定；否則這些項目是預設值
+
+
+PROBLEMS = {
+    "damaged": "內容損壞", "unreadable": "無法讀取", "invalid": "有無效的安全設定", "missing": "不見了",
+    "unknown": "不存在，而且無法確認是不是遺失",
+}
+REPAIR_HINT = "請在伺服器上以服務帳號執行 python -m app.settings_cli repair"
 
 
 LIST_ITEM_MAX_LENGTH = 200
@@ -74,7 +93,8 @@ LIST_ITEM_NORMALIZERS: Dict[str, Callable[[str], str]] = {
 
 class RuntimeSettings:
     def __init__(self, specs: Iterable[Mapping[str, Any]], path: Path,
-                 environ: Optional[Mapping[str, str]] = None):
+                 environ: Optional[Mapping[str, str]] = None, record: Any = None):
+        """record 是 settings_record 模組；不提供時只在記憶體保留上次確認過的設定。"""
         self._specs: Dict[str, Dict[str, Any]] = {spec["key"]: dict(spec) for spec in specs}
         for spec in self._specs.values():
             if spec["kind"] == "list":
@@ -85,6 +105,11 @@ class RuntimeSettings:
         self._values: Dict[str, Any] = {}
         self._stored: Dict[str, Any] = {}
         self._file_signature: Optional[tuple] = None
+        self._record = record
+        self._verified: Optional[Dict[str, Any]] = None  # 上次確認過的檔案內容
+        self._record_due = False                         # 還沒有寫進 settings_record
+        self.problem: Optional[Problem] = None
+        self._unreported = False
         self.load()
 
     # ── 查詢 ────────────────────────────────────────────────
@@ -97,6 +122,23 @@ class RuntimeSettings:
             # 清單型環境變數設為空字串也有意義（停用該清單），只要有設定就以環境變數為準
             return spec["env"] in self._environ
         return bool(self._environ.get(spec["env"], "").strip())
+
+    @property
+    def restricted(self) -> bool:
+        """有安全設定無法得知：不能修改參數，也不能啟動對外通道。"""
+        return self.problem is not None and not self.problem.certain and bool(self.problem.keys)
+
+    def is_unknown(self, key: str) -> bool:
+        return self.restricted and key in self.problem.keys
+
+    def problem_text(self) -> str:
+        """給日誌、指令與對外通道使用；沒有問題時是空字串。"""
+        if self.problem is None:
+            return ""
+        text = f"系統參數設定檔{PROBLEMS[self.problem.reason]}"
+        if self.problem.reason == "invalid":
+            text += f"（{'、'.join(self._label(self._specs[key]) for key in self.problem.keys)}）"
+        return text
 
     def guard(self, key: str) -> str:
         """儲存這個參數需要的再次驗證；沒有標示或不認得的參數採用最嚴格的。"""
@@ -180,42 +222,112 @@ class RuntimeSettings:
             stat = self._path.stat()
         except FileNotFoundError:
             return None
+        except OSError:
+            return ("unreadable",)
         return (stat.st_mtime_ns, stat.st_size, stat.st_ino)
 
     def reload_if_changed(self) -> bool:
-        """設定檔被外部修改（例如在伺服器上執行 python -m app.settings_cli）時重新載入；回傳是否重新載入。"""
+        """設定檔被外部修改（例如在伺服器上執行 python -m app.settings_cli）時重新載入；回傳是否重新載入。
+
+        有問題時每次都再讀一次：修正權限不會改變檔案的時間與大小。
+        """
+        before = self.problem
         if self._signature() == self._file_signature:
-            return False
-        self.load(keep_if_damaged=True)
+            if before is None:
+                return False
+            self.load()
+            return self.problem != before
+        self.load()
         return True
 
-    def load(self, keep_if_damaged: bool = False) -> None:
-        """從設定檔重新載入（啟動時與備份還原後呼叫）。
-
-        keep_if_damaged：執行中檔案被改壞（或正在寫入）時沿用目前的值，IP 白名單等限制才不會突然消失。
-        """
-        signature = self._signature()
-        stored: Dict[str, Any] = {}
+    def _read_file(self) -> Tuple[Dict[str, Any], Optional[str], List[str]]:
+        """回傳 (有效的項目, 不能採用的原因, 不能採用的安全設定)；檔案不存在時原因是 missing。"""
+        security = [key for key in self._specs if self.guard(key) != OPERATIONS and not self.env_locked(key)]
         try:
             raw = read_json(self._path, lambda data: isinstance(data, dict))
         except OSError as exc:
-            logger.error("系統參數設定檔無法讀取，使用預設值: %s", exc)
-            raw = None
+            if self.problem is None:
+                logger.error("系統參數設定檔無法讀取: %s", exc)
+            return {}, "unreadable", security
         if raw is None:
-            if keep_if_damaged and signature is not None:
-                with self._lock:
-                    self._file_signature = signature
-                return
-            raw = {}
+            return {}, "damaged" if os.path.lexists(self._path) else "missing", security
+        stored, refused = {}, []
         for key, value in raw.items():
             try:
                 stored[key] = self._validate(key, value)
             except SettingsValidationError as exc:
-                logger.warning("略過無效的系統參數 %s：%s", key, exc)
+                if key in security:
+                    refused.append(key)
+                if self.problem is None:
+                    logger.warning("系統參數設定檔的 %s 無效：%s", key, exc)
+        return stored, "invalid" if refused else None, refused
+
+    def _last_verified(self) -> Tuple[Optional[Dict[str, Any]], bool]:
+        """上次確認過的設定，以及是否能確定（紀錄讀不出來時不能當成從來沒有設定過）。"""
+        if self._verified is not None or self._record is None:
+            return self._verified, True
+        try:
+            raw = self._record.read()
+            return None if raw is None else {
+                key: self._validate(key, value) for key, value in raw.items() if key in self._specs}, True
+        except (self._record.RecordUnreadableError, SettingsValidationError) as exc:
+            logger.warning("⚠ 上次確認過的系統參數無法採用：%s", exc)
+            return None, False
+
+    def load(self, *, fresh: bool = False, strict: bool = False) -> None:
+        """從設定檔重新載入。不能採用時沿用上次確認過的設定，見檔案開頭。
+
+        fresh：服務啟動時使用，不看載入模組時讀到的內容（可能是還原替換之前的）。
+        strict：剛還原完使用。不能採用時拋出例外；檔案不存在代表備份裡沒有設定，不是遺失。
+        """
+        if fresh or strict:
+            self._verified = None
+        signature = self._signature()
+        stored, reason, refused = self._read_file()
+        problem = None
+        if strict:
+            if reason not in (None, "missing"):
+                raise ValueError(f"系統參數設定檔{PROBLEMS[reason]}")
+        elif reason is not None:
+            verified, certain = self._last_verified()
+            if reason == "missing":
+                refused = [key for key in refused if key in verified] if verified is not None else [] if certain else refused
+                reason = "missing" if certain else "unknown"
+            if refused or reason not in ("missing", "unknown"):
+                problem = Problem(reason, tuple(refused), verified is not None)
+                stored = dict(verified) if verified is not None else stored
         with self._lock:
+            self._unreported = problem is not None and (self._unreported or problem != self.problem)
+            self.problem = problem
             self._stored = stored
             self._values = self._effective(stored)
             self._file_signature = signature
+            if problem is None:
+                self._verified, self._record_due = stored, True
+
+    def report_problem(self) -> None:
+        """服務套用設定時呼叫；同一個問題只記一次。"""
+        if self.problem is None or not self._unreported:
+            return
+        self._unreported = False
+        if self.problem.certain:
+            using = "沿用上次確認過的設定"
+        elif self.restricted:
+            using = "也沒有上次確認過的設定，所以不能修改參數與啟動對外通道"
+            if self.is_unknown("admin_allowed_networks"):
+                using += "，後台只能在伺服器本機開啟"
+        else:
+            using = "使用預設值"
+        logger.error("✗ %s，%s。%s", self.problem_text(), using, REPAIR_HINT)
+
+    def save_record(self) -> None:
+        """把確認過的設定寫進 settings_record；寫不進去時由背景工作再試。受保護資料夾由服務啟動時建立。"""
+        if self._record is None or not self._record_due:
+            return
+        with self._lock:
+            verified = self._verified
+            if verified is not None and self._record.write(verified):
+                self._record_due = False
 
     def _effective(self, stored: Mapping[str, Any]) -> Dict[str, Any]:
         values = {}
@@ -229,6 +341,8 @@ class RuntimeSettings:
     def _apply(self, changes: Mapping[str, Any],
                check: Optional[Callable[[Mapping[str, Any]], None]]) -> tuple[Dict[str, Any], Dict[str, Any]]:
         """套用後要保存的內容與完整設定值；有任何一項無效就拋出例外。呼叫時持有 _lock。"""
+        if self.restricted:
+            raise SettingsValidationError(f"{self.problem_text()}，暫時不能修改。{REPAIR_HINT}")
         if not isinstance(changes, Mapping) or not changes:
             raise SettingsValidationError("沒有要儲存的設定")
         stored = dict(self._stored)
@@ -263,9 +377,8 @@ class RuntimeSettings:
         """
         with self._lock:
             stored, new_values = self._apply(changes, check)
-            if stored != self._stored:
-                atomic_write_json(self._path, stored)
-                self._file_signature = self._signature()
+            if stored != self._stored or self.problem is not None:
+                self._write(stored)
             changed = {
                 key: (self._values[key], new_values[key])
                 for key in self._specs if self._values[key] != new_values[key]
@@ -274,10 +387,30 @@ class RuntimeSettings:
             self._values = new_values
             return changed
 
+    def _write(self, stored: Dict[str, Any]) -> None:
+        """寫入成功就是新的確認過的設定。呼叫時持有 _lock。"""
+        atomic_write_json(self._path, stored)
+        self._file_signature = self._signature()
+        self._verified, self._record_due, self.problem = stored, True, None
+
+    def repair(self, drop: Iterable[str] = ()) -> List[str]:
+        """以目前採用的設定重新寫入設定檔（drop 的項目恢復預設），由人在伺服器上確認後執行。
+
+        回傳無法得知原本內容、因此改用預設值的安全設定。
+        """
+        with self._lock:
+            unknown = [key for key in self.problem.keys if key not in drop] if self.restricted else []
+            stored = {key: value for key, value in self._stored.items() if key not in drop}
+            self._write(stored)
+            self._stored = stored
+            self._values = self._effective(stored)
+            return unknown
+
     def reset(self) -> None:
         """系統重置：刪除設定檔並恢復預設值（環境變數仍優先）。"""
         with self._lock:
             self._path.unlink(missing_ok=True)
             self._file_signature = None
+            self._verified, self._record_due, self.problem = {}, True, None
             self._stored = {}
             self._values = self._effective({})

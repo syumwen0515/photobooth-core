@@ -22,7 +22,7 @@ Windows 請照樣保留引號，否則數字後面會多一個空格。ngrok 會
 |------|--------|------|
 | `SECURE_COOKIES` | `false` | 設為 `true` 時 Session Cookie 加上 `Secure` flag，透過 ngrok HTTPS 部署時必須啟用 |
 | `HSTS_INCLUDE_SUBDOMAINS` | `false` | 以 HTTPS 連線時，要求瀏覽器對同網域底下的所有子網域也只用 HTTPS。確定所有子網域都支援 HTTPS 才開啟，否則它們會打不開 |
-| `PRODUCTION_MODE` | `false` | 啟用時要求 Secure cookie、HTTPS 公開網址及 `WEB_CONCURRENCY=1`；不驗證實際 TLS 配置或 CLI 指定的 worker 數量 |
+| `PRODUCTION_MODE` | `false` | 啟用時要求 Secure cookie、HTTPS 公開網址及 `WEB_CONCURRENCY=1`；不驗證實際 TLS 配置 |
 | `ADMIN_ALLOWED_NETWORKS` | 空（停用） | 逗號分隔 IPv4／IPv6 位址或 CIDR；限制登入、管理 API／頁面、原圖及管理 WebSocket，來源依可信代理規則解析（後台可調） |
 | `CSRF_TRUSTED_ORIGINS` | 空 | 額外允許的精確 HTTP(S) Origin，逗號分隔、不含路徑；公開網址與正在使用的 ngrok 網址亦受信任（後台可調） |
 | `PORT` | `8000` | 伺服器監聽埠；`start.sh` / `start.bat` 與 ngrok 預設埠共用 |
@@ -40,7 +40,7 @@ Windows 請照樣保留引號，否則數字後面會多一個空格。ngrok 會
 | `LINE_CHANNEL_ACCESS_TOKEN` | — | LINE Channel Access Token（同上，兩個都設定才生效）|
 | `LOG_LEVEL` | `INFO` | 日誌等級：`DEBUG` / `INFO` / `WARNING` / `ERROR`（後台可調） |
 | `LOG_FILE_ENABLED` | `true` | 是否另寫日誌檔供後台「系統 → 系統日誌」檢視；`false` 時只輸出到終端機／journald |
-| `LOG_DIR` | `backend/logs` | 日誌檔目錄（服務帳號需可寫；放在 storage 以外） |
+| `LOG_DIR` | `backend/logs` | 日誌檔目錄（服務帳號需可寫；放在 storage 以外）。裡面有 `tunnel-revoked-*.json` 時不要刪除，也不要更換目錄：它代表已停止的通道還沒能記到原本的位置，處理完會自動刪除 |
 | `LOG_FILE_MAX_BYTES` | `2097152`（2 MiB） | 單一日誌檔上限，超過即輪替（至少 64 KiB） |
 | `LOG_FILE_BACKUP_COUNT` | `5` | 保留的舊日誌檔份數（1–20） |
 | `AUDIT_LOG_MAX_BYTES` | `2097152`（2 MiB） | 後台操作紀錄 `LOG_DIR/audit.log` 單檔上限，超過即輪替（至少 64 KiB） |
@@ -58,7 +58,7 @@ Windows 請照樣保留引號，否則數字後面會多一個空格。ngrok 會
 | `BACKUP_WORK_DIR` | `backend/backup_work` | 後台建立備份與還原上傳（`restore/` 子目錄）的暫存目錄，必須在 storage 之外；啟動時會清空。需有足夠空間容納一份完整備份，還原約需備份大小的三倍 |
 | `MIN_FREE_STORAGE_BYTES` | `104857600`（100 MiB） | storage 磁碟剩餘空間低於此值時 `/health/ready` 回 503，並暫停客人自拍合成（後台可調） |
 | `LOW_STORAGE_WARNING_BYTES` | `2147483648`（2 GiB） | 剩餘空間低於此值時，後台總覽顯示提醒；`0` 為不提醒（後台可調） |
-| `WEB_CONCURRENCY` | `1` | 僅供 `PRODUCTION_MODE` 檢查；不是 1 時拒絕啟動（本服務只支援單一 worker）|
+| `WEB_CONCURRENCY` | `1` | 只支援單一 worker；大於 1 時任何模式都拒絕啟動|
 | `TRUSTED_PROXY_IPS` | 空（不信任） | 逗號分隔的可信代理 IP 或網段，設定後才信任 `X-Forwarded-For`；例如 `127.0.0.1,::1`（放在 nginx 後方時使用）|
 
 掃描探測相關的 `SCAN_*` 變數見[下一節](#掃描探測的變數)。
@@ -84,6 +84,28 @@ Windows 請照樣保留引號，否則數字後面會多一個空格。ngrok 會
 
 「安全 → 存取限制」可設定管理員 IP 白名單、額外信任的後台網址、CORS 與掃描偵測路徑（每行一項）。變更白名單、信任網址或 CORS 每次都要輸入密碼與手機驗證碼；掃描偵測路徑與「防護參數」10 分鐘內驗證一次即可；儲存前會確認目前的連線仍能進入後台（IP 在白名單內、目前網址仍被信任），掃描清單也不能擋到本系統現有的網址。
 
+### 設定檔損壞、無效或遺失時
+
+有任何一項安全設定（存取限制或防護參數）不能採用時，整份設定檔都不採用，不會改用較寬鬆的預設值。服務啟動、執行中重新載入與還原之後，原則都相同：
+
+| 情況 | 服務怎麼做 |
+|---|---|
+| 從來沒有設定過 | 使用預設值，沒有警告 |
+| 損壞、讀不出來、有無效的安全設定，或檔案不見了，但有上次確認過的設定 | 沿用上次確認過的設定。後台照常使用；對外通道不會自動恢復；總覽顯示警告 |
+| 同上，但沒有上次確認過的設定 | 有效的項目照用，其他是預設值。不能修改系統參數與啟動對外通道；IP 白名單無法得知時，後台只能在伺服器本機開啟 |
+| 只有維運參數（磁碟、還原時限、日誌等級）無效，或有不認得的項目 | 忽略那一項並寫入日誌 |
+| 項目由環境變數設定 | 以環境變數為準，不看設定檔的內容 |
+
+客人的拍照、相簿與取件在每一種情況都照常運作。
+
+上次確認過的設定存放在受保護資料夾（`MFA_SECRETS_DIR`）的 `verified-settings.json`，服務每次成功載入或儲存後更新，不進備份。它也用來分辨「首次安裝」和「設定檔不見了」。限制如下：
+
+- 從 2026-12-27 以前的版本更新後，第一次啟動才會建立。設定檔在那之前就已經遺失時，看起來和首次安裝相同，請在更新後確認一次存取限制。
+- 在受保護資料夾之外手動刪除設定檔來恢復預設，會被當成遺失。請改用 `settings_cli reset`、`reset-access` 或後台的系統重置。
+- 退回舊版、在舊版執行系統重置，再更新回來時，也會當成遺失而沿用舊的限制。
+
+修復方式：在後台修改並儲存任何一項系統參數，或在伺服器上執行 `settings_cli repair`。它以上次確認過的設定重新寫入；沒有時保留有效的項目，並列出改用預設值的項目。損壞的原檔移到 `storage/damaged/`。
+
 ## 被擋在後台外時的救援
 
 沒有桌面的伺服器也適用：
@@ -95,6 +117,7 @@ cd /path/to/photobooth-core/backend
 ../.venv/bin/python -m app.settings_cli clear-ngrok-policy  # 清除 ngrok 防護規則（之後要重新啟動 ngrok）
 ../.venv/bin/python -m app.settings_cli show            # 查看所有系統參數與來源
 ../.venv/bin/python -m app.settings_cli reset KEY ...   # 把指定參數恢復預設
+../.venv/bin/python -m app.settings_cli repair          # 設定檔損壞、無效或遺失時重新寫入
 ```
 
 手機與復原碼都遺失時，重設兩步驟驗證的指令見[部署指南第 6 節](../deploy/README.md#手機與復原碼都遺失)。

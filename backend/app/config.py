@@ -3,6 +3,7 @@
 包含所有系統級配置、常數和環境變數
 """
 
+import hashlib
 import os
 import re
 from pathlib import Path
@@ -26,8 +27,13 @@ STORAGE_DIR = Path(os.getenv("PB_TEST_STORAGE_DIR") or BASE_DIR / "storage")
 INCOMING_DIR = STORAGE_DIR / "incoming"
 TEMPLATE_DIR = BASE_DIR / "app" / "templates"
 
-for directory in [INCOMING_DIR, TEMPLATE_DIR]:
-    directory.mkdir(parents=True, exist_ok=True)
+# storage 的使用權（storage_lock.py）：鎖檔在 storage 旁邊，名稱是「.storage」加上這個結尾
+STORAGE_LOCK_SUFFIX = ".lock"
+STORAGE_LOCK_TIMEOUT_SECONDS = 3.0
+STORAGE_LOCK_POLL_SECONDS = 0.1
+STORAGE_LOCK_INFO_BYTES = 512  # 鎖檔開頭的說明（哪個程序、何時開始）；Windows 鎖住的是它後面的位置
+RESTORE_WORK_DIR_SUFFIX = ".restore-work"  # 還原的暫存資料夾，裡面的東西只由還原建立，啟動服務時清空
+RESTORE_JOURNAL_SUFFIX = ".restoring.json"  # 替換 storage 期間才存在的紀錄，中斷後依它回到還原前
 
 # 檔案類型設定
 SUPPORTED_IMAGE_FORMATS = ('.jpg', '.jpeg', '.png', '.webp')
@@ -263,6 +269,11 @@ CLOUDFLARE_HOSTNAME_INPUT_MAX_LENGTH = 300
 # 放在受保護資料夾（storage 以外）：備份帶不走，還原或搬移 storage 也不會讓別台主機自動對外開放
 TUNNEL_STATE_FILE_NAME = "tunnel-state.json"
 TUNNEL_STATE_LEGACY_FILE = STORAGE_DIR / "tunnel_state.json"  # 舊版的紀錄：沒有核准的依據，只用來提醒，不會據此啟動
+# 上面的紀錄無法更新時，改在這裡註明哪一次授權已經結束（不在同一個資料夾，也不進備份）
+# 檔名帶有受保護資料夾路徑的雜湊：兩份各自獨立的服務共用 LOG_DIR 時，不會刪掉或蓋掉對方的紀錄
+TUNNEL_REVOKED_FILE = LOG_DIR / (
+    f"tunnel-revoked-{hashlib.sha256(os.path.normcase(MFA_SECRETS_DIR.resolve()).encode()).hexdigest()[:12]}.json"
+)
 TUNNEL_PROBE_TIMEOUT_SECONDS = 3  # 自動恢復前確認本機服務有回應
 TUNNEL_CHECK_INTERVAL_SECONDS = 5  # 多久檢查一次通道是否還在
 # 第幾次重試前等幾秒；全部失敗後停止並在總覽警告（合計約 30 分鐘）
@@ -647,6 +658,7 @@ SYSTEM_SETTING_SPECS = (
     {"key": "scan_nested_sensitive_suffixes", "guard": "protection", "label": "巢狀敏感路徑結尾", "env": "SCAN_NESTED_SENSITIVE_SUFFIXES", "kind": "list",
      "item": "scan_suffix", "default": SCAN_NESTED_SENSITIVE_SUFFIXES, "max_items": 50},
 )
+SETTINGS_RECORD_FILE_NAME = "verified-settings.json"  # 上次確認過的系統參數，放在 MFA_SECRETS_DIR（見 settings_record.py）
 SYSTEM_SETTINGS_RELOAD_INTERVAL_SECONDS = 5   # 偵測設定檔被外部修改（settings_cli）的間隔
 # 後台存取相關設定：設錯被擋在後台外時，可在伺服器上以 python -m app.settings_cli reset-access 清除
 SYSTEM_ACCESS_SETTING_KEYS = ("admin_allowed_networks", "csrf_trusted_origins", "cors_origins")
@@ -746,6 +758,7 @@ AUDIT_ACTION_LABELS = {
     ("POST", f"{API_ADMIN_PREFIX}/cloudflare/stop"): ("停止 Cloudflare Tunnel", "Stop Cloudflare Tunnel"),
     # 不是網頁請求：背景工作自動執行，操作者記為系統
     ("AUTO", "tunnel/recover"): ("自動恢復對外通道", "Restart tunnel automatically"),
+    ("AUTO", "tunnel/blocked"): ("沒有自動恢復對外通道", "Tunnel not restarted automatically"),
     ("AUTO", "tunnel/approval"): ("對外通道的啟動授權失效", "Tunnel approval ended"),
     ("POST", f"{API_ADMIN_PREFIX}/line/config"): ("修改 LINE 設定", "Edit LINE settings"),
     ("DELETE", f"{API_ADMIN_PREFIX}/line/config"): ("清除 LINE 憑證", "Clear LINE credentials"),
@@ -778,5 +791,8 @@ if MIN_FREE_STORAGE_BYTES > LOW_STORAGE_WARNING_BYTES:
 _env.finish()
 ENVIRONMENT_WARNINGS = tuple(_env.warnings)  # 啟動時寫進日誌
 
-for directory in [BG_DIR, THUMB_DIR, FONTS_DIR, TEMPLATES_DIR]:
-    directory.mkdir(parents=True, exist_ok=True)
+
+def create_storage_dirs() -> None:
+    """由取得 storage 使用權的程序呼叫。不可在載入模組時建立：指令列還原替換資料夾的途中，會擋住新的 storage 就位。"""
+    for directory in (INCOMING_DIR, BG_DIR, THUMB_DIR, FONTS_DIR, TEMPLATES_DIR):
+        directory.mkdir(parents=True, exist_ok=True)

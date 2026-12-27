@@ -8,8 +8,13 @@ admin 按下啟動後，記住「這個通道應該執行」以及核准當時�
 自動恢復沒有人在場，所以只在下列條件都成立時才啟動：核准的紀錄還在；憑證、網域、埠與後台存取限制和核准時
 相同（改過就失效，改回來也要重新按啟動）；帳號、兩步驟驗證與設定檔正常；本機服務有回應。
 每次自動恢復的結果都寫進操作紀錄。
+
+停止必須改掉磁碟上的紀錄，重開後才不會再啟動。寫不進去時依序補救：在另一個資料夾註明這次授權已經結束
+（TUNNEL_REVOKED_FILE）、每 5 秒再試、關閉服務時再試、自動恢復前先確認紀錄可以寫入。全部都失敗，而磁碟又在
+重開後恢復正常時，無法分辨「執行中斷電」和「停止後重開」，仍可能啟動；這時不會說已經停止成功，後台持續警告。
 """
 
+import errno
 import hashlib
 import hmac
 import http.client
@@ -21,7 +26,7 @@ import secrets
 import sys
 import threading
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Dict, FrozenSet, Optional
 
 from app import (
     app_state, auth, cloudflared_manager, config, connection_settings, errors, mfa_accounts, ngrok_manager, ngrok_policy,
@@ -35,6 +40,19 @@ CLOUDFLARE = "cloudflare"
 LABELS = {NGROK: "ngrok", CLOUDFLARE: "Cloudflare Tunnel"}
 _APPROVAL_FORMAT = {"salt": re.compile(r"[0-9a-f]{32}"), "digest": re.compile(r"[0-9a-f]{64}")}
 _STATE_LABEL = "外網通道的執行紀錄"
+
+
+_UNKNOWN = "*"
+_DISK_PROBLEMS = {
+    "disk_full": "磁碟空間不足", "read_only": "檔案系統是唯讀的", "permission": "沒有寫入權限",
+    "folder": "受保護資料夾有問題", "disk_error": "磁碟讀寫失敗",
+}
+# 啟動服務時就知道不能自動恢復的原因（settings 是執行中設定改變，紀錄會保留這個原因）
+_BLOCKED = {
+    "damaged": "執行紀錄的內容損壞", "unreadable": "執行紀錄無法讀取", "unconfirmed": "無法確認啟動授權是否已經結束",
+    "settings": "設定在啟動之後改變", "no_approval": "沒有 admin 的啟動授權",
+}
+CLEAN_RESTART, CRASHED, DISCONNECTED = "服務重新啟動", "服務或主機異常終止", "通道中斷"
 
 
 class TunnelError(RuntimeError):
@@ -53,6 +71,12 @@ _approval_lock = threading.RLock()      # 更換、結束與儲存啟動授權�
 _settings_version = 0                   # 通道或存取設定每儲存一次加一：啟動途中改過就不算核准
 _compare_failed = False                 # 無法和核准時的設定比對；只記一次日誌
 _unsaved = False                        # 執行紀錄沒有寫進磁碟，check() 會再試
+_save_problem: Optional[str] = None     # 寫不進去的原因，見 _DISK_PROBLEMS
+_on_disk: FrozenSet[str] = frozenset()  # 磁碟上可能是哪幾次授權（salt）：寫入失敗時新舊都有可能；讀不出來時是 _UNKNOWN
+_revoked = False                        # 磁碟上的舊授權已經在 TUNNEL_REVOKED_FILE 註明結束
+_blocked: Optional[str] = None          # 不自動恢復的原因，見 _BLOCKED
+_closing = False                        # 正常關閉服務；沒有這個記號就是當掉、被強制結束或斷電
+_down_because = ""                      # 這次為什麼需要恢復，寫進操作紀錄
 _generation = 0                         # 重置或關閉服務時加一：進行中的啟動完成後要自己收掉
 
 _wanted: Optional[str] = None           # 應該執行的通道
@@ -72,59 +96,166 @@ _up_since: Optional[float] = None
 # ── 記住應該執行的通道 ──────────────────────────────────────
 
 def load() -> None:
-    """服務啟動時讀取：上次停止服務時通道正在執行，就安排立刻恢復。"""
-    global _wanted, _port, _last_url, _url_changed, _next_retry_at, _approval, _unsaved
+    """服務啟動時讀取：上次停止服務時通道正在執行，就安排立刻恢復。無法確認授權仍然有效時不恢復。"""
+    global _wanted, _port, _last_url, _url_changed, _next_retry_at, _approval, _unsaved, _save_problem
+    global _on_disk, _revoked, _blocked, _closing, _down_because
     _reset_retry()
-    _unsaved = False
-    _wanted = _port = _last_url = _approval = None
-    _url_changed = False
+    _unsaved = _revoked = _closing = _url_changed = False
+    _wanted = _port = _last_url = _approval = _save_problem = _blocked = None
+    _on_disk = frozenset()
+    _down_because = ""
     try:
         raw = private_dir.read_file(config.TUNNEL_STATE_FILE_NAME, _STATE_LABEL)
         legacy = raw is None and config.TUNNEL_STATE_LEGACY_FILE.exists()
-        data = json.loads(config.TUNNEL_STATE_LEGACY_FILE.read_bytes() if legacy else raw or b"null")
-    except (OSError, ValueError, private_dir.PrivateDirError) as exc:
-        logger.warning("⚠ 外網通道的執行紀錄無法讀取，不會自動恢復通道：%s", errors.public_error(exc))
+        if legacy:
+            raw = config.TUNNEL_STATE_LEGACY_FILE.read_bytes()
+    except (OSError, private_dir.PrivateDirError) as exc:
+        _on_disk = frozenset([_UNKNOWN])
+        _block("unreadable", errors.public_error(exc))
         return
-    if not isinstance(data, dict) or data.get("provider") not in list(LABELS):  # list：內容可能是任何型別
+    if raw is None:
         return
-    _wanted = data["provider"]
+    try:
+        data = json.loads(raw)
+        if not isinstance(data, dict) or data.get("provider") not in list(LABELS):  # list：內容可能是任何型別
+            raise ValueError("內容格式不正確")
+    except (ValueError, RecursionError) as exc:
+        _on_disk = frozenset([_UNKNOWN])
+        _block("damaged", errors.public_error(exc))
+        return
     approval = None if legacy else data.get("approval")
     if isinstance(approval, dict) and all(
         isinstance(approval.get(key), str) and pattern.fullmatch(approval[key]) for key, pattern in _APPROVAL_FORMAT.items()
     ):
-        _approval = {key: approval[key] for key in _APPROVAL_FORMAT}
+        approval = {key: approval[key] for key in _APPROVAL_FORMAT}
+        _on_disk = frozenset([approval["salt"]])
+        ended = _ended_elsewhere(approval["salt"])
+        if ended == "stopped":
+            logger.warning("⚠ %s 上次已經停止，但當時紀錄無法更新；依備用紀錄維持停止", LABELS[data["provider"]])
+            save()
+            return
+        if ended:
+            approval = None
+    else:
+        approval = ended = None
+    _wanted, _approval = data["provider"], approval
     port, url = data.get("port"), data.get("url")
     _port = _startup_port() or (port if isinstance(port, int) else None)
     _last_url = url if isinstance(url, str) else None
     _url_changed = data.get("url_changed") is True
     if _approval is None:
-        logger.warning("⚠ 上次停止服務時 %s 正在執行，但沒有 admin 的啟動授權，不會自動恢復；請由 admin 重新啟動", LABELS[_wanted])
+        _block(ended or ("settings" if data.get("ended") == "settings" else "no_approval"))
         return
+    _down_because = CLEAN_RESTART if data.get("closed") is True else CRASHED
     _next_retry_at = time.monotonic()
-    logger.info(f"上次停止服務時 {LABELS[_wanted]} 正在執行，將自動恢復")
+    logger.info(f"上次停止服務時 {LABELS[_wanted]} 正在執行，將自動恢復（{_down_because}）")
+
+
+def _block(reason: str, detail: str = "") -> None:
+    """服務啟動時發現不能自動恢復：總覽顯示原因，無法確認授權的情況也寫入操作紀錄。"""
+    global _blocked
+    _blocked = reason
+    text = _BLOCKED[reason] + (f"：{detail}" if detail else "")
+    label = LABELS.get(_wanted or "", "外網通道")
+    logger.warning("⚠ %s 不會自動恢復（%s）；需要時請由 admin 重新啟動", label, text)
+    if reason in ("damaged", "unreadable", "unconfirmed"):  # 其他原因在授權結束的當下已經記過
+        _audit("tunnel/blocked", 200, provider=label, reason=text)
+
+
+def _ended_elsewhere(salt: str) -> Optional[str]:
+    """這次授權是否已經在備用紀錄註明結束；備用紀錄讀不出來時不當成有效。"""
+    try:
+        data = json.loads(config.TUNNEL_REVOKED_FILE.read_bytes())
+        approvals, reason = data["approvals"], data["reason"]
+        if reason not in ("stopped", "settings") or not isinstance(approvals, list) or not approvals or not all(
+            item == _UNKNOWN or _APPROVAL_FORMAT["salt"].fullmatch(item) for item in approvals
+        ):
+            return "unconfirmed"
+        return reason if salt in approvals or _UNKNOWN in approvals else None
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return "unconfirmed"
 
 
 def save() -> None:
     """寫入執行紀錄。失敗時磁碟上還是舊的紀錄，後台持續警告，check() 會再試到成功。"""
-    global _unsaved
+    global _unsaved, _save_problem, _on_disk, _revoked
     try:
         config.TUNNEL_STATE_LEGACY_FILE.unlink(missing_ok=True)  # 含還原舊備份帶回來的；留著也不會據此啟動
     except OSError as exc:
         logger.warning("⚠ 舊版的外網通道紀錄無法刪除：%s", exc)
     with _approval_lock:
+        current = _approval["salt"] if _approval else None
         try:
             if _wanted is None:
                 private_dir.delete_file(config.TUNNEL_STATE_FILE_NAME)
             else:
                 private_dir.replace_file(config.TUNNEL_STATE_FILE_NAME, json.dumps({
                     "provider": _wanted, "port": _port, "url": _last_url, "url_changed": _url_changed, "approval": _approval,
+                    "ended": _blocked, "closed": _closing,
                 }).encode("utf-8"), _STATE_LABEL)
         except (OSError, private_dir.PrivateDirError) as exc:
             if not _unsaved:
                 logger.warning("⚠ 外網通道的執行紀錄無法儲存，服務重開後的自動恢復可能不正確：%s", exc)
-            _unsaved = True
+            _unsaved, _save_problem = True, _disk_problem(exc)
+            if current:  # 可能已經換成新的，只是最後一步失敗
+                _on_disk |= {current}
+            ended = _on_disk - {current}
+            if _wanted is None and not ended:  # 磁碟上沒有任何授權，沒有要改掉的紀錄
+                _unsaved, _save_problem, _revoked = False, None, False
+                return
+            _revoked = bool(ended) and _note_revoked(ended)
         else:
-            _unsaved = False
+            _unsaved, _save_problem, _on_disk, _revoked = False, None, frozenset([current] if current else []), False
+            try:
+                config.TUNNEL_REVOKED_FILE.unlink(missing_ok=True)
+            except OSError as exc:  # 註明的是舊授權，留著不影響新的
+                logger.warning("⚠ 外網通道的備用紀錄無法刪除：%s", exc)
+
+
+def _note_revoked(approvals: FrozenSet[str]) -> bool:
+    try:
+        persistence.atomic_write_json(config.TUNNEL_REVOKED_FILE, {
+            "approvals": sorted(approvals), "reason": "stopped" if _wanted is None else "settings",
+        })
+        persistence.sync_dir(config.TUNNEL_REVOKED_FILE.parent)
+        return True
+    except OSError as exc:
+        if not _revoked:
+            logger.error("✗ 外網通道的停止紀錄在兩個位置都無法寫入，服務重開後可能會再次啟動：%s", exc)
+        return False
+
+
+def _disk_problem(exc: BaseException) -> str:
+    cause: Optional[BaseException] = exc
+    while cause is not None and not isinstance(cause, OSError):
+        cause = cause.__cause__
+    if cause is None:
+        return "folder"
+    if cause.errno in (errno.ENOSPC, errno.EDQUOT):
+        return "disk_full"
+    if cause.errno == errno.EROFS or getattr(cause, "winerror", None) == 19:  # ERROR_WRITE_PROTECT
+        return "read_only"
+    return "permission" if cause.errno in (errno.EACCES, errno.EPERM) else "disk_error"
+
+
+def record_problem() -> Optional[str]:
+    """停止後紀錄仍沒有寫進磁碟時的說明；已經寫入時回傳 None。"""
+    if not _unsaved:
+        return None
+    reason = f"停止的紀錄無法寫入磁碟（{_DISK_PROBLEMS[_save_problem or 'disk_error']}）"
+    if _stop_is_certain():
+        return f"{reason}，已改記在日誌資料夾的 {config.TUNNEL_REVOKED_FILE.name}；這個檔案還在、LOG_DIR 也沒有更換時，服務重開後不會自動啟動。請檢查受保護資料夾與磁碟"
+    return (
+        f"{reason}；在恢復正常之前，服務或主機重開後可能會再次啟動。系統會繼續重試，請檢查受保護資料夾與磁碟空間。"
+        "必須立刻重開時，請先到 ngrok 或 Cloudflare 的網站停用這個 Token"
+    )
+
+
+def _stop_is_certain() -> bool:
+    """寫不進原本的位置，但已經確實寫進備用位置。通道執行中時不算：這時要提醒的是它可能不會自動恢復。"""
+    return _revoked and _approval is None
 
 
 def _startup_port() -> Optional[int]:
@@ -178,12 +309,12 @@ def _audit(route: str, status: int, **detail: Any) -> None:
 
 def _end_approval(provider: str, ended: Dict[str, str]) -> None:
     """設定和核准時不同：不再自動啟動，改回來也要由 admin 重新確認。執行中的通道不中斷。"""
-    global _approval
+    global _approval, _blocked
     with _approval_lock:
         if _approval is not ended:  # 檢查期間 admin 剛好重新確認，或已經按了停止
             return
         _reset_retry()
-        _approval = None
+        _approval, _blocked = None, "settings"
         save()
     logger.warning("⚠ %s 的憑證、網域、埠或後台存取設定在啟動之後改變，不會再自動恢復；請由 admin 重新確認", LABELS[provider])
     _audit("tunnel/approval", 200, provider=LABELS[provider], reason="設定改變")
@@ -216,6 +347,8 @@ def _unsafe_reason(port: int) -> Optional[str]:
     }
     if damaged:
         return f"設定檔損壞（{'、'.join(sorted(damaged))}），存取限制可能沒有生效"
+    if app_state.runtime_settings.problem is not None:
+        return app_state.runtime_settings.problem_text()
     try:
         if not mfa_accounts.is_enabled(config.SUPER_ADMIN_USERNAME):
             return "admin 還沒有開啟兩步驟驗證"
@@ -329,15 +462,18 @@ def start(provider: str, port: int, permit: Optional[auth.Permit]) -> Optional[s
     permit 在啟動前與啟動後各確認一次：啟動途中登出、被撤銷或授權過期時，剛啟動的通道會停掉，也不會被記住。
     """
     def remember() -> None:
-        global _wanted, _port, _last_url, _url_changed, _up_since, _approval
+        global _wanted, _port, _last_url, _url_changed, _up_since, _approval, _blocked
         with _approval_lock:
             if generation != _generation:  # 等待提交時系統重置或服務關閉
                 raise TunnelError("啟動已取消", 409)
             _reset_retry()
             _wanted, _port, _last_url, _url_changed, _up_since = provider, port, url, False, time.monotonic()
             _approval = approval if version == _settings_version else None
+            _blocked = None if _approval else "settings"
             save()
 
+    if app_state.runtime_settings.restricted:
+        raise TunnelError(f"{app_state.runtime_settings.problem_text()}，無法確認後台的存取限制，不能啟動對外通道", 409)
     _begin("starting", provider)
     generation = _generation
     try:
@@ -363,20 +499,17 @@ def stop(provider: str) -> None:
     try:
         _forget_wanted(provider)
         _stop_process(provider)
-        if _unsaved:
-            raise TunnelError(
-                f"{LABELS[provider]} 已停止，但停止的紀錄無法寫入磁碟；在恢復正常之前，服務重開後可能會再次啟動。"
-                "系統會繼續重試，請檢查受保護資料夾與磁碟空間"
-            )
+        if problem := record_problem():
+            raise TunnelError(f"{LABELS[provider]} 已停止，但{problem}")
     finally:
         _end()
 
 
 def _forget_wanted(provider: str) -> None:
-    global _wanted, _last_url, _url_changed, _approval
+    global _wanted, _last_url, _url_changed, _approval, _blocked
     with _approval_lock:
-        if _wanted == provider:
-            _wanted = _last_url = _approval = None
+        if _wanted in (provider, None):  # None：紀錄可能讀不出來，但磁碟上還有舊的授權，按停止就要清掉
+            _wanted = _last_url = _approval = _blocked = None
             _url_changed = False
             _reset_retry()
             save()
@@ -397,11 +530,15 @@ def forget(provider: str) -> None:
 
 def shutdown() -> None:
     """服務關閉：停掉通道，但保留紀錄，下次啟動時恢復。"""
-    global _generation
+    global _generation, _closing
     _generation += 1
     for provider in LABELS:
         if _running(provider):
             _stop_process(provider)
+    with _approval_lock:
+        if _wanted is not None or _unsaved:  # 註明是正常關閉；之前沒有寫成功的停止紀錄也再試一次
+            _closing = True
+            save()
 
 
 def in_use(provider: str) -> bool:
@@ -413,7 +550,7 @@ def in_use(provider: str) -> bool:
 
 def check() -> None:
     """背景工作定時呼叫（同步）：確認應該執行的通道還在，不在就依間隔重新啟動。"""
-    global _next_retry_at, _attempts, _up_since, _last_error, _compare_failed
+    global _next_retry_at, _attempts, _up_since, _last_error, _compare_failed, _down_because
     if _unsaved:
         save()
     provider = _wanted
@@ -442,7 +579,7 @@ def check() -> None:
         return
     if _next_retry_at is None:
         delay = config.TUNNEL_RETRY_DELAYS_SECONDS[min(_attempts, len(config.TUNNEL_RETRY_DELAYS_SECONDS) - 1)]
-        _next_retry_at = now + delay
+        _next_retry_at, _down_because = now + delay, DISCONNECTED
         if provider == CLOUDFLARE:
             _last_error = cloudflared_manager.status()["last_error"]
         logger.warning(f"⚠ {LABELS[provider]} 意外中斷，{delay} 秒後自動重新啟動")
@@ -469,6 +606,9 @@ def _recover(provider: str) -> None:
         try:
             if reason := _unsafe_reason(port):
                 raise TunnelError(f"啟動前的檢查沒有通過：{reason}")
+            save()  # 紀錄不能寫入時，之前的停止可能也沒有寫進去；而且啟動後按停止也留不下紀錄
+            if _unsaved:
+                raise TunnelError(f"啟動前的檢查沒有通過：執行紀錄無法寫入（{_DISK_PROBLEMS[_save_problem or 'disk_error']}）")
             if not approved():  # 檢查途中改了設定
                 _end_approval(provider, approval)
                 return
@@ -489,7 +629,7 @@ def _recover(provider: str) -> None:
                 return
             exc = str(error) if isinstance(error, TunnelError) else errors.public_error(error)
             _last_error = exc
-            _audit("tunnel/recover", 500, provider=LABELS[provider], attempt=_attempts,
+            _audit("tunnel/recover", 500, provider=LABELS[provider], attempt=_attempts, after=_down_because,
                    reason=app_state.log_redactor.hide_known_secrets(exc))
             if _attempts >= len(config.TUNNEL_RETRY_DELAYS_SECONDS):
                 _gave_up, _next_retry_at = True, None
@@ -506,7 +646,8 @@ def _recover(provider: str) -> None:
         _last_url = url or _last_url
         save()
         logger.info(f"✓ {LABELS[provider]} 已自動恢復")
-        _audit("tunnel/recover", 200, provider=LABELS[provider], attempt=_attempts, url_changed=_url_changed)
+        _audit("tunnel/recover", 200, provider=LABELS[provider], attempt=_attempts, after=_down_because,
+               url_changed=_url_changed)
     finally:
         _end()
 
@@ -544,6 +685,9 @@ def status() -> Dict[str, Any]:
         "temporary": state in ("running", "reconnecting") and _is_temporary(provider),
         "url_changed": _url_changed,
         "unsaved": _unsaved,
+        "save_problem": _save_problem,
+        "record_certain": _stop_is_certain(),
+        "blocked": _blocked,
         "auto_recover": _wanted is not None and _approval is not None,
         "attempt": _attempts,
         "max_attempts": len(config.TUNNEL_RETRY_DELAYS_SECONDS),

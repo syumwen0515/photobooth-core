@@ -2,7 +2,7 @@
 
 這份指南帶你把拍貼機部署成一台**長期執行的正式服務**。主要情境是一台沒有桌面的 Linux 伺服器（Ubuntu／Debian），以 systemd 常駐，對外用反向代理或 ngrok 提供 HTTPS；Windows 見[最後一節](#windows)。只是想在自己電腦上試用，看[主 README 的快速開始](../README.md#快速開始)即可。
 
-> **單一程序限制**：Session、速率限制、掃描封鎖與 WebSocket 都存在程序記憶體裡，重啟就清空，也不會跨程序共享。永遠只啟動**一個** Uvicorn worker，不能開多個 worker 或多台副本做負載平衡。
+> **單一程序限制**：Session、速率限制、掃描封鎖與 WebSocket 都存在程序記憶體裡，重啟就清空，也不會跨程序共享。永遠只啟動**一個** Uvicorn worker，不能開多個 worker 或多台副本做負載平衡。設定多個 worker，或對同一份 storage 重複啟動（換一個埠也一樣），服務會說明原因並拒絕啟動，見[啟動被拒絕時](#啟動被拒絕時)。
 
 ## 目錄
 
@@ -128,7 +128,7 @@ PB_INITIAL_ADMIN_PASSWORD=請換成一組長密碼
 # LINE_CHANNEL_ACCESS_TOKEN=...
 ```
 
-`PRODUCTION_MODE=true` 時啟動會檢查：`SECURE_COOKIES=true`、`PUBLIC_BASE_URL` 是不含路徑的 `https://` 網址、`WEB_CONCURRENCY=1`，不符合就**拒絕啟動**，並一次列出所有問題；備份工作目錄無法使用也會拒絕啟動。它不會檢查 TLS 憑證或實際連通性，也看不到命令列的 `--workers`，這些要自己確認。
+`PRODUCTION_MODE=true` 時啟動會檢查：`SECURE_COOKIES=true`、`PUBLIC_BASE_URL` 是不含路徑的 `https://` 網址、`WEB_CONCURRENCY=1`，不符合就**拒絕啟動**，並一次列出所有問題；備份工作目錄無法使用也會拒絕啟動。它不會檢查 TLS 憑證或實際連通性，這些要自己確認。不論是否為正式模式，多個 worker 與重複啟動都會被拒絕（見[啟動被拒絕時](#啟動被拒絕時)）。
 
 **哪些變數不要放進這個檔**：見[第 5 節](#5-哪些設定放環境變數哪些在後台調)。後台可以調的參數一旦寫進環境變數，就會被鎖成唯讀。
 
@@ -142,6 +142,26 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now photobooth
 systemctl status photobooth
 ```
+
+#### 啟動被拒絕時
+
+服務啟動時會取得 storage 的使用權，直到程序結束才釋放；指令列的備份、還原與清除資料使用同一個鎖。判斷依據是作業系統的檔案鎖，程序當掉或主機斷電後不必清除任何檔案。鎖檔是 storage 旁邊的 `.storage.lock`（照本指南設定時在 `/var/lib/photobooth/data/`），**請不要刪除**。
+
+| 日誌中的訊息 | 處理方式 |
+|---|---|
+| 設定了 N 個 worker | `ExecStart` 或啟動指令的 `--workers` 改成 1 或移除；移除 `WEB_CONCURRENCY` 或設為 1 |
+| 同一份 storage 已經有網站服務在執行 | 停止訊息中那個程序（例如手動啟動的 `start.sh`、另一個 unit 或工作排程）。需要兩個獨立的活動時，各用自己的程式資料夾與 storage |
+| 指令列還原（備份、清除資料）正在進行 | 等它完成再啟動 |
+| 無法確認 storage 是否正在使用 | storage 的上一層要讓服務帳號可以讀寫；鎖檔屬於別的帳號時，改回服務帳號：`sudo chown photobooth: /var/lib/photobooth/data/.storage.lock` |
+| 上次還原在替換資料時中斷，無法自動回到還原前 | 見[還原中斷](../docs/backup.md#還原中斷) |
+
+範本在 5 分鐘內連續失敗 20 次後停止重試；修正後執行 `sudo systemctl reset-failed photobooth && sudo systemctl start photobooth`。其他監督器（NSSM、工作排程器、容器）請設定類似的重試上限。
+
+多個 worker 有兩層保護。**主要的保護是上面的檔案鎖**，不論用什麼方式啟動，只有一個程序能動到資料。另一層是啟動時檢查 uvicorn 的設定，讓多 worker 直接拒絕啟動並說明原因；它只認得以 `python -m uvicorn` 或 `uvicorn` 指令啟動、而且 `Config` 物件在同一個程序裡的情況（目前鎖定 uvicorn 0.55.0，以 CPython 3.12 與 3.14 測試）。官方的 `start.sh`、`start.bat`、`start-service.ps1` 與 systemd 範本都固定一個 worker。
+
+不支援的方式：`--workers` 大於 1、`WEB_CONCURRENCY` 大於 1、gunicorn 等會開多個程序的管理程式、多個容器或主機共用一份 storage，以及負載平衡到多個程序。其中 gunicorn 這類方式不會被設定檢查認出，由檔案鎖留下一個程序，其他的啟動失敗並反覆重試，請不要使用。
+
+鎖的範圍是同一台主機、同一個實際路徑。storage 直接是掛載點、同一份資料以不同路徑掛載（例如掛進兩個容器），或放在兩台主機共用的網路磁碟時，無法可靠地擋下重複啟動，請不要這樣部署。
 
 ### 2.6 首次啟動與 admin 密碼
 
@@ -329,6 +349,13 @@ curl -s -o /dev/null -w '%{http_code}\n' https://photo.example.com/health/live
 - [ ] 用手機行動網路（不是伺服器本機或 SSH 通道）登入後台，打開「安全 → 存取限制」：「目前的連線 IP」應該是手機的對外 IP，而且**不能**出現「在伺服器本機或經 SSH 通道直接連線」。出現的話，代表代理沒有帶轉送標頭，外部訪客會繞過 IP 白名單，請先修正代理設定。
 - [ ] 建立一份加密備份，並在另一台測試機實際還原過一次。
 - [ ] `systemctl restart photobooth` 後服務自己回來；由後台啟動的通道（B1、C1）也會自動恢復。
+- [ ] 服務執行中，指令列的備份、還原與清除資料都被拒絕；停止服務後可以執行（systemd 與 Windows 服務都要在實際主機上確認）。
+- [ ] 在實際的備份磁碟建立並還原一份備份。要用 exFAT 隨身碟時也要實測。
+- [ ] 在測試機確認磁碟空間不足與唯讀時，備份回報失敗、原有的備份與資料不變。
+- [ ] 在測試機執行中直接斷電再開機，確認照片、設定與通道的狀態。
+- [ ] 使用 ngrok 或 Cloudflare Tunnel 時，實際啟動、停止並重新啟動服務，確認停止後不會自行恢復。
+- [ ] 相機或 FTP 持續傳入照片時，確認備份與還原前後的照片一致；離線備份、還原與清除資料之前先停止傳入。
+- [ ] 讓排程備份故意失敗一次，確認有人收到通知，而且服務有重新啟動。
 - [ ] 回歸測試（需開發依賴）：`cd backend && ../.venv/bin/python -m pip install --require-hashes -r requirements-dev.lock.txt && ../.venv/bin/python -m pytest -q tests`。建議在測試機或 CI 跑，正式機不必裝開發依賴。
 - [ ] 若開放客人自拍或公開相簿，已公告拍攝目的、公開範圍、保存期限、刪除方式與聯絡窗口。照片不會自動刪除，需自訂保留期限與人工清理流程。
 
@@ -352,6 +379,8 @@ curl -s -o /dev/null -w '%{http_code}\n' https://photo.example.com/health/live
 ---
 
 ## 6. 被擋在後台外時的救援
+
+設定檔損壞、無效或遺失時，總覽或日誌會提示執行 `settings_cli repair`，見[設定檔損壞、無效或遺失時](../docs/configuration.md#設定檔損壞無效或遺失時)。
 
 後台儲存白名單或信任網址前會檢查「目前這個連線還進得來」，但換了網路、IP 變了，仍可能被擋。兩種救援方式都只需要 SSH：
 
@@ -417,7 +446,7 @@ sudo -u photobooth ../.venv/bin/python -m app.settings_cli reset-mfa admin
 
 ### 指令列（排程備份用）
 
-指令列備份請**先停止服務**以取得一致的快照，並以服務帳號執行；輸出路徑必須在 `backend/storage/` 外、服務帳號可寫：
+指令列備份必須**先停止服務**，服務執行中會被拒絕（不能停機時請用後台備份），並以服務帳號執行；輸出路徑必須在 `backend/storage/` 外、服務帳號可寫：
 
 ```bash
 sudo install -d -o photobooth -g photobooth -m 0700 /srv/photobooth-backups /srv/photobooth-keys   # 只需第一次
@@ -430,6 +459,10 @@ sudo systemctl start photobooth
 ```
 
 - 不加 `--encrypt` 會產生未加密 ZIP，只有 SHA-256 完整性檢查，**不加密也無法驗證來源**。
+- 舊的排程腳本若在服務執行中直接執行 `create`，更新後會失敗，請改成上面的順序。備份期間不要啟動服務：會被拒絕，連續失敗太多次後 systemd 會停止重試。
+- 備份預設不覆蓋任何既有的檔案，請每次使用不同的檔名，例如 `$(date +%F-%H%M).pbbak`。**以前以固定檔名建立未加密備份的排程，更新後會失敗**：改用不同檔名，或加上 `--overwrite`，它只會取代驗證過的未加密備份。見[輸出位置與覆寫](../docs/backup.md#輸出位置與覆寫)。
+- 排程請優先使用不重複的檔名，不要預設加上 `--overwrite`。輸出資料夾由服務帳號專用（如上面的 `0700`），放在支援硬連結的本機磁碟，備份執行期間不要讓同步或輪替程式改變裡面的檔案。`--overwrite`、不支援硬連結的磁碟（例如 exFAT）與失敗時的清理，都有極短的空隙無法防止其他程式同時改變檔案，見[程式的保證與部署前提](../docs/backup.md#程式的保證與部署前提)。
+- 不要把備份放在日誌資料夾、受保護資料夾或 `backup_work/`，指令會拒絕。環境變數檔有改變這些位置時，指令要帶上同一個值。
 - `--exclude-sensitive` 不含帳號雜湊與 LINE／ngrok 憑證。
 - 還原會把原 storage 保留在 `/var/lib/photobooth/data/.storage-pre-restore-*`。
 
@@ -446,7 +479,9 @@ sudo -u photobooth ../.venv/bin/python -m app.settings_cli mfa-check
 
 - 環境變數檔有設定 `MFA_SECRETS_DIR` 時，還原與檢查指令都要帶上同一個值（見[第 2.7 節](#27-admin-首次設定兩步驟驗證)）。
 - 出現「沒有還原」時資料沒有改變，依訊息處理後再執行一次。
-- 不小心同時執行時，帳號與兩步驟驗證由鎖保護；取不到鎖的一方會停下來。服務在啟動時沒有等到，客人功能照常、後台不能登入；也可能因為資料夾正好被替換而啟動失敗。兩種情況都是等還原完成後重新啟動服務。照片、取件碼與設定沒有這個保護，仍要先停止服務。
+- 服務執行中還原會被拒絕，還原中啟動服務也會被拒絕，資料都不會改變。後台還原由服務自己執行，不受影響。
+- **舊版服務不會登記使用權**（2026-12-27 以前的版本）。這份資料還沒有由目前版本啟動過時，還原指令無法得知舊版是否在執行，會要求先停止服務，確認後加上 `--service-stopped`。舊版服務或舊版的還原指令也不會被新版擋下，所以升級、退回舊版時要先停止服務，不可新舊同時執行。
+- 還原途中被強制結束或斷電時，下次啟動服務或再次還原會先自動處理：替換未完成就回到還原前，已完成就保留還原後的內容，無法確定時拒絕啟動。
 - 排程腳本任何一步失敗都要告警，並確保最後一定會把服務啟動回來。
 
 更細的備份格式與限制見[備份與還原](../docs/backup.md)。
@@ -456,6 +491,8 @@ sudo -u photobooth ../.venv/bin/python -m app.settings_cli mfa-check
 ## 8. 升級
 
 1. 避開活動當天。先在後台建立一份加密備份並下載（含 `.pbkey`）；要能退回舊版的帳號，請選「完整系統備份」。確認**沒有**備份正在建立、也沒有還原上傳進行中：重啟會清空 `backup_work/`。
+
+   從沒有使用權保護的版本升級時（2026-12-27 以前），備份下載完成後才 `sudo systemctl stop photobooth`，並確認沒有其他手動啟動的服務（`pgrep -af "uvicorn app.main"` 沒有結果），再繼續步驟 2；步驟 4 改成 `start`。
 2. 取得新版程式並更新依賴：
 
    ```bash
@@ -473,6 +510,10 @@ sudo -u photobooth ../.venv/bin/python -m app.settings_cli mfa-check
 **第一次升級到有兩步驟驗證的版本**：帳號與密碼不變，舊帳號會自動補上需要的欄位。`admin` 下次登入時必須完成[首次設定](#27-admin-首次設定兩步驟驗證)，請預留時間並帶著手機。子帳號照常以密碼登入。storage 若仍直接放在 root 擁有的 `backend/` 裡，服務無法建立主金鑰資料夾，後台會停止登入；請先依[第 2.3 節](#23-建立可寫目錄並設定權限)改用連結，或以 `MFA_SECRETS_DIR` 指定服務帳號可寫的位置。
 
 出問題時 `git checkout` 回舊版本、重新安裝依賴並重啟；資料格式有變動時，用步驟 1 的備份還原。
+
+### 退回沒有使用權保護的版本
+
+資料格式沒有改變，可以直接退回 `c835a8c`。退回前先確認總覽沒有系統參數設定檔的警告：舊版遇到損壞的設定檔會改用預設值，存取限制可能消失。先停止服務，確認沒有還原正在進行，而且 storage 旁邊沒有 `.storage.restoring.json`（有的話先用目前版本啟動一次，讓它處理完），再切換版本並啟動。退回後，服務執行中不可使用指令列還原，也不可執行 `first_run_setup.bat` 的清除（舊版不會檢查），也要自行確認只有一個服務程序。舊版不認得通道的備用停止紀錄：退回前若後台出現「紀錄無法寫入」，先修正到警告消失。`.storage.lock` 可以留著。
 
 ### 退回沒有再次驗證的版本
 
@@ -507,10 +548,11 @@ sudo -u photobooth ../.venv/bin/python -m app.settings_cli mfa-check
 
 Windows 範本尚未在實際的 Windows 服務環境驗證過，正式使用前請先在目標機器完整演練。
 
-1. 依 `first_run_setup.bat` 的提示把 Windows embeddable Python 解壓到 `python\`，執行 `first_run_setup.bat` 安裝依賴（新機器選 Y；要保留原有資料選 N）。
+1. 依 `first_run_setup.bat` 的提示把 Windows embeddable Python 解壓到 `python\`，執行 `first_run_setup.bat` 安裝依賴（新機器選 Y；要保留原有資料選 N）。選 Y 之前必須先停止服務；清除與保留的項目見[清除上一場活動的資料](../docs/backup.md#清除上一場活動的資料)。
+   2026-12-27 以前安裝的主機請再執行一次並選 N：嵌入版 Python 需要這次加入的路徑設定，才能執行 `python.exe -m app.…` 的指令。
 2. 為服務帳號設定[第 2.4 節](#24-環境變數檔)的環境變數（系統內容 → 環境變數，或服務監督器的設定），不要寫進指令碼。
 3. [`start-service.ps1`](start-service.ps1) 是非互動式啟動範本（單一 worker、只聽 `127.0.0.1`、埠讀 `PORT`），交給 Windows 服務監督器（例如 NSSM 或工作排程器）執行，並設定自動重啟、受限帳號與 stdout/stderr 輪替。依系統政策設定 PowerShell 執行原則。
-4. 不要用互動式的 `start.bat` 當正式服務（它聽 `0.0.0.0`）。
+4. 不要用互動式的 `start.bat` 當正式服務（它聽 `0.0.0.0`）。正式服務執行中再開 `start.bat` 會被拒絕。監督器請設定重試間隔與上限，例如 NSSM 的 `AppRestartDelay`。
 5. `mfa-setup-code`、`reset-mfa` 與 `mfa-check` 要以**執行服務的同一個 Windows 帳號**執行（例如 `runas /user:服務帳號 powershell`），否則指令會拒絕執行。主金鑰資料夾只允許該帳號、SYSTEM 與 Administrators；服務改用別的帳號後，`mfa-check` 會指出權限不符。
 6. 對外連線、`TRUSTED_PROXY_IPS` 實測、備份、升級與救援流程與 Linux 相同；指令裡的 `../.venv/bin/python` 換成 `..\python\python.exe`。
 

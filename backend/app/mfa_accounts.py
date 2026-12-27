@@ -12,12 +12,13 @@ import logging
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from app import auth, config, master_key, mfa_codes, mfa_limits, mfa_tickets, private_dir
+from app import auth, config, master_key, mfa_codes, mfa_limits, mfa_tickets, private_dir, storage_lock
 from app.mfa_tickets import MfaError
 
 logger = logging.getLogger(__name__)
 
 _SETUP_CODE_LABEL = "設定授權碼"
+RESTORE_UNFINISHED = "上次還原還沒有處理完。請先啟動一次服務，讓它回到完整的資料，再執行這個指令"
 
 
 def _nothing() -> None:
@@ -240,6 +241,8 @@ def create_setup_code() -> str:
 def reset_from_server(username: str) -> Optional[str]:
     """只供伺服器指令使用：清除 MFA 並讓所有登入失效；admin 會同時得到新的設定授權碼。"""
     with auth.edit_accounts() as edit:
+        if storage_lock.restore_unfinished(config.STORAGE_DIR):  # 之後退回還原前，會蓋掉這次修改
+            raise MfaError("restore_unfinished", RESTORE_UNFINISHED, 409)
         account = edit.find(username)
         if account is None:
             raise MfaError("no_account", f"找不到帳號 {username}", 404)

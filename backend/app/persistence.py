@@ -36,7 +36,7 @@ def read_json(path: Path, valid: Callable[[Any], bool]) -> Optional[Any]:
             newly_found = _damaged.get(path) is not False
             _damaged[path] = False
         if newly_found:
-            logger.error("設定檔 %s 已損壞，暫時使用預設值（原檔會保留）: %s", path.name, exc)
+            logger.error("設定檔 %s 已損壞（原檔會保留）: %s", path.name, exc)
         return None
     _forget_damaged(path)
     return data
@@ -76,6 +76,16 @@ def set_damaged_aside(path: Path, *, keep_warning: bool = False) -> None:
             _damaged[path] = True
         else:
             _damaged.pop(path, None)
+
+
+def sync_dir(directory: Path) -> None:
+    """把資料夾裡的新增、改名與刪除寫進磁碟，斷電後才不會消失。Windows 不能開啟資料夾，由檔案系統自行記錄。"""
+    if os.name != "nt":
+        fd = os.open(directory, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
 
 
 def atomic_write_text(path: Path, content: str) -> None:

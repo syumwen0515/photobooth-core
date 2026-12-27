@@ -132,6 +132,9 @@ def _ip_in_networks(ip: str, networks: Tuple[Any, ...]) -> bool:
 
 
 def admin_ip_allowed(request: Request | WebSocket) -> bool:
+    # 不知道原本有沒有白名單時不當成沒有限制，只留下在伺服器本機開啟的救援通道
+    if app_state.runtime_settings.is_unknown("admin_allowed_networks"):
+        return is_direct_local_request(request)
     networks = _parse_networks(tuple(app_state.setting("admin_allowed_networks")))
     if not networks:
         return True

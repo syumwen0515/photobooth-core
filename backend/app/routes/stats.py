@@ -6,7 +6,7 @@ from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Cookie
 
-from app import config, persistence, photo_stats, storage_space, web
+from app import app_state, config, persistence, photo_stats, storage_space, web
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -30,4 +30,8 @@ async def reset_stats(pb_session: Optional[str] = Cookie(default=None)) -> Dict[
 async def get_storage_status(pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, Any]:
     web.require_auth(pb_session)
     status = await asyncio.get_running_loop().run_in_executor(None, storage_space.status)
-    return {**status, "damaged_files": persistence.damaged_files()}
+    settings = app_state.runtime_settings
+    return {
+        **status, "damaged_files": persistence.damaged_files(),
+        "settings_problem": settings.problem and {"reason": settings.problem.reason, "restricted": settings.restricted},
+    }

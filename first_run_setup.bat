@@ -27,7 +27,8 @@ if errorlevel 1 (
 )
 
 echo [1/4] Enabling pip support...
-powershell -NoProfile -Command "Get-ChildItem 'python' -Filter 'python3*._pth' | ForEach-Object { (Get-Content $_.FullName) -replace '#import site','import site' | Set-Content -Encoding ASCII $_.FullName }"
+rem The embeddable Python ignores the current folder, so "python -m app.xxx" needs backend\ listed in the ._pth file
+powershell -NoProfile -Command "Get-ChildItem 'python' -Filter 'python3*._pth' | ForEach-Object { $lines = @((Get-Content $_.FullName) -replace '#import site','import site'); if ($lines -notcontains '..\backend') { $lines += '..\backend' }; $lines | Set-Content -Encoding ASCII $_.FullName }"
 if %errorlevel% neq 0 (
     echo [ERROR] Failed to patch ._pth file.
     pause
@@ -69,8 +70,7 @@ echo.
 echo ============================================
 echo   [4/4] Clear previous session data?
 echo ============================================
-echo   Select Y if you are setting up a new PC
-echo   and want to start fresh. This will clear:
+echo   Answer Y to set up a new PC and start fresh. This will clear:
 echo     - LINE BOT settings
 echo     - All photos, thumbnails and pickup codes
 echo     - Background image, site icon, homepage text and announcement
@@ -79,45 +79,40 @@ echo     - Custom uploaded fonts
 echo     - ngrok token/domain/Traffic Policy and Cloudflare Tunnel settings
 echo     - System settings (rate limits, IP allowlist, log level)
 echo     - Admin accounts (a one-time password is generated on first launch)
+echo   Not cleared: two-step verification key, logs, backups and data kept
+echo   from before a restore.
 echo.
-echo   Select N to keep existing data.
+echo   Answer N to keep existing data.
+echo.
+echo   Stop the photobooth service first (close the start.bat window).
 echo ============================================
 echo.
-rem Unattended / CI: set PB_SETUP_CLEAR_DATA=Y or N to skip the prompt.
-if /i "%PB_SETUP_CLEAR_DATA%"=="Y" goto :clear_data
+rem The clearing itself is done by backend\app\clear_data.py, which holds the same storage lock as the
+rem service from the first check to the last delete. Never delete files in backend\storage from this file.
+rem Unattended / CI: set PB_SETUP_CLEAR_DATA=Y or N to skip the prompt. The safety checks still apply.
+rem Data last used by a version from before 2026-12-27: also set PB_SETUP_SERVICE_STOPPED=Y after
+rem checking that the old service is stopped.
+set CLEAR_OPTIONS=
 if /i "%PB_SETUP_CLEAR_DATA%"=="N" goto :setup_done
-choice /c YN /m "Clear previous data"
-if %errorlevel%==1 goto :clear_data
-goto :setup_done
-
-:clear_data
+if /i "%PB_SETUP_CLEAR_DATA%"=="Y" set CLEAR_OPTIONS=--yes
+if /i "%PB_SETUP_SERVICE_STOPPED%"=="Y" set CLEAR_OPTIONS=%CLEAR_OPTIONS% --service-stopped
 echo.
-echo Clearing previous session data...
-if exist "backend\storage\line_config.json"    del /f /q "backend\storage\line_config.json"
-if exist "backend\storage\ngrok_config.json"   del /f /q "backend\storage\ngrok_config.json"
-if exist "backend\storage\accounts.json"       del /f /q "backend\storage\accounts.json"
-if exist "backend\storage\gallery_config.json" del /f /q "backend\storage\gallery_config.json"
-if exist "backend\storage\index_text.json"     del /f /q "backend\storage\index_text.json"
-if exist "backend\storage\fonts_meta.json"     del /f /q "backend\storage\fonts_meta.json"
-if exist "backend\storage\announcement_config.json" del /f /q "backend\storage\announcement_config.json"
-if exist "backend\storage\selfie_config.json"  del /f /q "backend\storage\selfie_config.json"
-if exist "backend\storage\templates.json"      del /f /q "backend\storage\templates.json"
-if exist "backend\storage\system_settings.json" del /f /q "backend\storage\system_settings.json"
-if exist "backend\storage\cloudflare_tunnel.json" del /f /q "backend\storage\cloudflare_tunnel.json"
-if exist "backend\storage\tunnel_state.json" del /f /q "backend\storage\tunnel_state.json"
-if exist "backend\storage\gallery_hidden.json" del /f /q "backend\storage\gallery_hidden.json"
-if exist "backend\storage\photo_stats.json" del /f /q "backend\storage\photo_stats.json"
-if exist "backend\storage\ngrok_traffic_policy.yml" del /f /q "backend\storage\ngrok_traffic_policy.yml"
-if exist "backend\storage\favicon.ico"         del /f /q "backend\storage\favicon.ico"
-if exist "backend\storage\bg\bg.jpg"           del /f /q "backend\storage\bg\bg.jpg"
-if exist "backend\storage\bg\bg.webp"          del /f /q "backend\storage\bg\bg.webp"
-del /f /q "backend\storage\incoming\*"         2>nul
-del /f /q "backend\storage\thumbs\*"           2>nul
-del /f /q "backend\storage\fonts\*"            2>nul
-del /f /q "backend\storage\templates\*"        2>nul
-del /f /q "backend\storage\damaged\*"          2>nul
-powershell -NoProfile -Command "[IO.File]::WriteAllText([IO.Path]::GetFullPath('backend\storage\photo_codes.json'), '{}')"
-echo   Done. Set PB_INITIAL_ADMIN_PASSWORD before first launch, or read the one-time password from backend\logs\initial-admin-password.txt.
+rem Without --yes the program shows the folder and asks for Y or N itself.
+cd backend
+..\python\python.exe -X utf8 -m app.clear_data %CLEAR_OPTIONS%
+set CLEAR_RESULT=%errorlevel%
+cd ..
+echo.
+if "%CLEAR_RESULT%"=="0" goto :cleared
+if "%CLEAR_RESULT%"=="3" goto :setup_done
+echo [ERROR] The data was not cleared, or not completely. The reason is shown above.
+echo Setup itself is complete. Fix the problem and run this file again to clear the data,
+echo or run start.bat to continue with the data that is still there.
+pause
+exit /b 1
+
+:cleared
+echo   Data cleared. Set PB_INITIAL_ADMIN_PASSWORD before first launch, or read the one-time password from backend\logs\initial-admin-password.txt.
 
 :setup_done
 echo.
@@ -126,3 +121,4 @@ echo   Setup complete! Run start.bat to launch.
 echo ============================================
 echo.
 pause
+exit /b 0

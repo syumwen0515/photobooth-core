@@ -29,7 +29,7 @@ cd photobooth-core
 ### Windows
 
 1. 從 [python.org](https://www.python.org/downloads/windows/) 下載 3.12 以上的「Windows embeddable package (64-bit)」，解壓縮到專案的 `python\` 資料夾。
-2. 執行 `first_run_setup.bat`。新電腦在「Clear previous data」選 **Y**；要保留原有的照片與設定選 **N**。
+2. 執行 `first_run_setup.bat`。新電腦在「Clear previous data」選 **Y**；要保留原有的照片與設定選 **N**。選 Y 之前要先關閉 `start.bat` 的視窗。
 3. 執行 `start.bat`。
 
 ### 第一次登入

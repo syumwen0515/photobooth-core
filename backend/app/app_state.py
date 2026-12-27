@@ -7,7 +7,7 @@ import logging
 import os
 from typing import Any, Dict, List, Optional
 
-from app import config, ngrok_policy
+from app import config, ngrok_policy, settings_record
 from app.audit_log import AuditLog
 from app.backup_jobs import BackupJobManager
 from app.log_store import LogStore, Redactor, redact_handlers
@@ -74,7 +74,7 @@ def audit_note(*, actor: Optional[str] = None, **detail: Any) -> None:
 
 
 # ── 後台可即時調整的系統參數（環境變數優先，其次 storage/system_settings.json）──
-runtime_settings = RuntimeSettings(config.SYSTEM_SETTING_SPECS, config.SYSTEM_SETTINGS_FILE)
+runtime_settings = RuntimeSettings(config.SYSTEM_SETTING_SPECS, config.SYSTEM_SETTINGS_FILE, record=settings_record)
 
 
 def setting(key: str) -> Any:
@@ -83,6 +83,7 @@ def setting(key: str) -> Any:
 
 def apply_runtime_settings() -> None:
     """把需要額外套用的參數同步到對應元件（啟動、儲存、還原與重置後呼叫）。"""
+    runtime_settings.report_problem()
     logging.getLogger().setLevel(getattr(logging, setting("log_level")))
     restore_jobs.window_seconds = setting("backup_restore_window_seconds")
 
