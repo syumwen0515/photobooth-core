@@ -101,10 +101,58 @@ def test_tunnel_that_will_not_restart_by_itself_says_so(admin):
     admin.refresh(**STOPPED, unsaved=True)
     expect(admin.locator("#ovAttention")).to_contain_text("對外連線的紀錄無法寫入磁碟")
     admin.refresh(**STOPPED, unsaved=True, save_problem="disk_full", record_certain=True)
-    expect(admin.locator("#ovAttention")).to_contain_text("已停止的通道在服務重開後不會自動啟動")
+    expect(admin.locator("#ovAttention")).to_contain_text("服務重開後不會自動啟動通道")
     expect(admin.locator("#ovAttention")).to_contain_text("磁碟空間不足")
     admin.refresh(**STOPPED, blocked="damaged")
     expect(admin.locator("#ovAttention")).to_contain_text("執行紀錄已損壞")
+
+
+@pytest.mark.parametrize("language", ["zh-TW", "en"])
+def test_stop_that_is_not_certain_shows_every_risk(admin, language):
+    """程序可能還在、紀錄也沒有保存：按下停止後的訊息、連線頁與總覽都要說明兩項，而且可以再按一次停止。"""
+    chinese = language == "zh-TW"
+    may_run = "可能仍然對外開放" if chinese else "may still be running and letting visitors in"
+    may_restart = "可能會再次啟動通道" if chinese else "may start again after a service or server restart"
+    disable = "停用這個 Token" if chinese else "disable this token"
+    detail = "無法確認 ngrok 已經停止，客人可能仍然連得進來。另外，停止的紀錄無法寫入磁碟"
+    uncertain = {**STOPPED, "provider": "ngrok", "state": "unconfirmed", "leftover": True, "unsaved": True,
+                 "save_problem": "disk_full", "record_certain": False, "auto_recover": False, "event_may_return": True}
+    admin.add_init_script(f"if (location.protocol !== 'about:') localStorage.setItem('pb-lang', '{language}')")
+    current = dict(RUNNING, auto_recover=True)
+
+    def stop(route):
+        current.clear()
+        current.update(uncertain)
+        route.fulfill(status=500, json={"detail": detail})
+
+    admin.show("ngrok")
+    admin.route(STATUS, lambda route: route.fulfill(json=current))
+    admin.route("**/api/admin/ngrok/stop", stop)
+    admin.refresh()
+    admin.locator("#ngrokStopBtn").click()
+    notice = admin.locator("#ngrokNotice")
+    for text in (may_run, may_restart, disable):
+        expect(notice).to_contain_text(text)
+    toast = admin.locator("#toastErrors")
+    expect(toast).to_contain_text(detail if chinese else may_run)
+    if not chinese:
+        expect(toast).to_contain_text(may_restart)
+    safe, may_recover = ("不會自動恢復", "仍可能依原本的期限自動恢復") if chinese else ("does not restart", "may still restart automatically")
+    expect(admin.locator("#ngrokMode")).to_contain_text(may_recover)
+    expect(admin.locator("#ngrokStatus")).to_have_text("無法確認是否已停止" if chinese else "May still be running")
+    expect(admin.locator("#ngrokStopBtn")).to_be_enabled()
+    expect(admin.locator("#ngrokStopBtn")).to_have_text("停止" if chinese else "Stop")
+    assert admin.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    admin.screenshot(path=f"/tmp/tunnel_unconfirmed_{language}.png", full_page=True)
+    admin.goto("about:blank")
+    admin.goto("/admin#overview", wait_until="domcontentloaded")
+    expect(admin.locator("#ovTiles")).to_contain_text("ngrok · 無法確認是否已停止" if chinese else "ngrok · May still be running")
+    for text in (may_run, may_restart, disable):
+        expect(admin.locator("#ovAttention")).to_contain_text(text)
+    expect(admin.locator("#eventModeRows")).to_contain_text(may_recover)
+    expect(admin.locator("#eventModeRows")).not_to_contain_text(safe)
+    assert admin.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    admin.screenshot(path=f"/tmp/overview_unconfirmed_{language}.png", full_page=True)
 
 
 def test_ngrok_settings_are_saved_and_cleared_without_starting(admin):

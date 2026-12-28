@@ -282,8 +282,22 @@ def _settle_process(provider: str, exited: bool = False) -> Optional[bool]:
     return not remaining
 
 
-def leftover_problem() -> Optional[str]:
-    return leftover_process.WARNING if _leftovers else None
+def leftover_problem(provider: Optional[str] = None) -> Optional[str]:
+    """還有程序沒有確定結束時的說明；provider 是只看其中一種通道。"""
+    return leftover_process.WARNING if any(provider in (None, known["provider"]) for known in _leftovers) else None
+
+
+def _end_before_start() -> None:
+    """後台按下啟動時，再試一次結束以前的程序；確定結束不了或無法確認時，不可同時有兩個通道。
+
+    認不出身分的（永遠無法確認）與別份安裝的，只能由 admin 看過警告後決定，不在這裡擋下。
+    """
+    settled = [_settle_process(provider, _stop_if_needed(provider)) for provider in LABELS if not _running(provider)]
+    if any(result is not None for result in settled):
+        save()
+    ours = event_mode.installation()
+    if any(known["started"] and known["owner"] is not None and known["owner"] == ours for known in _leftovers):
+        raise TunnelError("不能啟動新的通道", 409)  # start() 會附上原因
 
 
 def _prune_leftovers() -> None:
@@ -396,7 +410,7 @@ def _process_recorded() -> bool:
     return _process is None or (_processes_on_disk is not None and _process in _processes_on_disk)
 
 
-_NOT_RECORDED = "通道的程序編號無法寫入磁碟，服務當掉後會無法結束它，所以已經停止通道。請檢查受保護資料夾、日誌資料夾與磁碟空間"
+_NOT_RECORDED = "通道的程序編號無法寫入磁碟，服務當掉後會無法結束它，所以不能啟動通道。請檢查受保護資料夾、日誌資料夾與磁碟空間"
 
 
 def _write_beside(path: Path, content: Any) -> bool:
@@ -443,6 +457,26 @@ def record_problem() -> Optional[str]:
         f"{reason}；在恢復正常之前，服務或主機重開後可能會再次啟動。系統會繼續重試，請檢查受保護資料夾與磁碟空間。"
         "必須立刻重開時，請先到 ngrok 或 Cloudflare 的網站停用這個 Token"
     )
+
+
+def stop_problem(provider: str) -> Optional[str]:
+    """停止之後還不能說成功的原因；程序確定結束、紀錄也已經寫入磁碟時回傳 None。
+
+    程序有沒有結束和紀錄有沒有保存是兩回事，兩項都有問題時要一起說。紀錄保存了，才能說不會再自動恢復。
+    """
+    label, record = LABELS[provider], record_problem()
+    if not leftover_problem(provider):
+        return f"{label} 已停止，但{record}" if record else None
+    process = f"無法確認 {label} 已經停止，客人可能仍然連得進來。請再按一次停止，或在主機上結束 ngrok 或 cloudflared"
+    return f"{process}。另外，{record}" if record else f"{process}。停止的紀錄已經寫入磁碟，不會再自動恢復"
+
+
+def stop_facts(provider: str) -> Dict[str, str]:
+    """停止沒有完全成功時寫進操作紀錄的內容。"""
+    return {
+        "process": "無法確認已經結束" if leftover_problem(provider) else "已結束",
+        "record": "已寫入磁碟" if not _unsaved else "已改記在日誌資料夾" if _stop_is_certain() else "無法寫入磁碟",
+    }
 
 
 def _stop_is_certain() -> bool:
@@ -631,6 +665,11 @@ _UNAVAILABLE = {
     "unsaved": "對外通道的紀錄無法寫入磁碟，不能開啟活動模式。請檢查受保護資料夾與磁碟空間",
     "host": "無法辨識這台主機，不能開啟活動模式",
 }
+
+
+def _event_may_return() -> bool:
+    """活動模式已經結束，但結束的紀錄在兩個位置都沒有寫進去：服務異常結束後，仍可能依原本的期限恢復。"""
+    return _unsaved and _event is None and _event_on_disk and not (_event_noted or _stop_is_certain())
 
 
 def require_event_mode_available() -> Dict[str, str]:
@@ -863,6 +902,8 @@ def start(provider: str, port: int, permit: Optional[auth.Permit]) -> Optional[s
     try:
         auth.commit(permit, lambda: None)
         already_running = _running(provider)
+        if not already_running:
+            _end_before_start()
         version = _settings_version
         approval = _approve(provider, port)  # 啟動途中改了設定時，核准的仍是啟動前的設定
         url = _launch(provider, port, generation)
@@ -873,25 +914,23 @@ def start(provider: str, port: int, permit: Optional[auth.Permit]) -> Optional[s
                 _discard_launch(provider)
             raise
         return url
+    except TunnelError as exc:
+        if problem := leftover_problem():  # 沒有啟動成功，不代表沒有通道對外開放
+            raise TunnelError(f"{exc}。{problem}", exc.status) from exc
+        raise
     finally:
         _end()
 
 
 def stop(provider: str) -> None:
-    """後台按下停止：不再自動恢復。紀錄寫不進磁碟時仍會停止通道，但要讓操作的人知道。"""
+    """後台按下停止：取消啟動授權並結束程序。沒有確定結束，或紀錄寫不進磁碟時，要讓操作的人知道。"""
     _begin("stopping", provider)
     try:
         _forget_wanted(provider)
-        ended = _settle_process(provider, _stop_process(provider))
-        if ended is not None:
+        if _settle_process(provider, _stop_process(provider)) is not None:
             save()
-        if ended is False:
-            raise TunnelError(
-                f"無法確認 {LABELS[provider]} 已經停止，客人可能仍然連得進來。不會再自動恢復；"
-                "請再按一次停止，或在主機上結束 ngrok 或 cloudflared"
-            )
-        if problem := record_problem():
-            raise TunnelError(f"{LABELS[provider]} 已停止，但{problem}")
+        if problem := stop_problem(provider):
+            raise TunnelError(problem)
     finally:
         _end()
 
@@ -1096,13 +1135,14 @@ def status() -> Dict[str, Any]:
     """後台定時查詢用；只讀記憶體與設定檔，不連網。"""
     running = next((provider for provider in LABELS if _running(provider)), None)
     operation, operation_provider = _operation, _operation_provider
-    provider = operation_provider or running or _wanted
+    unconfirmed = next((known["provider"] for known in _leftovers), None)
+    provider = operation_provider or running or _wanted or unconfirmed
     if operation:
         state = operation
     elif running:
         state = "running" if _connected(running) else "reconnecting"
     elif _wanted is None:
-        state = "stopped"
+        state = "unconfirmed" if unconfirmed else "stopped"  # 可能還有通道對外開放，不能說已經停止
     elif _approval is None:
         state = "unapproved"
     else:
@@ -1132,6 +1172,7 @@ def status() -> Dict[str, Any]:
         "event_expires_at": event.expires_at if event else None,
         "event_remaining": max(0, round(remaining)) if remaining is not None else None,
         "event_ended": _event_ended,
+        "event_may_return": _event_may_return(),
         "event_unavailable": event_mode_unavailable(),
         "policy_notice": _notice,
         "leftover": bool(_leftovers),

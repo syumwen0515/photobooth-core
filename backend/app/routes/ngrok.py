@@ -205,5 +205,7 @@ async def stop_ngrok(pb_session: Optional[str] = Cookie(default=None)) -> Dict[s
     try:
         await loop.run_in_executor(None, tunnels.stop, tunnels.NGROK)
     except tunnels.TunnelError as e:
+        if e.status == 500:  # 409 是有別的操作進行中，還沒有開始停止
+            app_state.audit_note(**tunnels.stop_facts(tunnels.NGROK))
         raise HTTPException(status_code=e.status, detail=str(e))
     return {"active": False, "public_url": None, "message": "ngrok 隧道已關閉"}

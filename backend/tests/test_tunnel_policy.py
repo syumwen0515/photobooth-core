@@ -1044,7 +1044,7 @@ def test_stop_keeps_the_record_until_the_process_is_gone(running, monkeypatch, c
         assert tunnels.status()["leftover"] is True and record()["leftovers"][0]["pid"] == child.pid
         assert record()["approval"] is None
         crash(running)
-        assert tunnels.status()["leftover"] is True and tunnels.status()["state"] == "stopped"
+        assert tunnels.status()["leftover"] is True and tunnels.status()["state"] == "unconfirmed"
     crash(running)
     assert child.wait(timeout=10) is not None and not state_file().exists()
 
@@ -1121,12 +1121,13 @@ def test_event_mode_that_ends_right_before_the_recovery_is_recorded(event, clock
 
 
 def test_no_automatic_restart_while_an_older_process_may_still_run(running, clock, monkeypatch, child):
-    """上次的程序結束不了，admin 自己啟動了新的；新的中斷之後，不可由背景工作再開一個。"""
+    """上次的程序屬於別份安裝，不能由這裡結束，admin 自己啟動了新的；新的中斷之後，不可由背景工作再開一個。"""
     monkeypatch.setattr(tunnels.ngrok_manager, "process_id", lambda: child.pid)
     tunnels.start("ngrok", 8000, None)
     monkeypatch.setattr(tunnels.ngrok_manager, "process_id", lambda: None)
-    real = leftover_process.end
-    monkeypatch.setattr(leftover_process, "end", lambda one: leftover_process.FAILED if (one or {}).get("pid") == child.pid else real(one))
+    data = record()
+    data["process"]["owner"] = "another-installation"
+    write_state(json.dumps(data))
     crash(running)
     tunnels.start("ngrok", 8000, None)
     starts = len(running.starts)
@@ -1191,7 +1192,7 @@ def test_clearing_the_data_ends_the_leftover_process_first(running, monkeypatch,
 def test_reset_reports_a_process_that_may_still_run(running, monkeypatch):
     with monkeypatch.context() as patch:
         patch.setattr(leftover_process, "end", lambda _one: leftover_process.FAILED)
-        with pytest.raises(ValueError, match="沒有確定結束"):
+        with pytest.raises(ValueError, match="無法確認 ngrok 已經停止"):
             reset._reset_ngrok()
 
 

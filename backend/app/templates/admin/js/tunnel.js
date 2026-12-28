@@ -23,6 +23,20 @@
         return t('tunnel.checked', _tunnelCheckedAt.toLocaleTimeString(_lang, { hour12: false }));
     }
 
+    // 紀錄沒有寫入磁碟時的說明；只有確實記在備用位置時，才能說重開後不會啟動
+    function tunnelUnsavedText(tunnel) {
+        if (!tunnel.unsaved) return '';
+        const stopped = tunnel.state === 'stopped' || tunnel.state === 'unconfirmed';
+        return t(tunnel.record_certain ? 'tunnel.unsavedCertain' : stopped ? 'tunnel.unsavedStopped' : 'tunnel.unsaved')
+            + (tunnel.save_problem ? t('tunnel.reason', t(`tunnel.disk.${tunnel.save_problem}`)) : '');
+    }
+
+    // 伺服器的訊息只有中文；英文介面依剛讀到的狀態說明同樣的事：程序有沒有結束、紀錄有沒有保存
+    function tunnelStopProblem(provider, err) {
+        if (_lang !== 'en' || _tunnelStale || err.response?.status !== 500 || !(_tunnel?.leftover || _tunnel?.unsaved)) return errorText(err);
+        return [t(_tunnel.leftover ? 'tunnel.leftover' : 'tunnel.stopped', TUNNEL_LABELS[provider]), tunnelUnsavedText(_tunnel)].filter(Boolean).join('. ');
+    }
+
     // 需要讓管理員知道的事；沒有就是空陣列
     function tunnelWarnings() {
         const tunnel = _tunnel || {};
@@ -30,10 +44,8 @@
         const reason = tunnel.last_error ? t('tunnel.reason', tunnel.last_error) : '';
         const warnings = [];
         if (_tunnelStale) warnings.push(t('tunnel.stale'));
-        if (tunnel.unsaved) {
-            warnings.push(t(tunnel.record_certain ? 'tunnel.unsavedCertain' : 'tunnel.unsaved') 
-                + (tunnel.save_problem ? t('tunnel.reason', t(`tunnel.disk.${tunnel.save_problem}`)) : ''));
-        }
+        const unsaved = tunnelUnsavedText(tunnel);
+        if (unsaved) warnings.push(unsaved);
         if (['damaged', 'unreadable'].includes(tunnel.blocked)) warnings.push(t(`tunnel.blocked.${tunnel.blocked}`));
         if (tunnel.leftover) warnings.push(t('tunnel.leftover'));
         if (tunnel.state === 'reconnecting') warnings.push(t('tunnel.reconnecting', label));
@@ -41,8 +53,8 @@
             warnings.push(t('tunnel.retrying', label, Math.min(tunnel.attempt + 1, tunnel.max_attempts), tunnel.max_attempts, tunnel.retry_in ?? 0) + reason);
         }
         if (tunnel.state === 'failed') warnings.push(t('tunnel.failed', label, tunnel.max_attempts) + reason);
-        if (tunnel.state === 'unapproved') warnings.push(t(BLOCKED_WITH_REASON.includes(tunnel.blocked) ? `tunnel.blocked.${tunnel.blocked}` : 'tunnel.unapproved', label));
-        else if (tunnelIsUp(tunnel.state) && tunnel.auto_recover === false) warnings.push(t('tunnel.noAutoRecover', label));
+        if (tunnel.state === 'unapproved') warnings.push(t(tunnel.leftover ? 'tunnel.blocked.leftover' : BLOCKED_WITH_REASON.includes(tunnel.blocked) ? `tunnel.blocked.${tunnel.blocked}` : 'tunnel.unapproved', label));
+        else if (tunnelIsUp(tunnel.state) && tunnel.auto_recover === false) warnings.push(t(tunnel.unsaved && !tunnel.record_certain ? 'tunnel.noAutoRecoverUnsaved' : 'tunnel.noAutoRecover', label));
         if (tunnel.url_changed) warnings.push(t('tunnel.urlChanged'));
         if (tunnel.temporary) warnings.push(t(tunnel.provider === 'ngrok' ? 'tunnel.temporaryNgrok' : 'tunnel.temporary'));
         return warnings;
@@ -58,7 +70,7 @@
         el('Status').textContent = state === 'running' ? runningText : t(`tunnel.state.${state}`);
         el('Checked').textContent = tunnelCheckedText();
         const warnings = _tunnel?.provider === provider ? tunnelWarnings() : [];
-        const waiting = ['retrying', 'failed', 'unapproved'].includes(state);
+        const waiting = ['retrying', 'failed', 'unapproved', 'unconfirmed'].includes(state);
         const reconfirm = up && _tunnel.auto_recover === false;  // 設定改過：admin 再按一次啟動，不中斷通道
         const startable = (!up || reconfirm) && state !== 'stopping';
         const notes = warnings.map(text => `⚠ ${text}`);
@@ -108,7 +120,7 @@
             loadLineConfig();
         }
         clearTimeout(_tunnelTimer);
-        const settled = ['running', 'stopped', 'failed', 'unapproved'].includes(_tunnel?.state);
+        const settled = ['running', 'stopped', 'failed', 'unapproved', 'unconfirmed'].includes(_tunnel?.state);
         _tunnelTimer = setTimeout(pollTunnelStatus, settled ? TUNNEL_POLL_MS : TUNNEL_POLL_BUSY_MS);
     }
 
@@ -125,14 +137,18 @@
         const buttons = ['ngrokStartBtn', 'ngrokStopBtn', 'cfStartBtn', 'cfStopBtn'].map(id => document.getElementById(id));
         buttons.forEach(item => { item.disabled = true; });
         document.getElementById(prefix + button).textContent = t('loading');
+        let failure = null;
         try {
             await action();
         } catch (err) {
-            showToast(t(failKey) + errorText(err), 'error');
+            failure = err;
         } finally {
             _tunnelLocalAction = false;
             await loadTunnelStatus();
         }
+        if (!failure) return;
+        const provider = prefix === 'ngrok' ? 'ngrok' : 'cloudflare';
+        showToast(t(failKey) + (button === 'StopBtn' ? tunnelStopProblem(provider, failure) : errorText(failure)), 'error');
     }
 
     // 清除憑證：確認後刪除，並清空畫面上的欄位

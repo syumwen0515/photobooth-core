@@ -37,11 +37,9 @@ def _raise_if_failed(deleted: int, failures: List[str]) -> None:
                          + ("…" if len(failures) > config.RESET_FAILURE_LIST_LIMIT else ""))
 
 
-def _require_tunnel_record() -> None:
-    """憑證可能來自環境變數，清除設定不代表通道不會再啟動：停止的紀錄沒有寫入就不能回報成功。"""
-    if problem := tunnels.record_problem():
-        raise ValueError(f"通道已停止，但{problem}")
-    if problem := tunnels.leftover_problem():
+def _require_tunnel_stopped(provider: str) -> None:
+    """憑證可能來自環境變數，清除設定不代表通道不會再啟動：程序沒有確定結束，或停止的紀錄沒有寫入，都不能回報成功。"""
+    if problem := tunnels.stop_problem(provider):
         raise ValueError(problem)
 
 
@@ -49,7 +47,7 @@ def _reset_ngrok() -> str:
     tunnels.forget(tunnels.NGROK)
     connection_settings.clear_ngrok_config()
     ngrok_policy.clear_policy(config.NGROK_TRAFFIC_POLICY_FILE)
-    _require_tunnel_record()
+    _require_tunnel_stopped(tunnels.NGROK)
     return "已清除"
 
 
@@ -57,7 +55,7 @@ def _reset_cloudflare() -> str:
     # 下載的 cloudflared 執行檔在 storage 外，保留
     tunnels.forget(tunnels.CLOUDFLARE)
     connection_settings.clear_cloudflare_config()
-    _require_tunnel_record()
+    _require_tunnel_stopped(tunnels.CLOUDFLARE)
     return "已清除"
 
 

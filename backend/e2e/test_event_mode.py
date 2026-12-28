@@ -74,7 +74,7 @@ def test_overview_shows_the_mode_and_the_time_left(open_admin, language, width):
     refresh(**{**SAFE, "state": "unapproved", "public_url": None, "auto_recover": False, "blocked": "crashed", "event_unavailable": "no_tunnel"})
     expect(page.locator("#ovAttention")).to_contain_text("上次服務沒有正常結束" if chinese else "did not shut down normally")
     expect(page.locator("#eventModeControls")).to_be_hidden()
-    refresh(**{**SAFE, "state": "stopped", "provider": None, "public_url": None, "leftover": True})
+    refresh(**{**SAFE, "state": "unconfirmed", "public_url": None, "auto_recover": False, "leftover": True})
     expect(page.locator("#ovAttention")).to_contain_text("可能仍然對外開放" if chinese else "may still be running and letting visitors in")
 
 

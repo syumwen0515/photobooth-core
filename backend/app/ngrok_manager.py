@@ -233,7 +233,8 @@ def stop_tunnel() -> bool:
     except Exception:  # noqa: BLE001 — 包含等太久
         logger.exception("✗ 無法確認 ngrok 程序已經結束")
         return False
-    logger.info("🛑 ngrok 隧道已關閉")
+    if running:
+        logger.info("🛑 ngrok 隧道已關閉")
     return bool(running)
 
 

@@ -35,7 +35,7 @@ GONE = "gone"        # 已經不在執行，或這個編號已經是別的程式
 ENDED = "ended"      # 還在執行，已經結束它
 FAILED = "failed"    # 確定還在執行，但結束不了
 UNKNOWN = "unknown"  # 無法確認是否還在執行
-WARNING = "上次的通道程序沒有確定結束，可能仍然對外開放；請在主機上結束 ngrok 或 cloudflared"
+WARNING = "有通道程序沒有確定結束，可能仍然對外開放；請在主機上結束 ngrok 或 cloudflared"
 
 _WAIT_SECONDS = 5
 

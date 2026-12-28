@@ -23,7 +23,8 @@
     // 連線頁的一行摘要
     function eventModeSummary() {
         if (!_tunnel) return '';
-        return eventModeOn() ? t('event.summaryOn', _eventRemainingText(), _eventExpiryText()) : t('event.summarySafe');
+        return eventModeOn() ? t('event.summaryOn', _eventRemainingText(), _eventExpiryText())
+            : t(_tunnel.event_may_return ? 'event.safeUnsaved' : 'event.summarySafe');
     }
 
     function renderEventMode() {
@@ -39,7 +40,7 @@
                 rows.push(_ovRow(t('event.left'), _eventRemainingText()), _ovRow(t('event.expires'), _eventExpiryText()),
                     _ovRow(t('event.onNote')));
             } else {
-                rows.push(_ovRow(t('event.safeNote')));
+                rows.push(_ovRow(t(_tunnel.event_may_return ? 'event.safeUnsaved' : 'event.safeNote')));
                 if (_tunnel.event_ended) rows.push(_ovRow(t('event.ended', t(`event.reason.${_tunnel.event_ended}`))));
             }
             const problem = _logsIsSuperAdmin && _tunnel.event_unavailable;
