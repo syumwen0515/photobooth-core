@@ -23,6 +23,8 @@ _SESSION_RESTORED_MESSAGES = ("client session established", "tunnel session star
 
 _DOMAIN_RE = re.compile(r"^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
 
+_STOP_WAIT_SECONDS = 5
+
 
 def normalize_domain(raw: Optional[str]) -> Optional[str]:
     """正規化自訂網域（去除協定與路徑）；空字串回傳 None，格式不合法拋出 ValueError。"""
@@ -202,16 +204,17 @@ def _live_tunnel():
     return None
 
 
-def stop_tunnel() -> None:
-    """關閉現有的 ngrok 隧道。"""
+def stop_tunnel() -> bool:
+    """關閉現有的 ngrok 隧道；回傳是否確認 ngrok 程序已經結束（沒有管理中的程序時無從確認）。"""
     global _tunnel, _tunnel_options
     _tunnel_options = {}
 
     try:
-        from pyngrok import ngrok
+        from pyngrok import ngrok, process
     except ImportError:
-        return
+        return False
 
+    running = [item.proc for item in list(process._current_processes.values())]
     if _tunnel is not None:
         try:
             ngrok.disconnect(_tunnel.public_url)
@@ -224,7 +227,15 @@ def stop_tunnel() -> None:
     except Exception:
         pass
 
-    logger.info("🛑 ngrok 隧道已關閉")
+    try:
+        for proc in running:
+            proc.wait(timeout=_STOP_WAIT_SECONDS)
+    except Exception:  # noqa: BLE001 — 包含等太久
+        logger.exception("✗ 無法確認 ngrok 程序已經結束")
+        return False
+    if running:
+        logger.info("🛑 ngrok 隧道已關閉")
+    return bool(running)
 
 
 def get_tunnel_url() -> Optional[str]:
@@ -254,3 +265,14 @@ def forget_token() -> None:
 
 def is_active() -> bool:
     return _live_tunnel() is not None
+
+
+def process_id() -> Optional[int]:
+    tunnel = _live_tunnel()
+    pyngrok_config = getattr(tunnel, "pyngrok_config", None)
+    if pyngrok_config is None:
+        return None
+    from pyngrok import process
+    # 程序剛好結束時不可呼叫 get_process()：它會再啟動一個
+    running = process._current_processes.get(pyngrok_config.ngrok_path)
+    return running.proc.pid if running is not None else None

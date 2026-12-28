@@ -268,17 +268,30 @@ CLOUDFLARE_HOSTNAME_INPUT_MAX_LENGTH = 300
 # 外網通道自動恢復（tunnels.py）：記住 admin 核准啟動過的通道，重開或意外中斷後自動啟動。
 # 放在受保護資料夾（storage 以外）：備份帶不走，還原或搬移 storage 也不會讓別台主機自動對外開放
 TUNNEL_STATE_FILE_NAME = "tunnel-state.json"
+TUNNEL_STATE_LABEL = "外網通道的執行紀錄"
 TUNNEL_STATE_LEGACY_FILE = STORAGE_DIR / "tunnel_state.json"  # 舊版的紀錄：沒有核准的依據，只用來提醒，不會據此啟動
 # 上面的紀錄無法更新時，改在這裡註明哪一次授權已經結束（不在同一個資料夾，也不進備份）
 # 檔名帶有受保護資料夾路徑的雜湊：兩份各自獨立的服務共用 LOG_DIR 時，不會刪掉或蓋掉對方的紀錄
-TUNNEL_REVOKED_FILE = LOG_DIR / (
-    f"tunnel-revoked-{hashlib.sha256(os.path.normcase(MFA_SECRETS_DIR.resolve()).encode()).hexdigest()[:12]}.json"
-)
+_SECRETS_DIR_TAG = hashlib.sha256(os.path.normcase(MFA_SECRETS_DIR.resolve()).encode()).hexdigest()[:12]
+TUNNEL_REVOKED_FILE = LOG_DIR / f"tunnel-revoked-{_SECRETS_DIR_TAG}.json"
+TUNNEL_PROCESS_FILE = LOG_DIR / f"tunnel-process-{_SECRETS_DIR_TAG}.json"  # 同上：改記執行中的通道程序，服務當掉後才找得到並結束它
 TUNNEL_PROBE_TIMEOUT_SECONDS = 3  # 自動恢復前確認本機服務有回應
 TUNNEL_CHECK_INTERVAL_SECONDS = 5  # 多久檢查一次通道是否還在
 # 第幾次重試前等幾秒；全部失敗後停止並在總覽警告（合計約 30 分鐘）
 TUNNEL_RETRY_DELAYS_SECONDS = (5, 15, 30, 60, 120, 300, 300, 300, 300, 300)
 TUNNEL_STABLE_SECONDS = 60  # 恢復後連續正常這麼久，才把重試次數歸零（避免一啟動就斷的通道無止盡重試）
+# 活動模式：期限內異常結束也會自動恢復通道，其他時間是安全模式（event_mode.py）
+TUNNEL_EVENT_DEFAULT_MINUTES = 8 * 60
+TUNNEL_EVENT_MIN_MINUTES = 30
+TUNNEL_EVENT_MAX_MINUTES = 24 * 60  # 每次授權的上限；延長是從按下的時候重新起算
+TUNNEL_EVENT_CLOCK_TOLERANCE_SECONDS = 60  # 時鐘往回調不超過這麼多時，當成一般校時
+TUNNEL_EVENT_REFRESH_SECONDS = 60  # 多久把「最後確認時間」寫進磁碟一次
+TUNNEL_EVENT_WRITE_GRACE_SECONDS = 5 * 60  # 連續這麼久寫不進去就結束活動模式
+TUNNEL_POLICY_NOTICE_FILE_NAME = "tunnel-policy-notice.json"  # 有這個檔案代表 admin 看過恢復政策的提醒
+API_ADMIN_TUNNEL_EVENT_ROUTE = f"{API_ADMIN_PREFIX}/tunnel/event-mode"
+API_ADMIN_TUNNEL_NOTICE_ROUTE = f"{API_ADMIN_PREFIX}/tunnel/policy-notice"
+API_ADMIN_TUNNEL_EXCEPTION_ROUTE = f"{API_ADMIN_PREFIX}/tunnel/exception-start"
+API_ADMIN_TUNNEL_LEFTOVER_ROUTE = f"{API_ADMIN_PREFIX}/tunnel/leftovers/dismiss"
 CLOUDFLARE_READY_TIMEOUT_SECONDS = 2  # 向本機 cloudflared 查詢連線狀態的等待時間
 API_ADMIN_TUNNEL_STATUS_ROUTE = f"{API_ADMIN_PREFIX}/tunnel/status"
 
@@ -760,6 +773,13 @@ AUDIT_ACTION_LABELS = {
     ("AUTO", "tunnel/recover"): ("自動恢復對外通道", "Restart tunnel automatically"),
     ("AUTO", "tunnel/blocked"): ("沒有自動恢復對外通道", "Tunnel not restarted automatically"),
     ("AUTO", "tunnel/approval"): ("對外通道的啟動授權失效", "Tunnel approval ended"),
+    ("AUTO", "tunnel/leftover"): ("結束上次留下的通道程序", "Stop leftover tunnel process"),
+    ("AUTO", "tunnel/event-mode"): ("活動模式結束", "Event mode ended"),
+    ("POST", API_ADMIN_TUNNEL_EVENT_ROUTE): ("開啟或延長活動模式", "Turn on or extend event mode"),
+    ("DELETE", API_ADMIN_TUNNEL_EVENT_ROUTE): ("提早結束活動模式", "End event mode early"),
+    ("POST", API_ADMIN_TUNNEL_EXCEPTION_ROUTE): ("例外啟動對外通道（舊程序未確認結束）", "Start tunnel by exception (old process not confirmed)"),
+    ("POST", API_ADMIN_TUNNEL_LEFTOVER_ROUTE): ("解除舊通道程序的警告", "Clear old tunnel process warning"),
+    ("POST", API_ADMIN_TUNNEL_NOTICE_ROUTE): ("確認通道恢復政策的提醒", "Acknowledge tunnel policy notice"),
     ("POST", f"{API_ADMIN_PREFIX}/line/config"): ("修改 LINE 設定", "Edit LINE settings"),
     ("DELETE", f"{API_ADMIN_PREFIX}/line/config"): ("清除 LINE 憑證", "Clear LINE credentials"),
     ("POST", f"{API_ADMIN_PREFIX}/line/verify"): ("重新測試 LINE 憑證", "Retest LINE credentials"),

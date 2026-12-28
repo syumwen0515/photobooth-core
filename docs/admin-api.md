@@ -88,6 +88,11 @@
 | GET | `/api/admin/selfie-settings` | 檢視自拍設定 | 任何帳號 | 是 | — | — | 否 |
 | POST | `/api/admin/selfie-settings` | 修改自拍設定 | 任何帳號 | 是 | — | — | 是 |
 | GET | `/api/admin/tunnel/status` | 檢視通道狀態 | 任何帳號 | 是 | — | — | 否 |
+| POST | `/api/admin/tunnel/event-mode` | 開啟或延長活動模式 | 僅 `admin` | 是 | 每次 | — | 是 |
+| DELETE | `/api/admin/tunnel/event-mode` | 提早結束活動模式 | 僅 `admin` | 是 | — | — | 是 |
+| POST | `/api/admin/tunnel/exception-start` | 例外啟動通道（舊程序未確認結束） | 僅 `admin` | 是 | 每次 | — | 是 |
+| POST | `/api/admin/tunnel/leftovers/dismiss` | 解除舊通道程序的警告 | 僅 `admin` | 是 | 每次 | — | 是 |
+| POST | `/api/admin/tunnel/policy-notice` | 確認通道恢復政策的提醒 | 僅 `admin` | 是 | — | — | 是 |
 | GET | `/api/admin/ngrok/status` | 檢視 ngrok 狀態 | 任何帳號 | 是 | — | — | 否 |
 | POST | `/api/admin/ngrok/domain` | 修改 ngrok 網域 | 僅 `admin` | 是 | 10 分鐘 | 連線與防護設定 | 是 |
 | POST | `/api/admin/ngrok/token` | 修改 ngrok Token | 僅 `admin` | 是 | 10 分鐘 | 連線與防護設定 | 是 |

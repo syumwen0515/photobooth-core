@@ -43,10 +43,16 @@
             if (event.key === 'Escape') event.target.dataset.tabEscape = '1';
         });
         document.getElementById('ngrokStopBtn').addEventListener('click', stopNgrok);
+        document.getElementById('ngrokDismissBtn').addEventListener('click', () => dismissLeftovers('ngrok', 'ngrok'));
         document.getElementById('ngrokTokenToggle').addEventListener('click', toggleTokenVisibility);
         document.getElementById('copyNgrokUrlBtn').addEventListener('click', copyNgrokUrl);
+        document.getElementById('eventModeHours').addEventListener('change', renderEventMode);
+        document.getElementById('eventModeOpenBtn').addEventListener('click', openEventMode);
+        document.getElementById('eventModeEndBtn').addEventListener('click', endEventMode);
+        document.getElementById('eventModeNoticeBtn').addEventListener('click', dismissTunnelNotice);
         document.getElementById('cfStartBtn').addEventListener('click', startCloudflare);
         document.getElementById('cfStopBtn').addEventListener('click', stopCloudflare);
+        document.getElementById('cfDismissBtn').addEventListener('click', () => dismissLeftovers('cloudflare', 'cf'));
         bindLoadingAction('cfInstallBtn', 'cf.install', installCloudflared);
         document.getElementById('cfModeSelect').addEventListener('change', updateCloudflareFormRows);
         document.getElementById('cfTokenToggle').addEventListener('click', toggleCfTokenVisibility);

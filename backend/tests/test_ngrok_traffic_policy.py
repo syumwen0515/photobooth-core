@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from fastapi import HTTPException
 
-from app import auth, config, connection_settings, mfa_tickets, ngrok_manager, ngrok_policy, schemas, settings_cli
+from app import auth, config, connection_settings, mfa_tickets, ngrok_manager, ngrok_policy, schemas, settings_cli, tunnels
 from app.routes import ngrok as ngrok_routes
 from app.ngrok_policy import PolicyValidationError, parse_policy
 from mfa_helpers import confirmation, next_code, operator_session
@@ -192,7 +192,10 @@ class TrafficPolicyApiTests(unittest.IsolatedAsyncioTestCase):
             auth.add_account(name, "password1234")
         self.tokens = {n: operator_session(n) for n in ("admin", "alice")}
         auth._failed_logins.clear()
-        self.patches = [patch.object(config, "NGROK_TRAFFIC_POLICY_FILE", self.policy_file)]
+        self.patches = [
+            patch.object(config, "NGROK_TRAFFIC_POLICY_FILE", self.policy_file),
+            patch.object(tunnels, "_leftovers", []), patch.object(tunnels, "_process", None),  # 其他測試的假通道可能留下紀錄
+        ]
         for p in self.patches:
             p.start()
 

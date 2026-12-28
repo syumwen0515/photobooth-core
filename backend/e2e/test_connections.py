@@ -101,10 +101,130 @@ def test_tunnel_that_will_not_restart_by_itself_says_so(admin):
     admin.refresh(**STOPPED, unsaved=True)
     expect(admin.locator("#ovAttention")).to_contain_text("對外連線的紀錄無法寫入磁碟")
     admin.refresh(**STOPPED, unsaved=True, save_problem="disk_full", record_certain=True)
-    expect(admin.locator("#ovAttention")).to_contain_text("已停止的通道在服務重開後不會自動啟動")
+    expect(admin.locator("#ovAttention")).to_contain_text("服務重開後不會自動啟動通道")
     expect(admin.locator("#ovAttention")).to_contain_text("磁碟空間不足")
     admin.refresh(**STOPPED, blocked="damaged")
     expect(admin.locator("#ovAttention")).to_contain_text("執行紀錄已損壞")
+
+
+@pytest.mark.parametrize("language", ["zh-TW", "en"])
+def test_stop_that_is_not_certain_shows_every_risk(admin, language):
+    """程序可能還在、紀錄也沒有保存：按下停止後的訊息、連線頁與總覽都要說明兩項，而且可以再按一次停止。"""
+    chinese = language == "zh-TW"
+    may_run = "可能仍然對外開放" if chinese else "may still be running and letting visitors in"
+    may_restart = "可能會再次啟動通道" if chinese else "may start again after a service or server restart"
+    disable = "停用這個 Token" if chinese else "disable this token"
+    detail = "無法確認 ngrok 已經停止，客人可能仍然連得進來。另外，停止的紀錄無法寫入磁碟"
+    uncertain = {**STOPPED, "provider": "ngrok", "state": "unconfirmed", "leftover": True, "unsaved": True,
+                 "save_problem": "disk_full", "record_certain": False, "auto_recover": False, "event_may_return": True}
+    admin.add_init_script(f"if (location.protocol !== 'about:') localStorage.setItem('pb-lang', '{language}')")
+    current = dict(RUNNING, auto_recover=True)
+
+    def stop(route):
+        current.clear()
+        current.update(uncertain)
+        route.fulfill(status=500, json={"detail": detail})
+
+    admin.show("ngrok")
+    admin.route(STATUS, lambda route: route.fulfill(json=current))
+    admin.route("**/api/admin/ngrok/stop", stop)
+    admin.refresh()
+    admin.locator("#ngrokStopBtn").click()
+    notice = admin.locator("#ngrokNotice")
+    for text in (may_run, may_restart, disable):
+        expect(notice).to_contain_text(text)
+    toast = admin.locator("#toastErrors")
+    expect(toast).to_contain_text(detail if chinese else may_run)
+    if not chinese:
+        expect(toast).to_contain_text(may_restart)
+    safe, may_recover = ("不會自動恢復", "仍可能依原本的期限自動恢復") if chinese else ("does not restart", "may still restart automatically")
+    expect(admin.locator("#ngrokMode")).to_contain_text(may_recover)
+    expect(admin.locator("#ngrokStatus")).to_have_text("無法確認是否已停止" if chinese else "May still be running")
+    expect(admin.locator("#ngrokStopBtn")).to_be_enabled()
+    expect(admin.locator("#ngrokStopBtn")).to_have_text("停止" if chinese else "Stop")
+    assert admin.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    admin.screenshot(path=f"/tmp/tunnel_unconfirmed_{language}.png", full_page=True)
+    admin.goto("about:blank")
+    admin.goto("/admin#overview", wait_until="domcontentloaded")
+    expect(admin.locator("#ovTiles")).to_contain_text("ngrok · 無法確認是否已停止" if chinese else "ngrok · May still be running")
+    for text in (may_run, may_restart, disable):
+        expect(admin.locator("#ovAttention")).to_contain_text(text)
+    expect(admin.locator("#eventModeRows")).to_contain_text(may_recover)
+    expect(admin.locator("#eventModeRows")).not_to_contain_text(safe)
+    assert admin.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    admin.screenshot(path=f"/tmp/overview_unconfirmed_{language}.png", full_page=True)
+
+
+@pytest.mark.parametrize("language", ["zh-TW", "en"])
+@pytest.mark.parametrize("prefix, page_id", [("ngrok", "ngrok"), ("cf", "cloudflare")])
+def test_starting_with_an_unknown_old_process_needs_an_explicit_consent(admin, language, prefix, page_id):
+    """兩種通道、中英文、手機寬度：先說明風險；取消時什麼都不送出；確認時只送密碼、驗證碼與看到的狀態。"""
+    chinese = language == "zh-TW"
+    left = {**STOPPED, "provider": "ngrok", "state": "unconfirmed", "auto_recover": False, "blocked": None, "leftover": True,
+            "leftover_kinds": {"unidentified": 1, "foreign": 2, "own": 0}, "leftover_state": "a" * 64}
+    up = {**left, "provider": page_id, "state": "running", "public_url": URL, "blocked": "exception", "leftover_state": "b" * 64}
+    gone = {**up, "leftover": False, "leftover_kinds": {"unidentified": 0, "foreign": 0, "own": 0}, "leftover_state": None}
+    current, sent = dict(left), []
+
+    def answer(after, body):
+        def reply(route):
+            sent.append((route.request.url.rsplit("/api/admin/", 1)[1], route.request.post_data_json))
+            current.update(after)
+            route.fulfill(json=body)
+        return reply
+
+    def no_overflow(name):
+        assert admin.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        admin.screenshot(path=f"/tmp/exception_{prefix}_{name}_{language}.png")
+
+    admin.add_init_script(f"if (location.protocol !== 'about:') localStorage.setItem('pb-lang', '{language}')")
+    admin.show(page_id, **STOPPED)
+    admin.route(STATUS, lambda route: route.fulfill(json=current))
+    admin.on("request", lambda request: sent.append(request.url) if request.method != "GET" else None)
+    admin.route("**/api/admin/tunnel/exception-start", answer(up, {"active": True, "public_url": URL}))
+    admin.route("**/api/admin/tunnel/leftovers/dismiss", answer(gone, {"saved": True}))
+    admin.refresh()
+    start, dismiss, notice = (admin.locator(f"#{prefix}{name}") for name in ("StartBtn", "DismissBtn", "Notice"))
+    modal = admin.locator("#confirmModal")
+    expect(notice).to_contain_text("無法辨認，或屬於另一份安裝" if chinese else "cannot be identified, or belongs to another installation")
+    expect(dismiss).to_have_text("解除舊程序的警告" if chinese else "Clear old process warning")
+    assert dismiss.bounding_box()["height"] >= 44
+    no_overflow("card")
+
+    field = admin.locator("#ngrokDomainInput" if prefix == "ngrok" else "#cfHostnameInput")
+    if field.is_visible():  # 有還沒儲存的設定：先說明，不能順便存檔
+        field.fill("changed.example.com")
+        start.click()
+        expect(admin.locator("#toastErrors")).to_contain_text("還沒儲存" if chinese else "unsaved")
+        expect(modal).to_be_hidden()
+        field.fill("")
+
+    start.click()
+    expect(modal).to_contain_text("可能同時有多個對外通道" if chinese else "several public tunnels may be open at once")
+    expect(modal).to_contain_text("屬於另一份安裝的 2 個" if chinese else "2 from another installation")
+    no_overflow("dialog")
+    admin.click("#confirmCancelBtn")
+    expect(modal).to_be_hidden()
+    expect(start).to_be_enabled()
+    assert sent == []
+
+    for button, path, state, extra in ((start, "tunnel/exception-start", "a" * 64, {"provider": page_id}),
+                                       (dismiss, "tunnel/leftovers/dismiss", "b" * 64, {})):
+        button.click()
+        admin.fill("#confirmPassword", "typed-password")
+        admin.fill("#confirmCode", "123456")
+        admin.click("#confirmAcceptBtn")
+        expect(modal).to_be_hidden()
+        if button is start:
+            expect(notice).to_contain_text("例外啟動的" if chinese else "started by exception")
+            expect(start).to_be_hidden()  # 解除警告之前不能恢復自動重新連線
+            no_overflow("running")
+        else:
+            expect(start).to_have_text("恢復自動重新連線" if chinese else "Allow automatic restart")
+        assert [item for item in sent if isinstance(item, tuple)] == [
+            (path, {"password": "typed-password", "code": "123456", "leftover_state": state, **extra})]
+        sent.clear()
+    expect(dismiss).to_be_hidden()
 
 
 def test_ngrok_settings_are_saved_and_cleared_without_starting(admin):

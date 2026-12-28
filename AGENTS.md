@@ -147,6 +147,8 @@ backend/app/
 ├── settings_record.py ← 上次確認過的系統參數（受保護資料夾）：設定檔損壞或遺失時沿用，不退回較寬鬆的預設值
 ├── settings_cli.py  ← 伺服器上查看／重設系統參數（被擋在後台外時 reset-access）
 ├── tunnels.py       ← ngrok 與 Cloudflare 共用的啟動／停止、重開後恢復、中斷重試與狀態（只從這裡操作通道）
+├── event_mode.py    ← 活動模式與正常結束紀錄的格式與查核（何時採用由 tunnels.py 決定）
+├── leftover_process.py ← 辨認並結束服務當掉後還在執行的通道程序（編號加啟動時間，只處理這份安裝的）
 ├── ngrok_manager.py ← pyngrok 隧道生命週期（含 Traffic Policy 即時更新、程序存活檢查）
 ├── ngrok_policy.py  ← 後台編輯的 ngrok Traffic Policy YAML：驗證、儲存、範本
 ├── cloudflared_manager.py ← Cloudflare Tunnel：cloudflared 子程序、輸出解析（網址／ingress）、下載驗證
@@ -200,8 +202,9 @@ backend/app/
 
 - `storage` 旁邊的 `.storage.lock`（使用權）與 `.storage.restoring.json`（替換途中才有）、`.storage.restore-work/`（還原的暫存，啟動時清空）—— 載入模組時不可建立 `storage` 的資料夾，要等服務取得使用權後由 `config.create_storage_dirs()` 建立
 
-- `LOG_DIR` 的 `tunnel-revoked-*.json`（檔名依受保護資料夾的路徑） — 下面的紀錄無法更新時，註明哪一次啟動授權已經結束
-- 受保護資料夾的 `tunnel-state.json` — admin 核准啟動的通道、當時設定的指紋與上次的網址，由 `tunnels.py` 寫入；不在 `storage/` 內，備份帶不走。舊版的 `storage/tunnel_state.json` 只用來提醒，不會據此啟動
+- `LOG_DIR` 的 `tunnel-revoked-*.json`（檔名依受保護資料夾的路徑） — 下面的紀錄無法更新時，註明哪一次啟動授權已經結束、活動模式已經結束，或正常結束的紀錄已經用過
+- `LOG_DIR` 的 `tunnel-process-*.json` — 下面的紀錄無法更新時，記下執行中的通道程序，服務當掉後才找得到並結束它
+- 受保護資料夾的 `tunnel-state.json` — admin 核准啟動的通道、當時設定的指紋、上次的網址、活動模式、正常結束紀錄與通道程序的編號，由 `tunnels.py` 寫入；不在 `storage/` 內，備份帶不走。舊版的 `storage/tunnel_state.json` 只用來提醒，不會據此啟動
 
 **活動統計：**
 - `storage/photo_stats.json` — 各日張數、取件數與版型使用次數；系統重置會清除，刪除照片不會減少已累計的張數
@@ -277,6 +280,7 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 
 | 日期 | 決策 | 原因 |
 |------|------|------|
+| 2026-12-28 | 通道異常結束後預設不恢復（安全模式），`admin` 可開啟最長 24 小時的活動模式；活動模式、正常結束紀錄與啟動授權放在同一個檔案；正常結束紀錄在啟動時先註銷才採用；服務重開時先結束上次留下的通道程序 | 使用者核定方案 C。停止紀錄寫不進磁碟時，重開後分不出手動停止與斷電，原本會重新對外開放。同一個檔案一次寫入，手動停止才能同時結束三者。留下的程序會讓安全模式形同虛設 |
 | 2026-12-27 | 服務與 CLI 還原共用一個 storage 使用權（`storage_lock.py`）：作業系統檔案鎖，放在 storage 的上一層，服務持有到程序結束。取得順序是使用權 → 帳號鎖 → `auth.revocations` | P1-01、P1-02。PID 檔與「檔案存在」在當機後會誤判；鎖放在 storage 裡會被還原換掉，放在 `MFA_SECRETS_DIR` 則會因環境變數不同而鎖到不同的檔案。服務關閉時不提早釋放，因為背景執行緒可能還在寫檔 |
 | 2026-12-27 | 替換 storage 前先寫下復原紀錄；替換未完成時回到還原前，確認已完成時保留還原後的內容，無法確定時拒絕啟動 | 兩次改名之間斷電時 storage 不存在，原本下次啟動會建立一份空的資料與新的 admin |
 | 2026-12-27 | CLI 備份與 `first_run_setup.bat` 的清除也要取得 storage 使用權；服務執行中一律拒絕，不做線上版的 CLI 備份 | PR 74 第二輪審查。批次檔原本直接刪檔案，服務執行中也照刪；檢查後再由批次檔刪除會有空隙，所以刪除改在持有鎖的 Python 程序裡做。線上備份後台已經有 |
@@ -493,6 +497,8 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 - **不得**讓後台還原接受未加密 ZIP、在未提供同一組金鑰檔前驗證或還原、略過完整解密驗證或密碼再確認、在維護模式外替換 storage、或在還原後保留舊 Session；**不得**移除還原上傳時限（`BACKUP_RESTORE_WINDOW_SECONDS`）或其背景清除；**不得**自動刪除 `.storage-pre-restore-*`；**不得**讓備份、還原、重置同時執行：會替換或大量改動 storage 的新流程，登記工作前須呼叫 `storage_jobs.require_idle()`，檢查與登記之間不可有 await；新增任何記憶體快取或從 storage 載入的狀態時，必須同步加入 `_reload_state_after_restore()`
 - **不得**移除後台存取設定的防鎖死檢查（`_system_settings_guard()`）或密碼再確認；**不得**放寬 `is_direct_local_request()` 為「TCP 來源是 loopback 即可」——ngrok 與本機反向代理的連線也來自 loopback，必須同時確認沒有轉送標頭；`origin_allowed()` 對本機連線放行自身 Origin 時，不得移除 `LOOPBACK_HOSTNAMES` 主機名稱限制；後台 CORS 不得接受 `*`；網址主機必須是 `LOOPBACK_HOSTNAMES` 的限制也不得移除
 - **不得**在 `get_client_ip()` 讓 `Cf-Connecting-Ip` 優先於 `X-Forwarded-For`，或在連線不是來自可信代理（含執行中的後台通道之 loopback）時採用它；**不得**把 Cloudflare Tunnel Token 放進 cloudflared 的命令列參數（用 `TUNNEL_TOKEN` 環境變數）；後台下載 cloudflared 必須維持官方 GitHub 來源與 SHA-256 驗證，且只有 admin 可執行
+- **不得**在安全模式下，於服務異常結束後自動恢復通道；**不得**採用沒有先從磁碟註銷的正常結束紀錄，或讓活動模式略過 `_unsafe_reason()`、設定指紋的檢查；**不得**把開啟或延長活動模式改為 10 分鐘內免重複；結束啟動授權的地方都要同時結束活動模式（`_finish_event()`）；**不得**把活動模式的紀錄放進 storage
+- **不得**把一般的啟動當成同意舊通道程序的風險：無法辨認或屬於另一份安裝的舊程序，只能由 `admin` 以 `POST /api/admin/tunnel/exception-start` 確認當時的狀態並重新驗證；**不得**結束這些程序，也**不得**讓例外啟動取得自動恢復的授權。這份安裝自己還沒結束的程序不能以例外啟動略過
 - **不得**讓 ngrok Traffic Policy 端點略過 `SUPER_ADMIN_USERNAME` 檢查或儲存時的密碼再確認；**不得**改用 `yaml.load`／`unsafe_load` 或允許 YAML 錨點別名；已儲存的 policy 無法解析時**不得**略過它直接啟動 ngrok
 - **不得**讓操作紀錄端點略過 `SUPER_ADMIN_USERNAME` 檢查、在紀錄中寫入 request body，或把 `audit.log` 移進 storage（會被備份、還原覆蓋、重置清除）；新增後台路由須在 `AUDIT_ACTION_LABELS` 補操作名稱（中文、英文各一）
 - **不得**讓系統日誌端點略過 `SUPER_ADMIN_USERNAME` 檢查，或移除日誌檔寫入時的 `Redactor` 遮蔽；新增會寫入憑證、Token 或取件碼的日誌時，確認格式能被遮蔽（`key=value` 或已知憑證值），新增憑證來源時加到 `_log_secret_values()`；不得把日誌目錄放進 storage（會進入備份）

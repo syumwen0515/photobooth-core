@@ -7,7 +7,9 @@ from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Request
 
-from app import auth, cloudflared_manager, config, connection_settings, ngrok_manager, schemas, step_up, tunnels, web
+from app import (
+    app_state, auth, cloudflared_manager, config, connection_settings, ngrok_manager, schemas, step_up, tunnels, web,
+)
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -138,5 +140,7 @@ async def stop_cloudflare(pb_session: Optional[str] = Cookie(default=None)) -> D
     try:
         await loop.run_in_executor(None, tunnels.stop, tunnels.CLOUDFLARE)
     except tunnels.TunnelError as e:
+        if e.status == 500:  # 409 是有別的操作進行中，還沒有開始停止
+            app_state.audit_note(**tunnels.stop_facts(tunnels.CLOUDFLARE))
         raise HTTPException(status_code=e.status, detail=str(e))
     return {"active": False, "public_url": None, "message": "Cloudflare Tunnel 已關閉"}

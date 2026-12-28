@@ -165,6 +165,24 @@ class NgrokTrafficPolicySaveRequest(NgrokTrafficPolicyRequest, StepUpFields):
     password: Optional[str] = Field(default=None, max_length=config.PASSWORD_INPUT_MAX_LENGTH)
 
 
+class EventModeRequest(StepUpFields):
+    minutes: int = Field(
+        default=config.TUNNEL_EVENT_DEFAULT_MINUTES, strict=True,
+        ge=config.TUNNEL_EVENT_MIN_MINUTES, le=config.TUNNEL_EVENT_MAX_MINUTES,
+    )
+    password: Optional[str] = Field(default=None, max_length=config.PASSWORD_INPUT_MAX_LENGTH)
+
+
+class LeftoverConfirmRequest(StepUpFields):
+    """確認無法辨認或屬於另一份安裝的舊通道程序；leftover_state 是畫面上看到的狀態。"""
+    leftover_state: str = Field(pattern=r"^[0-9a-f]{64}$")
+    password: Optional[str] = Field(default=None, max_length=config.PASSWORD_INPUT_MAX_LENGTH)
+
+
+class TunnelExceptionStartRequest(LeftoverConfirmRequest):
+    provider: Literal["ngrok", "cloudflare"]
+
+
 class CloudflareConfigRequest(BaseModel):
     mode: Literal["quick", "token"] = "quick"
     token: str = Field(default="", max_length=config.CLOUDFLARE_TOKEN_INPUT_MAX_LENGTH)   # 空字串 = 沿用已儲存的 Token

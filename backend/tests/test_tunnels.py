@@ -10,8 +10,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import (
-    app_state, auth, cloudflared_manager, config, connection_settings, main, mfa_accounts, ngrok_manager,
-    persistence, private_dir, restore_flow, tunnels, web,
+    app_state, auth, cloudflared_manager, config, connection_settings, event_mode, leftover_process, main, mfa_accounts,
+    ngrok_manager, persistence, private_dir, restore_flow, tunnels, web,
 )
 from mfa_helpers import operator_session
 from race_helpers import Gate, interrupt
@@ -55,9 +55,9 @@ class FakeTunnel:
 
 @pytest.fixture
 def clock(monkeypatch):
-    now = SimpleNamespace(value=1000.0)
+    now = SimpleNamespace(value=1000.0, wall=0.0)  # wall：系統時間和真正的時間相差幾秒
     # 只換掉這個模組的時鐘：再次驗證的期限也用單調時鐘，在剛開機的主機上會變成過期
-    monkeypatch.setattr(tunnels, "time", SimpleNamespace(monotonic=lambda: now.value, time=time.time))
+    monkeypatch.setattr(tunnels, "time", SimpleNamespace(monotonic=lambda: now.value, time=lambda: time.time() + now.wall))
     return now
 
 
@@ -86,6 +86,9 @@ def fake(tmp_path, monkeypatch):
     monkeypatch.setattr(cloudflared_manager, "stop", lambda: tunnel.stop("cloudflare"))
     monkeypatch.setattr(tunnels, "_unsafe_reason", lambda port: None)  # 啟動前的檢查另外測試
     monkeypatch.setattr(tunnels, "_launched", None)
+    monkeypatch.setattr(event_mode, "_machine_id", lambda: "this-machine")
+    identify = leftover_process.identify  # 假的通道沒有程序：記成一個已經結束的
+    monkeypatch.setattr(leftover_process, "identify", lambda pid: identify(pid) if pid else {"pid": 2**30, "started": "earlier"})
     state_file().unlink(missing_ok=True)
     tunnels.load()
     yield tunnel
@@ -357,7 +360,8 @@ def test_stop_that_cannot_be_recorded_still_stops_and_says_so(admin, fake, clock
     """磁碟上還是舊的紀錄：通道要停、操作的人要知道、後台持續警告，恢復後自動補寫。"""
     tunnels.start(provider, 8000, None)
     with monkeypatch.context() as patch:
-        patch.setattr(private_dir, "delete_file", _disk_error)
+        for name in ("delete_file", "replace_file"):  # 停止時先寫入「已經停止」，程序結束後才刪除
+            patch.setattr(private_dir, name, _disk_error)
         refused = admin.post(f"{api}/stop")
         assert refused.status_code == 500 and "已停止，但停止的紀錄無法寫入磁碟" in refused.json()["detail"]
         assert not fake.running[provider] and state_file().exists()

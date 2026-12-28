@@ -63,6 +63,7 @@ def test_stop_that_reaches_only_the_backup_place_survives_a_restart(admin, fake,
 
 def test_stop_that_cannot_be_recorded_anywhere_never_claims_to_be_final(admin, fake, clock, monkeypatch):  # noqa: F811
     tunnels.start("cloudflare", 8000, None)
+    tunnels.open_event_mode(480)  # 安全模式下異常結束就不會啟動；這裡要看的是紀錄寫不進去時的檢查
     with monkeypatch.context() as patch:
         _break_everything(patch)
         for _ in range(2):
@@ -80,8 +81,11 @@ def test_stop_that_cannot_be_recorded_anywhere_never_claims_to_be_final(admin, f
 
 
 def test_known_limit_disk_that_recovers_only_after_the_restart(fake, clock, monkeypatch):  # noqa: F811
-    """記錄設計限制：兩個位置都寫不進去，重開後磁碟又正常，就和「執行中斷電」無法分辨。"""
+    """記錄設計限制：活動模式期限內，兩個位置都寫不進去，重開後磁碟又正常，就和「執行中斷電」無法分辨。
+
+    安全模式下同樣的情況不會啟動，見 test_tunnel_policy.py。"""
     tunnels.start("ngrok", 8000, None)
+    tunnels.open_event_mode(480)
     with monkeypatch.context() as patch:
         _break_everything(patch)
         with pytest.raises(tunnels.TunnelError):
@@ -171,6 +175,7 @@ def restart_service_without_saving(fake):  # noqa: F811
     ("restart", tunnels.CLEAN_RESTART), ("crash", tunnels.CRASHED), ("disconnect", tunnels.DISCONNECTED)])
 def test_audit_tells_why_a_tunnel_was_restarted(fake, clock, audits, how, expected):  # noqa: F811
     tunnels.start("ngrok", 8000, None)
+    tunnels.open_event_mode(480)  # 異常結束之後只有活動模式會恢復
     if how == "restart":
         restart_service(fake)
     elif how == "crash":
@@ -279,6 +284,7 @@ def test_real_folder_without_write_permission(fake, clock):  # noqa: F811
 def test_killed_process_leaves_the_last_complete_record(fake, clock):  # noqa: F811
     """寫入途中被強制結束：重開後看到的是完整的舊紀錄，不是寫到一半的內容。"""
     tunnels.start("ngrok", 8000, None)
+    tunnels.open_event_mode(480)
     before = state_file().read_bytes()
     process = run_python("""
 import os

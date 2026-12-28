@@ -93,6 +93,7 @@ def _reload_state_after_restore() -> List[str]:
     connection_settings.reload_line_bot()
     settings_files.check()
     tunnels.settings_saved()
+    tunnels.end_event_mode("restored")  # 替換資料之前已經結束；這裡只是確保重新載入之後不會留著
     tunnels.save()  # 備份當時的通道狀態不適用於現在：維持還原前正在執行（或沒有執行）的通道
     return warnings
 
@@ -174,7 +175,7 @@ async def run_restore(pending, encryption_key: bytes, username: str, request: Op
         previous_cloudflare = connection_settings.cloudflare_settings()
         replacing = loop.run_in_executor(None, functools.partial(
             backup.restore_backup, pending.path, config.STORAGE_DIR,
-            encryption_key=encryption_key, require_encrypted=True,
+            encryption_key=encryption_key, require_encrypted=True, end_event_mode=tunnels.prepare_restore,
         ))
         try:
             previous = await _finish_even_if_cancelled(replacing)

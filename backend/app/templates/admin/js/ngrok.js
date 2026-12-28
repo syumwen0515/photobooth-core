@@ -77,6 +77,7 @@
     }
 
     function startNgrok() {
+        if (tunnelNeedsException()) return startTunnelByException('ngrok', 'ngrok', 'ngrok');
         return runTunnelAction('ngrok', 'StartBtn', 'err.ngrokStartFail', async () => {
             await storeNgrokSettings();
             const res = await axios.post(`${API_URL}/api/admin/ngrok/start`, {});
