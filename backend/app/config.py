@@ -290,6 +290,8 @@ TUNNEL_EVENT_WRITE_GRACE_SECONDS = 5 * 60  # 連續這麼久寫不進去就結�
 TUNNEL_POLICY_NOTICE_FILE_NAME = "tunnel-policy-notice.json"  # 有這個檔案代表 admin 看過恢復政策的提醒
 API_ADMIN_TUNNEL_EVENT_ROUTE = f"{API_ADMIN_PREFIX}/tunnel/event-mode"
 API_ADMIN_TUNNEL_NOTICE_ROUTE = f"{API_ADMIN_PREFIX}/tunnel/policy-notice"
+API_ADMIN_TUNNEL_EXCEPTION_ROUTE = f"{API_ADMIN_PREFIX}/tunnel/exception-start"
+API_ADMIN_TUNNEL_LEFTOVER_ROUTE = f"{API_ADMIN_PREFIX}/tunnel/leftovers/dismiss"
 CLOUDFLARE_READY_TIMEOUT_SECONDS = 2  # 向本機 cloudflared 查詢連線狀態的等待時間
 API_ADMIN_TUNNEL_STATUS_ROUTE = f"{API_ADMIN_PREFIX}/tunnel/status"
 
@@ -775,6 +777,8 @@ AUDIT_ACTION_LABELS = {
     ("AUTO", "tunnel/event-mode"): ("活動模式結束", "Event mode ended"),
     ("POST", API_ADMIN_TUNNEL_EVENT_ROUTE): ("開啟或延長活動模式", "Turn on or extend event mode"),
     ("DELETE", API_ADMIN_TUNNEL_EVENT_ROUTE): ("提早結束活動模式", "End event mode early"),
+    ("POST", API_ADMIN_TUNNEL_EXCEPTION_ROUTE): ("例外啟動對外通道（舊程序未確認結束）", "Start tunnel by exception (old process not confirmed)"),
+    ("POST", API_ADMIN_TUNNEL_LEFTOVER_ROUTE): ("解除舊通道程序的警告", "Clear old tunnel process warning"),
     ("POST", API_ADMIN_TUNNEL_NOTICE_ROUTE): ("確認通道恢復政策的提醒", "Acknowledge tunnel policy notice"),
     ("POST", f"{API_ADMIN_PREFIX}/line/config"): ("修改 LINE 設定", "Edit LINE settings"),
     ("DELETE", f"{API_ADMIN_PREFIX}/line/config"): ("清除 LINE 憑證", "Clear LINE credentials"),

@@ -154,7 +154,8 @@ def identify(pid: Optional[int]) -> Dict[str, Any]:
         return {"pid": pid, "started": None}
 
 
-def _known(record: Any) -> bool:
+def identified(record: Any) -> bool:
+    """紀錄足以辨認是哪一個程序；缺少或損壞時，永遠只能回報無法確認。"""
     return (
         isinstance(record, dict) and type(record.get("pid")) is int and 1 < record["pid"] < 2**31
         and isinstance(record.get("started"), str) and record["started"] != ""
@@ -164,7 +165,7 @@ def _known(record: Any) -> bool:
 def is_gone(record: Any) -> bool:
     """確定已經不在執行才是 True。"""
     try:
-        return _known(record) and _started(record["pid"]) != record["started"]
+        return identified(record) and _started(record["pid"]) != record["started"]
     except OSError:
         return False
 
@@ -173,7 +174,7 @@ def end(record: Any) -> str:
     """結束 identify() 記住的程序，回傳 GONE、ENDED、FAILED 或 UNKNOWN；沒有記錄（None）時是 GONE。"""
     if record is None:
         return GONE
-    if not _known(record):
+    if not identified(record):
         return UNKNOWN
     try:
         return (_end_windows if os.name == "nt" else _end_linux)(record["pid"], record["started"])

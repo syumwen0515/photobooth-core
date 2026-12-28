@@ -498,6 +498,7 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 - **不得**移除後台存取設定的防鎖死檢查（`_system_settings_guard()`）或密碼再確認；**不得**放寬 `is_direct_local_request()` 為「TCP 來源是 loopback 即可」——ngrok 與本機反向代理的連線也來自 loopback，必須同時確認沒有轉送標頭；`origin_allowed()` 對本機連線放行自身 Origin 時，不得移除 `LOOPBACK_HOSTNAMES` 主機名稱限制；後台 CORS 不得接受 `*`；網址主機必須是 `LOOPBACK_HOSTNAMES` 的限制也不得移除
 - **不得**在 `get_client_ip()` 讓 `Cf-Connecting-Ip` 優先於 `X-Forwarded-For`，或在連線不是來自可信代理（含執行中的後台通道之 loopback）時採用它；**不得**把 Cloudflare Tunnel Token 放進 cloudflared 的命令列參數（用 `TUNNEL_TOKEN` 環境變數）；後台下載 cloudflared 必須維持官方 GitHub 來源與 SHA-256 驗證，且只有 admin 可執行
 - **不得**在安全模式下，於服務異常結束後自動恢復通道；**不得**採用沒有先從磁碟註銷的正常結束紀錄，或讓活動模式略過 `_unsafe_reason()`、設定指紋的檢查；**不得**把開啟或延長活動模式改為 10 分鐘內免重複；結束啟動授權的地方都要同時結束活動模式（`_finish_event()`）；**不得**把活動模式的紀錄放進 storage
+- **不得**把一般的啟動當成同意舊通道程序的風險：無法辨認或屬於另一份安裝的舊程序，只能由 `admin` 以 `POST /api/admin/tunnel/exception-start` 確認當時的狀態並重新驗證；**不得**結束這些程序，也**不得**讓例外啟動取得自動恢復的授權。這份安裝自己還沒結束的程序不能以例外啟動略過
 - **不得**讓 ngrok Traffic Policy 端點略過 `SUPER_ADMIN_USERNAME` 檢查或儲存時的密碼再確認；**不得**改用 `yaml.load`／`unsafe_load` 或允許 YAML 錨點別名；已儲存的 policy 無法解析時**不得**略過它直接啟動 ngrok
 - **不得**讓操作紀錄端點略過 `SUPER_ADMIN_USERNAME` 檢查、在紀錄中寫入 request body，或把 `audit.log` 移進 storage（會被備份、還原覆蓋、重置清除）；新增後台路由須在 `AUDIT_ACTION_LABELS` 補操作名稱（中文、英文各一）
 - **不得**讓系統日誌端點略過 `SUPER_ADMIN_USERNAME` 檢查，或移除日誌檔寫入時的 `Redactor` 遮蔽；新增會寫入憑證、Token 或取件碼的日誌時，確認格式能被遮蔽（`key=value` 或已知憑證值），新增憑證來源時加到 `_log_secret_values()`；不得把日誌目錄放進 storage（會進入備份）

@@ -170,14 +170,17 @@ def test_running_tunnel_is_not_touched_by_a_start_of_the_other_one(fake):
 
 
 def test_process_nobody_can_identify_is_left_to_admin(fake, clock):
-    """沒有啟動時間，永遠無法確認：擋下來就再也不能啟動，所以由 admin 看過警告後決定。"""
+    """沒有啟動時間，永遠無法確認：一直擋下來就再也不能啟動，所以 admin 可以確認風險後例外啟動。"""
     tunnels.start("ngrok", 8000, None)
     data = record()
     data["process"]["started"] = None
     write_state(json.dumps(data))
     crash(fake)
     assert tunnels.status()["leftover"] is True and not recovered(fake)
-    tunnels.start("ngrok", 8000, None)
+    with pytest.raises(tunnels.TunnelError, match="例外啟動") as refused:
+        tunnels.start("ngrok", 8000, None)
+    assert refused.value.status == 409 and not fake.running["ngrok"]
+    tunnels.start("ngrok", 8000, None, tunnels.leftover_state())
     assert fake.running["ngrok"]
 
 

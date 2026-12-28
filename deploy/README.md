@@ -351,6 +351,7 @@ curl -s -o /dev/null -w '%{http_code}\n' https://photo.example.com/health/live
 - [ ] `systemctl restart photobooth` 後服務自己回來；由後台啟動的通道（B1、C1）也會自動恢復。
 - [ ] 安全模式：`sudo systemctl kill -s SIGKILL photobooth` 後服務自己回來，但通道沒有恢復，總覽說明原因，從外部打不開網址；`admin` 重新啟動後正常。
 - [ ] 活動模式：開啟 30 分鐘後重複上一項，通道自動恢復；等到期後確認通道沒有中斷，再強制結束一次，確認不會恢復。
+- [ ] 舊的通道程序：在同一台主機用另一份安裝啟動通道，把它的 `tunnel-state.json` 複製到這份安裝（服務停止時）再啟動。一般啟動被拒絕並說明風險，另一份安裝的通道沒有中斷；例外啟動要密碼與新的驗證碼，重開後不會自動恢復；解除警告後恢復正常。做完刪除複製的檔案。
 - [ ] 確認主機時間正確並會自動校時（`timedatectl` 顯示 `System clock synchronized: yes`；Windows 看「日期和時間」）。
 - [ ] 服務執行中，指令列的備份、還原與清除資料都被拒絕；停止服務後可以執行（systemd 與 Windows 服務都要在實際主機上確認）。
 - [ ] 在實際的備份磁碟建立並還原一份備份。要用 exFAT 隨身碟時也要實測。

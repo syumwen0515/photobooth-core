@@ -19,7 +19,7 @@ from app.runtime_settings import RuntimeSettings
 from mfa_helpers import enable, fresh_totp, grant
 from test_mfa_login import ADMIN, STAFF, _client, accounts, admin, staff  # noqa: F401
 from test_mfa_races import _log_out
-from test_step_up import ACCOUNTS, CONNECTIONS, EVERY_TIME, MFA_CHANGES, RUNNABLE, SCOPED, SCOPED_CASES, _proof, _run
+from test_step_up import ACCOUNTS, CONNECTIONS, EVERY_TIME, LEFTOVER_STATE, MFA_CHANGES, RUNNABLE, SCOPED, SCOPED_CASES, _proof, _run
 
 STAFF_ALLOWED = {("POST", "/api/admin/incoming/delete"), ("POST", "/api/admin/step-up")} | {
     key for key in MFA_CHANGES if key[1] != "/api/admin/mfa/reset"}  # 子帳號本來就能對自己做
@@ -96,14 +96,21 @@ def house(admin, tmp_path, monkeypatch, request):  # noqa: F811
     monkeypatch.setattr(line_bot, "check_access_token", lambda token: {"state": "ok", "detail": ""})
     monkeypatch.setattr(cloudflared_manager, "install_binary",
                         lambda path, commit: commit(lambda: launched.append("install_binary")) or str(path))
-    for name in ("_wanted", "_approval", "_launched"):
+    for name in ("_wanted", "_approval", "_launched", "_process"):
         monkeypatch.setattr(tunnels, name, None)
+    monkeypatch.setattr(tunnels, "_leftovers", [])
     callspec = getattr(request.node, "callspec", None)
     if callspec and callspec.params.get("key", ("", ""))[1] == config.API_ADMIN_TUNNEL_EVENT_ROUTE:  # 要先有 admin 啟動過的通道
         monkeypatch.setattr(event_mode, "_machine_id", lambda: "this-machine")
         monkeypatch.setattr(tunnels, "_event", None)
         monkeypatch.setattr(tunnels, "_wanted", "ngrok")
         monkeypatch.setattr(tunnels, "_approval", tunnels._approve("ngrok", 8000))
+        tunnels.save()
+    if callspec and callspec.params.get("key", ("", ""))[1] in (  # 要先有認不出來的舊程序
+        config.API_ADMIN_TUNNEL_EXCEPTION_ROUTE, config.API_ADMIN_TUNNEL_LEFTOVER_ROUTE
+    ):
+        monkeypatch.setattr(tunnels, "_leftovers", [{"provider": "ngrok", "owner": None, "pid": 1, "started": None}])
+        monkeypatch.setattr(tunnels, "leftover_state", lambda: LEFTOVER_STATE if tunnels._leftovers else None)
         tunnels.save()
 
     def snapshot():
@@ -115,7 +122,7 @@ def house(admin, tmp_path, monkeypatch, request):  # noqa: F811
             "還原": restores._pending.state, "重置中": app_state.reset_active, "刪除中": photo_deletion.in_progress(),
             "公開相簿": dict(site_settings.load_gallery_config()), "取件碼": dict(pickup_codes.code_by_file),
             "系統參數": {spec["key"]: app_state.setting(spec["key"]) for spec in config.SYSTEM_SETTING_SPECS},
-            "LINE": connection_settings.load_line_config(), "通道": (tunnels._wanted, tunnels._approval),
+            "LINE": connection_settings.load_line_config(), "通道": (tunnels._wanted, tunnels._approval, list(tunnels._leftovers)),
             "啟動的外部程式": list(launched), "設定中的驗證器": len(mfa_tickets._enrollments),
             "免重複驗證": len(mfa_tickets._step_ups),
         }

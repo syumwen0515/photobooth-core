@@ -901,7 +901,7 @@ def test_no_second_tunnel_while_the_old_process_may_still_run(event, monkeypatch
     assert tunnels.status()["leftover"] is False and not event.running["ngrok"] and record()["leftovers"] == []
 
 
-def test_unidentified_process_warns_until_admin_starts_again(running, monkeypatch):
+def test_unidentified_process_warns_until_admin_dismisses_it(running, monkeypatch):
     monkeypatch.setattr(leftover_process, "identify", lambda pid: {"pid": pid, "started": None})
     tunnels.start("ngrok", 8000, None)
     with monkeypatch.context() as patch:  # 管理程式確認程序已經結束
@@ -911,7 +911,11 @@ def test_unidentified_process_warns_until_admin_starts_again(running, monkeypatc
     tunnels.start("ngrok", 8000, None)
     crash(running)
     assert tunnels.status()["leftover"] is True
-    tunnels.start("ngrok", 8000, None)
+    with pytest.raises(tunnels.TunnelError, match="例外啟動"):  # 一般啟動不算同意，警告也不會默默消失
+        tunnels.start("ngrok", 8000, None)
+    tunnels.start("ngrok", 8000, None, tunnels.leftover_state())
+    assert tunnels.status()["leftover"] is True
+    tunnels.dismiss_leftovers(tunnels.leftover_state(), None)
     assert tunnels.status()["leftover"] is False
 
 
@@ -1121,7 +1125,7 @@ def test_event_mode_that_ends_right_before_the_recovery_is_recorded(event, clock
 
 
 def test_no_automatic_restart_while_an_older_process_may_still_run(running, clock, monkeypatch, child):
-    """上次的程序屬於別份安裝，不能由這裡結束，admin 自己啟動了新的；新的中斷之後，不可由背景工作再開一個。"""
+    """上次的程序屬於別份安裝，不能由這裡結束，admin 例外啟動了新的；新的中斷之後，不可由背景工作再開一個，舊的結束之後也一樣。"""
     monkeypatch.setattr(tunnels.ngrok_manager, "process_id", lambda: child.pid)
     tunnels.start("ngrok", 8000, None)
     monkeypatch.setattr(tunnels.ngrok_manager, "process_id", lambda: None)
@@ -1129,18 +1133,21 @@ def test_no_automatic_restart_while_an_older_process_may_still_run(running, cloc
     data["process"]["owner"] = "another-installation"
     write_state(json.dumps(data))
     crash(running)
-    tunnels.start("ngrok", 8000, None)
+    tunnels.start("ngrok", 8000, None, tunnels.leftover_state())
     starts = len(running.starts)
     running.running["ngrok"] = False
     for _ in range(3):
         tunnels.check()
         later(clock, 60)
-    assert len(running.starts) == starts and "沒有確定結束" in tunnels.status()["last_error"]
+    assert len(running.starts) == starts and tunnels.status()["leftover"] is True
     child.kill()
     child.wait()
     later(clock, 600)
     tunnels.check()
-    assert running.running["ngrok"] and tunnels.status()["leftover"] is False
+    assert tunnels.status()["leftover"] is False
+    assert len(running.starts) == starts and not running.running["ngrok"]  # 例外啟動沒有自動恢復的授權
+    tunnels.start("ngrok", 8000, None)
+    assert tunnels.status()["auto_recover"] is True
 
 
 def test_copied_record_never_ends_the_process_of_the_other_installation(running, monkeypatch, child, tmp_path):
@@ -1173,7 +1180,10 @@ def test_damaged_process_note_is_a_warning(fake):
     config.TUNNEL_PROCESS_FILE.write_text("{", encoding="utf-8")
     tunnels.load()
     assert tunnels.status()["leftover"] is True
-    tunnels.start("ngrok", 8000, None)
+    with pytest.raises(tunnels.TunnelError, match="例外啟動"):
+        tunnels.start("ngrok", 8000, None)
+    assert tunnels.status()["leftover"] is True
+    tunnels.dismiss_leftovers(tunnels.leftover_state(), None)
     assert tunnels.status()["leftover"] is False and not config.TUNNEL_PROCESS_FILE.exists()
 
 

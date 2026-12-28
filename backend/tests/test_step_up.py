@@ -30,6 +30,8 @@ ACCESS_CHANGE = {"values": {"csrf_trusted_origins": []}}
 LIMIT_CHANGE = {"values": {"login_rate_limit": 20}}
 SETTINGS = "/api/admin/system-settings"
 
+LEFTOVER_STATE = "0" * 64
+
 # 每次驗證的操作：路由 → (方法, 網址, 除了密碼與驗證碼以外的內容)
 EVERY_TIME = {
     ("POST", "/api/admin/backup"): ("/api/admin/backup", {"include_sensitive": True}),
@@ -46,6 +48,9 @@ EVERY_TIME = {
         "/api/admin/accounts/password", {"username": "other", "new_password": "changed-password-1"}),
     ("PUT", "/api/admin/ngrok/traffic-policy"): ("/api/admin/ngrok/traffic-policy", {"yaml": ""}),
     ("POST", "/api/admin/tunnel/event-mode"): ("/api/admin/tunnel/event-mode", {"minutes": 60}),
+    ("POST", "/api/admin/tunnel/exception-start"): (
+        "/api/admin/tunnel/exception-start", {"provider": "ngrok", "leftover_state": LEFTOVER_STATE}),
+    ("POST", "/api/admin/tunnel/leftovers/dismiss"): ("/api/admin/tunnel/leftovers/dismiss", {"leftover_state": LEFTOVER_STATE}),
     ("POST", "/api/admin/step-up"): (STEP_UP, {"scope": ACCOUNTS}),
     ("PUT", SETTINGS): (SETTINGS, ACCESS_CHANGE),
     ("POST", "/api/admin/mfa/enroll"): (f"{MFA}/enroll", {}),
@@ -114,6 +119,10 @@ def world(admin, writes, monkeypatch):  # noqa: F811
     monkeypatch.setattr(tunnels, "_process_recorded", lambda: True)  # 沒有真的寫入，也就沒有記下程序
     monkeypatch.setattr(tunnels, "require_event_mode_available", lambda: None)
     monkeypatch.setattr(tunnels, "open_event_mode", lambda minutes, _approval: writes.append("event mode") or False)
+    monkeypatch.setattr(tunnels, "require_exception_start", lambda _confirmed: None)
+    monkeypatch.setattr(tunnels, "_end_before_start", lambda _confirmed: None)
+    monkeypatch.setattr(tunnels, "require_leftover_state", lambda _confirmed: None)
+    monkeypatch.setattr(tunnels, "dismiss_leftovers", lambda _confirmed, permit: auth.commit(permit, lambda: writes.append("dismiss")) or True)
     monkeypatch.setattr(cloudflared_manager, "install_binary", lambda path, commit: commit(lambda: writes.append("install")) or path)
     monkeypatch.setattr(cloudflared_manager, "binary_version", lambda path: "1")
     admin.writes = writes

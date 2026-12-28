@@ -61,8 +61,9 @@ _BLOCKED = {
     "settings": "設定在啟動之後改變", "no_approval": "沒有 admin 的啟動授權",
     "crashed": "上次沒有正常結束，安全模式不自動恢復", "upgraded": "更新版本後需要 admin 重新啟動一次",
     "reused": "無法註銷上次正常結束的紀錄", "leftover": "上次留下的通道程序還沒有確定結束",
+    "exception": "舊程序沒有確認結束時例外啟動的，沒有自動恢復的授權",
 }
-_KEPT_REASONS = ("settings", "crashed", "upgraded", "reused", "leftover", "unconfirmed")  # 授權已經結束，寫進紀錄讓下次啟動仍說得出原因
+_KEPT_REASONS = ("settings", "crashed", "upgraded", "reused", "leftover", "unconfirmed", "exception")  # 授權已經結束，寫進紀錄讓下次啟動仍說得出原因
 _CONSUMED = "consumed"  # 備用紀錄：授權還有效，但上次正常結束的紀錄已經用過
 _EVENT_OVER = "event_over"  # 備用紀錄：授權還有效，但磁碟上的活動模式已經結束；同時代表正常結束的紀錄不可採用
 _EVENT_ENDED = {
@@ -112,6 +113,7 @@ _wanted: Optional[str] = None           # 應該執行的通道
 _approval: Optional[Dict[str, str]] = None  # admin 核准啟動時的設定指紋；None 代表不可自動啟動
 _process: Optional[Dict[str, Any]] = None   # 通道程序的編號與啟動時間：服務當掉後用來結束留下的程序
 _leftovers: List[Dict[str, Any]] = []   # 還沒有確定結束的舊程序，可能還對外開放；確定結束前不自動恢復
+_leftover_key = secrets.token_bytes(32)  # leftover_state() 用；服務重開或用過一次之後更換，之前的確認全部失效
 _processes_on_disk: Optional[List[Dict[str, Any]]] = None  # 已經寫進磁碟的 _leftovers 與 _process；和現在不同時代表還沒有寫入
 _launched: Optional[Dict[str, Any]] = None  # 執行中的通道啟動時使用的連線設定
 _port: Optional[int] = None
@@ -287,17 +289,78 @@ def leftover_problem(provider: Optional[str] = None) -> Optional[str]:
     return leftover_process.WARNING if any(provider in (None, known["provider"]) for known in _leftovers) else None
 
 
-def _end_before_start() -> None:
+def _unverified() -> List[Dict[str, Any]]:
+    """認不出身分，或屬於別份安裝的舊程序：不能由這裡結束，要由 admin 到主機上確認。"""
+    ours = event_mode.installation()
+    return [known for known in _leftovers if not leftover_process.identified(known) or known["owner"] is None or known["owner"] != ours]
+
+
+def leftover_kinds() -> Dict[str, int]:
+    unverified = _unverified()
+    unidentified = sum(not leftover_process.identified(known) or known["owner"] is None for known in unverified)
+    return {"unidentified": unidentified, "foreign": len(unverified) - unidentified, "own": len(_leftovers) - len(unverified)}
+
+
+def leftover_state() -> Optional[str]:
+    """admin 看到的是哪一些舊程序；確認風險時要帶回同一個值，之後有任何改變就要重新確認。沒有需要確認的時是 None。"""
+    with _approval_lock:
+        if not _unverified():
+            return None
+        content = json.dumps([_generation, sorted(json.dumps(known, sort_keys=True) for known in _leftovers)])
+    return hmac.new(_leftover_key, content.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def require_leftover_state(confirmed: str) -> None:
+    current = leftover_state()
+    if current is None:
+        raise TunnelError("沒有需要確認的舊通道程序，請重新整理後再操作", 409)
+    if not hmac.compare_digest(current, confirmed):
+        raise TunnelError("舊通道程序的狀態已經改變，請重新確認後再操作", 409)
+
+
+def require_exception_start(confirmed: str) -> None:
+    """例外啟動只適用於無法辨認或屬於別份安裝的舊程序；這份安裝自己的還沒結束時，一律不能啟動。"""
+    if leftover_kinds()["own"]:
+        raise TunnelError(f"不能啟動新的通道。{leftover_process.WARNING}", 409)
+    require_leftover_state(confirmed)
+
+
+def dismiss_leftovers(confirmed: str, permit: Optional[auth.Permit]) -> bool:
+    """admin 到主機上確認過之後解除警告：只刪除紀錄，不結束任何程序。回傳紀錄是否已經寫入磁碟。"""
+    saved = False
+
+    def forget_records() -> None:
+        global _leftovers, _leftover_key
+        nonlocal saved
+        with _approval_lock:
+            require_leftover_state(confirmed)
+            unverified = _unverified()
+            _leftovers = [known for known in _leftovers if known not in unverified]
+            _leftover_key = secrets.token_bytes(32)
+            saved = save()
+
+    auth.commit(permit, forget_records)
+    logger.warning("⚠ admin 已確認並解除無法辨認或屬於另一份安裝的舊通道程序警告")
+    return saved
+
+
+def _end_before_start(confirmed: Optional[str]) -> None:
     """後台按下啟動時，再試一次結束以前的程序；確定結束不了或無法確認時，不可同時有兩個通道。
 
-    認不出身分的（永遠無法確認）與別份安裝的，只能由 admin 看過警告後決定，不在這裡擋下。
+    認不出身分的（永遠無法確認）與別份安裝的不能由這裡結束：admin 要另外確認風險（confirmed），一般的啟動不算同意。
     """
     settled = [_settle_process(provider, _stop_if_needed(provider)) for provider in LABELS if not _running(provider)]
     if any(result is not None for result in settled):
         save()
-    ours = event_mode.installation()
-    if any(known["started"] and known["owner"] is not None and known["owner"] == ours for known in _leftovers):
+    if leftover_kinds()["own"]:
         raise TunnelError("不能啟動新的通道", 409)  # start() 會附上原因
+    if confirmed is not None:
+        require_leftover_state(confirmed)
+    elif _unverified():
+        raise TunnelError(_NEEDS_EXCEPTION, 409)
+
+
+_NEEDS_EXCEPTION = "有無法辨認，或屬於另一份安裝的舊通道程序，要由 admin 在後台確認風險後例外啟動，或先解除警告"
 
 
 def _prune_leftovers() -> None:
@@ -349,8 +412,8 @@ def _ended_elsewhere(salt: str) -> Optional[str]:
         return "unconfirmed"
 
 
-def save() -> None:
-    """寫入執行紀錄。失敗時磁碟上還是舊的紀錄，後台持續警告，check() 會再試到成功。"""
+def save() -> bool:
+    """寫入執行紀錄，回傳是否已寫入原本的位置。失敗時磁碟上還是舊的紀錄，後台持續警告，check() 會再試到成功。"""
     global _unsaved, _save_problem, _on_disk, _revoked, _event, _event_saved_at, _event_on_disk, _event_noted, _processes_on_disk
     try:
         config.TUNNEL_STATE_LEGACY_FILE.unlink(missing_ok=True)  # 含還原舊備份帶回來的；留著也不會據此啟動
@@ -387,13 +450,14 @@ def save() -> None:
                 _processes_on_disk = left_running
             if _wanted is None and not ended:  # 磁碟上沒有任何授權，沒有要改掉的紀錄
                 _unsaved, _save_problem, _revoked = False, None, False
-                return
+                return False
             if current and _event is None and _event_on_disk:  # 分不出磁碟上是新的還是舊的授權：兩個都註明
                 _event_noted = _write_note(ended | {current}, _EVENT_OVER)
                 _revoked = bool(ended) and _event_noted
             else:
                 _event_noted = False
                 _revoked = bool(ended) and _write_note(ended, "stopped" if _wanted is None else _blocked or "settings")
+            return False
         else:
             _unsaved, _save_problem, _on_disk, _revoked = False, None, frozenset([current] if current else []), False
             _event_saved_at, _event_on_disk, _event_noted = time.monotonic(), _event is not None, False
@@ -403,6 +467,7 @@ def save() -> None:
                     note.unlink(missing_ok=True)
                 except OSError as exc:  # 註明的是舊授權與舊程序，留著不影響新的
                     logger.warning("⚠ 外網通道的備用紀錄無法刪除：%s", exc)
+            return True
 
 
 def _process_recorded() -> bool:
@@ -654,7 +719,7 @@ def _audit_event_end() -> None:
 def event_mode_unavailable() -> Optional[str]:
     """現在不能開啟或延長活動模式的原因代碼；None 代表可以。"""
     if _approval is None:
-        return "no_tunnel"
+        return "exception" if _wanted and _blocked == "exception" else "no_tunnel"
     if _unsaved:
         return "unsaved"
     return "host" if event_mode.place() is None else None
@@ -662,6 +727,7 @@ def event_mode_unavailable() -> Optional[str]:
 
 _UNAVAILABLE = {
     "no_tunnel": "請先由 admin 啟動對外通道，再開啟活動模式",
+    "exception": "這個通道是在舊程序沒有確認結束時例外啟動的，不能開啟活動模式。請先解除舊程序的警告，再恢復自動重新連線",
     "unsaved": "對外通道的紀錄無法寫入磁碟，不能開啟活動模式。請檢查受保護資料夾與磁碟空間",
     "host": "無法辨識這台主機，不能開啟活動模式",
 }
@@ -869,25 +935,32 @@ def _same_as_approved(provider: str, port: int) -> bool:
         return False
 
 
-def start(provider: str, port: int, permit: Optional[auth.Permit]) -> Optional[str]:
+def start(provider: str, port: int, permit: Optional[auth.Permit], confirmed: Optional[str] = None) -> Optional[str]:
     """後台按下啟動（同步，可能需要數十秒）；成功後記住要保持執行。
+
+    confirmed 是例外啟動時 admin 確認的 leftover_state()，呼叫端已完成再次驗證：警告留著，而且不給自動恢復的授權。
 
     permit 在啟動前與啟動後各確認一次：啟動途中登出、被撤銷或授權過期時，剛啟動的通道會停掉，也不會被記住。
     """
     def remember() -> None:
-        global _wanted, _port, _last_url, _url_changed, _up_since, _approval, _blocked, _down_because
+        global _wanted, _port, _last_url, _url_changed, _up_since, _approval, _blocked, _down_because, _leftover_key
         with _approval_lock:
             if generation != _generation:  # 等待提交時系統重置或服務關閉
                 raise TunnelError("啟動已取消", 409)
-            event_ended = not (version == _settings_version and _same_as_approved(provider, port)) and _finish_event("restarted")
+            if any(known not in accepted for known in _unverified()):
+                raise TunnelError("舊通道程序的狀態在啟動期間改變，請重新確認", 409)
+            event_ended = confirmed is not None and _finish_event("leftover")
+            if not (version == _settings_version and _same_as_approved(provider, port)):
+                event_ended = _finish_event("restarted") or event_ended
             _reset_retry()
             _wanted, _port, _last_url, _url_changed, _up_since = provider, port, url, False, time.monotonic()
-            _approval = approval if version == _settings_version else None
-            _blocked = None if _approval else "settings"
+            _approval = approval if version == _settings_version and confirmed is None else None
+            _blocked = None if _approval else "settings" if confirmed is None else "exception"
             _down_because = ""
-            _leftovers[:] = [known for known in _leftovers if known.get("started")]  # 無法辨認的，admin 已經看過提醒
             if _approval is None:
                 event_ended = _finish_event("settings") or event_ended
+            if confirmed is not None:
+                _leftover_key = secrets.token_bytes(32)
             save()
             if not _process_recorded():
                 _forget_wanted(provider)
@@ -903,7 +976,12 @@ def start(provider: str, port: int, permit: Optional[auth.Permit]) -> Optional[s
         auth.commit(permit, lambda: None)
         already_running = _running(provider)
         if not already_running:
-            _end_before_start()
+            _end_before_start(confirmed)
+        elif confirmed is not None:
+            raise TunnelError(f"{LABELS[provider]} 已經在執行，不需要例外啟動", 409)
+        elif _unverified():  # 重新確認會給自動恢復的授權
+            raise TunnelError("還有無法辨認，或屬於另一份安裝的舊通道程序，請先解除警告，再恢復自動重新連線", 409)
+        accepted = list(_leftovers)
         version = _settings_version
         approval = _approve(provider, port)  # 啟動途中改了設定時，核准的仍是啟動前的設定
         url = _launch(provider, port, generation)
@@ -1176,4 +1254,6 @@ def status() -> Dict[str, Any]:
         "event_unavailable": event_mode_unavailable(),
         "policy_notice": _notice,
         "leftover": bool(_leftovers),
+        "leftover_kinds": leftover_kinds(),
+        "leftover_state": leftover_state(),
     }

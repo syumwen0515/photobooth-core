@@ -155,6 +155,78 @@ def test_stop_that_is_not_certain_shows_every_risk(admin, language):
     admin.screenshot(path=f"/tmp/overview_unconfirmed_{language}.png", full_page=True)
 
 
+@pytest.mark.parametrize("language", ["zh-TW", "en"])
+@pytest.mark.parametrize("prefix, page_id", [("ngrok", "ngrok"), ("cf", "cloudflare")])
+def test_starting_with_an_unknown_old_process_needs_an_explicit_consent(admin, language, prefix, page_id):
+    """兩種通道、中英文、手機寬度：先說明風險；取消時什麼都不送出；確認時只送密碼、驗證碼與看到的狀態。"""
+    chinese = language == "zh-TW"
+    left = {**STOPPED, "provider": "ngrok", "state": "unconfirmed", "auto_recover": False, "blocked": None, "leftover": True,
+            "leftover_kinds": {"unidentified": 1, "foreign": 2, "own": 0}, "leftover_state": "a" * 64}
+    up = {**left, "provider": page_id, "state": "running", "public_url": URL, "blocked": "exception", "leftover_state": "b" * 64}
+    gone = {**up, "leftover": False, "leftover_kinds": {"unidentified": 0, "foreign": 0, "own": 0}, "leftover_state": None}
+    current, sent = dict(left), []
+
+    def answer(after, body):
+        def reply(route):
+            sent.append((route.request.url.rsplit("/api/admin/", 1)[1], route.request.post_data_json))
+            current.update(after)
+            route.fulfill(json=body)
+        return reply
+
+    def no_overflow(name):
+        assert admin.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        admin.screenshot(path=f"/tmp/exception_{prefix}_{name}_{language}.png")
+
+    admin.add_init_script(f"if (location.protocol !== 'about:') localStorage.setItem('pb-lang', '{language}')")
+    admin.show(page_id, **STOPPED)
+    admin.route(STATUS, lambda route: route.fulfill(json=current))
+    admin.on("request", lambda request: sent.append(request.url) if request.method != "GET" else None)
+    admin.route("**/api/admin/tunnel/exception-start", answer(up, {"active": True, "public_url": URL}))
+    admin.route("**/api/admin/tunnel/leftovers/dismiss", answer(gone, {"saved": True}))
+    admin.refresh()
+    start, dismiss, notice = (admin.locator(f"#{prefix}{name}") for name in ("StartBtn", "DismissBtn", "Notice"))
+    modal = admin.locator("#confirmModal")
+    expect(notice).to_contain_text("無法辨認，或屬於另一份安裝" if chinese else "cannot be identified, or belongs to another installation")
+    expect(dismiss).to_have_text("解除舊程序的警告" if chinese else "Clear old process warning")
+    assert dismiss.bounding_box()["height"] >= 44
+    no_overflow("card")
+
+    field = admin.locator("#ngrokDomainInput" if prefix == "ngrok" else "#cfHostnameInput")
+    if field.is_visible():  # 有還沒儲存的設定：先說明，不能順便存檔
+        field.fill("changed.example.com")
+        start.click()
+        expect(admin.locator("#toastErrors")).to_contain_text("還沒儲存" if chinese else "unsaved")
+        expect(modal).to_be_hidden()
+        field.fill("")
+
+    start.click()
+    expect(modal).to_contain_text("可能同時有多個對外通道" if chinese else "several public tunnels may be open at once")
+    expect(modal).to_contain_text("屬於另一份安裝的 2 個" if chinese else "2 from another installation")
+    no_overflow("dialog")
+    admin.click("#confirmCancelBtn")
+    expect(modal).to_be_hidden()
+    expect(start).to_be_enabled()
+    assert sent == []
+
+    for button, path, state, extra in ((start, "tunnel/exception-start", "a" * 64, {"provider": page_id}),
+                                       (dismiss, "tunnel/leftovers/dismiss", "b" * 64, {})):
+        button.click()
+        admin.fill("#confirmPassword", "typed-password")
+        admin.fill("#confirmCode", "123456")
+        admin.click("#confirmAcceptBtn")
+        expect(modal).to_be_hidden()
+        if button is start:
+            expect(notice).to_contain_text("例外啟動的" if chinese else "started by exception")
+            expect(start).to_be_hidden()  # 解除警告之前不能恢復自動重新連線
+            no_overflow("running")
+        else:
+            expect(start).to_have_text("恢復自動重新連線" if chinese else "Allow automatic restart")
+        assert [item for item in sent if isinstance(item, tuple)] == [
+            (path, {"password": "typed-password", "code": "123456", "leftover_state": state, **extra})]
+        sent.clear()
+    expect(dismiss).to_be_hidden()
+
+
 def test_ngrok_settings_are_saved_and_cleared_without_starting(admin):
     admin.show("ngrok", **STOPPED)
     admin.fill("#ngrokTokenInput", "e2e-token-value")

@@ -167,9 +167,11 @@
 ## 外網連線狀態
 | 方法 | 端點 | 說明 |
 |------|------|------|
-| GET | `/api/admin/tunnel/status` | ngrok 與 Cloudflare 共用的狀態：執行中、重試中、已中斷、網址、確認時間，以及停止紀錄是否已寫入磁碟（`unsaved`、`save_problem`、`record_certain`）與沒有自動恢復的原因（`blocked`）；`mode` 是 `safe` 或 `event`，活動模式另有到期時間與剩餘秒數（`event_expires_at`、`event_remaining`）、上次結束的原因（`event_ended`）、目前不能開啟的原因（`event_unavailable`），`policy_notice` 表示恢復政策的提醒還沒有人確認，`event_may_return` 表示活動模式已經結束但紀錄還沒有保存，異常結束後仍可能恢復，`leftover` 表示有通道程序沒有確定結束；已經按下停止但無法確認程序結束時，`state` 是 `unconfirmed`，不是 `stopped`（後台每 30 秒查詢，不延長登入時間）|
+| GET | `/api/admin/tunnel/status` | ngrok 與 Cloudflare 共用的狀態：執行中、重試中、已中斷、網址、確認時間，以及停止紀錄是否已寫入磁碟（`unsaved`、`save_problem`、`record_certain`）與沒有自動恢復的原因（`blocked`）；`mode` 是 `safe` 或 `event`，活動模式另有到期時間與剩餘秒數（`event_expires_at`、`event_remaining`）、上次結束的原因（`event_ended`）、目前不能開啟的原因（`event_unavailable`），`policy_notice` 表示恢復政策的提醒還沒有人確認，`event_may_return` 表示活動模式已經結束但紀錄還沒有保存，異常結束後仍可能恢復，`leftover` 表示有通道程序沒有確定結束，`leftover_kinds` 是各類的數量（`own` 這份安裝的、`foreign` 另一份安裝的、`unidentified` 無法辨認的），`leftover_state` 是例外啟動與解除警告要帶回的狀態代碼（沒有需要確認的是 `null`）；已經按下停止但無法確認程序結束時，`state` 是 `unconfirmed`，不是 `stopped`（後台每 30 秒查詢，不延長登入時間）|
 | POST | `/api/admin/tunnel/event-mode` | 開啟或延長活動模式（僅 `admin`，每次都要 `password` 與 `code`）；`minutes` 為 30 到 1440，預設 480，從現在起算。沒有啟動授權、紀錄寫不進磁碟或無法辨識主機時回 409 |
 | DELETE | `/api/admin/tunnel/event-mode` | 提早結束活動模式（僅 `admin`），執行中的通道不中斷 |
+| POST | `/api/admin/tunnel/exception-start` | 例外啟動（僅 `admin`，每次都要 `password` 與 `code`）：有舊的通道程序無法辨認或屬於另一份安裝時使用。`provider` 是 `ngrok` 或 `cloudflare`，`leftover_state` 是狀態查詢回傳的同一個值；舊程序的狀態已經改變、沒有需要確認的，或這份安裝自己的程序還沒結束時回 409。沒有自動恢復的授權 |
+| POST | `/api/admin/tunnel/leftovers/dismiss` | 在主機上確認過之後，解除無法辨認或屬於另一份安裝的舊程序警告（僅 `admin`，每次都要 `password` 與 `code`，並帶 `leftover_state`）。只刪除紀錄，不結束程序；`saved` 為 `false` 表示沒有寫入磁碟，重開後可能再出現 |
 | POST | `/api/admin/tunnel/policy-notice` | 確認「預設為安全模式」的提醒（僅 `admin`） |
 
 ## LINE BOT
