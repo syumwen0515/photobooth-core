@@ -97,8 +97,7 @@ def test_same_content_with_a_new_change_time_is_still_the_same_photo(photo, entr
 
 def test_old_photo_without_a_hash_is_paused_by_any_change(shop):  # noqa: F811
     """沒有雜湊就沒有可以比對的內容，即使內容其實沒變也不自動恢復。"""
-    shop.upgrade_from(OLD)
-    shop.restart()
+    shop.upgraded_from(OLD)
     name, code = name_of(0), OLD[name_of(0)]
     shop.swap_quietly(name, (config.INCOMING_DIR / name).read_bytes())
     assert pickup_codes.lookup_code(code) is None and _changed(shop, name)
@@ -217,8 +216,7 @@ def _lose_records(shop, *, folder=False):  # noqa: F811
 
 @pytest.fixture
 def used(shop):  # noqa: F811
-    shop.upgrade_from(OLD)
-    shop.restart()
+    shop.upgraded_from(OLD)
     return shop
 
 

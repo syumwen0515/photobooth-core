@@ -16,11 +16,16 @@ from app.pickup_records import Entry, Guard, Ledger
 
 OK, MISSING, DAMAGED = "ok", "missing", "damaged"
 
+# 沒有可用的授權檔時，手上的資料從哪裡來
+NEW_HOST = "new-host"  # 沒有照片也沒有任何紀錄
+UNPROVEN = "unproven"  # 有既有照片，沒有任何授權紀錄：第一次升級與資料全部遺失看起來相同，由 admin 確認
+USED = "used"          # 能證明用過取件授權：資料遺失、損壞或版本不一致，或一切正常
+
 FileInfo = Callable[[str], pickup_data.FileInfo]  # 檔名 → 檔案目前的資訊；不存在時 None
 
 
 class CodesDamagedError(RuntimeError):
-    """首次遷移時 photo_codes.json 不能讀取：它是唯一的依據，不可當成沒有取件碼。"""
+    """沒有授權紀錄時 photo_codes.json 不能讀取：它是唯一的依據，不可當成沒有取件碼。"""
 
 
 class Files(NamedTuple):
@@ -30,14 +35,15 @@ class Files(NamedTuple):
     ledger: Tuple[str, Optional[Ledger]]
     codes: Tuple[str, Dict[str, str]]
     private_dir_lost: bool = False
-    codes_marked: bool = False  # photo_codes.json 由取件授權產生過，不是舊版留下的
+    codes_marked: bool = False  # photo_codes.json 結尾有新版的記號。只是輔助：有就證明用過，沒有不代表沒用過
+    has_photos: bool = False    # 照片資料夾裡有照片
 
 
 class Result(NamedTuple):
     data: Data
     ledger: Ledger
     entries: List[Entry]  # 要加入歷史碼紀錄的碼
-    first: bool           # 首次遷移：先寫「遷移中」
+    first: bool           # 第一次建立授權紀錄：先寫「遷移中」
     notes: List[str]
 
 
@@ -45,7 +51,8 @@ def intake_terms(data: Data, now: Optional[float] = None) -> Dict[str, Any]:
     """現在收到的照片要用的授權條件。無法確認政策或已超過期限時，照片照收，取件先暫停。"""
     policy = data.intake
     if policy is None or policy["session_id"] not in data.sessions:
-        return {"session_id": None, "state": pickup_data.HELD, "reason": pickup_data.INTAKE_UNKNOWN}
+        reason = pickup_data.UPGRADE if data.upgrade == pickup_data.PENDING else pickup_data.INTAKE_UNKNOWN
+        return {"session_id": None, "state": pickup_data.HELD, "reason": reason}
     if policy["until"] is not None and (time.time() if now is None else now) >= policy["until"]:
         return {"session_id": policy["session_id"], "state": pickup_data.HELD, "reason": pickup_data.LATE}
     return {"session_id": policy["session_id"]}
@@ -63,26 +70,32 @@ def _add(data: Data, name: str, code: Optional[str], info: pickup_data.FileInfo,
              pickup_data.new_grant(pickup_data.new_id(), code, **terms))
 
 
-def _first_migration(files: Files) -> bool:
-    """能證明用過取件授權時就不是首次：任何一份紀錄、受保護資料夾曾經存在，或 photo_codes.json 由新版寫過。"""
-    if files.codes_marked:
-        return False
+def _source(files: Files) -> str:
+    """缺少紀錄只能說明「沒有證據」，不能證明是第一次升級；所以只有完全沒有資料的主機不必確認。"""
     guard_state, guard = files.guard
     access_state, data = files.access
-    if guard is not None and guard.state == pickup_records.MIGRATING:  # 上次遷移到一半
-        return data is None or data.store_id != guard.store_id
-    return (guard_state, access_state, files.ledger[0]) == (MISSING, MISSING, MISSING) and not files.private_dir_lost
+    if files.codes_marked:
+        return USED
+    if guard is not None and guard.state == pickup_records.MIGRATING:  # 上次建立到一半
+        return UNPROVEN if data is None or data.store_id != guard.store_id else USED
+    if (guard_state, access_state, files.ledger[0]) != (MISSING, MISSING, MISSING) or files.private_dir_lost:
+        return USED
+    return UNPROVEN if files.codes[0] == DAMAGED or files.codes[1] or files.has_photos else NEW_HOST
 
 
-def _migrate(files: Files, file_info: FileInfo) -> Result:
+def _start(files: Files, file_info: FileInfo, source: str) -> Result:
+    """還沒有授權紀錄。既有照片保留取件碼、先暫停，等 admin 確認一次；收件政策也可能是遺失的，一起等確認。"""
     if files.codes[0] == DAMAGED:
         raise CodesDamagedError("取件碼資料無法讀取，請先從備份復原")
+    if source == NEW_HOST:
+        return Result(Data(None, dict(pickup_data.UNLIMITED_POLICY)), Ledger.new(complete=True), [], True, [])
     guard = files.guard[1]
-    data = Data(guard.store_id if guard else None, dict(pickup_data.UNLIMITED_POLICY))
+    data = Data(guard.store_id if guard else None, None)
+    data.upgrade = pickup_data.PENDING  # 之後收到的照片也一起等確認，見 intake_terms()
     for name, code in files.codes[1].items():
-        _add(data, name, code, file_info(name), session_id=pickup_data.UNLIMITED)
-    notes = [f"已將 {len(data.photos)} 張照片的取件碼轉成新的授權資料，取件碼不變"] if data.photos else []
-    return Result(data, files.ledger[1] or Ledger.new(complete=True), [], True, notes)
+        _add(data, name, code, file_info(name), session_id=None, state=pickup_data.HELD, reason=pickup_data.UPGRADE)
+    return Result(data, files.ledger[1] or Ledger.new(complete=False), [], True,
+                  [f"找到 {len(data.photos)} 個既有的取件碼，但沒有授權紀錄：取件碼都保留，先暫停取件"])
 
 
 def _rebuild(files: Files, ledger: Ledger, file_info: FileInfo) -> Result:
@@ -109,18 +122,23 @@ def _rebuild(files: Files, ledger: Ledger, file_info: FileInfo) -> Result:
 def _check_freshness(data: Data, guard: Optional[Guard]) -> Optional[str]:
     """授權檔不能證明是最新時暫停全部；回傳說明。"""
     if guard is None:
+        data.refuse_upgrade(pickup_data.GUARD_LOST)
         data.hold_all(pickup_data.GUARD_LOST)
         data.hold_unrecorded = pickup_data.GUARD_LOST
         data.intake = None
         data.restrictions += 1
         return "取件授權的確認紀錄不見了，無法確認授權是不是最新，已暫停既有照片的取件"
     if data.store_id != guard.store_id or data.restrictions < guard.restrictions or data.openings < guard.openings:
+        data.refuse_upgrade(pickup_data.STALE)
         data.hold_all(pickup_data.STALE)
         data.hold_unrecorded = pickup_data.STALE  # 副本裡沒有的照片，之後可能被暫停過
         data.intake = None if data.store_id != guard.store_id else guard.intake
         data.store_id, data.restrictions = guard.store_id, max(data.restrictions, guard.restrictions) + 1
         return "取件授權資料是舊的副本，或屬於另一份資料，已暫停既有照片的取件"
     if data.openings > guard.openings:
+        interrupted = pickup_data.UNCONFIRMED
+        if data.upgrade == pickup_data.CONFIRMED:  # 確認第一次升級沒有完成：回到等待確認
+            data.upgrade, interrupted = pickup_data.PENDING, pickup_data.UPGRADE
         for grant_id in data.opening:
             if grant_id not in data.grants:
                 continue
@@ -128,7 +146,7 @@ def _check_freshness(data: Data, guard: Optional[Guard]) -> Optional[str]:
             if photo_id in data.undo:  # 確認修正版沒有完成：回到等待逐張確認，不可變成「全部開放」會放行的暫停
                 data.photos[photo_id] = data.undo[photo_id]
             else:
-                data.hold(grant_id, pickup_data.UNCONFIRMED)
+                data.hold(grant_id, interrupted)
         data.opening, data.undo = [], {}
         data.restrictions += 1
         data.intake = data.intake if data.intake == guard.intake else None
@@ -181,8 +199,8 @@ def _follow_codes(data: Data, codes: Dict[str, str], ledger: Ledger, file_info: 
 
 
 def resolve(files: Files, file_info: FileInfo) -> Result:
-    if _first_migration(files):
-        return _migrate(files, file_info)
+    if (source := _source(files)) != USED:
+        return _start(files, file_info, source)
     guard = files.guard[1]
     notes = []
     ledger = files.ledger[1]
@@ -202,10 +220,14 @@ def resolve(files: Files, file_info: FileInfo) -> Result:
         return result._replace(notes=notes + result.notes)
     else:
         data = data.copy()
+        if data.upgrade and (files.ledger[1] is None or guard and len(ledger.entries) < guard.history):
+            data.history_gap = True  # 等待確認期間的紀錄真的遺失過：之後確認了也不能說是完整的
         if data.history_gap and ledger.complete:  # 也寫在歷史紀錄本身，授權檔之後遺失時才看得出來
             ledger = ledger.as_incomplete()
         if note := _check_freshness(data, guard):
             notes.append(note)
+        if data.upgrade == pickup_data.CONFIRMED and not data.history_gap and not ledger.complete:
+            ledger = ledger.as_complete()  # 確認之後沒來得及寫入
         if changed := _apply_history(data, ledger):
             data.restrictions += 1
             notes.append(f"{changed} 筆取件授權依歷史碼紀錄停用或暫停")
@@ -265,7 +287,10 @@ def merge(current: Optional[Result], backup: Optional[Data], codes: Dict[str, st
         newer = held_by and item.grant and item.grant["version"] > now.grants[held_by]["version"]  # 目前主機曾經退回更早的備份
         if held_by and hashes.get(item.file) == sha256 and not newer:
             photo_id = now.grants[held_by]["photo_id"]
-            merged.add({**now.photos[photo_id], "size": size, "sha256": sha256}, dict(now.grants[held_by]), held_by)
+            grant = dict(now.grants[held_by])
+            if grant["reason"] == pickup_data.UPGRADE:  # 還原之後已經不是單純的升級，改用一般的開放
+                grant["reason"] = pickup_data.RESTORED
+            merged.add({**now.photos[photo_id], "size": size, "sha256": sha256}, grant, held_by)
             continue
         code, state, reason = _restored_terms(item, sha256, now, ledger, held_by)
         if code in merged.by_code:

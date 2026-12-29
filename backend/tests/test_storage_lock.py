@@ -61,6 +61,23 @@ def restored_but_held(storage: Path) -> bool:
     return (photo["file"], grant["code"], grant["state"]) == (NEW, "BACKUP", "held") and (storage / "incoming" / NEW).is_file()
 
 
+CONFIRM_UPGRADE = """
+from app import app_state
+from app import master_key, pickup_access, pickup_codes
+pickup_access.before_private_dir()
+master_key.prepare()
+pickup_codes.load_photo_codes()
+pickup_access.confirm_upgrade(pickup_access.status()["upgrade"]["token"])
+"""
+
+
+def confirm_upgrade(env: dict) -> None:
+    """服務停止時代替 admin 確認第一次升級；網頁上的確認另見 test_web_restore_on_a_real_server。"""
+    process = run_python(CONFIRM_UPGRADE, env)
+    _, errors = process.communicate(timeout=60)
+    assert process.returncode == 0, errors
+
+
 @pytest.fixture
 def host(tmp_path):
     """目前的 storage 有一張照片，備份裡是另一張；回傳 (資料夾, 環境變數)。"""
@@ -301,11 +318,15 @@ def test_killed_restore_goes_back_to_the_data_before_it(host, by_entries, nth):
     restore.communicate()
     assert (root / ".storage.restoring.json").exists()
     with _service(env) as (_, url):  # 鎖已經釋放；服務啟動時先回到還原前
-        assert httpx.get(f"{url}/api/photo/HJKMNP").status_code == 200
+        assert httpx.get(f"{url}/api/photo/HJKMNP").status_code == 404  # 沒有授權紀錄的既有照片，等 admin 確認
         assert httpx.get(f"{url}/api/photo/BACKUP").status_code == 404
     after = _content(root / "storage")
-    before["photo_codes.json"] += config.PICKUP_CODES_MARK.encode()  # 服務啟動時完成首次遷移，只多了這個記號
+    before["photo_codes.json"] += config.PICKUP_CODES_MARK.encode()  # 服務啟動時建立授權紀錄，只多了這個記號
     assert {name: after[name] for name in before} == before
+    confirm_upgrade(env)
+    with _service(env) as (_, url):
+        assert httpx.get(f"{url}/api/photo/HJKMNP").status_code == 200
+        assert httpx.get(f"{url}/api/photo/BACKUP").status_code == 404
     # 紀錄、解壓到一半與解密後的暫存都清掉了
     assert list(root.glob(".storage*restor*")) == [mine] and (mine / "keep.txt").exists()
 
@@ -763,7 +784,12 @@ def test_web_restore_on_a_real_server_keeps_the_lock_and_the_accounts(host, monk
             _post(admin, "/api/auth/login", json={"username": "admin", "password": ADMIN})
             _post(admin, "/api/auth/mfa/verify", json={"code": fresh_totp("admin", secret)})
 
+        assert admin.get("/api/photo/HJKMNP").status_code == 404  # 取件暫停中，登入與設定照常
         log_in()
+        waiting = admin.get(f"{config.API_ADMIN_PICKUP_ROUTE}/status").json()["upgrade"]
+        assert waiting["count"] == 1
+        _post(admin, f"{config.API_ADMIN_PICKUP_ROUTE}/upgrade",
+              json={"token": waiting["token"], "password": ADMIN, "code": fresh_totp("admin", secret)})
         assert admin.get("/api/photo/HJKMNP").status_code == 200
         pending = _post(admin, config.API_ADMIN_RESTORE_UPLOAD_ROUTE, content=(root / "b.pbbak").read_bytes())["pending"]
         restore = f"{config.API_ADMIN_RESTORE_ROUTE}/{pending['id']}"

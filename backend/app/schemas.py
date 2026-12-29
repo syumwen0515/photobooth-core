@@ -155,6 +155,10 @@ class PickupOpenRequest(PasswordConfirmRequest):
     token: str = Field(min_length=1, max_length=64)
 
 
+class PickupUpgradeRequest(PasswordConfirmRequest):
+    token: str = Field(min_length=1, max_length=64)
+
+
 class PickupIntakeRequest(PasswordConfirmRequest):
     policy: Literal["unlimited"]
 

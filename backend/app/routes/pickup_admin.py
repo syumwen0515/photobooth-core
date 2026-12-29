@@ -1,6 +1,6 @@
-"""取件授權的狀態，以及管理員的三種確認：開放暫停中的取件、重新指定收件政策、確認被換掉的照片。
+"""取件授權的狀態，以及管理員的確認：開放暫停中的取件、第一次升級、重新指定收件政策、被換掉的照片。
 
-三種確認都會讓取件變成可以使用，所以只有 admin 能做，每次都要密碼與新的驗證碼。
+這些確認都會讓取件變成可以使用，所以只有 admin 能做，每次都要密碼與新的驗證碼。
 """
 
 import asyncio
@@ -61,6 +61,20 @@ async def open_held_pickups(
     _check(pickup_access.check_open, body.filenames, body.token)
     permit = await verification.confirm(body.password, body.code)
     opened = await _confirmed(request, permit, pickup_access.open_held, body.filenames, body.token)
+    app_state.audit_note(count=opened)
+    return {"opened": opened}
+
+
+@router.post(f"{config.API_ADMIN_PICKUP_ROUTE}/upgrade", tags=["Pickup"])
+async def confirm_upgrade(
+    body: schemas.PickupUpgradeRequest, request: Request, pb_session: Optional[str] = Cookie(default=None),
+    verification: step_up.Confirmation = Depends(step_up.every_time),
+) -> Dict[str, Any]:
+    """沒有授權紀錄的既有照片：確認是第一次升級，原本的取件碼照舊使用。"""
+    web.require_super_admin(pb_session, "僅 admin 可確認第一次升級")
+    _check(pickup_access.check_upgrade, body.token)
+    permit = await verification.confirm(body.password, body.code)
+    opened = await _confirmed(request, permit, pickup_access.confirm_upgrade, body.token)
     app_state.audit_note(count=opened)
     return {"opened": opened}
 

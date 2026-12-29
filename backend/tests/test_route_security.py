@@ -64,7 +64,7 @@ def test_required_high_risk_operations_keep_their_class():
         ("POST", "restore/{pending_id}/confirm"), ("POST", "restore/previous/{name}/delete"), ("POST", "reset"),
         ("DELETE", "incoming"), ("POST", "incoming/delete"), ("PUT", "accounts/password"), ("PUT", "ngrok/traffic-policy"), ("POST", "step-up"),
         ("POST", "tunnel/event-mode"), ("POST", "tunnel/exception-start"), ("POST", "tunnel/leftovers/dismiss"),
-        ("POST", "pickup/open"), ("POST", "pickup/intake"), ("POST", "pickup/replacement"),
+        ("POST", "pickup/open"), ("POST", "pickup/upgrade"), ("POST", "pickup/intake"), ("POST", "pickup/replacement"),
         ("POST", "mfa/enroll"), ("POST", "mfa/disable"), ("POST", "mfa/reset"), ("POST", "mfa/recovery-codes"),
     }
     scoped = {scope: {(method, path.removeprefix("/api/admin/")) for (method, path), rule in ROUTES.items()
@@ -84,7 +84,7 @@ def test_required_high_risk_operations_keep_their_class():
                   ("POST", "backup/{job_id}/download"), ("GET", "backup/{job_id}/download"),
                   ("POST", "tunnel/event-mode"), ("DELETE", "tunnel/event-mode"), ("POST", "tunnel/policy-notice"),
                   ("POST", "tunnel/exception-start"), ("POST", "tunnel/leftovers/dismiss"),
-                  ("POST", "pickup/open"), ("POST", "pickup/intake"), ("POST", "pickup/replacement")}
+                  ("POST", "pickup/open"), ("POST", "pickup/upgrade"), ("POST", "pickup/intake"), ("POST", "pickup/replacement")}
     assert {ROUTES[method, f"/api/admin/{path}"].access for method, path in only_admin} == {ADMIN}
 
 

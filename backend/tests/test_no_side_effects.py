@@ -121,8 +121,14 @@ def house(admin, tmp_path, monkeypatch, request):  # noqa: F811
         (config.INCOMING_DIR / "a.jpg").write_bytes(b"changed")
         _, modified, changed = map(int, PHOTO_REVISION.split("-"))
         os.utime(config.INCOMING_DIR / "a.jpg", ns=(modified, modified))
-        monkeypatch.setattr(file_times, "changed_at", lambda path, info: changed)  # 改變時間不能由程式指定
+        monkeypatch.setattr(file_times, "changed_at", lambda path, info: changed)  # 一般的寫入不能指定改變時間
         pickup_access.check_photos(lambda: False)
+    elif route == f"{config.API_ADMIN_PICKUP_ROUTE}/upgrade":  # 要先是沒有授權紀錄的既有照片
+        config.PICKUP_ACCESS_FILE.unlink()
+        for record in (config.PICKUP_GUARD_FILE_NAME, config.PICKUP_LEDGER_FILE_NAME):
+            (config.MFA_SECRETS_DIR / record).unlink(missing_ok=True)
+        config.PHOTO_CODES_FILE.write_text('{"a.jpg": "ABC234"}', encoding="utf-8")
+        pickup_codes.load_photo_codes()
     elif route.startswith(config.API_ADMIN_PICKUP_ROUTE):  # 要先有暫停中的照片與不明的收件政策
         (config.MFA_SECRETS_DIR / config.PICKUP_GUARD_FILE_NAME).unlink()
         pickup_codes.load_photo_codes()
@@ -159,6 +165,8 @@ def _call(client, house, scope, key, **extra):
         "previous/old", f"previous/{backup.list_pre_restore_dirs(config.STORAGE_DIR)[0]['name']}")
     if url == f"{config.API_ADMIN_PICKUP_ROUTE}/open":  # 畫面上看到的版本
         body = {**body, "token": pickup_access.photo_state("a.jpg")["pickup_token"]}
+    if url == f"{config.API_ADMIN_PICKUP_ROUTE}/upgrade":
+        body = {**body, "token": pickup_access.status()["upgrade"]["token"]}
     table[key] = (url, body)
     return _run(client, key, table, **extra)
 

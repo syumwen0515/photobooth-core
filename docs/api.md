@@ -139,8 +139,9 @@
 | DELETE | `/api/admin/incoming/{filename}` | 刪除單張（子帳號另有[數量限制](security.md#重要操作的再次驗證)，超過時 `403`）|
 | POST | `/api/admin/incoming/delete` | 刪除選取的照片（`filenames` 一次最多 500 張，加上 `password`、`code`，每次再次驗證）；子帳號超過數量限制時 `403`，一張都不刪；已經不在的照片會略過，回傳 `deleted`、`errors`、`count` |
 | DELETE | `/api/admin/incoming` | 清除全部（僅 `admin`，每次再次驗證）|
-| GET | `/api/admin/pickup/status` | 取件狀態：`problem`（授權資料讀不到的原因）、`unsaved`、`intake`（`unknown` 代表收件政策不明）、`held`、`openable`、`open_token`、`without_code`、`reasons`、`held_files`、`changed`、`changed_files`（含 `revision`）、`unhashed`、`history_complete`、`history_ratio`、`history_warning`；不含取件碼 |
+| GET | `/api/admin/pickup/status` | 取件狀態：`problem`（授權資料讀不到的原因）、`unsaved`、`intake`（`unknown` 代表收件政策不明）、`held`、`openable`、`open_token`、`without_code`、`reasons`、`held_files`、`upgrade`（等待確認第一次升級的 `count` 與 `token`，不需要時是 `null`）、`change_time`（照片磁碟的改變時間能不能用，`null` 是無法檢查）、`changed`、`changed_files`（含 `revision`）、`unhashed`、`history_complete`、`history_ratio`、`history_warning`；不含取件碼 |
 | POST | `/api/admin/pickup/open` | 開放暫停中的取件（僅 `admin`，每次再次驗證）。`token` 是狀態裡的 `open_token`；只開放單張時是照片列表的 `pickup_token`，並帶 `filenames`。看過之後照片換了、刪除了或已經處理過時 `409`。回傳 `opened` |
+| POST | `/api/admin/pickup/upgrade` | 確認沒有授權紀錄的既有照片來自第一次升級（僅 `admin`，每次再次驗證）：原本的取件碼照舊使用，收件政策不限期限。`token` 是狀態裡 `upgrade` 的值，照片改變過或已經確認過時 `409`。回傳 `opened` |
 | POST | `/api/admin/pickup/intake` | 收件政策不明時重新指定（僅 `admin`，每次再次驗證）。目前只接受 `{"policy": "unlimited"}`；政策已經確定時 `409` |
 | POST | `/api/admin/pickup/replacement` | 確認被換掉的照片（僅 `admin`，每次再次驗證）：`filename`、`revision`（狀態裡的值，檔案又改變時 `409`）、`same`（`true` 沿用取件碼，`false` 停用並建立新的） |
 | POST | `/api/admin/open-incoming-folder` | 以系統檔案總管開啟 incoming 資料夾（僅限本機，遠端回傳 403）|

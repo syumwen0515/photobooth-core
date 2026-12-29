@@ -62,6 +62,7 @@ _problem: Optional[str] = None  # 讀不到授權資料的原因；有值時不�
 _checked_at: Dict[str, float] = {}  # photo_id → 上次因為有人取件而核對內容的時間
 _unsaved = False                # 收緊的變更還沒寫進磁碟
 _private_dir_lost = False
+_change_time: Optional[bool] = None  # 照片資料夾的改變時間能不能用；None 是還沒檢查或無法檢查
 # pickup_codes 登記：(移除的檔名, 新增的 檔名 → 取件碼)，更新查表並寫 photo_codes.json
 _project: Callable[[Iterable[str], Dict[str, str]], None] = lambda removed, added: None
 
@@ -147,6 +148,13 @@ def history_complete() -> bool:
     return _ledger.complete and not _data.history_gap
 
 
+def codes_awaiting_upgrade() -> Dict[str, str]:
+    """等待確認來源的既有取件碼。確認之前 photo_codes.json 繼續留著它們：退回舊版時不會被重新發碼。"""
+    data = _data
+    return {data.photos[data.grants[grant_id]["photo_id"]]["file"]: data.grants[grant_id]["code"]
+            for grant_id in data.awaiting_upgrade() if data.grants[grant_id]["code"]}
+
+
 def usable_codes() -> Dict[str, str]:
     return {} if _problem else dict(_data.usable())
 
@@ -154,6 +162,8 @@ def usable_codes() -> Dict[str, str]:
 # ── 寫入 ───────────────────────────────────────────────────
 
 def _write_access(data: Data) -> None:
+    if _guard is None and data.upgrade == pickup_data.PENDING:
+        _write_guard(data, pickup_records.MIGRATING)  # 只留下授權檔時，下次啟動會當成確認紀錄遺失
     persistence.atomic_write_text(config.PICKUP_ACCESS_FILE, data.encode())
     persistence.sync_dir(config.PICKUP_ACCESS_FILE.parent)
 
@@ -170,15 +180,16 @@ def _save_new(data: Data, *, held: bool = False) -> None:
     """不影響既有授權的變更。held：新的照片先暫停；要計入停用次數，授權檔退回較早的副本時才看得出來。"""
     global _data, _unsaved
     data.restrictions += held
-    _write_access(data)
     if held:
-        _data = data
         try:
+            _write_access(data)
+            _data = data
             _write_guard(data)
         except private_dir.PrivateDirError as exc:
-            _unsaved = True
+            _data, _unsaved = data, True
             logger.error("✗ 取件授權的確認紀錄無法保存，稍後會再試：%s", exc)
         return
+    _write_access(data)
     if _guard is None or _guard.state != pickup_records.COMPLETE:
         _write_guard(data)
     _data = data
@@ -233,6 +244,8 @@ def _save_looser(data: Data, opened: List[str], reopened: List[Entry], undo: Opt
     """
     global _data
     before = _data
+    if before.upgrade == pickup_data.CONFIRMED:
+        data.upgrade = None  # 已經算數；之後的開放中斷時不要回到等待確認
     data.openings, data.opening = max(before.openings, _guard.openings if _guard else 0) + 1, opened
     data.undo = undo or {}
     try:
@@ -536,6 +549,13 @@ def _openable(data: Data) -> Dict[str, str]:
     }
 
 
+def _by_source(data: Data) -> Tuple[Dict[str, str], Dict[str, str]]:
+    """可以開放的分成 (一般的, 等待確認是第一次升級的)：「全部開放」與升級確認各管各的。"""
+    openable, waiting = _openable(data), set(data.awaiting_upgrade())
+    return ({name: grant_id for name, grant_id in openable.items() if grant_id not in waiting},
+            {name: grant_id for name, grant_id in openable.items() if grant_id in waiting})
+
+
 def _require_available() -> None:
     if _problem is not None:
         raise ChangedError(f"取件授權資料無法使用：{_problem}")
@@ -550,7 +570,7 @@ def check_open(filenames: Optional[List[str]], token: str) -> List[str]:
     """這次會開放的照片；和管理員看到的不同時拒絕。只有暫停中的才會開放，已撤銷與已過期的不受影響。"""
     _require_available()
     data = _data
-    openable = _openable(data)
+    openable = _by_source(data)[0] if filenames is None else _openable(data)
     chosen = list(openable) if filenames is None else [name for name in dict.fromkeys(filenames) if name in openable]
     if not chosen or _open_token(data, (openable[name] for name in chosen)) != token:
         raise ChangedError("暫停中的照片已經和畫面上不同，沒有開放任何取件。請重新整理後再試一次")
@@ -561,18 +581,50 @@ def open_held(filenames: Optional[List[str]], token: str) -> int:
     with _lock:
         chosen = check_open(filenames, token)
         data = _data.copy()
-        openable, opened, reopened = _openable(data), [], []
-        for name in chosen:
-            grant_id = openable[name]
-            grant = data.grants[grant_id]
-            known = _ledger.find(grant["code"])
-            if known and known[0] == pickup_records.DELETED:
-                reopened.append(_ledger.entry(grant["code"], pickup_records.REOPENED, grant["photo_id"], data.photos[grant["photo_id"]]["sha256"]))
-            data.change_grant(grant_id, state=pickup_data.ACTIVE, reason=None,
-                              session_id=grant["session_id"] if grant["session_id"] in data.sessions else pickup_data.UNLIMITED)
-            opened.append(grant_id)
-        _save_looser(data, opened, reopened)
-        return len(opened)
+        openable = _openable(data)
+        return _open(data, [openable[name] for name in chosen])
+
+
+def check_upgrade(token: str) -> List[str]:
+    """確認第一次升級時會開放的授權；和管理員看到的不同，或已經不需要確認時拒絕。"""
+    _require_available()
+    data = _data
+    waiting = list(_by_source(data)[1].values())
+    if data.upgrade != pickup_data.PENDING or _open_token(data, waiting) != token:
+        raise ChangedError("等待確認的照片已經和畫面上不同，沒有開放任何取件。請重新整理後再試一次")
+    return waiting
+
+
+def confirm_upgrade(token: str) -> int:
+    """admin 確認這些照片來自第一次升級：原本的取件碼照舊使用，收件政策不限期限。一台主機只需要一次。"""
+    global _ledger
+    with _lock:
+        waiting = check_upgrade(token)
+        data = _data.copy()
+        data.upgrade, data.intake = pickup_data.CONFIRMED, data.intake or dict(pickup_data.UNLIMITED_POLICY)
+        opened = _open(data, waiting)
+        if not data.history_gap:
+            ledger = _ledger.as_complete()
+            try:
+                pickup_records.write_ledger(ledger)
+                _ledger = ledger
+            except (private_dir.PrivateDirError, pickup_records.LedgerFullError) as exc:
+                logger.error("✗ 歷史取件碼紀錄無法更新，重新啟動後會再試，之前先發 8 碼：%s", exc)
+        return opened
+
+
+def _open(data: Data, grant_ids: List[str]) -> int:
+    opened, reopened = [], []
+    for grant_id in grant_ids:
+        grant = data.grants[grant_id]
+        known = _ledger.find(grant["code"])
+        if known and known[0] == pickup_records.DELETED:
+            reopened.append(_ledger.entry(grant["code"], pickup_records.REOPENED, grant["photo_id"], data.photos[grant["photo_id"]]["sha256"]))
+        data.change_grant(grant_id, state=pickup_data.ACTIVE, reason=None,
+                          session_id=grant["session_id"] if grant["session_id"] in data.sessions else pickup_data.UNLIMITED)
+        opened.append(grant_id)
+    _save_looser(data, opened, reopened)
+    return len(opened)
 
 
 def check_intake() -> None:
@@ -659,15 +711,19 @@ def photo_state(filename: str) -> Dict[str, Optional[str]]:
 def status() -> Dict[str, Any]:
     """後台總覽與取件確認用；不含取件碼與識別碼。"""
     data, ledger = _data, _ledger
-    openable = _openable(data)
+    openable, waiting = _by_source(data)
     changed = [photo for photo in data.photos.values() if photo.get("changed")]
     held = [grant for grant in data.grants.values() if grant["state"] == pickup_data.HELD]
+    # 已經逐張開放完，也另外指定了收件政策：沒有要確認的了
+    upgrade = data.upgrade == pickup_data.PENDING and (data.intake is None or data.awaiting_upgrade())
     return {
         "problem": _problem,
         "unsaved": _unsaved,
         "intake": "unknown" if "session_id" not in (data.intake or {}) else data.intake["session_id"],
         "held": len(held),
         "openable": len(openable),
+        "upgrade": {"count": len(waiting), "token": _open_token(data, waiting.values())} if upgrade else None,
+        "change_time": _change_time,
         "open_token": _open_token(data, openable.values()),
         "without_code": sum(1 for grant in held if not grant["code"]),
         "reasons": dict(Counter(grant["reason"] for grant in held)),
@@ -702,6 +758,16 @@ def before_private_dir() -> None:
     """服務啟動、建立受保護資料夾之前呼叫：帳號用過了資料夾卻不在，代表它遺失，不是第一次升級。"""
     global _private_dir_lost
     _private_dir_lost = not private_dir.exists() and _accounts_used()
+
+
+def check_change_time() -> None:
+    """服務啟動時檢查一次並記錄；取件時不再檢查，也不重複寫日誌。"""
+    global _change_time
+    _change_time = file_times.works_in(config.INCOMING_DIR)
+    if _change_time is False:
+        logger.warning("⚠ 照片資料夾所在的磁碟沒有可靠的檔案改變時間：同大小、同修改時間的替換看不出來。正式主機請使用 NTFS、ext4 或 XFS")
+    elif _change_time is None:
+        logger.warning("⚠ 無法檢查照片資料夾的檔案改變時間，請確認資料夾可以寫入")
 
 
 def _private_dir_replaced() -> bool:
@@ -764,12 +830,21 @@ def _read_record(read: Callable[[], Any]) -> Tuple[str, Any]:
     return (pickup_recovery.MISSING if value is None else pickup_recovery.OK), value
 
 
+def _has_photos(folder: Path) -> bool:
+    try:
+        with os.scandir(folder) as found:
+            return any(Path(entry.name).suffix.lower() in config.SUPPORTED_IMAGE_FORMATS for entry in found)
+    except FileNotFoundError:
+        return False
+
+
 def read_files(access_file: Path, codes_file: Path) -> pickup_recovery.Files:
     """只讀取，不修改。讀不到（權限、磁碟、較新的格式）時拋出例外，不當成遺失。"""
     return pickup_recovery.Files(
         _read_access(access_file), _read_record(pickup_records.read_guard),
         _read_record(pickup_records.read_ledger), _read_codes(codes_file),
         _private_dir_lost or _private_dir_replaced(), _codes_marked(codes_file),
+        _has_photos(access_file.parent / config.INCOMING_DIR.name),
     )
 
 
@@ -777,7 +852,7 @@ READ_ERRORS = (OSError, private_dir.PrivateDirError, pickup_records.NewerFormatE
 
 
 def load() -> Optional[Dict[str, str]]:
-    """啟動與還原後載入；回傳 photo_codes.json 目前的內容，不存在、損壞或由舊版寫入時是 None。首次遷移而取件碼檔案損壞時拋出 CodesDamagedError。"""
+    """啟動與還原後載入；回傳 photo_codes.json 目前的內容，不存在、損壞或由舊版寫入時是 None。沒有授權紀錄而取件碼檔案損壞時拋出 CodesDamagedError。"""
     global _data, _guard, _ledger, _unrecorded, _problem, _unsaved
     with _lock:
         try:
@@ -791,6 +866,8 @@ def load() -> Optional[Dict[str, str]]:
         _data, _guard, _ledger = result.data, files.guard[1], result.ledger
         for note in result.notes:
             logger.warning("⚠ %s", note)
+        if _data.upgrade == pickup_data.PENDING:
+            logger.warning("⚠ 既有照片的取件等待 admin 確認一次：第一次升級，或授權紀錄遺失。請在後台「照片」頁處理；照片照常收件與保存")
         try:
             _save_resolved(files, result)
         except (OSError, private_dir.PrivateDirError) as exc:
@@ -803,7 +880,7 @@ def _save_resolved(files: pickup_recovery.Files, result: pickup_recovery.Result)
     """寫入順序和一般變更相同：越會收緊的越先寫，確認紀錄最後。每一步中斷，下次啟動重做的結果都一樣。"""
     data = result.data
     guard_state = _guard.state if _guard else None
-    empty = not data.photos and files.access[0] == pickup_recovery.MISSING and (result.first or guard_state == pickup_records.EMPTY)
+    empty = not data.photos and data.upgrade is None and files.access[0] == pickup_recovery.MISSING and (result.first or guard_state == pickup_records.EMPTY)
     if result.first and not empty:
         _write_guard(data, pickup_records.MIGRATING)
     if result.entries:

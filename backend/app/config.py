@@ -241,10 +241,10 @@ NGROK_DEFAULT_PORT = _env.integer("PORT", 8000, 1, 65535)
 LINE_CONFIG_FILE = STORAGE_DIR / "line_config.json"
 PHOTO_CODES_FILE = STORAGE_DIR / "photo_codes.json"
 
-# 取件授權（pickup_access.py）：誰能領哪一張照片。photo_codes.json 只是其中「目前可以取件」的部分，格式和舊版相同
+# 取件授權（pickup_access.py）：誰能領哪一張照片。photo_codes.json 只是副本，格式和舊版相同
 PICKUP_ACCESS_FILE = STORAGE_DIR / "pickup_access.json"
 PICKUP_FORMAT_VERSION = 1
-# photo_codes.json 結尾的空白，代表由取件授權產生：授權紀錄全部不見時，靠它分辨「遺失」與「第一次升級」。舊版讀取時會忽略
+# photo_codes.json 結尾的空白，代表由取件授權產生。只是輔助：有它就知道授權紀錄是遺失；沒有時不能推論是第一次升級。舊版讀取時會忽略
 PICKUP_CODES_MARK = "  "  # 不用換行：Windows 寫檔時會把它改成兩個字元
 # 下面兩個放在受保護資料夾（storage 以外，不進備份）：storage 的檔案遺失或換成舊的時才看得出來
 PICKUP_GUARD_FILE_NAME = "pickup-guard.json"
@@ -781,6 +781,7 @@ AUDIT_ACTION_LABELS = {
     ("PUT", f"{API_ADMIN_PREFIX}/incoming/{{filename}}/gallery"): ("切換公開相簿顯示", "Change photo visibility in gallery"),
     ("POST", f"{API_ADMIN_PREFIX}/upload-incoming"): ("上傳照片", "Upload photo"),
     ("POST", f"{API_ADMIN_PICKUP_ROUTE}/open"): ("開放暫停中的取件", "Reopen paused pickups"),
+    ("POST", f"{API_ADMIN_PICKUP_ROUTE}/upgrade"): ("確認第一次升級的既有照片", "Confirm existing photos after the first upgrade"),
     ("POST", f"{API_ADMIN_PICKUP_ROUTE}/intake"): ("重新指定收件政策", "Set the pickup policy for new photos"),
     ("POST", f"{API_ADMIN_PICKUP_ROUTE}/replacement"): ("確認被換掉的照片", "Confirm a replaced photo"),
     ("POST", f"{API_ADMIN_STATS_ROUTE}/reset"): ("活動統計歸零", "Reset event statistics"),

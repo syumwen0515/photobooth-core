@@ -13,10 +13,11 @@ QUIET = {
     "problem": None, "unsaved": False, "intake": "unlimited", "held": 0, "openable": 0, "without_code": 0, "reasons": {},
     "held_files": [], "changed": 0, "changed_files": [], "unhashed": 0, "history_complete": True, "history_ratio": 0.0,
     "history_warning": False, "history_full": False, "history_count": 0,
+    "upgrade": None, "change_time": True,
 }
 EVERYTHING = {
-    **QUIET, "unsaved": True, "intake": "unknown", "held": 12, "openable": 10, "without_code": 2,
-    "reasons": {"restored": 9, "guard-lost": 3}, "changed": 1, "history_complete": False, "history_ratio": 0.85, "history_warning": True, "history_count": 170000,
+    **QUIET, "unsaved": True, "intake": "unknown", "upgrade": {"count": 7, "token": "0" * 32}, "change_time": False, "held": 19, "openable": 10, "without_code": 2,
+    "reasons": {"restored": 9, "guard-lost": 3, "upgrade": 7}, "changed": 1, "history_complete": False, "history_ratio": 0.85, "history_warning": True, "history_count": 170000,
     "changed_files": [{"filename": "1700000000000_a-very-long-camera-file-name-that-has-to-wrap-somewhere.jpg", "at": 1700000000,
                        "verified": False, "revision": "1-1-1", "state": "active"}],
 }
@@ -77,6 +78,44 @@ def test_admin_reopens_after_the_records_were_lost(browser, host):
     expect(page.locator(".inc-pickup-note")).to_have_count(0)
     guest.goto(f"/download/{photos[1]['code']}", wait_until="domcontentloaded")
     expect(guest.locator("#pk-form")).to_have_count(0)
+    context.close()
+    guest.context.close()
+
+
+def test_admin_confirms_the_first_upgrade_once(browser, host):
+    """只剩照片與舊格式的 photo_codes.json：登入與收件照常，admin 確認一次後，原本的取件碼照舊使用。"""
+    context = browser.new_context(base_url=host.url, locale="zh-TW", viewport={"width": 390, "height": 844})
+    page = context.new_page()
+    old = _upload(page, api_log_in(page.request, host.url), "olive")
+    host.close()
+    storage = host.root / "storage"
+    codes = json.loads((storage / "photo_codes.json").read_text(encoding="utf-8"))
+    (storage / "photo_codes.json").write_text(json.dumps(codes), encoding="utf-8")
+    for path in (storage / "pickup_access.json", *(host.root / "private").glob("pickup-*.json")):
+        path.unlink()
+    host.start()
+    guest = browser.new_context(base_url=host.url, locale="zh-TW").new_page()
+    guest.goto(f"/download/{old['code']}", wait_until="domcontentloaded")
+    expect(guest.locator("#pk-msg")).to_be_visible()
+
+    new = _upload(page, api_log_in(page.request, host.url), "gold")
+    page.goto("/admin#photos", wait_until="domcontentloaded")
+    card = page.locator("#pickupCard")
+    expect(card).to_contain_text("可能是第一次升級，也可能是紀錄遺失")
+    confirm = card.get_by_role("button", name="確認是第一次升級")
+    expect(confirm).to_have_count(1)
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    _restart(host)  # 重新啟動之後仍在等待
+    api_log_in(page.request, host.url)
+    assert _status(page)["upgrade"]["count"] == len(codes) + 1
+    page.reload(wait_until="domcontentloaded")
+    confirm.click()
+    confirm_again(page)
+    expect(card).to_be_hidden()
+    assert _status(page)["upgrade"] is None and _status(page)["held"] == 0
+    for photo in (old, new):
+        guest.goto(f"/download/{photo['code']}", wait_until="domcontentloaded")
+        expect(guest.locator("#pk-form")).to_have_count(0)
     context.close()
     guest.context.close()
 

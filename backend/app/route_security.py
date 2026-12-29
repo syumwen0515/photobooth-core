@@ -142,6 +142,7 @@ ROUTES: Dict[Tuple[str, str], Rule] = {
     ("POST", f"{_ADMIN}/upload-incoming"): Rule(SESSION, "incoming.upload_incoming", "上傳照片"),
     ("GET", f"{_PICKUP}/status"): Rule(SESSION, "pickup_admin.get_pickup_status", "檢視取件狀態"),
     ("POST", f"{_PICKUP}/open"): Rule(ADMIN, "pickup_admin.open_held_pickups", "開放暫停中的取件", EVERY),
+    ("POST", f"{_PICKUP}/upgrade"): Rule(ADMIN, "pickup_admin.confirm_upgrade", "確認第一次升級的既有照片", EVERY),
     ("POST", f"{_PICKUP}/intake"): Rule(ADMIN, "pickup_admin.set_intake_policy", "重新指定收件政策", EVERY),
     ("POST", f"{_PICKUP}/replacement"): Rule(ADMIN, "pickup_admin.confirm_replacement", "確認被換掉的照片", EVERY),
     ("POST", f"{_ADMIN}/open-incoming-folder"): Rule(SESSION, "incoming.open_incoming_folder", "在主機上開啟照片資料夾"),

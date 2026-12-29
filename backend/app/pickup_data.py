@@ -25,6 +25,10 @@ INTAKE_UNKNOWN = "intake-unknown"  # 收到照片時無法確認收件政策
 LATE = "late"                      # 超過取件期限才收到
 UNCONFIRMED = "unconfirmed"        # 開放到一半中斷
 HISTORY = "history"                # 歷史碼紀錄顯示這個取件碼已經結束
+UPGRADE = "upgrade"                # 沒有授權紀錄的既有照片：等 admin 確認是第一次升級
+
+# Data.upgrade：這份資料由沒有授權紀錄的既有照片建立，來源要由 admin 確認一次
+PENDING, CONFIRMED = "pending", "confirmed"
 
 FileInfo = Optional[Tuple[int, int, int]]  # (大小, 修改時間 ns, 改變時間)，改變時間見 file_times.py；檔案不存在時 None
 
@@ -59,7 +63,7 @@ class Data:
     """一份完整的授權資料。by_file、by_code、grant_of 是由紀錄推出來的索引，不寫入檔案。"""
 
     __slots__ = ("store_id", "restrictions", "openings", "opening", "undo", "intake", "sessions", "photos", "grants",
-                 "hold_unrecorded", "history_gap", "to_record", "by_file", "by_code", "grant_of")
+                 "hold_unrecorded", "history_gap", "to_record", "upgrade", "by_file", "by_code", "grant_of")
 
     def __init__(self, store_id: Optional[str] = None, intake: Policy = None) -> None:
         self.store_id = store_id or new_id()
@@ -74,6 +78,7 @@ class Data:
         self.hold_unrecorded: Optional[str] = None  # 剛重建或還原：資料夾裡還沒有紀錄的照片以這個原因暫停
         self.history_gap = False             # 有取件碼沒能記入歷史
         self.to_record: List[Entry] = []     # 還原後才能記入歷史的碼
+        self.upgrade: Optional[str] = None   # PENDING、CONFIRMED（剛確認，確認紀錄跟上之前不算數），或不需要確認
         self.by_file: Dict[str, str] = {}
         self.by_code: Dict[str, str] = {}
         self.grant_of: Dict[str, str] = {}
@@ -114,6 +119,18 @@ class Data:
     def hold_all(self, reason: str) -> None:
         for grant_id in list(self.grants):
             self.hold(grant_id, reason)
+
+    def awaiting_upgrade(self) -> List[str]:
+        """等 admin 確認是第一次升級的授權。"""
+        if self.upgrade != PENDING:
+            return []
+        return [grant_id for grant_id, grant in self.grants.items() if grant["state"] == HELD and grant["reason"] == UPGRADE]
+
+    def refuse_upgrade(self, reason: str) -> None:
+        """已經知道不是第一次升級：改用一般的暫停，之後不能再用一次確認全部開放。"""
+        for grant_id in self.awaiting_upgrade():
+            self.change_grant(grant_id, reason=reason)
+        self.upgrade = None
 
     def revoke(self, grant_id: str, reason: str) -> None:
         self.change_grant(grant_id, state=REVOKED, code=None, reason=reason, revoked_at=int(time.time()))
@@ -178,7 +195,7 @@ class Data:
             "format": config.PICKUP_FORMAT_VERSION, "store_id": self.store_id, "restrictions": self.restrictions,
             "openings": self.openings, "opening": self.opening, "undo": self.undo, "intake": self.intake, "sessions": self.sessions,
             "hold_unrecorded": self.hold_unrecorded, "history_gap": self.history_gap,
-            "to_record": self.to_record,
+            "to_record": self.to_record, "upgrade": self.upgrade,
         })
         return f'{head[:-1]}, "photos": {encode_records(self.photos)}, "grants": {encode_records(self.grants)}}}'
 
@@ -193,6 +210,7 @@ class Data:
         for name in ("restrictions", "openings", "opening", "undo", "sessions", "photos", "grants", "hold_unrecorded", "history_gap"):
             setattr(data, name, raw[name])
         data.to_record = [tuple(entry) for entry in raw["to_record"]]
+        data.upgrade = raw.get("upgrade")
         data._check()
         for photo_id, photo in data.photos.items():
             if data.by_file.setdefault(photo["file"], photo_id) != photo_id:
@@ -213,6 +231,7 @@ class Data:
         if not isinstance(self.store_id, str) or not valid_policy(self.intake) \
                 or not all(map(is_count, (self.restrictions, self.openings))) \
                 or not (self.hold_unrecorded is None or isinstance(self.hold_unrecorded, str)) or type(self.history_gap) is not bool \
+                or self.upgrade not in (None, PENDING, CONFIRMED) \
                 or not isinstance(self.opening, list) or any(len(entry) != 4 for entry in self.to_record):
             raise ValueError("內容不正確")
         for session in self.sessions.values():

@@ -65,6 +65,7 @@
 | POST | `/api/admin/upload-incoming` | 上傳照片 | 任何帳號 | 是 | — | — | 是 |
 | GET | `/api/admin/pickup/status` | 檢視取件狀態 | 任何帳號 | 是 | — | — | 否 |
 | POST | `/api/admin/pickup/open` | 開放暫停中的取件 | 僅 `admin` | 是 | 每次 | — | 是 |
+| POST | `/api/admin/pickup/upgrade` | 確認第一次升級的既有照片 | 僅 `admin` | 是 | 每次 | — | 是 |
 | POST | `/api/admin/pickup/intake` | 重新指定收件政策 | 僅 `admin` | 是 | 每次 | — | 是 |
 | POST | `/api/admin/pickup/replacement` | 確認被換掉的照片 | 僅 `admin` | 是 | 每次 | — | 是 |
 | POST | `/api/admin/open-incoming-folder` | 在主機上開啟照片資料夾 | 任何帳號 | 是 | — | — | 是 |

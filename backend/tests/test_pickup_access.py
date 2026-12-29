@@ -73,6 +73,8 @@ def test_upgrade_keeps_every_code_and_gives_each_photo_its_own_identity(shop):  
     shop.upgrade_from(codes)
     before = shop.codes_file()
     shop.restart()
+    assert shop.codes_file() == before and not pickup_codes.code_by_file  # 確認之前只是暫停，取件碼都在
+    assert shop.confirm_upgrade() == len(codes)
     assert shop.codes_file() == before == codes == pickup_codes.code_by_file
     assert all(pickup_access.locate(code) == config.INCOMING_DIR / name for name, code in codes.items())
     access = shop.access()
@@ -80,7 +82,7 @@ def test_upgrade_keeps_every_code_and_gives_each_photo_its_own_identity(shop):  
     for name in codes:
         record = shop.record(name)
         assert (record["session_id"], record["state"], record["until"], record["version"], record["replaces"]) == (
-            "unlimited", "active", None, 1, None)
+            "unlimited", "active", None, 2, None)
         assert record["issued_at"] is None  # 舊資料沒有記錄，不編造
     assert json.loads((shop.private / GUARD).read_text())["state"] == "complete"
     shop.restart()
@@ -88,8 +90,7 @@ def test_upgrade_keeps_every_code_and_gives_each_photo_its_own_identity(shop):  
 
 
 def test_restart_keeps_identities_codes_and_terms(shop):  # noqa: F811
-    shop.upgrade_from(OLD_CODES)
-    shop.restart()
+    shop.upgraded_from(OLD_CODES)
     code = shop.take(name_of(5))
     first = shop.state()
     shop.restart()
@@ -101,10 +102,10 @@ def test_first_migration_interrupted_at_every_write(shop, writes):  # noqa: F811
     shop.upgrade_from(OLD_CODES)
 
     def check(point, order):
-        renamed = {code: name for name, code in pickup_codes.code_by_file.items()}
-        assert set(renamed) == set(OLD_CODES.values()), (point, order)
-        assert all(shop.usable(code) for code in OLD_CODES.values()), (point, order)
-        assert pickup_access.history_complete()
+        assert set(shop.codes_file().values()) == set(OLD_CODES.values()), (point, order)
+        assert not any(shop.usable(code) for code in OLD_CODES.values()), (point, order)  # 重做也不會跳過確認
+        assert {grant["reason"] for grant in pickup_access._data.grants.values()} == {"upgrade"}, (point, order)
+        assert pickup_access.status()["upgrade"]["count"] == len(OLD_CODES) and not pickup_access.intake_open()
 
     before = Snapshot(shop)
     points, order = _crash_points(shop, writes, shop.restart)
@@ -121,6 +122,9 @@ def test_first_migration_interrupted_at_every_write(shop, writes):  # noqa: F811
         state = shop.state()
         shop.restart()
         assert shop.state() == state
+        shop.confirm_upgrade()
+        shop.restart()
+        assert all(shop.usable(code) for code in OLD_CODES.values()) and pickup_access.history_complete(), (point, order)
 
 
 @pytest.mark.parametrize("content", ["{broken", '["list"]', '{"a.jpg": "SAME22", "b.jpg": "SAME22"}'])
@@ -154,8 +158,7 @@ def _damage(shop, name):  # noqa: F811
 @pytest.fixture
 def used(shop):  # noqa: F811
     """已經遷移完成、有三張舊照片與一張新照片的主機。"""
-    shop.upgrade_from({name: code for name, code in OLD_CODES.items() if name != "IMG_0001.jpg"} | {name_of(2): "GHJ89KLM"})
-    shop.restart()
+    shop.upgraded_from({name: code for name, code in OLD_CODES.items() if name != "IMG_0001.jpg"} | {name_of(2): "GHJ89KLM"})
     shop.codes = [*OLD_CODES.values(), shop.take(name_of(3))]
     shop.names = [name_of(index) for index in range(4)]
     return shop
@@ -319,11 +322,12 @@ def test_first_migration_that_cannot_be_saved_keeps_the_only_copy_of_the_codes(s
     before = config.PHOTO_CODES_FILE.read_bytes()
     writes.broken = {ACCESS}
     shop.restart()
-    assert config.PHOTO_CODES_FILE.read_bytes() == before and shop.usable("ABC234")
+    assert config.PHOTO_CODES_FILE.read_bytes() == before and shop.record(name_of(0))["code"] == "ABC234"
     assert not pickup_access.retry_save() and config.PHOTO_CODES_FILE.read_bytes() == before
     writes.broken = set()
     assert pickup_access.retry_save()
     shop.restart()
+    shop.confirm_upgrade()
     assert shop.usable("ABC234") and shop.usable("DEF567")
 
 
@@ -598,6 +602,7 @@ def test_unreadable_records_leave_existing_photos_alone(used, monkeypatch):
         path.unlink()
     config.PHOTO_CODES_FILE.write_text(json.dumps({"IMG_0001.jpg": "CAMRA2"}))
     used.restart()
+    used.confirm_upgrade()
     assert used.usable("CAMRA2")
     good = config.PICKUP_ACCESS_FILE.read_text(encoding="utf-8")
     config.PICKUP_ACCESS_FILE.write_text(json.dumps(json.loads(good) | {"format": 99}), encoding="utf-8")
@@ -943,8 +948,7 @@ def test_old_version_cannot_unpause_by_issuing_new_codes(paused):
 
 def test_codes_and_identities_never_reach_the_log_or_the_status(shop, caplog, monkeypatch):  # noqa: F811
     caplog.set_level(logging.DEBUG)
-    shop.upgrade_from(OLD_CODES)
-    shop.restart()
+    shop.upgraded_from(OLD_CODES)
     codes = {*OLD_CODES.values(), shop.take(name_of(3)), shop.take(name_of(4))}
     shop.overwrite(name_of(3), b"other")
     shop.check()
@@ -966,9 +970,9 @@ def test_wrong_and_paused_codes_look_the_same_to_locate(paused):
 
 def test_every_hold_reason_has_a_text_in_both_languages():
     reasons = {value for name, value in vars(pickup_data).items() if name.isupper() and isinstance(value, str)
-               and name not in ("ACTIVE", "HELD", "REVOKED", "EXPIRED", "UNLIMITED")}
+               and name not in ("ACTIVE", "HELD", "REVOKED", "EXPIRED", "UNLIMITED", "PENDING", "CONFIRMED")}
     text = (Path(pickup_data.__file__).parent / "templates/admin/js/i18n.js").read_text(encoding="utf-8")
-    assert len(reasons) == 9 and all(text.count(f"'pickup.reason.{reason}'") == 2 for reason in reasons)
+    assert len(reasons) == 10 and all(text.count(f"'pickup.reason.{reason}'") == 2 for reason in reasons)
 
 
 def test_records_with_wrong_content_count_as_damaged(used):

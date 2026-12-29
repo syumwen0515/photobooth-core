@@ -289,6 +289,7 @@ async def _running():
         logger.warning(f"⚠ {problem}")
     thumbnails.sync_wm_font_cache()
     photo_stats.init()
+    pickup_access.check_change_time()
     pickup_codes.load_photo_codes()
     photo_library.take_in_existing()
     connection_settings.reload_line_bot()

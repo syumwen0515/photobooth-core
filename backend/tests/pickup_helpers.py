@@ -47,6 +47,15 @@ class Shop:
             self.photo(name)
         config.PHOTO_CODES_FILE.write_text(json.dumps(codes), encoding="utf-8")
 
+    def confirm_upgrade(self) -> int:
+        return pickup_access.confirm_upgrade(pickup_access.status()["upgrade"]["token"])
+
+    def upgraded_from(self, codes: dict) -> None:
+        """從舊版升級，admin 也已經確認是第一次升級。"""
+        self.upgrade_from(codes)
+        self.restart()
+        self.confirm_upgrade()
+
     def forget_memory(self) -> None:
         pickup_access._data = pickup_data.Data()
         pickup_access._guard, pickup_access._ledger = None, pickup_records.Ledger.new(complete=False)

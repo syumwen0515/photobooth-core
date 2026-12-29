@@ -23,13 +23,15 @@
         if (status.problem) return [[t('pickup.problem'), true]];
         const rows = [];
         if (status.unsaved) rows.push([t('pickup.unsaved'), true]);
+        if (status.upgrade) rows.push([t('pickup.upgrade', status.upgrade.count), true, 'upgrade']);
         if (status.intake === 'unknown') rows.push([t('pickup.intake'), true, 'intake']);
-        if (status.held) rows.push([t('pickup.held', status.held, _pickupReasons(status)), true, status.openable ? 'open' : null]);
+        if (status.held > (status.upgrade ? status.reasons.upgrade || 0 : 0)) rows.push([t('pickup.held', status.held, _pickupReasons(status)), true, status.openable ? 'open' : null]);
         if (status.without_code) rows.push([t('pickup.withoutCode', status.without_code), false]);
         if (status.changed) rows.push([t('pickup.changed', status.changed), true]);
-        if (!status.history_complete) rows.push([t('pickup.history'), false]);
+        if (!status.history_complete && !status.upgrade) rows.push([t('pickup.history'), false]);
         if (status.history_full) rows.push([t('pickup.historyFull', status.history_count), true]);
         else if (status.history_warning) rows.push([t('pickup.historyNearlyFull', Math.floor(status.history_ratio * 100), status.history_count), true]);
+        if (status.change_time === false) rows.push([t('pickup.changeTime'), false]);
         return rows;
     }
 
@@ -60,6 +62,7 @@
         document.getElementById('pickupCard').classList.toggle('hidden', !warnings.length);
         if (!warnings.length) return;
         const actions = { open: () => _pickupButton(t('pickup.openAll', status.openable), 'open'),
+            upgrade: () => _pickupButton(t('pickup.upgradeConfirm'), 'upgrade'),
             intake: () => _pickupButton(t('pickup.setIntake'), 'intake') };
         const rows = warnings.map(([text, serious, action]) =>
             _pickupRow(text, serious, action && _logsIsSuperAdmin ? [actions[action]()] : []));
@@ -109,6 +112,11 @@
             return _confirmPickup('open', action === 'open' ? { token: all } : { token, filenames: [filename] },
                 action === 'open' ? t('pickup.openConfirm', openable) : t('pickup.openOneConfirm', filename),
                 { accept: action === 'open' ? t('pickup.openAll', openable) : t('pickup.openOne') }, data => t('pickup.opened', data.opened));
+        }
+        if (action === 'upgrade') {
+            const { count, token: seen } = _ov.pickup.upgrade;
+            return _confirmPickup('upgrade', { token: seen }, t('pickup.upgradeAsk', count), { accept: t('pickup.upgradeConfirm') },
+                data => t('pickup.upgradeDone', data.opened));
         }
         if (action === 'intake') {
             return _confirmPickup('intake', { policy: 'unlimited' }, t('pickup.intakeConfirm'), { accept: t('pickup.setIntake') },

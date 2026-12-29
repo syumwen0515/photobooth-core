@@ -162,7 +162,7 @@ def resolve_pickup_code(request: Request, raw_code: Any) -> Tuple[str, Path]:
 
 
 # ── 目前可以取件的碼 ─────────────────────────────────────────
-# pickup_access 的副本，也是 photo_codes.json 的內容（格式和舊版相同，退版時使用）。只用來查詢與顯示，不決定能不能取件。
+# pickup_access 的副本，只用來查詢與顯示，不決定能不能取件。photo_codes.json 是它加上等待確認升級的碼，格式和舊版相同。
 code_by_file: Dict[str, str] = {}   # filename → code
 code_to_file: Dict[str, str] = {}  # code → filename（反向查表）
 
@@ -188,20 +188,24 @@ pickup_access.on_change(_follow_access)
 
 
 def load_photo_codes() -> None:
-    """載入取件授權，並讓副本跟上。首次由舊版升級而 photo_codes.json 損壞時拋出 RuntimeError，不重新指派。"""
+    """載入取件授權，並讓副本跟上。沒有授權紀錄而 photo_codes.json 損壞時拋出 RuntimeError，不重新指派。"""
     global code_by_file, code_to_file
     saved = pickup_access.load()
     code_by_file = pickup_access.usable_codes()
     code_to_file = {code: name for name, code in code_by_file.items()}
-    if pickup_access.saved() and saved != code_by_file and (code_by_file or saved or config.PHOTO_CODES_FILE.exists()):
+    if pickup_access.saved() and saved != _file_content() and (code_by_file or saved or config.PHOTO_CODES_FILE.exists()):
         try:
             save_photo_codes()
         except OSError as exc:
             logger.error("✗ photo_codes.json 無法更新：%s", exc)
 
 
+def _file_content() -> Dict[str, str]:
+    return {**code_by_file, **pickup_access.codes_awaiting_upgrade()}
+
+
 def save_photo_codes() -> None:
-    atomic_write_json(config.PHOTO_CODES_FILE, code_by_file, indent=None, end=config.PICKUP_CODES_MARK)
+    atomic_write_json(config.PHOTO_CODES_FILE, _file_content(), indent=None, end=config.PICKUP_CODES_MARK)
 
 
 def _unused_code(data: pickup_data.Data) -> str:

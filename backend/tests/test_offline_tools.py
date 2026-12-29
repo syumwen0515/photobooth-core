@@ -16,6 +16,7 @@ from app.backup_crypto import new_backup_key
 from app.backup_keys import build_key_file, parse_key_file, save_new_key_file
 from mfa_helpers import BACKEND, run_python
 from test_storage_lock import (  # noqa: F401
+    confirm_upgrade,
     NEW, OLD, _content, _environment, _journal, _paused_restore, _refused_start, _restore, _service, host, posix_only,
 )
 
@@ -60,10 +61,11 @@ def _finish(process) -> str:
 
 @pytest.fixture
 def used(host):  # noqa: F811
-    """由目前版本的服務啟動過、有帳號與主金鑰的主機。"""
+    """由目前版本的服務啟動過、有帳號與主金鑰，admin 也確認過第一次升級的主機。"""
     root, env = host
     with _service(env):
         pass
+    confirm_upgrade(env)
     return root, env
 
 

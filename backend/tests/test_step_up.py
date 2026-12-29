@@ -44,6 +44,7 @@ EVERY_TIME = {
     ("DELETE", "/api/admin/backup/{job_id}"): ("/api/admin/backup/job", {}),
     ("DELETE", "/api/admin/incoming"): ("/api/admin/incoming", {}),
     ("POST", "/api/admin/incoming/delete"): ("/api/admin/incoming/delete", {"filenames": ["a.jpg"]}),
+    ("POST", "/api/admin/pickup/upgrade"): ("/api/admin/pickup/upgrade", {"token": "x"}),
     ("POST", "/api/admin/pickup/open"): ("/api/admin/pickup/open", {"filenames": ["a.jpg"], "token": "x"}),
     ("POST", "/api/admin/pickup/intake"): ("/api/admin/pickup/intake", {"policy": "unlimited"}),
     ("POST", "/api/admin/pickup/replacement"): (
@@ -128,9 +129,10 @@ def world(admin, writes, monkeypatch):  # noqa: F811
     monkeypatch.setattr(tunnels, "_end_before_start", lambda _confirmed: None)
     monkeypatch.setattr(tunnels, "require_leftover_state", lambda _confirmed: None)
     monkeypatch.setattr(tunnels, "dismiss_leftovers", lambda _confirmed, permit: auth.commit(permit, lambda: writes.append("dismiss")) or True)
-    for name in ("check_open", "check_intake", "check_changed"):
+    for name in ("check_open", "check_upgrade", "check_intake", "check_changed"):
         monkeypatch.setattr(pickup_access, name, lambda *_args: None)
     monkeypatch.setattr(pickup_access, "open_held", lambda *_args: writes.append("open pickups") or 1)
+    monkeypatch.setattr(pickup_access, "confirm_upgrade", lambda *_args: writes.append("confirm upgrade") or 1)
     monkeypatch.setattr(pickup_access, "set_unlimited_intake", lambda: writes.append("intake"))
     monkeypatch.setattr(pickup_access, "keep_changed_photo", lambda *_args: writes.append("keep photo"))
     monkeypatch.setattr(cloudflared_manager, "install_binary", lambda path, commit: commit(lambda: writes.append("install")) or path)

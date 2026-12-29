@@ -81,8 +81,7 @@ def test_photo_with_the_same_name_but_other_content_is_paused(host):
 
 
 def test_old_photo_without_a_hash_is_compared_with_the_current_file(shop):  # noqa: F811
-    shop.upgrade_from({A: "ABC234", B: "DEF567"})
-    shop.restart()
+    shop.upgraded_from({A: "ABC234", B: "DEF567"})
     shop.archive = shop.root / "b.zip"
     backup.create_backup(shop.archive, config.STORAGE_DIR)
     shop.overwrite(B, B.encode()[::-1])  # 大小相同、內容不同，而且還沒有檢查到
@@ -100,6 +99,7 @@ def test_backup_from_the_old_version_on_the_same_host(shop):  # noqa: F811
     shop.archive = shop.root / "b.zip"
     backup.create_backup(shop.archive, config.STORAGE_DIR)
     shop.restart()
+    shop.confirm_upgrade()
     shop.check()
     (config.INCOMING_DIR / B).unlink()
     pickup_codes.forget_codes([B])
@@ -226,8 +226,7 @@ def test_code_already_reissued_for_the_same_name_is_not_shared(host):
 
 
 def test_old_photo_without_a_hash_that_was_replaced_before_the_backup_needs_its_own_confirmation(shop):  # noqa: F811
-    shop.upgrade_from({A: "ABC234", B: "DEF567"})
-    shop.restart()
+    shop.upgraded_from({A: "ABC234", B: "DEF567"})
     shop.overwrite(A, b"another guest, another size")
     shop.archive = shop.root / "b.zip"
     backup.create_backup(shop.archive, config.STORAGE_DIR)
@@ -249,6 +248,7 @@ def test_old_format_backup_with_the_same_name_and_code_needs_the_same_content(sh
     backup.create_backup(shop.archive, config.STORAGE_DIR)
     shop.photo(A)
     shop.restart()
+    shop.confirm_upgrade()
     shop.check()
     (config.INCOMING_DIR / A).unlink()  # 目前主機的檔案不在：不能直接沿用有效的授權
     _restore(shop)

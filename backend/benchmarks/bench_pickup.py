@@ -95,6 +95,7 @@ def measure(args: argparse.Namespace) -> Dict[str, Any]:
         return timed(boot)
 
     results = {"首次遷移的啟動": [first_boot() for _ in range(args.starts)]}
+    pickup_access.confirm_upgrade(pickup_access.status()["upgrade"]["token"])  # 遷移後既有照片先暫停，等 admin 確認
     if len(pickup_codes.code_by_file) != count or not all(pickup_access.locate(code_of(index)) for index in (0, count - 1)):
         raise SystemExit("首次遷移的結果不正確，量測沒有意義")
     ledger = pickup_access._ledger  # 歷史取件碼填到指定筆數，模擬長期使用
