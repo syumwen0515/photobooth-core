@@ -81,6 +81,8 @@ def _launch(env: dict, *options: str, app: str = "app.main:app") -> tuple:
     process = subprocess.Popen(
         [sys.executable, "-m", "uvicorn", app, "--no-proxy-headers", "--host", "127.0.0.1", "--port", str(port), *options],
         cwd=BACKEND, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
+        # Windows：uvicorn 用 Ctrl+Break 結束多餘的 worker，會送到同一個主控台的所有程序，連 pytest 一起中斷；給它自己的主控台
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     process.lines = []
     process.reader = threading.Thread(target=lambda: process.lines.extend(process.stdout), daemon=True)
