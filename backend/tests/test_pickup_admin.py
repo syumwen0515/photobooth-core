@@ -6,7 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from app import app_state, config, connection_settings, line_bot, main, pickup_access, pickup_codes, site_settings
+from app import app_state, config, connection_settings, line_bot, main, photo_metadata, pickup_access, pickup_codes, site_settings, thumbnails
 from mfa_helpers import fresh_totp, post
 from pickup_helpers import name_of, shop  # noqa: F401 — fixture 由 pytest 依名稱取用
 from test_line_bot import FakeLine, SECRET, webhook
@@ -69,6 +69,11 @@ def _line(shop, code):  # noqa: F811
     shop.line.replies.clear()
     assert webhook(code).status_code == 200
     return shop.line.replies[-1]
+
+
+def _shown(name=None):
+    """畫面上看到的 token：單張卡片，或全部。"""
+    return pickup_access.photo_state(name)["pickup_token"] if name else pickup_access.status()["open_token"]
 
 
 def _confirm(client, path, password=ADMIN, code=None, **body):
@@ -146,7 +151,7 @@ def test_photo_list_shows_the_state_and_keeps_the_code_searchable(desk):
 
 
 @pytest.mark.parametrize("path, body", [
-    ("open", {"expected": 1}), ("intake", {"policy": "unlimited"}),
+    ("open", {"token": "x"}), ("intake", {"policy": "unlimited"}),
     ("replacement", {"filename": name_of(4), "revision": "1-1", "same": True}),
 ])
 def test_staff_cannot_confirm_anything(desk, staff, path, body):  # noqa: F811
@@ -157,10 +162,10 @@ def test_staff_cannot_confirm_anything(desk, staff, path, body):  # noqa: F811
 
 def test_opening_needs_a_fresh_code_and_opens_only_the_paused_photo(desk):
     for proof in ({"code": "000"}, {"password": "wrong"}):
-        assert _confirm(desk.admin, "open", expected=1, **proof).status_code == 403
+        assert _confirm(desk.admin, "open", token=_shown(), **proof).status_code == 403
     assert not desk.usable(desk.codes["held"])
     code = fresh_totp("admin", desk.admin.secret)
-    opened = _confirm(desk.admin, "open", expected=1, code=code)
+    opened = _confirm(desk.admin, "open", token=_shown(), code=code)
     assert opened.status_code == 200 and opened.json() == {"opened": 1}
     assert _public(desk.codes["held"])["下載"].status_code == 200 and desk.codes["held"] in _line(desk, desk.codes["held"])
     for state in ("revoked", "expired", "changed"):
@@ -172,17 +177,53 @@ def test_opening_needs_a_fresh_code_and_opens_only_the_paused_photo(desk):
 
 def test_opening_something_else_than_what_was_shown_is_refused_and_keeps_the_code(desk):
     code = fresh_totp("admin", desk.admin.secret)
-    for body in ({"expected": 2}, {"expected": 1, "filenames": [desk.names["revoked"]]},
-                 {"expected": 1, "filenames": [desk.names["changed"]]}):
+    for body in ({"token": "older"}, {"token": _shown(), "filenames": [desk.names["revoked"]]},
+                 {"token": _shown(), "filenames": [desk.names["changed"]]}):
         assert _confirm(desk.admin, "open", code=code, **body).status_code == 409
-    assert _confirm(desk.admin, "open", expected=1, code=code).status_code == 200  # 驗證碼還沒用掉
+    assert _confirm(desk.admin, "open", token=_shown(), code=code).status_code == 200  # 驗證碼還沒用掉
+
+
+def test_another_photo_that_was_paused_meanwhile_is_not_opened(desk):
+    """張數相同但不是同一張：admin 看過的那張已經刪除，另一張剛好也暫停了。"""
+    seen = _shown()
+    pickup_codes.forget_codes([desk.names["held"]])
+    data = pickup_access._data.copy()
+    data.hold(data.current(desk.names["active"])[1], "restored")
+    pickup_access._save_tighter(data, [], [desk.names["active"]])
+    assert pickup_access.status()["openable"] == 1
+    assert _confirm(desk.admin, "open", token=seen).status_code == 409 and not desk.usable(desk.codes["active"])
+
+
+@pytest.mark.parametrize("when", ["planning", "sending", "thumbnail"])
+def test_photo_replaced_while_it_is_being_sent_never_reaches_the_guest(desk, monkeypatch, when):
+    """查到之後、讀完之前被換掉：不能送出另一位客人的照片。"""
+    name, code, other = desk.names["active"], desk.codes["active"], _jpeg("red")
+
+    def swap(*_args):
+        desk.overwrite(name, other)
+
+    if when == "thumbnail":
+        real = thumbnails.generate_thumbnail
+        monkeypatch.setattr(thumbnails, "generate_thumbnail", lambda *args: (swap(), real(*args)))
+    else:
+        real = photo_metadata.plan_clean_photo
+        monkeypatch.setattr(photo_metadata, "plan_clean_photo", lambda path: (swap(), real(path))[1] if when == "planning" else real(path))
+    if when == "sending":
+        real_iter = photo_metadata.CleanedPhoto.iter_bytes
+        monkeypatch.setattr(photo_metadata.CleanedPhoto, "iter_bytes", lambda self, *args: (swap(), real_iter(self, *args))[1])
+        with pytest.raises(OSError):
+            TestClient(main.app).get(f"/api/photo/{code}")
+        return
+    response = TestClient(main.app).get(f"/api/photo/{code}{'/thumb' if when == 'thumbnail' else ''}")
+    assert response.status_code == 404 and response.json()["detail"] == config.PICKUP_NOT_FOUND_DETAIL
+    assert not list(config.THUMB_DIR.glob(f"{name}*"))
 
 
 @pytest.mark.parametrize("flag", ["maintenance_active", "reset_active"])
 def test_nothing_is_opened_during_a_restore_or_reset(desk, monkeypatch, flag):
     token, code = desk.admin.get("/api/auth/csrf").json()["token"], fresh_totp("admin", desk.admin.secret)
     monkeypatch.setattr(app_state, flag, True)
-    refused = desk.admin.post(f"{PICKUP}/open", json={"password": ADMIN, "code": code, "expected": 1}, headers={"X-CSRF-Token": token})
+    refused = desk.admin.post(f"{PICKUP}/open", json={"password": ADMIN, "code": code, "token": _shown()}, headers={"X-CSRF-Token": token})
     assert refused.status_code in (409, 503), refused.text
     monkeypatch.setattr(app_state, flag, False)
     assert not desk.usable(desk.codes["held"])
@@ -193,7 +234,7 @@ def test_disk_failure_is_reported_and_opens_nothing(desk, monkeypatch):
         raise OSError(28, "No space left on device", str(config.PICKUP_ACCESS_FILE))
 
     monkeypatch.setattr(pickup_access, "_write_access", refuse)
-    failed = _confirm(desk.admin, "open", expected=1)
+    failed = _confirm(desk.admin, "open", token=_shown())
     assert failed.status_code == 500 and str(config.STORAGE_DIR) not in failed.text and not desk.usable(desk.codes["held"])
 
 
@@ -229,7 +270,7 @@ def _upload(client):
 
 def test_audit_log_and_service_log_hold_no_code(desk, caplog):
     caplog.set_level("DEBUG")
-    _confirm(desk.admin, "open", expected=1)
+    _confirm(desk.admin, "open", token=_shown())
     (shown,) = pickup_access.status()["changed_files"]
     _confirm(desk.admin, "replacement", filename=shown["filename"], revision=shown["revision"], same=False)
     new = desk.record(shown["filename"])["code"]

@@ -23,7 +23,7 @@ import struct
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Tuple, Union
+from typing import Any, Callable, Dict, Iterator, List, Tuple, Union
 
 from PIL import ExifTags, Image, ImageOps
 
@@ -75,7 +75,8 @@ class CleanedPhoto:
     def size(self) -> int:
         return sum(len(p) if isinstance(p, bytes) else p[1] for p in self.parts)
 
-    def iter_bytes(self) -> Iterator[bytes]:
+    def iter_bytes(self, still_same: Callable[[], bool] = lambda: True) -> Iterator[bytes]:
+        """still_same：每讀一段之後、送出之前確認檔案沒有被換掉；被換掉時中斷，不送出新內容。"""
         with open(self.path, "rb") as fh:
             for part in self.parts:
                 if isinstance(part, bytes):
@@ -87,6 +88,8 @@ class CleanedPhoto:
                     chunk = fh.read(min(PHOTO_STRIP_STREAM_CHUNK_BYTES, length))
                     if not chunk:
                         return
+                    if not still_same():
+                        raise OSError(f"下載途中照片檔案被換掉，已中斷: {self.path.name}")
                     length -= len(chunk)
                     yield chunk
 

@@ -68,7 +68,8 @@ def _reset_line() -> str:
 
 def _delete_all_photos() -> Tuple[List[str], List[str], List[str]]:
     """刪除照片檔案並停用取件碼；回傳 (已刪除, 失敗說明, 紀錄還要清掉的檔名)。照片多時要花一段時間，在執行緒裡進行。"""
-    deleted, failures = photo_library.delete_photos((path for path in config.INCOMING_DIR.iterdir() if path.is_file()), forget=False)
+    photos = [path for path in config.INCOMING_DIR.iterdir() if path.is_file()]  # 開始刪除之後才送來的照片留到重置結束再收件
+    deleted, failures = photo_library.delete_photos(photos, forget=False)
     gone = list(dict.fromkeys([*deleted, *photo_library.missing_photos()]))
     pickup_codes.forget_codes(gone)
     if not failures:
@@ -199,11 +200,15 @@ _RESET_STEPS: Tuple[Tuple[str, Callable[[], Union[str, Awaitable[str]]]], ...] =
 )
 
 
+_running: Optional["asyncio.Task[Dict[str, Any]]"] = None  # 保留參照，請求取消後不會被回收
+
+
 @router.post(f"{config.API_ADMIN_PREFIX}/reset", tags=["System"])
 async def reset_system(
     request: Request, body: Optional[schemas.ResetRequest] = None, pb_session: Optional[str] = Cookie(default=None),
     verification: step_up.Confirmation = Depends(step_up.every_time),
 ) -> Dict[str, Any]:
+    global _running
     username = web.require_super_admin(pb_session, "僅 admin 可重置系統")
     # 重置會刪除所有照片、模板與設定且無法復原：每次再次驗證
     storage_jobs.require_free()
@@ -211,11 +216,18 @@ async def reset_system(
     async with web.sensitive_change(permit):
         storage_jobs.require_idle(request)
         app_state.reset_active = True
+        # 請求中途取消不會停止正在刪除照片的執行緒：全部做完才解除互斥
+        _running = asyncio.get_running_loop().create_task(_exclusive_reset(username, body.delete_previous if body else []))
+    return await asyncio.shield(_running)
+
+
+async def _exclusive_reset(username: str, delete_previous: List[str]) -> Dict[str, Any]:
     try:
-        if not await intake_gate.drained(config.BACKUP_RESTORE_DRAIN_SECONDS):
+        if not await intake_gate.close(config.BACKUP_RESTORE_DRAIN_SECONDS):
             raise HTTPException(status_code=409, detail="還有照片正在收件或處理，沒有重置任何資料。請稍後再試一次")
-        return await _run_reset(username, body.delete_previous if body else [])
+        return await _run_reset(username, delete_previous)
     finally:
+        intake_gate.reopen()
         app_state.reset_active = False
 
 

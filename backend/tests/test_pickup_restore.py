@@ -1,5 +1,6 @@
 """還原備份時的取件授權：同一台主機、另一台主機、舊格式備份，以及和相機收件、發布、重置的互斥。"""
 import asyncio
+import contextlib
 import json
 import shutil
 import threading
@@ -7,11 +8,11 @@ import threading
 import pytest
 
 from app import (
-    app_state, backup, config, intake_gate, lifecycle, persistence, photo_deletion, photo_library, pickup_access, pickup_codes, private_dir,
+    app_state, backup, config, intake_gate, lifecycle, persistence, photo_deletion, photo_library, pickup_access, pickup_codes, pickup_records,
     restore_flow, thumbnails,
 )
 from app.routes import reset
-from pickup_helpers import Crash, Snapshot, name_of, shop, writes  # noqa: F401 — fixture 由 pytest 依名稱取用
+from pickup_helpers import Crash, Snapshot, name_of, open_shown, shop, writes  # noqa: F401 — fixture 由 pytest 依名稱取用
 
 A, B, C, D = (name_of(index) for index in range(4))
 
@@ -52,7 +53,7 @@ def test_same_host_keeps_what_is_still_valid_and_restores_nothing_that_ended(hos
     host.restart()
     assert host.state() == state
     # 刪除過的照片回來了：由 admin 開放後，沿用原本的取件碼；已結束的不能開放
-    assert pickup_access.status()["openable"] == 1 and pickup_access.open_held(None, 1) == 1
+    assert pickup_access.status()["openable"] == 1 and open_shown() == 1
     host.restart()
     assert host.usable(host.codes[C]) and not host.usable(host.codes[B])
 
@@ -117,7 +118,7 @@ def test_another_host_pauses_everything(host, fresh):
     assert {_state(host, name) for name in (A, B, C)} == {("held", "restored")}
     assert not any(host.usable(code) for code in host.codes.values())
     assert own is None or pickup_access.code_used(own)
-    assert pickup_access.open_held(None, 3) == 3
+    assert open_shown() == 3
     host.restart()
     assert all(host.usable(code) for code in host.codes.values())
     new = host.take(name_of(9))
@@ -136,9 +137,38 @@ def test_limited_photo_keeps_its_deadline_on_a_host_without_that_session(host):
         shutil.rmtree(host.root / name)
     config.INCOMING_DIR.mkdir(parents=True)
     _restore(host)
-    pickup_access.open_held([D], 1)
+    open_shown([D])
     host.restart()
     assert host.usable(later) and host.record(D)["until"] == 4_000_000_000
+
+
+def test_photo_replaced_right_after_a_restore_is_paused_at_once(host):
+    """背景還沒檢查之前就被換成大小相同的照片。"""
+    _restore(host)
+    assert host.usable(host.codes[A])
+    host.overwrite(A, b"X" * (config.INCOMING_DIR / A).stat().st_size)
+    assert not host.usable(host.codes[A])
+
+
+def test_deletion_interrupted_before_any_record_is_not_undone_by_a_restore(host):
+    (config.INCOMING_DIR / A).unlink()  # 檔案已經刪除，還沒記下來程序就結束
+    host.restart()
+    _restore(host)
+    assert _state(host, A) == ("held", "restored") and not host.usable(host.codes[A]) and host.usable(host.codes[B])
+    open_shown([A])
+    assert host.usable(host.codes[A])
+
+
+def test_state_and_deadline_survive_when_the_current_file_is_missing(host):
+    data = pickup_access._data.copy()
+    data.change_grant(data.current(A)[1], state="expired")
+    data.change_grant(data.current(B)[1], until=4_000_000_000)
+    pickup_access._save_tighter(data, [], [A])
+    for name in (A, B):
+        (config.INCOMING_DIR / name).unlink()
+    _restore(host)
+    assert host.record(A)["state"] == "expired" and _state(host, B) == ("held", "restored") and host.record(B)["until"] == 4_000_000_000
+    assert pickup_access.photo_state(A)["pickup_token"] is None
 
 
 def test_code_this_host_gave_to_another_photo_is_not_shared(host, monkeypatch):
@@ -153,7 +183,7 @@ def test_code_this_host_gave_to_another_photo_is_not_shared(host, monkeypatch):
     _restore(host)
     assert host.record(A)["code"] is None and _state(host, A) == ("held", "restored")
     assert pickup_access.status()["without_code"] == 1 and pickup_access.status()["openable"] == 2
-    pickup_access.open_held(None, 2)
+    open_shown()
     assert not host.usable(host.codes[A])
 
 
@@ -211,6 +241,7 @@ def gate(monkeypatch):
     monkeypatch.setattr(app_state, "reset_active", False)
     monkeypatch.setattr(config, "INTAKE_GATE_POLL_SECONDS", 0.01)
     monkeypatch.setattr(intake_gate, "_active", 0)
+    monkeypatch.setattr(intake_gate, "_closed", False)
 
 
 class Slow:
@@ -268,8 +299,7 @@ def test_restore_gives_up_when_intake_does_not_finish(host, gate, monkeypatch):
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("flag", ["maintenance_active", "reset_active"])
-def test_nothing_is_written_while_data_is_being_replaced(host, gate, monkeypatch, flag):
+def test_nothing_is_written_while_data_is_being_replaced(host, gate, monkeypatch):
     """相機在還原或重置期間送來照片：不改名、不發碼、不寫檔，結束後才處理。"""
     monkeypatch.setattr(thumbnails, "schedule_prewarm", lambda name: None)
     host.photo("IMG_0009.jpg", (config.INCOMING_DIR / A).read_bytes())
@@ -280,7 +310,7 @@ def test_nothing_is_written_while_data_is_being_replaced(host, gate, monkeypatch
     monkeypatch.setattr(photo_library, "wait_until_readable", ready)
 
     async def scenario():
-        setattr(app_state, flag, True)
+        assert await intake_gate.close(1)
         before = {path: path.read_bytes() for path in config.STORAGE_DIR.rglob("*") if path.is_file()}
         handling = asyncio.create_task(lifecycle._handle_watched_photo("IMG_0009.jpg"))
         host.photo(D)
@@ -288,7 +318,7 @@ def test_nothing_is_written_while_data_is_being_replaced(host, gate, monkeypatch
         await asyncio.sleep(0.1)
         after = {path: path.read_bytes() for path in config.STORAGE_DIR.rglob("*") if path.is_file()}
         assert after == before | {config.INCOMING_DIR / D: D.encode()}
-        setattr(app_state, flag, False)
+        intake_gate.reopen()
         await asyncio.wait_for(asyncio.gather(handling, publishing), 10)
 
     asyncio.run(scenario())
@@ -296,19 +326,86 @@ def test_nothing_is_written_while_data_is_being_replaced(host, gate, monkeypatch
     assert len(names) == 1 and D in pickup_codes.code_by_file
 
 
-def test_photo_removed_by_a_reset_while_waiting_gets_no_code(host, gate):
+def test_camera_photo_removed_while_waiting_gets_no_code(host, gate):
     async def scenario():
         host.photo(D)
-        app_state.reset_active = True
-        publishing = asyncio.create_task(photo_library.publish(D))
+        assert await intake_gate.close(1)
+        receiving = asyncio.create_task(photo_library.receive(D))
         await asyncio.sleep(0.05)
         (config.INCOMING_DIR / D).unlink()
-        app_state.reset_active = False
-        with pytest.raises(photo_library.PhotoGoneError):
-            await publishing
+        intake_gate.reopen()
+        assert await receiving is None
 
     asyncio.run(scenario())
     assert not pickup_access.has_photo(D)
+
+
+def test_reset_waits_for_a_selfie_that_is_still_being_saved(host, gate, monkeypatch):
+    """寫入照片與建立取件碼是同一件工作：重置不能插在中間，留下沒有清掉的照片。"""
+    monkeypatch.setattr(reset, "_RESET_STEPS", (("incoming_photos", reset._reset_photos_in_thread),))
+    saving, go = threading.Event(), threading.Event()
+
+    def save():
+        saving.set()
+        assert go.wait(10)
+        return host.photo(D)
+
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        selfie = asyncio.create_task(photo_library.save_and_publish(save, "selfie"))
+        await loop.run_in_executor(None, saving.wait, 10)
+        app_state.reset_active = True
+        running = asyncio.create_task(reset._exclusive_reset("admin", []))
+        await asyncio.sleep(0.1)
+        assert (config.INCOMING_DIR / A).exists()  # 還沒開始刪除
+        go.set()
+        _, code = await selfie
+        assert (await running)["ok"]
+        return code
+
+    code = asyncio.run(scenario())
+    assert not list(config.INCOMING_DIR.iterdir()) and pickup_access.code_used(code) and pickup_access.locate(code) is None
+    assert not app_state.reset_active and not intake_gate.closed()
+
+
+def test_cancelled_reset_stays_exclusive_until_the_deletion_is_done(host, gate, monkeypatch):
+    monkeypatch.setattr(reset, "_RESET_STEPS", (("incoming_photos", reset._reset_photos_in_thread),))
+    slow = Slow(monkeypatch, reset, "_delete_all_photos")
+    monkeypatch.setattr(reset.web, "require_super_admin", lambda *_args: "admin")
+    monkeypatch.setattr(reset.storage_jobs, "require_free", lambda: None)
+    monkeypatch.setattr(reset.storage_jobs, "require_idle", lambda _request: None)
+
+    class Confirmed:
+        async def confirm(self, *_args):
+            return None
+
+    @contextlib.asynccontextmanager
+    async def allowed(_permit):
+        yield
+
+    monkeypatch.setattr(reset.web, "sensitive_change", allowed)
+
+    async def scenario():
+        request = asyncio.create_task(reset.reset_system(None, None, None, Confirmed()))
+        await slow.until_entered()
+        request.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await request
+        assert app_state.reset_active and intake_gate.closed()
+        slow.go.set()
+        await reset._running
+
+    asyncio.run(scenario())
+    assert not app_state.reset_active and not intake_gate.closed() and not list(config.INCOMING_DIR.iterdir())
+
+
+def test_requests_already_running_can_finish_before_a_restore_closes_the_gate(host, gate):
+    """還原先等進行中的請求結束：這時上傳還沒進到收件，不能反過來等還原。"""
+    async def scenario():
+        app_state.maintenance_active = True
+        return await asyncio.wait_for(photo_library.save_and_publish(lambda: host.photo(D), "upload"), 5)
+
+    assert host.usable(asyncio.run(scenario())[1])
 
 
 def test_request_that_is_cancelled_still_finishes_the_records(host, gate, monkeypatch):
@@ -323,7 +420,7 @@ def test_request_that_is_cancelled_still_finishes_the_records(host, gate, monkey
             await publishing
         assert intake_gate._active == 1  # 還原仍然要等它
         slow.go.set()
-        assert await intake_gate.drained(10)
+        assert await intake_gate.close(10)
 
     asyncio.run(scenario())
     assert host.usable(host.record(D)["code"])
@@ -366,23 +463,41 @@ def test_many_operations_at_once_lose_nothing(host, gate):
     assert host.state() == state
 
 
-def test_the_event_loop_never_waits_for_the_disk(host, gate, monkeypatch):
-    """寫授權檔與受保護紀錄的都不是事件迴圈的執行緒，收件期間其他請求照常處理。"""
+def test_the_event_loop_never_waits_for_the_disk_or_the_lock(host, gate, monkeypatch):
+    """讀寫授權檔、受保護紀錄與排隊等寫入的，都不是事件迴圈的執行緒；收件期間其他請求照常處理。"""
     monkeypatch.setattr(photo_deletion, "_active", 1)
-    wrote, loops = [], []
-    for owner, name in ((persistence, "atomic_write_text"), (private_dir, "replace_file"), (pickup_access, "_hash_file")):
+    used, loops = [], []
+
+    class Watched:
+        def __init__(self, lock):
+            self.lock = lock
+
+        def __enter__(self):
+            used.append(("lock", threading.get_ident()))
+            return self.lock.__enter__()
+
+        def __exit__(self, *args):
+            return self.lock.__exit__(*args)
+
+    monkeypatch.setattr(pickup_access, "_lock", Watched(pickup_access._lock))
+    for owner, name in ((pickup_access, "_write_access"), (pickup_records, "write_guard"),
+                        (pickup_records, "write_ledger"), (pickup_access, "_hash_file"),
+                        (pickup_codes, "save_photo_codes")):
         real = getattr(owner, name)
         monkeypatch.setattr(owner, name, lambda *args, _real=real, _name=name, **kwargs: (
-            wrote.append((_name, threading.get_ident())), _real(*args, **kwargs))[1])
+            used.append((_name, threading.get_ident())), _real(*args, **kwargs))[1])
     host.photo(D)
 
     async def scenario():
         loops.append(threading.get_ident())
         await photo_library.publish(D)
+        await photo_library.receive(host.photo("IMG_0001.jpg"))
+        await photo_library.save_and_publish(lambda: host.photo(name_of(9)), "upload")
         await photo_deletion.carry_out(photo_deletion.Deletion([A], None))
+        await asyncio.get_running_loop().run_in_executor(None, restore_flow._reload_photos_after_restore)
+        restore_flow._reload_state_after_restore()
         await reset._reset_photos_in_thread()
 
     asyncio.run(scenario())
-    assert {name for name, _ in wrote} == {"atomic_write_text", "replace_file", "_hash_file"}
-    access_writes = {thread for name, thread in wrote if name != "atomic_write_text"}
-    assert loops[0] not in access_writes
+    assert {name for name, _ in used} == {"lock", "_write_access", "write_guard", "write_ledger", "_hash_file", "save_photo_codes"}
+    assert not [name for name, thread in used if thread == loops[0]]

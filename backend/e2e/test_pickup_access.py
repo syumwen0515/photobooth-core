@@ -131,7 +131,7 @@ def test_every_message_fits_and_is_translated(open_admin, language, width):
                           " && parseFloat(getComputedStyle(e).fontSize) < 13).length")
     assert small == 0
     if width < 760:
-        heights = [button.bounding_box()["height"] for button in card.locator("button").all()]
+        heights = card.evaluate("el => [...el.querySelectorAll('button')].map(b => b.getBoundingClientRect().height)")
         assert min(heights) > 43.9, heights  # 版面計算會有極小的誤差
 
 

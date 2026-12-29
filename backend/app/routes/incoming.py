@@ -36,8 +36,8 @@ def _filter_incoming_names(names: List[str], query: str) -> List[str]:
 
 def _pickup(filename: str) -> Dict[str, Optional[str]]:
     """照片卡片上的取件碼與取件狀態。暫停中也顯示取件碼，現場人員才能確認客人拿的是哪一張。"""
-    code, state = pickup_access.photo_state(filename)
-    return {"code": code or pickup_codes.code_by_file.get(filename), "pickup": state}
+    state = pickup_access.photo_state(filename)
+    return {**state, "code": state["code"] or pickup_codes.code_by_file.get(filename)}
 
 
 def _photo_path(filename: str) -> Path:
@@ -250,17 +250,17 @@ async def upload_incoming(
         await loop.run_in_executor(None, photo_metadata.validate_photo, content)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    dest = photo_library.new_photo_path(file.filename)
-    safe_name = dest.name
+
+    def save() -> str:
+        dest = photo_library.new_photo_path(file.filename)
+        dest.write_bytes(content)
+        return dest.name
+
     try:
-        await loop.run_in_executor(None, dest.write_bytes, content)
+        safe_name, _ = await photo_library.save_and_publish(save, "upload")
     except Exception as e:
         logger.exception("照片儲存失敗")
         raise HTTPException(status_code=500, detail=f"儲存失敗: {errors.public_error(e)}")
-    try:
-        await photo_library.publish(safe_name, source="upload")
-    except photo_library.PhotoGoneError:
-        raise HTTPException(status_code=409, detail="上傳期間系統剛好重置，照片已被清除，請重新上傳")
     logger.info(f"✓ 管理員上傳照片: {safe_name}")
     return {"filename": safe_name, **_pickup(safe_name)}
 

@@ -25,7 +25,7 @@
         socket.onmessage = (event) => {
             const data = JSON.parse(event.data);
             if (data.type === 'new_incoming') {
-                prependIncomingCard(data.filename, data.code, data.pickup);
+                prependIncomingCard(data.filename, data.code, data.pickup, data.pickup_token);
                 if (data.pickup !== 'active') loadPickupStatus();
             } else if (data.type === 'pickup_changed') {
                 loadPickupStatus();

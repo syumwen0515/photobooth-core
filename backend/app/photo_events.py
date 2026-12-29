@@ -17,7 +17,7 @@ class PhotoAnnouncer:
         self._dedup_seconds = dedup_seconds
         self._announced: Dict[str, float] = {}  # filename → 通知時間（monotonic）
 
-    async def announce(self, filename: str, code: Optional[str], pickup: Optional[str] = None) -> bool:
+    async def announce(self, filename: str, code: Optional[str], state: Optional[Dict[str, Any]] = None) -> bool:
         """通知後台有新照片與它的取件狀態；近期已通知過同一個檔名則略過並回傳 False。"""
         now = time.monotonic()
         self._announced = {
@@ -30,8 +30,8 @@ class PhotoAnnouncer:
             "type": WS_MESSAGE_TYPE_NEW_INCOMING,
             "filename": filename,
             "url": f"{STATIC_INCOMING_ROUTE}/{filename}",
+            **(state or {}),
             "code": code,
-            "pickup": pickup,
             "timestamp": time.time(),
         })
         return True

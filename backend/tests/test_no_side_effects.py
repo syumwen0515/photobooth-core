@@ -155,6 +155,8 @@ def _call(client, house, scope, key, **extra):
     url, body = table[key]
     url = url.replace("backup/job", f"backup/{house.job.id}").replace(
         "previous/old", f"previous/{backup.list_pre_restore_dirs(config.STORAGE_DIR)[0]['name']}")
+    if url == f"{config.API_ADMIN_PICKUP_ROUTE}/open":  # 畫面上看到的版本
+        body = {**body, "token": pickup_access.photo_state("a.jpg")["pickup_token"]}
     table[key] = (url, body)
     return _run(client, key, table, **extra)
 

@@ -1,7 +1,7 @@
 """照片收件、發布與取件授權變更，和還原備份、系統重置互斥。
 
 這些工作把寫檔交給執行緒，不會被「等請求結束」算到（相機收件根本不是請求）。所以每一件都在 working() 裡面做：
-還原或重置已經開始時先等它結束；還原與重置則用 drained() 等進行中的全部做完，逾時就不開始。
+還原與重置先用 close() 不再讓新的工作開始，並等進行中的全部做完，逾時就不開始；結束後呼叫 reopen()。
 
 只在事件迴圈使用，不需要鎖。照片檔案不受影響：等待期間到達的照片留在資料夾，結束後再處理。
 """
@@ -11,13 +11,14 @@ import contextlib
 import time
 from typing import AsyncIterator
 
-from app import app_state, config
+from app import config
 
 _active = 0
+_closed = False
 
 
 def closed() -> bool:
-    return app_state.maintenance_active or app_state.reset_active
+    return _closed
 
 
 @contextlib.asynccontextmanager
@@ -35,9 +36,19 @@ async def working() -> AsyncIterator[bool]:
         _active -= 1
 
 
-async def drained(timeout: float) -> bool:
-    """先把 maintenance_active 或 reset_active 設為 True 再呼叫；回傳是否已經沒有進行中的工作。"""
+async def close(timeout: float) -> bool:
+    """不再開始新的工作，並等進行中的做完；回傳是否已經沒有進行中的工作。
+
+    還原要在進行中的請求都結束之後才呼叫，否則請求在等這裡、還原在等請求。
+    """
+    global _closed
+    _closed = True
     deadline = time.monotonic() + timeout
     while _active and time.monotonic() < deadline:
         await asyncio.sleep(config.INTAKE_GATE_POLL_SECONDS)
     return not _active
+
+
+def reopen() -> None:
+    global _closed
+    _closed = False

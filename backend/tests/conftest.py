@@ -18,7 +18,7 @@ os.environ["MFA_SECRETS_DIR"] = str(_test_root / "secrets")
 os.environ["RELOAD_ADMIN_HTML"] = "true"
 
 from app import (  # noqa: E402
-    auth, config, master_key, mfa_limits, mfa_tickets, photo_stats, pickup_access, pickup_codes, pickup_data,
+    auth, config, intake_gate, master_key, mfa_limits, mfa_tickets, photo_stats, pickup_access, pickup_codes, pickup_data,
     pickup_records,
 )
 
@@ -96,9 +96,10 @@ def _pickup_records(_mfa_state, monkeypatch):
 
     remove_files()
     for name, value in (("_data", pickup_data.Data(intake=dict(pickup_data.UNLIMITED_POLICY))), ("_guard", None),
-                        ("_ledger", pickup_records.Ledger.new(complete=True)), ("_problem", None), ("_unsaved", False),
+                        ("_ledger", pickup_records.Ledger.new(complete=True)), ("_problem", None), ("_unsaved", False), ("_unrecorded", []),
                         ("_private_dir_lost", False)):
         monkeypatch.setattr(pickup_access, name, value)
+    monkeypatch.setattr(intake_gate, "_closed", False)
     locate = pickup_access.locate
 
     def with_grant(code):

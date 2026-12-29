@@ -41,7 +41,7 @@
             if (d.photos.length === 0) {
                 grid.replaceChildren(createIncomingMessage(_incoming.query ? 'photos.noMatch' : 'photos.noPhotos'));
             } else {
-                grid.replaceChildren(...d.photos.map(p => renderIncomingCard(p.filename, p.code, p.gallery_hidden, p.pickup)));
+                grid.replaceChildren(...d.photos.map(p => renderIncomingCard(p.filename, p.code, p.gallery_hidden, p.pickup, p.pickup_token)));
             }
             updatePhotoSelection();
         } catch (_) {
@@ -170,7 +170,7 @@
         });
     })();
 
-    function renderIncomingCard(filename, code, galleryHidden = false, pickup = null) {
+    function renderIncomingCard(filename, code, galleryHidden = false, pickup = null, pickupToken = null) {
         const card = document.createElement('div');
         card.className = 'rounded-lg border overflow-hidden inc-card-bg inc-card';
         card.dataset.filename = filename;
@@ -199,7 +199,7 @@
         codeValue.className = 'font-mono text-base font-medium tracking-[0.2em] text-wa-gray select-all';
         codeValue.textContent = code || '—';
         codeWrap.append(codeLabel, codeValue);
-        const pickupNote = renderPickupNote(filename, pickup);
+        const pickupNote = renderPickupNote(filename, pickup, pickupToken);
 
         const printBtn = document.createElement('button');
         printBtn.dataset.filename = filename;
@@ -278,7 +278,7 @@
     }
     window.addEventListener('afterprint', () => { document.getElementById('printArea').textContent = ''; });
 
-    function prependIncomingCard(filename, code, pickup) {
+    function prependIncomingCard(filename, code, pickup, pickupToken) {
         const grid  = document.getElementById('incomingGrid');
         if (_incoming.seen.has(filename) || findIncomingCard(filename)) return;
         _incoming.seen.add(filename);
@@ -293,7 +293,7 @@
         _incoming.count += 1;
         const empty = grid.querySelector('.col-span-full');
         if (empty) empty.remove();
-        grid.prepend(renderIncomingCard(filename, code, false, pickup));
+        grid.prepend(renderIncomingCard(filename, code, false, pickup, pickupToken));
         // 第一頁超過每頁數量時，把最舊的一張推到下一頁
         const cards = grid.querySelectorAll('.inc-card');
         if (cards.length > _incoming.pageSize) cards[cards.length - 1].remove();

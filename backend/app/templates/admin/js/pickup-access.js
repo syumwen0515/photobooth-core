@@ -74,15 +74,15 @@
     }
 
     // 照片卡片：不能取件時說明原因，暫停中的可以單張開放
-    function renderPickupNote(filename, state) {
+    function renderPickupNote(filename, state, token) {
         if (!PICKUP_NOTES.includes(state)) return null;
         const note = _ovEl('div', 'inc-pickup-note');
         note.appendChild(_ovEl('span', '', t(`pickup.state.${state}`)));
-        if (state === 'held') {  // 帳號資料可能還沒讀到，是不是 admin 由 renderPickupStatus() 再更新
+        if (state === 'held' && token) {  // 帳號資料可能還沒讀到，是不是 admin 由 renderPickupStatus() 再更新
             const button = _ovEl('button', `ov-link${_logsIsSuperAdmin ? '' : ' hidden'}`, t('pickup.openOne'));
             button.type = 'button';
             button.dataset.pickup = 'open-one';
-            button.dataset.filename = filename;
+            Object.assign(button.dataset, { filename, token });
             note.appendChild(button);
         }
         return note;
@@ -101,13 +101,13 @@
         loadIncoming();
     }
 
-    function runPickupAction({ pickup: action, filename, revision }) {
+    function runPickupAction({ pickup: action, filename, revision, token }) {
         if (action === 'view') return openPhotoViewer(filename);
         if (action === 'open' || action === 'open-one') {
-            const expected = action === 'open' ? _ov.pickup.openable : 1;
-            return _confirmPickup('open', action === 'open' ? { expected } : { expected, filenames: [filename] },
-                action === 'open' ? t('pickup.openConfirm', expected) : t('pickup.openOneConfirm', filename),
-                { accept: action === 'open' ? t('pickup.openAll', expected) : t('pickup.openOne') }, data => t('pickup.opened', data.opened));
+            const { openable, open_token: all } = _ov.pickup;
+            return _confirmPickup('open', action === 'open' ? { token: all } : { token, filenames: [filename] },
+                action === 'open' ? t('pickup.openConfirm', openable) : t('pickup.openOneConfirm', filename),
+                { accept: action === 'open' ? t('pickup.openAll', openable) : t('pickup.openOne') }, data => t('pickup.opened', data.opened));
         }
         if (action === 'intake') {
             return _confirmPickup('intake', { policy: 'unlimited' }, t('pickup.intakeConfirm'), { accept: t('pickup.setIntake') },

@@ -56,9 +56,9 @@ async def open_held_pickups(
 ) -> Dict[str, Any]:
     """開放暫停中的取件；已撤銷、已過期與等待確認的照片不受影響。"""
     web.require_super_admin(pb_session, "僅 admin 可開放暫停中的取件")
-    _check(pickup_access.check_open, body.filenames, body.expected)
+    _check(pickup_access.check_open, body.filenames, body.token)
     permit = await verification.confirm(body.password, body.code)
-    opened = await _confirmed(request, permit, pickup_access.open_held, body.filenames, body.expected)
+    opened = await _confirmed(request, permit, pickup_access.open_held, body.filenames, body.token)
     app_state.audit_note(count=opened)
     return {"opened": opened}
 

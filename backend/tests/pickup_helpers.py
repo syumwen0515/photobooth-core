@@ -17,6 +17,11 @@ def name_of(index: int, label: str = "p") -> str:
     return f"{T0 + index:013d}_{label}{index}.jpg"
 
 
+def open_shown(names=None) -> int:
+    """admin 依畫面上目前看到的開放：names 是單張卡片，省略代表全部。"""
+    return pickup_access.open_held(names, pickup_access.photo_state(names[0])["pickup_token"] if names else pickup_access.status()["open_token"])
+
+
 class Crash(BaseException):
     """程序在這裡被結束：正式程式的 except Exception 都接不到。"""
 

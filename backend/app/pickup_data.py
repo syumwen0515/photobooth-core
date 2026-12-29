@@ -55,7 +55,7 @@ def _sessions() -> Dict[str, Any]:
 class Data:
     """一份完整的授權資料。by_file、by_code、grant_of 是由紀錄推出來的索引，不寫入檔案。"""
 
-    __slots__ = ("store_id", "restrictions", "openings", "opening", "intake", "sessions", "photos", "grants", "saved_at",
+    __slots__ = ("store_id", "restrictions", "openings", "opening", "intake", "sessions", "photos", "grants",
                  "hold_unrecorded", "history_gap", "to_record", "by_file", "by_code", "grant_of")
 
     def __init__(self, store_id: Optional[str] = None, intake: Policy = None) -> None:
@@ -67,7 +67,6 @@ class Data:
         self.sessions = _sessions()
         self.photos: Dict[str, Dict[str, Any]] = {}
         self.grants: Dict[str, Dict[str, Any]] = {}
-        self.saved_at = 0
         self.hold_unrecorded: Optional[str] = None  # 剛重建或還原：資料夾裡還沒有紀錄的照片以這個原因暫停
         self.history_gap = False             # 有取件碼沒能記入歷史
         self.to_record: List[Entry] = []     # 還原後才能記入歷史的碼
@@ -174,7 +173,7 @@ class Data:
         head = json.dumps({
             "format": config.PICKUP_FORMAT_VERSION, "store_id": self.store_id, "restrictions": self.restrictions,
             "openings": self.openings, "opening": self.opening, "intake": self.intake, "sessions": self.sessions,
-            "saved_at": self.saved_at, "hold_unrecorded": self.hold_unrecorded, "history_gap": self.history_gap,
+            "hold_unrecorded": self.hold_unrecorded, "history_gap": self.history_gap,
             "to_record": self.to_record,
         })
         return f'{head[:-1]}, "photos": {encode_records(self.photos)}, "grants": {encode_records(self.grants)}}}'
@@ -187,7 +186,7 @@ class Data:
         if raw["format"] != config.PICKUP_FORMAT_VERSION:
             raise ValueError("格式不正確")
         data = cls(raw["store_id"], raw["intake"])
-        for name in ("restrictions", "openings", "opening", "sessions", "photos", "grants", "saved_at", "hold_unrecorded", "history_gap"):
+        for name in ("restrictions", "openings", "opening", "sessions", "photos", "grants", "hold_unrecorded", "history_gap"):
             setattr(data, name, raw[name])
         data.to_record = [tuple(entry) for entry in raw["to_record"]]
         data._check()
@@ -208,7 +207,7 @@ class Data:
 
     def _check(self) -> None:
         if not isinstance(self.store_id, str) or not valid_policy(self.intake) \
-                or not all(map(is_count, (self.restrictions, self.openings, self.saved_at))) \
+                or not all(map(is_count, (self.restrictions, self.openings))) \
                 or not (self.hold_unrecorded is None or isinstance(self.hold_unrecorded, str)) or type(self.history_gap) is not bool \
                 or not isinstance(self.opening, list) or any(len(entry) != 4 for entry in self.to_record):
             raise ValueError("內容不正確")

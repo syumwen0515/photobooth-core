@@ -225,16 +225,11 @@ async def _handle_watched_photo(original_name: str) -> None:
     # 系統自己寫入的照片（後台上傳、自拍合成）寫入前已經檢查過
     if not photo_library.is_system_name(original_name) and not await photo_library.wait_until_readable(original_name):
         return
-    async with intake_gate.working():  # 還原或重置期間照片留在資料夾，結束後再改名
-        filename = await photo_library.take_in(original_name)
-    if filename is None:
+    received = await photo_library.receive(original_name)
+    if received is None:
         return
+    filename, announced = received
     thumbnails.schedule_prewarm(filename)
-    try:
-        _, announced = await photo_library.publish(filename)
-    except photo_library.PhotoGoneError as exc:
-        logger.warning("%s", exc)
-        return
     if announced:
         # 取件碼等於照片的下載權限，不寫進日誌
         logger.info(f"🎫 取件碼已指派: {filename}")

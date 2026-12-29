@@ -127,7 +127,7 @@ backend/app/
 ├── hash_queue.py    ← 核對復原碼的背景執行緒（一次一個、限制排隊）
 │
 ├── photo_deletion.py ← 後台刪除照片：提交點登記（子帳號的數量限制）、背景刪除檔案
-├── photo_library.py ← 照片共用流程：publish()（取件碼 + 通知）、delete_photos()、列出檔案
+├── photo_library.py ← 照片共用流程：receive()（相機）、save_and_publish()（上傳與自拍）、publish()（取件碼 + 通知）、delete_photos()、列出檔案
 ├── photo_events.py  ← 新照片通知：同一張照片只通知後台一次
 ├── pickup_access.py ← 取件授權的目前狀態與每一種變更的寫入順序；所有取件入口都由 locate() 判斷
 ├── pickup_data.py   ← 取件授權的資料模型與「現在能不能取件」的規則（不讀寫檔案）
@@ -497,10 +497,10 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 - **不得**在 API 的錯誤回應放入使用者送出的內容
 - **不得**在事件迴圈直接核對復原碼或設定授權碼 — 經 `hash_queue.run()`，並先檢查格式與錯誤次數
 - **不得**以 `photo_codes.json`、`pickup_codes.code_by_file`、檔名或取件碼決定能不能取件或是不是同一張照片，一律經 `pickup_access.locate()`；**不得**讓檔案遺失、損壞或版本不一致放寬取件，或把不明的收件政策當成不限期限
-- 會改變照片紀錄或取件授權的背景工作**必須**在 `intake_gate.working()` 裡面做；**不得**在事件迴圈直接寫授權檔。開放取件**不得**改為 10 分鐘內免重複，**不得**丟棄歷史取件碼
+- 會改變照片紀錄或取件授權的工作**必須**從寫入照片檔案起就在同一個 `intake_gate.working()` 裡面做；**不得**在事件迴圈直接寫授權檔。開放取件**不得**改為 10 分鐘內免重複，**不得**丟棄歷史取件碼
 - **不得**在取件碼或照片端點跳過速率限制（`check_code_rate_limit`）
 - **不得**讓取件與版型圖片共用同一個計數，或把 `public_rate_limit` 調回單一客人的尺度 — 場地 Wi-Fi 的客人共用一個 IP；防猜碼靠 `_pickup_fail_log` 的錯誤計數
-- **不得**直接 `manager.broadcast` 新照片 — 一律經 `photo_library.publish()`，否則後台會重複計數；日誌不得寫出取件碼
+- **不得**直接 `manager.broadcast` 新照片 — 一律經 `photo_library` 的 `receive()`、`save_and_publish()` 或 `publish()`，否則後台會重複計數；日誌不得寫出取件碼
 - **不得**在不驗證路徑的情況下讀取或刪除用戶端提供的 filename
 - **不得**在 WebSocket endpoint 跳過 Session 驗證
 - **不得**在 HTML 模板中直接插入未驗證的用戶輸入（經 `_normalize_pickup_code()` 白名單且查表成功的取件碼除外）
@@ -528,7 +528,7 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 - **不得**把 axios 或其他腳本改回從外部 CDN 載入，或在 `script-src` 加入外部來源 — 場地網路連不到 CDN 時會無法登入
 - **不得**讓公開相簿在 `gallery_hidden.json` 讀取失敗時當成「沒有隱藏的照片」— 必須回 503；新增其他公開列出照片的端點時，同樣要排除隱藏的照片
 - **不得**讓 `/app` 在沒有 `?kiosk=1` 時自動清除畫面 — 客人自己的手機要保留取件碼
-- **不得**在 `photo_stats.json` 寫入取件碼，或讓統計失敗影響拍照與取件；照片來源（自拍、版型）由 `photo_library.publish()` 的參數傳入
+- **不得**在 `photo_stats.json` 寫入取件碼，或讓統計失敗影響拍照與取件；照片來源（自拍、版型）由 `photo_library.save_and_publish()` 的參數傳入
 - **不得**在 login form 加回 `method="post"` 或 `action="..."` 屬性 — 登入由 axios JSON POST 提交，並以 CSRF token 和 Origin 驗證保護。
 - **不得**在管理端狀態變更、登入或 WebSocket 移除 CSRF／Origin／IP 白名單或 Session 檢查；新的管理路由應納入既有管理端保護範圍。
 - **不得**在 `update_gallery_settings` 移除 `invalidate_public_thumbs()` 呼叫 — 浮水印已 bake 進縮圖，不清快取舊浮水印永不消失

@@ -1,6 +1,7 @@
 """客人取件：輸入取件碼、下載頁與照片下載。"""
 
 import asyncio
+import functools
 import json
 import logging
 from typing import Dict, Mapping, Optional
@@ -9,7 +10,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, Response, StreamingResponse
 
-from app import config, photo_metadata, photo_stats, pickup_codes, request_security, thumbnails, web
+from app import config, photo_metadata, photo_stats, pickup_access, pickup_codes, request_security, thumbnails, web
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -103,13 +104,16 @@ async def serve_photo(code: str, request: Request, dl: int = 0, prefetch: int = 
         logger.error(f"取件照片中繼資料移除失敗 {file_path.name}: {e}")
         raise HTTPException(status_code=422, detail="照片檔案已損壞，請洽現場人員")
     filename = file_path.name
+    if not pickup_access.still_same(filename):  # 查到之後、讀完之前檔案被換掉
+        raise HTTPException(status_code=404, detail=config.PICKUP_NOT_FOUND_DETAIL)
     if not prefetch:
         photo_stats.record_pickup(filename)
     ext = file_path.suffix.lower()
     media_type = {"png": "image/png", "gif": "image/gif", "webp": "image/webp"}.get(ext.lstrip("."), "image/jpeg")
     disposition = f"attachment; filename*=UTF-8''{quote(filename)}" if dl else "inline"
     return StreamingResponse(
-        cleaned.iter_bytes(),  # 同步產生器由 Starlette 放到 threadpool 讀檔
+        # 同步產生器由 Starlette 放到 threadpool 讀檔；傳送途中檔案被換掉時中斷下載
+        cleaned.iter_bytes(functools.partial(pickup_access.still_same, filename)),
         media_type=media_type,
         headers={"Content-Disposition": disposition, "Content-Length": str(cleaned.size)},
     )
@@ -153,4 +157,7 @@ async def serve_photo_thumb(code: str, request: Request) -> Response:
         except Exception as e:
             logger.error(f"取件縮圖生成失敗 {filename}: {e}")
             raise HTTPException(status_code=500, detail="縮圖生成失敗")
+        if not pickup_access.still_same(filename):  # 產生期間檔案被換掉：這張縮圖可能是別人的照片
+            thumbnails.delete_photo_thumbs(filename)
+            raise HTTPException(status_code=404, detail=config.PICKUP_NOT_FOUND_DETAIL)
     return thumbnails.cached_file_response(thumb_path, request, media_type, config.THUMB_CACHE_CONTROL)

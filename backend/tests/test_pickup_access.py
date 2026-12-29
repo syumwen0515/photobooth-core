@@ -12,7 +12,8 @@ import pytest
 from app import (
     config, persistence, photo_library, pickup_access, pickup_codes, pickup_data, pickup_recovery, pickup_records, private_dir,
 )
-from pickup_helpers import Crash, Snapshot, name_of, shop, writes  # noqa: F401 — fixture 由 pytest 依名稱取用
+from app.routes import reset
+from pickup_helpers import Crash, Snapshot, name_of, open_shown, shop, writes  # noqa: F401 — fixture 由 pytest 依名稱取用
 
 ACCESS, CODES = "pickup_access.json", "photo_codes.json"
 GUARD, LEDGER = "pickup-guard.json", "pickup-ledger.json"
@@ -347,7 +348,7 @@ def test_deleted_photo_interrupted_at_every_write(used, writes):  # noqa: F811
         pickup_codes.forget_codes([name_of(0)])
 
     def check(point, order):
-        photo_library.forget_missing()
+        pickup_codes.forget_codes(photo_library.missing_photos())
         assert not used.usable(used.codes[0]) and pickup_access.code_used(used.codes[0]), (point, order)
         assert all(used.usable(code) for code in used.codes[1:])
 
@@ -392,7 +393,7 @@ def test_reopening_interrupted_at_every_write_only_counts_when_complete(paused, 
         done = point[0] > order.index(GUARD) + 1 or point == (order.index(GUARD) + 1, "after")
         assert [paused.usable(code) for code in paused.codes] == [done] * 4, (point, order)
 
-    order = _interrupted_everywhere(paused, writes, lambda: pickup_access.open_held(None, 4), check)
+    order = _interrupted_everywhere(paused, writes, lambda: open_shown(), check)
     assert order == [ACCESS, GUARD, CODES]
 
 
@@ -400,12 +401,12 @@ def test_reopening_interrupted_at_every_write_only_counts_when_complete(paused, 
 def test_reopening_that_cannot_be_saved_opens_nothing_now_or_later(paused, writes, broken):  # noqa: F811
     writes.broken = {broken}
     with pytest.raises(OSError):
-        pickup_access.open_held(None, 4)
+        open_shown()
     writes.broken = set()
     _nothing_usable(paused, paused.codes)
     paused.restart()
     _nothing_usable(paused, paused.codes)
-    assert pickup_access.open_held(None, 4) == 4  # 之後仍可以正常開放
+    assert open_shown() == 4  # 之後仍可以正常開放
     paused.restart()
     assert all(paused.usable(code) for code in paused.codes)
 
@@ -429,7 +430,7 @@ def test_reopening_fails_and_the_old_data_cannot_be_written_back(paused, monkeyp
         patch.setattr(persistence, "atomic_write_text", once)
         patch.setattr(private_dir, "replace_file", refuse)
         with pytest.raises(OSError):
-            pickup_access.open_held(None, 4)
+            open_shown()
     assert len(calls) == 2 and {grant["state"] for grant in paused.access()["grants"].values()} == {"active"}
     assert not any(paused.usable(code) for code in paused.codes)
     paused.restart()
@@ -468,7 +469,7 @@ def test_clearing_everything_interrupted_at_every_write(used, writes):  # noqa: 
             clear()
         writes.start()
         used.restart()
-        photo_library.forget_missing()
+        pickup_codes.forget_codes(photo_library.missing_photos())
         assert not any(used.usable(code) for code in used.codes)
         assert all(pickup_access.code_used(code) for code in used.codes), (point, order)
         assert used.usable(used.take(name_of(20))), point  # 下一場活動照常取件
@@ -511,6 +512,46 @@ def test_full_history_keeps_every_old_record_and_still_disables(used, monkeypatc
         assert pickup_access.status()["history_warning"]
         used.restart()
     assert len(used.take(name_of(9))) == 8
+
+
+def test_full_history_does_not_block_a_real_reset(used, monkeypatch):
+    """正式的重置先停用取件碼、再清除授權：前一步寫不進去的紀錄，不能讓後一步也失敗。"""
+    kept = json.loads((used.private / LEDGER).read_text())["entries"]
+    monkeypatch.setattr(config, "PICKUP_LEDGER_MAX_BYTES", (used.private / LEDGER).stat().st_size + 10)
+    deleted, failures, _ = reset._delete_all_photos()
+    assert len(deleted) == len(used.codes) and not failures and not config.PICKUP_ACCESS_FILE.exists()
+    assert all(pickup_access.code_used(code) for code in used.codes)  # 這次執行期間仍然記得
+    assert json.loads((used.private / LEDGER).read_text())["entries"] == kept
+    used.restart()
+    assert not pickup_access.history_complete() and len(used.take(name_of(9))) == 8
+
+
+def test_records_that_could_not_be_written_are_kept_for_the_next_write(used, writes):  # noqa: F811
+    writes.broken = {LEDGER}
+    pickup_codes.forget_codes([name_of(0)], pickup_access.REPLACED)
+    writes.broken = set()
+    pickup_codes.forget_codes([name_of(1)], pickup_access.REPLACED)
+    saved = pickup_records.read_ledger()
+    assert all(saved.find(code)[0] == pickup_records.ENDED for code in used.codes[:2])
+
+
+def test_unreadable_records_leave_existing_photos_alone(used, monkeypatch):
+    """讀不到紀錄時分不出哪些照片已經有授權：不改名、不發碼，修好之後取件碼與暫停狀態都還在。"""
+    used.photo("IMG_0001.jpg")
+    config.PICKUP_ACCESS_FILE.unlink()
+    for path in used.private.glob("pickup-*"):
+        path.unlink()
+    config.PHOTO_CODES_FILE.write_text(json.dumps({"IMG_0001.jpg": "CAMRA2"}))
+    used.restart()
+    assert used.usable("CAMRA2")
+    good = config.PICKUP_ACCESS_FILE.read_text(encoding="utf-8")
+    config.PICKUP_ACCESS_FILE.write_text(json.dumps(json.loads(good) | {"format": 99}), encoding="utf-8")
+    before = {path.name for path in config.INCOMING_DIR.iterdir()}
+    used.restart()
+    assert pickup_access.problem() and {path.name for path in config.INCOMING_DIR.iterdir()} == before
+    config.PICKUP_ACCESS_FILE.write_text(good, encoding="utf-8")
+    used.restart()
+    assert used.usable("CAMRA2")
 
 
 def test_full_history_does_not_block_a_reset(used, monkeypatch):
@@ -668,23 +709,23 @@ def test_confirmation_applies_only_to_the_file_the_admin_saw(used):
 # ── 重新開放 ───────────────────────────────────────────────
 
 def test_reopening_covers_only_what_the_admin_saw_and_only_paused_photos(paused):
+    seen, first = pickup_access.status()["open_token"], pickup_access.photo_state(name_of(0))["pickup_token"]
     data = pickup_access._data.copy()
     data.change_grant(data.current(name_of(0))[1], state="revoked")
     data.change_grant(data.current(name_of(1))[1], state="expired")
     pickup_access._save_tighter(data, [], [])
-    with pytest.raises(pickup_access.ChangedError):
-        pickup_access.open_held(None, 4)
-    with pytest.raises(pickup_access.ChangedError):
-        pickup_access.open_held([name_of(0)], 1)
+    for names, token in ((None, seen), ([name_of(0)], first), ([name_of(3)], first), (None, "")):
+        with pytest.raises(pickup_access.ChangedError):
+            pickup_access.open_held(names, token)
     paused.overwrite(name_of(2), b"changed")
     paused.check()
-    assert pickup_access.open_held(None, 1) == 1  # 被換掉的照片要先確認
+    assert open_shown() == 1  # 被換掉的照片要先確認
     assert [paused.usable(code) if index != 2 else pickup_access.locate(code) is not None
             for index, code in enumerate(paused.codes)] == [False, False, False, True]
 
 
 def test_reopened_photos_survive_another_restart_and_can_be_paused_again(paused):
-    assert pickup_access.open_held([name_of(0)], 1) == 1
+    assert open_shown([name_of(0)]) == 1
     paused.restart()
     assert [paused.usable(code) for code in paused.codes] == [True, False, False, False]
     _lose(paused, ACCESS)
@@ -694,20 +735,33 @@ def test_reopened_photos_survive_another_restart_and_can_be_paused_again(paused)
 
 # ── 退回舊版再升級 ──────────────────────────────────────────
 
-def test_photos_taken_by_the_old_version(used, monkeypatch):
+def test_photos_taken_by_the_old_version_wait_for_the_admin(used):
+    """舊版沒有留下照片內容的紀錄，不能證明取件碼給出去之後照片沒有換過。"""
     pickup_codes.forget_codes([name_of(0)])  # 舊版不認得歷史紀錄
-    saved_at = pickup_access._data.saved_at
-    proven = f"{(saved_at + 60) * 1000:013d}_new.jpg"
-    earlier, camera = name_of(7), "IMG_0007.jpg"
-    codes = used.codes_file() | {proven: "PRVN22", earlier: "EARLY2", camera: "CAMRA2", name_of(1): "REASS2"}
-    for name in (proven, earlier, camera):
+    later, camera = f"{4_000_000_000_000:013d}_new.jpg", "IMG_0007.jpg"
+    codes = used.codes_file() | {later: "PRVN22", camera: "CAMRA2", name_of(1): "REASS2"}
+    for name in (later, camera):
         used.photo(name)
     config.PHOTO_CODES_FILE.write_text(json.dumps(codes))
     used.restart()
-    assert used.usable("PRVN22")
-    assert _held(used, earlier, camera) == {"downgrade"} and not used.usable("EARLY2") and not used.usable("CAMRA2")
+    assert _held(used, later, camera) == {"downgrade"} and not used.usable("PRVN22") and not used.usable("CAMRA2")
     assert used.usable(used.codes[1]) and not used.usable("REASS2")  # 舊版替既有照片補發的碼不採用
     assert pickup_access.code_used("REASS2")
+    assert used.usable(used.take(name_of(9)))  # 收件政策沒有變，新照片照常取件
+    open_shown()
+    used.restart()
+    assert used.usable("PRVN22") and used.usable("CAMRA2")
+
+
+def test_older_access_file_with_newer_codes_never_opens_the_missing_photo(used):
+    """授權檔退回還沒有某張照片的副本：收到新照片不算收緊，所以次數看不出來。"""
+    older = config.PICKUP_ACCESS_FILE.read_bytes()
+    code = used.take(name_of(9))
+    used.overwrite(name_of(9), b"another guest")
+    config.PICKUP_ACCESS_FILE.write_bytes(older)
+    used.restart()
+    assert used.record(name_of(9))["state"] == "held" and not used.usable(code)
+    assert all(used.usable(code) for code in used.codes)
 
 
 def test_old_version_cannot_unpause_by_issuing_new_codes(paused):
@@ -732,7 +786,7 @@ def test_codes_and_identities_never_reach_the_log_or_the_status(shop, caplog, mo
     pickup_codes.forget_codes([name_of(4)])
     _lose(shop, ACCESS)
     shop.restart()
-    pickup_access.open_held(None, pickup_access.status()["openable"])
+    open_shown()
     codes |= {grant["code"] for grant in pickup_access._data.grants.values() if grant["code"]}
     secrets = codes | set(pickup_access._data.photos) | set(pickup_access._data.grants) | set(pickup_access._ledger.entries)
     seen = caplog.text + json.dumps(pickup_access.status())

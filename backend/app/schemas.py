@@ -150,9 +150,9 @@ class PhotosDeleteRequest(PasswordConfirmRequest):
 
 
 class PickupOpenRequest(PasswordConfirmRequest):
-    """expected 是管理員看到的張數；和現在不同時不開放。filenames 省略代表全部可以開放的。"""
+    """token 代表管理員看到的那些照片；和現在不同時不開放。filenames 省略代表全部可以開放的。"""
     filenames: Optional[List[str]] = Field(default=None, min_length=1, max_length=config.INCOMING_DELETE_MAX)
-    expected: int = Field(strict=True, ge=1)
+    token: str = Field(min_length=1, max_length=64)
 
 
 class PickupIntakeRequest(PasswordConfirmRequest):

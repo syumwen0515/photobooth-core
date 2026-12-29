@@ -37,7 +37,7 @@ async def _wait_for_requests() -> None:
 
 async def _wait_for_intake() -> None:
     """等進行中的相機收件、發布與取件授權變更結束；它們的寫檔在執行緒裡，不算在請求裡。"""
-    if not await intake_gate.drained(config.BACKUP_RESTORE_DRAIN_SECONDS):
+    if not await intake_gate.close(config.BACKUP_RESTORE_DRAIN_SECONDS):
         raise RestoreNotStartedError("還有照片正在收件或處理，已取消還原。請稍後再按一次「確認還原」")
     if not await asyncio.get_running_loop().run_in_executor(None, pickup_access.retry_save):
         raise RestoreNotStartedError("有停用的取件碼還沒有保存到磁碟，已取消還原。請先檢查磁碟空間")
@@ -67,25 +67,29 @@ async def _finish_even_if_cancelled(future: "asyncio.Future[Any]") -> Any:
         raise
 
 
+def _reload_photos_after_restore() -> None:
+    """重新載入取件授權，並處理資料夾裡沒有紀錄的照片。照片多時要一段時間，在執行緒裡進行；這時其他工作都已停止。"""
+    _ensure_storage_dirs()
+    persistence.clear_damaged()
+    photo_stats.clear_cache()
+    pickup_codes.load_photo_codes()
+    photo_library.take_in_existing()
+
+
 def _reload_state_after_restore() -> List[str]:
-    """storage 被替換後，重新載入所有記憶體快取與設定（帳號另由 auth.init 載入）；回傳非致命警告。
+    """storage 被替換後，重新載入其他記憶體快取與設定（帳號另由 auth.init 載入）；回傳非致命警告。
 
     存取限制或取件碼不能載入時拋出例外，和服務啟動時一樣不可繼續：會用錯的限制，或重新指派取件碼。
     """
     warnings: List[str] = []
-    _ensure_storage_dirs()
-    persistence.clear_damaged()
     site_settings.clear_cache()
     template_store.clear_cache()
-    photo_stats.clear_cache()
     app_state.log_redactor.invalidate_secrets()
     photo_library.gallery_list_cache.clear()
     realtime.photo_announcer.clear()
     app_state.runtime_settings.load(strict=True)
     app_state.apply_runtime_settings()
     app_state.runtime_settings.save_record()
-    pickup_codes.load_photo_codes()
-    photo_library.take_in_existing()
     try:
         thumbnails.sync_wm_font_cache()
     except Exception as exc:  # noqa: BLE001
@@ -192,6 +196,7 @@ async def run_restore(pending, encryption_key: bytes, username: str, request: Op
         storage_uncertain = True  # 已經替換，重新載入之前不可恢復服務
         # 補齊舊備份缺少的帳號欄位：會等待帳號鎖，也可能需要計算密碼雜湊
         await _finish_even_if_cancelled(loop.run_in_executor(None, auth.init, config.ACCOUNTS_FILE))
+        await _finish_even_if_cancelled(loop.run_in_executor(None, _reload_photos_after_restore))
         result["warnings"] = _reload_state_after_restore()
         storage_uncertain = False
         if problem := backup.journal_problem(config.STORAGE_DIR):
@@ -238,4 +243,6 @@ async def run_restore(pending, encryption_key: bytes, username: str, request: Op
             result["warnings"].append("資料夾監聽無法重新啟動，請重新啟動服務")
         # 先解除維護模式再公布結果：後台看到「完成」後立即重新整理時不會再碰到維護頁
         app_state.maintenance_active = storage_uncertain
+        if not storage_uncertain:
+            intake_gate.reopen()
         settle(pending, result)

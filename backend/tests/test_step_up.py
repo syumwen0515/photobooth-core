@@ -44,7 +44,7 @@ EVERY_TIME = {
     ("DELETE", "/api/admin/backup/{job_id}"): ("/api/admin/backup/job", {}),
     ("DELETE", "/api/admin/incoming"): ("/api/admin/incoming", {}),
     ("POST", "/api/admin/incoming/delete"): ("/api/admin/incoming/delete", {"filenames": ["a.jpg"]}),
-    ("POST", "/api/admin/pickup/open"): ("/api/admin/pickup/open", {"filenames": ["a.jpg"], "expected": 1}),
+    ("POST", "/api/admin/pickup/open"): ("/api/admin/pickup/open", {"filenames": ["a.jpg"], "token": "x"}),
     ("POST", "/api/admin/pickup/intake"): ("/api/admin/pickup/intake", {"policy": "unlimited"}),
     ("POST", "/api/admin/pickup/replacement"): (
         "/api/admin/pickup/replacement", {"filename": "a.jpg", "revision": PHOTO_REVISION, "same": True}),
