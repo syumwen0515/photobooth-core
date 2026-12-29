@@ -304,6 +304,7 @@ def test_killed_restore_goes_back_to_the_data_before_it(host, by_entries, nth):
         assert httpx.get(f"{url}/api/photo/HJKMNP").status_code == 200
         assert httpx.get(f"{url}/api/photo/BACKUP").status_code == 404
     after = _content(root / "storage")
+    before["photo_codes.json"] += config.PICKUP_CODES_MARK.encode()  # 服務啟動時完成首次遷移，只多了這個記號
     assert {name: after[name] for name in before} == before
     # 紀錄、解壓到一半與解密後的暫存都清掉了
     assert list(root.glob(".storage*restor*")) == [mine] and (mine / "keep.txt").exists()

@@ -1,10 +1,13 @@
 """取件碼：產生、查詢，以及猜錯次數過多時的暫停。能不能取件由 pickup_access 判斷。"""
 
+import asyncio
 import hashlib
 import logging
 import math
 import secrets
+import threading
 import time
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
@@ -84,6 +87,37 @@ def cleanup_pickup_records(now: float) -> None:
     for ip, blocked_until in list(_pickup_blocked_until.items()):
         if blocked_until <= now:
             del _pickup_blocked_until[ip]
+
+
+_recheck_threads = ThreadPoolExecutor(config.PICKUP_RECHECK_THREADS, thread_name_prefix="pickup-check")
+_rechecks: Dict[str, "Future[None]"] = {}  # 核對中的取件碼：同一張同時有好幾個請求（頁面、縮圖、原圖）時共用一次讀檔
+_rechecks_lock = threading.Lock()
+
+
+def _recheck(code: str) -> "Future[None]":
+    def run() -> None:
+        try:
+            pickup_access.check_now(code)
+        finally:
+            with _rechecks_lock:
+                del _rechecks[code]
+
+    with _rechecks_lock:
+        if code not in _rechecks:
+            _rechecks[code] = _recheck_threads.submit(run)
+        return _rechecks[code]
+
+
+async def check_photo(raw_code: Any) -> None:
+    """所有公開取件入口在 resolve_pickup_code() 之前呼叫：照片檔案有任何改變時，先核對內容再判斷能不能取件。"""
+    code = normalize_pickup_code(raw_code)
+    if code and pickup_access.needs_check(code):
+        checking = asyncio.wrap_future(_recheck(code))
+        try:
+            await asyncio.shield(checking)
+        except asyncio.CancelledError:  # 客人離線也等它做完：還原與重置以「沒有進行中的請求」判斷可以開始
+            await asyncio.wait([checking])
+            raise
 
 
 class PickupNotFound(Exception):
@@ -167,7 +201,7 @@ def load_photo_codes() -> None:
 
 
 def save_photo_codes() -> None:
-    atomic_write_json(config.PHOTO_CODES_FILE, code_by_file, indent=None)
+    atomic_write_json(config.PHOTO_CODES_FILE, code_by_file, indent=None, end=config.PICKUP_CODES_MARK)
 
 
 def _unused_code(data: pickup_data.Data) -> str:
@@ -200,7 +234,9 @@ def assign_code(filename: str) -> str:
 
 
 def lookup_code(code: str) -> Optional[str]:
-    """LINE Bot 用，和網頁取件相同的判斷；code 必須是 normalize_pickup_code() 整理過的取件碼。"""
+    """LINE Bot 用，和網頁取件相同的判斷，會等待讀檔，不可在事件迴圈裡呼叫；code 必須是 normalize_pickup_code() 整理過的取件碼。"""
+    if pickup_access.needs_check(code):
+        _recheck(code).result()
     path = pickup_access.locate(code)
     return path.name if path else None
 

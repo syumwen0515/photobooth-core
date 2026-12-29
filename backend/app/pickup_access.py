@@ -23,7 +23,7 @@ from collections import Counter
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Dict, Iterable, List, NamedTuple, Optional, Set, Tuple
 
-from app import auth, config, persistence, pickup_data, pickup_records, pickup_recovery, private_dir, thumbnails
+from app import auth, config, file_times, persistence, pickup_data, pickup_records, pickup_recovery, private_dir, thumbnails
 from app.pickup_data import Data
 from app.pickup_records import Entry, Guard, Ledger
 
@@ -31,6 +31,9 @@ logger = logging.getLogger(__name__)
 
 _HASH_CHUNK_BYTES = 1024 * 1024
 DELETED, REPLACED = pickup_records.DELETED, pickup_records.ENDED  # end() 的原因
+
+
+Hashed = Tuple[str, pickup_data.FileInfo]  # (SHA-256, 讀取當時的檔案資訊)
 
 
 class UnavailableError(RuntimeError):
@@ -56,6 +59,7 @@ _guard: Optional[Guard] = None
 _ledger: Ledger = Ledger.new(complete=True)  # 和磁碟上的相同
 _unrecorded: List[Entry] = []   # 沒能寫進歷史碼紀錄的：這次執行期間仍然記得，下次寫入時再試
 _problem: Optional[str] = None  # 讀不到授權資料的原因；有值時不寫入任何檔案
+_checked_at: Dict[str, float] = {}  # photo_id → 上次因為有人取件而核對內容的時間
 _unsaved = False                # 收緊的變更還沒寫進磁碟
 _private_dir_lost = False
 # pickup_codes 登記：(移除的檔名, 新增的 檔名 → 取件碼)，更新查表並寫 photo_codes.json
@@ -73,9 +77,15 @@ def _photo_path(photo: Dict[str, Any]) -> Path:
     return config.INCOMING_DIR / photo["file"]
 
 
-def _unchanged(photo: Dict[str, Any], info: os.stat_result) -> bool:
-    """檔案和授權當時是同一個。"""
-    return (photo["size"], photo["mtime_ns"]) == (info.st_size, info.st_mtime_ns)
+def _stat(path: Path) -> pickup_data.FileInfo:
+    """不是一般檔案時回傳 None；不存在或讀不到時拋出 OSError。"""
+    info = path.stat()
+    return (info.st_size, info.st_mtime_ns, file_times.changed_at(path, info)) if stat.S_ISREG(info.st_mode) else None
+
+
+def _unchanged(photo: Dict[str, Any], info: pickup_data.FileInfo) -> bool:
+    """檔案和授權當時是同一個，之後也沒有被寫入或換掉。"""
+    return info is not None and (photo["size"], photo["mtime_ns"], photo.get("changed_ns")) == info
 
 
 def locate(code: str) -> Optional[Path]:
@@ -90,11 +100,11 @@ def locate(code: str) -> Optional[Path]:
     path = _photo_path(photo)
     try:
         path.resolve().relative_to(config.INCOMING_DIR.resolve())
-        info = path.stat()
+        info = _stat(path)
     except (OSError, ValueError):
         return None
-    if not stat.S_ISREG(info.st_mode) or not _unchanged(photo, info):
-        return None  # 檔案被換掉：check_photos() 確認之前先不給，免得客人領到別人的照片
+    if not _unchanged(photo, info):
+        return None  # 檔案可能被換掉：check_now() 或 check_photos() 核對內容之前先不給，免得客人領到別人的照片
     return path
 
 
@@ -176,7 +186,7 @@ def _save_new(data: Data, *, held: bool = False) -> None:
 
 def _write_ledger(entries: List[Entry]) -> None:
     global _ledger, _unrecorded
-    ledger = _ledger.with_entries(_unrecorded + entries)
+    ledger = (_ledger if history_complete() else _ledger.as_incomplete()).with_entries(_unrecorded + entries)
     pickup_records.write_ledger(ledger)
     _ledger, _unrecorded = ledger, []
 
@@ -191,7 +201,7 @@ def _record_history(data: Data, entries: List[Entry]) -> None:
             _write_ledger(entries)
         except pickup_records.LedgerFullError:
             # 舊紀錄都留著。不完整也要寫在歷史紀錄本身，只寫在授權檔時，授權檔遺失就看不出來
-            incomplete = Ledger(_ledger.key, False, _ledger.entries)
+            incomplete = _ledger.as_incomplete()
             pickup_records.write_ledger(incomplete)
             _ledger = incomplete
             raise
@@ -272,34 +282,30 @@ def retry_save() -> bool:
 
 # ── 照片的收件與刪除 ────────────────────────────────────────
 
-def _file_info(name: str, folder: Optional[Path] = None) -> Optional[Tuple[int, int]]:
+def _file_info(name: str, folder: Optional[Path] = None) -> pickup_data.FileInfo:
     try:
-        info = ((folder or config.INCOMING_DIR) / name).stat()
-        return (info.st_size, info.st_mtime_ns) if stat.S_ISREG(info.st_mode) else None
+        return _stat((folder or config.INCOMING_DIR) / name)
     except (OSError, ValueError):
         return None
 
 
-def _hash_file(path: Path) -> Optional[Tuple[str, int, int]]:
-    """(SHA-256, 大小, 修改時間)；讀取途中檔案有變動時回傳 None，下次再算。"""
+def _hash_file(path: Path) -> Optional[Hashed]:
+    """(SHA-256, 檔案資訊)；讀取途中檔案有變動時回傳 None，下次再算。"""
+    before = _stat(path)
     with open(path, "rb") as source:
-        before = os.fstat(source.fileno())
         digest = hashlib.sha256()
         while chunk := source.read(_HASH_CHUNK_BYTES):
             digest.update(chunk)
-    after = path.stat()
-    if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
-        return None
-    return digest.hexdigest(), after.st_size, after.st_mtime_ns
+    return (digest.hexdigest(), before) if before is not None and before == _stat(path) else None
 
 
 def issue(filenames: Iterable[str], new_code: Callable[[Data], str], *, existing: bool = False, with_hash: bool = False,
-          confirmed: Optional[Tuple[str, int, int]] = None) -> Dict[str, Issued]:
+          confirmed: Optional[Hashed] = None) -> Dict[str, Issued]:
     """為還沒有授權的照片建立識別碼、授權與取件碼，全部只寫入一次；寫入失敗時一個都不保留。
 
     existing：啟動或還原後資料夾裡原有的照片。剛重建或還原時不能確認它們的來源，先暫停。
     with_hash：順便計算內容雜湊；一次很多張時留給背景，不拖慢啟動。
-    confirmed：admin 確認過的 (雜湊, 大小, 修改時間)。之後又被換掉的檔案和它不符，不能取件，並由背景檢查發現。
+    confirmed：admin 確認過的 (雜湊, 檔案資訊)。之後又被換掉的檔案和它不符，不能取件，並由背景檢查發現。
     """
     global _data
     with _lock:
@@ -317,9 +323,9 @@ def issue(filenames: Iterable[str], new_code: Callable[[Data], str], *, existing
                 continue
             info, digest = _file_info(name), None
             if hashed := confirmed or (_hash_file(config.INCOMING_DIR / name) if with_hash and info else None):
-                digest, info = hashed[0], hashed[1:]
+                digest, info = hashed
             code = new_code(data)
-            photo = pickup_data.new_photo(name, *(info or (None, None)), digest, pickup_recovery.received_at(name, info))
+            photo = pickup_data.new_photo(name, info, digest, pickup_recovery.received_at(name, info))
             data.add(photo, pickup_data.new_grant(pickup_data.new_id(), code, issued_at=now, **terms))
             result[name] = Issued(code, True)
             if "state" not in terms:
@@ -376,7 +382,7 @@ def clear() -> None:
             except pickup_records.LedgerFullError as exc:  # 舊紀錄全部留著，只註明不完整；之後改發 8 碼
                 logger.error("✗ %d 個取件碼沒能記入歷史紀錄：%s", len(entries), exc)
                 _unrecorded = _unrecorded + entries
-                ledger = Ledger(_ledger.key, False, _ledger.entries)
+                ledger = _ledger.as_incomplete()
                 pickup_records.write_ledger(ledger)
             _ledger = ledger
             _write_guard(data, pickup_records.EMPTY)  # 之後才移除授權檔，中斷時不會被當成遺失
@@ -411,15 +417,15 @@ def check_photos(stop: Callable[[], bool]) -> bool:
         photo = data.photos[photo_id]
         if change := photo.get("changed"):  # 等待確認期間又被換掉：admin 看到的縮圖與版本要跟著更新
             info = _file_info(entry.name)
-            if info and info != (change["size"], change["mtime_ns"]):
-                updates[photo_id] = {"changed": _change(*info, None)}
+            if info and not _unchanged(change, info):
+                updates[photo_id] = {"changed": _change(info, None)}
             continue
         try:
-            if _unchanged(photo, entry.stat()) or _unchanged(photo, info := _photo_path(photo).stat()):  # Windows 的資料夾清單可能是舊的
+            if _listed_unchanged(photo, entry) or _unchanged(photo, info := _stat(_photo_path(photo))):  # Windows 的資料夾清單可能是舊的
                 if photo["sha256"] is None:
                     unhashed.append((photo_id, photo))
             elif photo["sha256"] is None:
-                updates[photo_id] = {"changed": _change(info.st_size, info.st_mtime_ns, None)}
+                updates[photo_id] = {"changed": _change(info, None)}
             else:
                 suspects.append((photo_id, photo))
         except OSError:
@@ -439,18 +445,60 @@ def check_photos(stop: Callable[[], bool]) -> bool:
     return more
 
 
-def _change(size: int, mtime_ns: int, sha256: Optional[str]) -> Dict[str, Any]:
-    return {"at": int(time.time()), "size": size, "mtime_ns": mtime_ns, "sha256": sha256}
+def _listed_unchanged(photo: Dict[str, Any], entry: "os.DirEntry[str]") -> bool:
+    """只用資料夾清單比對。Windows 的清單沒有改變時間，逐張查詢 20,000 張太慢：留給客人取件時的 check_now()。"""
+    info = entry.stat()
+    changed_ns = photo.get("changed_ns") if os.name == "nt" else info.st_ctime_ns
+    return _unchanged(photo, (info.st_size, info.st_mtime_ns, changed_ns))
+
+
+def needs_check(code: str) -> Optional[str]:
+    """取件碼有效，但檔案和授權當時不完全相同時，回傳要核對內容的 photo_id。"""
+    data = _data
+    grant_id = data.by_code.get(code)
+    if _problem is not None or grant_id is None or data.refusal(grant_id, time.time()) is not None:
+        return None
+    photo_id = data.grants[grant_id]["photo_id"]
+    info = _file_info(data.photos[photo_id]["file"])
+    return photo_id if info and not _unchanged(data.photos[photo_id], info) else None
+
+
+def check_now(code: str) -> None:
+    """客人來取件時，立刻核對那一張：內容相同就更新基準，不同就暫停。只有檔案改變過才讀檔，每次改變最多讀一次。
+
+    在 pickup_codes 的專用執行緒執行，不需要 intake_gate：呼叫它的請求會等到做完，還原與重置則等所有請求結束才開始。
+    """
+    photo_id = needs_check(code)
+    if photo_id is None:
+        return
+    now = time.monotonic()
+    if now < _checked_at.get(photo_id, 0) + config.PICKUP_RECHECK_SECONDS:
+        return  # 檔案一直在改變：等它穩定，不要每個請求都重新讀一次
+    if len(_checked_at) >= config.PICKUP_STATUS_LIST_LIMIT:
+        for known in [known for known, at in _checked_at.items() if at + config.PICKUP_RECHECK_SECONDS <= now]:
+            del _checked_at[known]
+    _checked_at[photo_id] = now
+    data = _data
+    photo = data.photos.get(photo_id)
+    try:
+        if photo and (updates := _compare(photo_id, photo)):
+            _apply(data, updates)
+    except OSError as exc:  # 讀不到就維持不能取件；暫停沒有保存成功時，背景會再試
+        logger.warning("照片內容無法核對，或結果無法保存：%s", getattr(exc, "strerror", None) or exc)
+
+
+def _change(info: pickup_data.FileInfo, sha256: Optional[str]) -> Dict[str, Any]:
+    return {"at": int(time.time()), **pickup_data.file_fields(info), "sha256": sha256}
 
 
 def _compare(photo_id: str, photo: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
     hashed = _hash_file(_photo_path(photo))
     if hashed is None:
         return {}
-    sha256, size, mtime_ns = hashed
-    if photo["sha256"] is None and (photo["size"], photo["mtime_ns"]) != (size, mtime_ns) or photo["sha256"] not in (None, sha256):
-        return {photo_id: {"changed": _change(size, mtime_ns, sha256)}}
-    return {photo_id: {"sha256": sha256, "size": size, "mtime_ns": mtime_ns}}
+    sha256, info = hashed
+    if photo["sha256"] is None and not _unchanged(photo, info) or photo["sha256"] not in (None, sha256):
+        return {photo_id: {"changed": _change(info, sha256)}}
+    return {photo_id: {"sha256": sha256, **pickup_data.file_fields(info)}}
 
 
 def _apply(seen: Data, updates: Dict[str, Dict[str, Any]]) -> None:
@@ -463,15 +511,17 @@ def _apply(seen: Data, updates: Dict[str, Dict[str, Any]]) -> None:
         for photo_id, change in current.items():
             data.change_photo(photo_id, **change)
         changed = [data.photos[photo_id]["file"] for photo_id, change in current.items() if "changed" in change]
-        if not changed:
-            _save_new(data)
-            return
-        logger.warning("⚠ %d 張照片的檔案被換掉，已暫停取件，等待 admin 確認：%s", len(changed), "、".join(changed[:5]))
-        for name in changed:  # 後台與相簿的縮圖是舊內容，確認時要看到現在的
+        # 換掉的照片，確認時要看到現在的內容；換掉又換回來的，縮圖可能是中間那一張的
+        for name in changed + [seen.photos[photo_id]["file"] for photo_id, change in current.items()
+                               if "changed" not in change and change["changed_ns"] != seen.photos[photo_id].get("changed_ns")]:
             try:
                 thumbnails.delete_photo_thumbs(name)
             except OSError as exc:
                 logger.warning("縮圖刪除失敗: %s（%s）", name, exc)
+        if not changed:
+            _save_new(data)
+            return
+        logger.warning("⚠ %d 張照片的檔案被換掉，已暫停取件，等待 admin 確認：%s", len(changed), "、".join(changed[:5]))
         _save_tighter(data, [], changed)
 
 
@@ -540,11 +590,15 @@ def set_unlimited_intake() -> None:
         _save_looser(data, [], [])
 
 
+def _revision(info: Tuple[Optional[int], ...]) -> str:
+    return "-".join(map(str, info))
+
+
 def revision(filename: str) -> str:
     """等待確認的是哪一個檔案內容：背景檢查時看到的那一個，舊縮圖也在那時清掉。之後又被換掉時要重新看過。"""
     photo_id = _data.by_file.get(filename)
     change = _data.photos[photo_id].get("changed") if photo_id else None
-    return f"{change['size']}-{change['mtime_ns']}" if change else ""
+    return _revision((change["size"], change["mtime_ns"], change.get("changed_ns"))) if change else ""
 
 
 def check_changed(filename: str, seen: str) -> str:
@@ -552,14 +606,14 @@ def check_changed(filename: str, seen: str) -> str:
     _require_available()
     photo_id = _data.by_file.get(filename)
     info = _file_info(filename)
-    if photo_id is None or not seen or revision(filename) != seen or not info or f"{info[0]}-{info[1]}" != seen:
+    if photo_id is None or not seen or revision(filename) != seen or not info or _revision(info) != seen:
         raise ChangedError("這張照片的檔案或狀態已經改變，沒有做任何變更。請重新整理後再確認一次")
     return photo_id
 
 
-def _hash_seen(filename: str, seen: str) -> Tuple[str, int, int]:
+def _hash_seen(filename: str, seen: str) -> Hashed:
     hashed = _hash_file(config.INCOMING_DIR / filename)
-    if hashed is None or f"{hashed[1]}-{hashed[2]}" != seen:
+    if hashed is None or _revision(hashed[1]) != seen:
         raise ChangedError("這張照片剛剛又被換掉，沒有做任何變更。請重新整理後再確認一次")
     return hashed
 
@@ -581,7 +635,7 @@ def keep_changed_photo(filename: str, seen: str) -> None:
         hashed = _hash_seen(filename, seen)
         thumbnails.delete_photo_thumbs(filename)
         data, before = _data.copy(), _data.photos[photo_id]
-        data.change_photo(photo_id, sha256=hashed[0], size=hashed[1], mtime_ns=hashed[2], changed=None)
+        data.change_photo(photo_id, sha256=hashed[0], **pickup_data.file_fields(hashed[1]), changed=None)
         data.change_grant(data.grant_of[photo_id])  # 版本前進：之前看到的「開放取件」要重新看過這個內容
         _save_looser(data, [data.grant_of[photo_id]], [], {photo_id: before})
 
@@ -627,6 +681,8 @@ def status() -> Dict[str, Any]:
         "unhashed": sum(1 for photo in data.photos.values() if photo["sha256"] is None),
         "history_complete": history_complete(),
         "history_ratio": round(ledger.used_ratio(), 3),
+        "history_count": len(ledger.entries),
+        "history_full": ledger.full(),
         "history_warning": ledger.used_ratio() >= config.PICKUP_LEDGER_WARN_RATIO,
     }
 
@@ -692,6 +748,13 @@ def _read_codes(path: Path) -> Tuple[str, Dict[str, str]]:
     return pickup_recovery.OK, codes
 
 
+def _codes_marked(path: Path) -> bool:
+    try:
+        return path.read_bytes().endswith(config.PICKUP_CODES_MARK.encode())
+    except FileNotFoundError:
+        return False
+
+
 def _read_record(read: Callable[[], Any]) -> Tuple[str, Any]:
     try:
         value = read() if private_dir.exists() else None
@@ -706,7 +769,7 @@ def read_files(access_file: Path, codes_file: Path) -> pickup_recovery.Files:
     return pickup_recovery.Files(
         _read_access(access_file), _read_record(pickup_records.read_guard),
         _read_record(pickup_records.read_ledger), _read_codes(codes_file),
-        _private_dir_lost or _private_dir_replaced(),
+        _private_dir_lost or _private_dir_replaced(), _codes_marked(codes_file),
     )
 
 
@@ -714,7 +777,7 @@ READ_ERRORS = (OSError, private_dir.PrivateDirError, pickup_records.NewerFormatE
 
 
 def load() -> Optional[Dict[str, str]]:
-    """啟動與還原後載入；回傳 photo_codes.json 目前的內容，不存在或損壞時是 None。首次遷移而取件碼檔案損壞時拋出 CodesDamagedError。"""
+    """啟動與還原後載入；回傳 photo_codes.json 目前的內容，不存在、損壞或由舊版寫入時是 None。首次遷移而取件碼檔案損壞時拋出 CodesDamagedError。"""
     global _data, _guard, _ledger, _unrecorded, _problem, _unsaved
     with _lock:
         try:
@@ -733,7 +796,7 @@ def load() -> Optional[Dict[str, str]]:
         except (OSError, private_dir.PrivateDirError) as exc:
             _unsaved = True
             logger.error("✗ 取件授權無法保存，稍後會再試：%s", exc)
-        return files.codes[1] if files.codes[0] == pickup_recovery.OK else None
+        return files.codes[1] if files.codes[0] == pickup_recovery.OK and files.codes_marked else None
 
 
 def _save_resolved(files: pickup_recovery.Files, result: pickup_recovery.Result) -> None:
@@ -777,7 +840,7 @@ def _verified_hashes(folder: Path, current: Optional[pickup_recovery.Result], si
             continue
         try:
             digest = photo["sha256"] or (_hash_file(path) or [None])[0]
-            if digest and _unchanged(photo, path.stat()):
+            if digest and _unchanged(photo, _stat(path)):
                 hashes[photo["file"]] = digest
         except OSError:
             continue
@@ -807,11 +870,12 @@ def prepare_restore(storage_dir: Path, restored_dir: Path, manifest: Dict[str, A
         merged = pickup_recovery.merge(current, backup, codes, photos, hashes)
         for photo_id, photo in merged.photos.items():  # 解壓縮的檔案已經核對過雜湊；之後再被換掉就看得出來
             info = _file_info(photo["file"], restored_dir / incoming)
-            mtime_ns = info[1] if info else None
-            changes = {"changed": {**photo["changed"], "mtime_ns": mtime_ns}} if photo.get("changed") else {"mtime_ns": mtime_ns}
+            times = {name: value for name, value in pickup_data.file_fields(info).items() if name != "size"}
+            changes = {"changed": {**photo["changed"], **times}} if photo.get("changed") else times
             merged.change_photo(photo_id, **changes)
         persistence.atomic_write_text(restored_dir / config.PICKUP_ACCESS_FILE.name, merged.encode())
-        persistence.atomic_write_json(restored_dir / config.PHOTO_CODES_FILE.name, dict(merged.usable()), indent=None)
+        persistence.atomic_write_json(restored_dir / config.PHOTO_CODES_FILE.name, dict(merged.usable()), indent=None,
+                                      end=config.PICKUP_CODES_MARK)
         held = sum(1 for grant in merged.grants.values() if grant["state"] == pickup_data.HELD)
         if held:
             logger.warning("⚠ 還原後有 %d 張照片的取件先暫停，請由 admin 在後台「照片」頁確認後開放", held)

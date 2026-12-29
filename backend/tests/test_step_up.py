@@ -31,7 +31,7 @@ LIMIT_CHANGE = {"values": {"login_rate_limit": 20}}
 SETTINGS = "/api/admin/system-settings"
 
 LEFTOVER_STATE = "0" * 64
-PHOTO_REVISION = "7-1700000000000000000"
+PHOTO_REVISION = "7-1700000000000000000-1800000000000000000"  # 大小、修改時間、改變時間
 
 # 每次驗證的操作：路由 → (方法, 網址, 除了密碼與驗證碼以外的內容)
 EVERY_TIME = {

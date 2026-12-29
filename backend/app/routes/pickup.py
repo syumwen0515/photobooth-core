@@ -55,6 +55,7 @@ async def lookup_pickup_code(request: Request) -> Dict[str, str]:
         raise HTTPException(status_code=400, detail="格式錯誤")
     if not isinstance(payload, dict):
         raise HTTPException(status_code=400, detail="格式錯誤")
+    await pickup_codes.check_photo(payload.get("code"))
     try:
         code, _ = pickup_codes.resolve_pickup_code(request, payload.get("code"))
     except pickup_codes.PickupNotFound:
@@ -64,6 +65,7 @@ async def lookup_pickup_code(request: Request) -> Dict[str, str]:
 
 @router.get("/download/{code}", tags=["Photo Pickup"])
 async def photo_download_page(code: str, request: Request) -> HTMLResponse:
+    await pickup_codes.check_photo(code)
     try:
         code, _ = pickup_codes.resolve_pickup_code(request, code)
     except pickup_codes.PickupNotFound:
@@ -92,6 +94,7 @@ async def serve_photo(code: str, request: Request, dl: int = 0, prefetch: int = 
 
     管理端 /static/incoming/ 仍是相機原檔；這裡是公開取件出口，不得改回直接回傳原檔。
     """
+    await pickup_codes.check_photo(code)
     try:
         code, file_path = pickup_codes.resolve_pickup_code(request, code)
     except pickup_codes.PickupNotFound:
@@ -125,6 +128,7 @@ async def mark_photo_picked(code: str, request: Request) -> Response:
     """客人按下載後計入取件統計；每張照片只算第一次。"""
     if not request_security.origin_allowed(request):
         raise HTTPException(status_code=403, detail="不允許的來源")
+    await pickup_codes.check_photo(code)
     try:
         _, file_path = pickup_codes.resolve_pickup_code(request, code)
     except pickup_codes.PickupNotFound:
@@ -136,6 +140,7 @@ async def mark_photo_picked(code: str, request: Request) -> Response:
 @router.get("/api/photo/{code}/thumb", tags=["Photo Pickup"])
 async def serve_photo_thumb(code: str, request: Request) -> Response:
     """取件預覽縮圖（480px，無浮水印）：依 Accept header 回傳 WebP 或 JPEG，相容 iOS 13 等不支援 WebP 的瀏覽器。"""
+    await pickup_codes.check_photo(code)
     try:
         code, src_path = pickup_codes.resolve_pickup_code(request, code)
     except pickup_codes.PickupNotFound:

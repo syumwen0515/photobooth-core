@@ -106,7 +106,7 @@ def _pickup_records(_mfa_state, monkeypatch):
         name = pickup_codes.code_to_file.get(code)
         if name and code not in pickup_access._data.by_code:
             info = pickup_access._file_info(name)
-            pickup_access._data.add(pickup_data.new_photo(name, *(info or (None, None)), None, 0),
+            pickup_access._data.add(pickup_data.new_photo(name, info, None, 0),
                                     pickup_data.new_grant(pickup_data.new_id(), code, session_id=pickup_data.UNLIMITED))
         return locate(code)
 

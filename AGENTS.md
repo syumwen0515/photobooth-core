@@ -73,7 +73,7 @@ $env:LINE_CHANNEL_ACCESS_TOKEN="your_line_token"
 ..\python\python.exe -m uvicorn app.main:app --no-proxy-headers --host 0.0.0.0 --port 8000
 ```
 
-`start.sh` / `start.bat` 以 `PORT` 環境變數指定監聽埠（預設 8000）。回歸測試位於 `backend/tests/`，於 `backend/` 下執行 `python -m pytest -q tests`。
+`start.sh` / `start.bat` 以 `PORT` 環境變數指定監聽埠（預設 8000）。回歸測試位於 `backend/tests/`，於 `backend/` 下執行 `python -m pytest -q tests`。效能量測在 `backend/benchmarks/`，用法見該資料夾的 README。
 
 `PRODUCTION_MODE=true` 時啟動必須設定 `SECURE_COOKIES=true`、HTTPS `PUBLIC_BASE_URL` 和單一 worker；此檢查不驗證代理 TLS 或公開網路。多個 worker 與重複啟動在任何模式都會被拒絕（`storage_lock.py`、`lifecycle._require_single_worker()`）。`deploy/` 是 Linux／Windows 服務與營運範本，實際監控、告警、加密備份及定期還原演練須由營運方設定。以 CLI 備份與還原前須停止服務與照片寫入（服務執行中 CLI 還原會被拒絕；後台備份／還原會自行處理）；不自動刪照。
 
@@ -130,6 +130,7 @@ backend/app/
 ├── photo_library.py ← 照片共用流程：receive()（相機）、save_and_publish()（上傳與自拍）、publish()（取件碼 + 通知）、delete_photos()、列出檔案
 ├── photo_events.py  ← 新照片通知：同一張照片只通知後台一次
 ├── pickup_access.py ← 取件授權的目前狀態與每一種變更的寫入順序；所有取件入口都由 locate() 判斷
+├── file_times.py    ← 檔案最後一次有任何改變的時間（Linux 的 ctime、Windows 的 ChangeTime）
 ├── pickup_data.py   ← 取件授權的資料模型與「現在能不能取件」的規則（不讀寫檔案）
 ├── pickup_recovery.py ← 啟動、遺失、損壞、退版與還原時，由手上的檔案決定每筆授權的狀態（只計算）
 ├── pickup_records.py ← 受保護資料夾裡的確認紀錄與歷史取件碼
@@ -287,6 +288,9 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 
 | 日期 | 決策 | 原因 |
 |------|------|------|
+| 2026-12-29 | 照片是不是同一個檔案，除了大小與修改時間，再比對檔案系統的改變時間（`file_times.py`）；不同時在取件當下讀那一張核對內容（`pickup_access.check_now()`），平常取件不讀檔。後製仍可直接存回 `incoming/`，由 `admin` 確認 | PR 76 獨立審查 P1-01。修改時間可以由程式改回，光看它會漏掉同大小的替換。沒有改成「發布後由系統另存一份」：照片要占兩倍空間，相機與後製流程也要跟著改，要使用者核定。Windows 的資料夾清單沒有改變時間，逐張查詢太慢，背景檢查不做 |
+| 2026-12-29 | 新版寫的 `photo_codes.json` 結尾多兩個換行（`PICKUP_CODES_MARK`），授權紀錄全部不見時靠它分辨資料遺失與第一次升級 | PR 76 獨立審查 P1-02。不增加檔案，舊版的 `json.loads` 會忽略空白，仍可退版；記號和取件碼在同一個檔案，不會只剩一個 |
+| 2026-12-29 | 還原別台主機的備份，或確認紀錄不見而無法核對筆數時，歷史取件碼一律標示為不完整，寫在歷史紀錄本身 | PR 76 獨立審查 P1-03。另一台主機停用過哪些碼，這裡不可能知道 |
 | 2026-12-29 | 取件授權獨立成資料（`pickup_access.json`），照片、授權、場次各有識別碼；`photo_codes.json` 維持舊格式，只當副本。期限、撤銷與場次的欄位先建立，功能在之後的 PR | 使用者核定的方案 D，PR 1。原本只有「檔名 → 取件碼」，無法表達暫停、停用與期限；改掉舊檔格式會讓舊版拒絕啟動 |
 | 2026-12-29 | 不能證明有效就暫停：遺失、損壞、版本不一致、還原無法確認都不放寬，由 `admin` 每次再次驗證後開放。停用次數與收件政策另外記在受保護資料夾 | 使用者核定。只看 `storage/` 分不出最新與舊的副本；備份帶不走受保護資料夾，所以別台主機的備份不能自己證明有效 |
 | 2026-12-29 | 停用時先改記憶體再寫檔，開放時最後一份紀錄寫入才算數 | 使用者核定的 P1-C。任何一步中斷，重新啟動都只會比較嚴 |
@@ -496,7 +500,7 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 - 由網頁發起的帳號變更**必須**把 `Permit` 交給 `edit_accounts()`；建立登入等後續動作放在 `save(then)`。**不得**在 `web.sensitive_change()` 裡使用 `await`，**不得**在持有 `auth.revocations` 時取得帳號鎖，**不得**在事件迴圈直接呼叫會等待這個鎖的函式（登出、取消、開始設定）
 - **不得**在 API 的錯誤回應放入使用者送出的內容
 - **不得**在事件迴圈直接核對復原碼或設定授權碼 — 經 `hash_queue.run()`，並先檢查格式與錯誤次數
-- **不得**以 `photo_codes.json`、`pickup_codes.code_by_file`、檔名或取件碼決定能不能取件或是不是同一張照片，一律經 `pickup_access.locate()`；**不得**讓檔案遺失、損壞或版本不一致放寬取件，或把不明的收件政策當成不限期限
+- **不得**以 `photo_codes.json`、`pickup_codes.code_by_file`、檔名或取件碼決定能不能取件或是不是同一張照片，一律經 `pickup_access.locate()`；公開取件入口先 `await pickup_codes.check_photo()` 再 `resolve_pickup_code()`；**不得**讓檔案遺失、損壞或版本不一致放寬取件，或把不明的收件政策當成不限期限
 - 會改變照片紀錄或取件授權的工作**必須**從寫入照片檔案起就在同一個 `intake_gate.working()` 裡面做；**不得**在事件迴圈直接寫授權檔。開放取件**不得**改為 10 分鐘內免重複，**不得**丟棄歷史取件碼
 - **不得**在取件碼或照片端點跳過速率限制（`check_code_rate_limit`）
 - **不得**讓取件與版型圖片共用同一個計數，或把 `public_rate_limit` 調回單一客人的尺度 — 場地 Wi-Fi 的客人共用一個 IP；防猜碼靠 `_pickup_fail_log` 的錯誤計數

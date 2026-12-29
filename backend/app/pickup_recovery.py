@@ -16,7 +16,7 @@ from app.pickup_records import Entry, Guard, Ledger
 
 OK, MISSING, DAMAGED = "ok", "missing", "damaged"
 
-FileInfo = Callable[[str], Optional[Tuple[int, int]]]  # 檔名 → (大小, 修改時間 ns)；不存在時 None
+FileInfo = Callable[[str], pickup_data.FileInfo]  # 檔名 → 檔案目前的資訊；不存在時 None
 
 
 class CodesDamagedError(RuntimeError):
@@ -30,6 +30,7 @@ class Files(NamedTuple):
     ledger: Tuple[str, Optional[Ledger]]
     codes: Tuple[str, Dict[str, str]]
     private_dir_lost: bool = False
+    codes_marked: bool = False  # photo_codes.json 由取件授權產生過，不是舊版留下的
 
 
 class Result(NamedTuple):
@@ -50,19 +51,22 @@ def intake_terms(data: Data, now: Optional[float] = None) -> Dict[str, Any]:
     return {"session_id": policy["session_id"]}
 
 
-def received_at(name: str, info: Optional[Tuple[int, int]]) -> Optional[int]:
+def received_at(name: str, info: pickup_data.FileInfo) -> Optional[int]:
     """系統收到照片的時間：檔名開頭的毫秒時間戳；沒有改名的相機檔案用修改時間。"""
     if re.match(config.INCOMING_NAME_PATTERN, name):
         return int(name[:13]) // 1000
     return info[1] // 1_000_000_000 if info else None
 
 
-def _add(data: Data, name: str, code: Optional[str], info: Optional[Tuple[int, int]], **terms: Any) -> None:
-    data.add(pickup_data.new_photo(name, *(info or (None, None)), None, received_at(name, info)),
+def _add(data: Data, name: str, code: Optional[str], info: pickup_data.FileInfo, **terms: Any) -> None:
+    data.add(pickup_data.new_photo(name, info, None, received_at(name, info)),
              pickup_data.new_grant(pickup_data.new_id(), code, **terms))
 
 
 def _first_migration(files: Files) -> bool:
+    """能證明用過取件授權時就不是首次：任何一份紀錄、受保護資料夾曾經存在，或 photo_codes.json 由新版寫過。"""
+    if files.codes_marked:
+        return False
     guard_state, guard = files.guard
     access_state, data = files.access
     if guard is not None and guard.state == pickup_records.MIGRATING:  # 上次遷移到一半
@@ -185,9 +189,9 @@ def resolve(files: Files, file_info: FileInfo) -> Result:
     if ledger is None:
         ledger = Ledger.new(complete=False)
         notes.append("歷史取件碼紀錄遺失或損壞，已重新建立；不能保證記得所有用過的取件碼")
-    elif guard is not None and len(ledger.entries) < guard.history:
-        ledger = Ledger(ledger.key, False, ledger.entries)
-        notes.append("歷史取件碼紀錄比上次少，不能保證記得所有用過的取件碼")
+    elif ledger.complete and (guard is None or len(ledger.entries) < guard.history):
+        ledger = ledger.as_incomplete()  # 沒有確認紀錄時無從核對筆數，也可能是較早的副本
+        notes.append("歷史取件碼紀錄比上次少或無法核對，不能保證記得所有用過的取件碼")
     data = files.access[1]
     if data is None and guard is not None and guard.state == pickup_records.EMPTY:
         data = Data(guard.store_id, guard.intake)  # 照片已由管理員清空
@@ -198,6 +202,8 @@ def resolve(files: Files, file_info: FileInfo) -> Result:
         return result._replace(notes=notes + result.notes)
     else:
         data = data.copy()
+        if data.history_gap and ledger.complete:  # 也寫在歷史紀錄本身，授權檔之後遺失時才看得出來
+            ledger = ledger.as_incomplete()
         if note := _check_freshness(data, guard):
             notes.append(note)
         if changed := _apply_history(data, ledger):
@@ -248,7 +254,9 @@ def merge(current: Optional[Result], backup: Optional[Data], codes: Dict[str, st
     merged.restrictions, merged.openings = (now.restrictions + 1, now.openings) if now else (1, 0)
     merged.hold_unrecorded = pickup_data.RESTORED  # 備份裡沒有取件碼的照片
     if now:
-        merged.sessions, merged.history_gap = dict(now.sessions), now.history_gap
+        merged.sessions = dict(now.sessions)
+    # 另一台主機刪除過的取件碼不在這裡的歷史紀錄；舊格式的備份看不出來自哪一台
+    merged.history_gap = now is None or now.history_gap or backup is None or backup.history_gap or backup.store_id != now.store_id
     for item in _backup_photos(backup, codes):
         if item.file not in files:  # 備份裡沒有這張照片的檔案
             continue
@@ -273,12 +281,12 @@ def merge(current: Optional[Result], backup: Optional[Data], codes: Dict[str, st
             grant.update(issued_at=item.grant.get("issued_at"), session_id=session if session in merged.sessions else None)
         # 版本只會前進，之後才分得出哪一份比較新
         grant["version"] = 1 + max([known["version"] for known in (item.grant, held_by and now.grants[held_by]) if known], default=0)
-        photo = pickup_data.new_photo(item.file, size, None, sha256, received_at(item.file, None))
+        photo = pickup_data.new_photo(item.file, (size, None, None), sha256, received_at(item.file, None))
         if item.photo and (item.photo.get("changed") or item.photo["sha256"] not in (None, sha256)
                            or item.photo["size"] not in (None, size)):
             # 備份時檔案已經被換掉，還沒確認是不是同一位客人：仍然要逐張確認
             photo.update(size=item.photo["size"], sha256=item.photo["sha256"],
-                         changed={"at": (item.photo.get("changed") or {}).get("at") or int(time.time()), "size": size, "mtime_ns": None, "sha256": sha256})
+                         changed={"at": (item.photo.get("changed") or {}).get("at") or int(time.time()), **pickup_data.file_fields((size, None, None)), "sha256": sha256})
         merged.add(photo, grant, item.grant_id if item.grant_id not in merged.grants else None)
     if now and ledger:
         merged.to_record = list(current.entries) + _codes_left_behind(now, merged, ledger)

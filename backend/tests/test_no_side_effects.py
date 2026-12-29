@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from app import (
-    app_state, auth, backup, cloudflared_manager, config, connection_settings, event_mode, line_bot, mfa_tickets,
+    app_state, auth, backup, cloudflared_manager, config, connection_settings, event_mode, file_times, line_bot, mfa_tickets,
     ngrok_manager, photo_deletion, photo_stats, pickup_access, pickup_codes, restore_flow, site_settings, step_up, template_store, tunnels,
 )
 from app.backup_jobs import BackupJobManager
@@ -119,7 +119,9 @@ def house(admin, tmp_path, monkeypatch, request):  # noqa: F811
     route = callspec.params.get("key", ("", ""))[1] if callspec else ""
     if route == f"{config.API_ADMIN_PICKUP_ROUTE}/replacement":  # 要先有被換掉的照片
         (config.INCOMING_DIR / "a.jpg").write_bytes(b"changed")
-        os.utime(config.INCOMING_DIR / "a.jpg", ns=(int(PHOTO_REVISION.partition("-")[2]),) * 2)
+        _, modified, changed = map(int, PHOTO_REVISION.split("-"))
+        os.utime(config.INCOMING_DIR / "a.jpg", ns=(modified, modified))
+        monkeypatch.setattr(file_times, "changed_at", lambda path, info: changed)  # 改變時間不能由程式指定
         pickup_access.check_photos(lambda: False)
     elif route.startswith(config.API_ADMIN_PICKUP_ROUTE):  # 要先有暫停中的照片與不明的收件政策
         (config.MFA_SECRETS_DIR / config.PICKUP_GUARD_FILE_NAME).unlink()

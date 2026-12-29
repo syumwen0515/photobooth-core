@@ -2,6 +2,7 @@
 import json
 import os
 import shutil
+import time
 from pathlib import Path
 
 import pytest
@@ -49,6 +50,7 @@ class Shop:
     def forget_memory(self) -> None:
         pickup_access._data = pickup_data.Data()
         pickup_access._guard, pickup_access._ledger = None, pickup_records.Ledger.new(complete=False)
+        pickup_access._checked_at.clear()
         pickup_access._problem, pickup_access._unsaved, pickup_access._private_dir_lost = None, False, False
         pickup_codes.code_by_file, pickup_codes.code_to_file = {}, {}
 
@@ -97,6 +99,16 @@ class Shop:
         path.write_bytes(content)
         os.utime(path, ns=(before + 5_000_000_000, before + 5_000_000_000))
 
+    def swap_quietly(self, name: str, content: bytes) -> None:
+        """換成大小與修改時間都相同的另一個檔案：只有檔案系統的改變時間看得出來。"""
+        path = config.INCOMING_DIR / name
+        before = path.stat()
+        assert len(content) == before.st_size
+        time.sleep(0.03)  # 檔案系統的改變時間有刻度
+        path.write_bytes(content)
+        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+        assert (path.stat().st_size, path.stat().st_mtime_ns) == (before.st_size, before.st_mtime_ns)
+
     def check(self) -> bool:
         return pickup_access.check_photos(lambda: False)
 
@@ -115,7 +127,7 @@ def _usable_with_file():
     for name, code in pickup_access._data.usable():
         photo = pickup_access._data.photos[pickup_access._data.by_file[name]]
         info = pickup_access._file_info(name)
-        if info and photo["size"] == info[0] and photo["mtime_ns"] in (None, info[1]):
+        if info and (photo["size"], photo["mtime_ns"], photo["changed_ns"]) == info:
             yield code, name
 
 
@@ -150,14 +162,30 @@ class Snapshot:
                 shutil.copytree(shop.root / name, self.saved / name)
 
     def restore(self) -> None:
-        for name in ("storage", "private"):
-            shutil.rmtree(self.shop.root / name, ignore_errors=True)
-        shutil.copytree(self.saved / "storage", self.shop.root / "storage")
+        shutil.rmtree(self.shop.root / "private", ignore_errors=True)
+        self._restore_storage()
         if (self.saved / "private").exists():
             private_dir.ensure()  # Windows 的 copytree 不會帶著資料夾的權限，服務會拒絕使用
             shutil.copytree(self.saved / "private", self.shop.private, copy_function=shutil.copyfile, dirs_exist_ok=True)
             for path in self.shop.private.iterdir():
                 path.chmod(0o600)
+
+    def _restore_storage(self) -> None:
+        """沒有改變的檔案不動：重新複製會更新改變時間，正式程式會當成照片被換過。"""
+        old, now = self.saved / "storage", self.shop.root / "storage"
+        for path in sorted(now.rglob("*"), reverse=True):
+            source = old / path.relative_to(now)
+            if path.is_file() and not (source.is_file() and source.stat().st_mtime_ns == path.stat().st_mtime_ns
+                                       and source.read_bytes() == path.read_bytes()):
+                path.unlink()
+            elif path.is_dir() and not source.is_dir():
+                path.rmdir()
+        for source in sorted(old.rglob("*")):
+            path = now / source.relative_to(old)
+            if source.is_dir():
+                path.mkdir(exist_ok=True)
+            elif not path.exists():
+                shutil.copy2(source, path)
 
 
 class Writes:
@@ -179,7 +207,7 @@ class Writes:
             return real_unlink(path, missing_ok=missing_ok)
 
         monkeypatch.setattr(persistence, "atomic_write_text", text)
-        monkeypatch.setattr(pickup_codes, "atomic_write_json", lambda path, value, indent=2: text(path, json.dumps(value)))
+        monkeypatch.setattr(pickup_codes, "atomic_write_json", lambda path, value, indent=2, end="": text(path, json.dumps(value) + end))
         monkeypatch.setattr(private_dir, "replace_file", private)
         monkeypatch.setattr(Path, "unlink", unlink)
 

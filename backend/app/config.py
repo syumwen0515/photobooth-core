@@ -244,14 +244,19 @@ PHOTO_CODES_FILE = STORAGE_DIR / "photo_codes.json"
 # 取件授權（pickup_access.py）：誰能領哪一張照片。photo_codes.json 只是其中「目前可以取件」的部分，格式和舊版相同
 PICKUP_ACCESS_FILE = STORAGE_DIR / "pickup_access.json"
 PICKUP_FORMAT_VERSION = 1
+# photo_codes.json 結尾的空白，代表由取件授權產生：授權紀錄全部不見時，靠它分辨「遺失」與「第一次升級」。舊版讀取時會忽略
+PICKUP_CODES_MARK = "\n\n"
 # 下面兩個放在受保護資料夾（storage 以外，不進備份）：storage 的檔案遺失或換成舊的時才看得出來
 PICKUP_GUARD_FILE_NAME = "pickup-guard.json"
 PICKUP_LEDGER_FILE_NAME = "pickup-ledger.json"
 PICKUP_LEDGER_MAX_BYTES = 32 * 1024 * 1024  # 約 20 萬筆以上；滿了不丟棄舊紀錄，改成提醒並換用較長的取件碼
 PICKUP_LEDGER_WARN_RATIO = 0.8
+PICKUP_LEDGER_ENTRY_BYTES = 160  # 一筆最多占多少；剩下的空間比這少就算已滿
 PICKUP_CHECK_INTERVAL_SECONDS = 30    # 多久檢查一次照片檔案有沒有被換掉
 PICKUP_CHECK_BATCH_SECONDS = 20       # 一輪最多花多久計算照片內容，之後存檔並讓其他工作先進行
 PICKUP_CHECK_PAUSE_SECONDS = 0.05     # 每算完一張停一下，不占滿磁碟
+PICKUP_RECHECK_SECONDS = 5             # 有人取件時才核對的照片，同一張最快多久再讀一次
+PICKUP_RECHECK_THREADS = 2            # 同時核對幾張；多的排隊，不占用其他工作的執行緒
 PICKUP_STATUS_LIST_LIMIT = 50         # 後台一次列出幾張等待確認的照片
 INTAKE_GATE_POLL_SECONDS = 0.1        # 收件與還原、重置互相等待時的檢查間隔（intake_gate.py）
 PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "").strip()

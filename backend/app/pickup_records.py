@@ -139,6 +139,13 @@ class Ledger:
             self._text = encode_records(self.entries)[1:-1]
         return f'{head[:-1]}, "complete": {complete}, "entries": {{{self._text}}}}}'.encode("ascii")
 
+    def as_incomplete(self) -> "Ledger":
+        """舊紀錄都留著，只註明不能保證記得所有用過的取件碼。之後不會自己變回完整。"""
+        return Ledger(self.key, False, self.entries)
+
+    def full(self) -> bool:
+        return self.size + config.PICKUP_LEDGER_ENTRY_BYTES > config.PICKUP_LEDGER_MAX_BYTES
+
     def used_ratio(self) -> float:
         return self.size / config.PICKUP_LEDGER_MAX_BYTES
 

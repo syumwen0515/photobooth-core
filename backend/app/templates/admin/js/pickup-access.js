@@ -28,7 +28,8 @@
         if (status.without_code) rows.push([t('pickup.withoutCode', status.without_code), false]);
         if (status.changed) rows.push([t('pickup.changed', status.changed), true]);
         if (!status.history_complete) rows.push([t('pickup.history'), false]);
-        if (status.history_warning) rows.push([t('pickup.historyFull', Math.floor(status.history_ratio * 100)), true]);
+        if (status.history_full) rows.push([t('pickup.historyFull', status.history_count), true]);
+        else if (status.history_warning) rows.push([t('pickup.historyNearlyFull', Math.floor(status.history_ratio * 100), status.history_count), true]);
         return rows;
     }
 

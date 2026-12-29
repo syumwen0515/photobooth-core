@@ -12,13 +12,13 @@ STATUS = "**/api/admin/pickup/status"
 QUIET = {
     "problem": None, "unsaved": False, "intake": "unlimited", "held": 0, "openable": 0, "without_code": 0, "reasons": {},
     "held_files": [], "changed": 0, "changed_files": [], "unhashed": 0, "history_complete": True, "history_ratio": 0.0,
-    "history_warning": False,
+    "history_warning": False, "history_full": False, "history_count": 0,
 }
 EVERYTHING = {
     **QUIET, "unsaved": True, "intake": "unknown", "held": 12, "openable": 10, "without_code": 2,
-    "reasons": {"restored": 9, "guard-lost": 3}, "changed": 1, "history_complete": False, "history_ratio": 0.85, "history_warning": True,
+    "reasons": {"restored": 9, "guard-lost": 3}, "changed": 1, "history_complete": False, "history_ratio": 0.85, "history_warning": True, "history_count": 170000,
     "changed_files": [{"filename": "1700000000000_a-very-long-camera-file-name-that-has-to-wrap-somewhere.jpg", "at": 1700000000,
-                       "verified": False, "revision": "1-1", "state": "active"}],
+                       "verified": False, "revision": "1-1-1", "state": "active"}],
 }
 
 

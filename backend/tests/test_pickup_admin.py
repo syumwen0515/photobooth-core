@@ -156,7 +156,7 @@ def test_photo_list_shows_the_state_and_keeps_the_code_searchable(desk):
 
 @pytest.mark.parametrize("path, body", [
     ("open", {"token": "x"}), ("intake", {"policy": "unlimited"}),
-    ("replacement", {"filename": name_of(4), "revision": "1-1", "same": True}),
+    ("replacement", {"filename": name_of(4), "revision": "1-1-1", "same": True}),
 ])
 def test_staff_cannot_confirm_anything(desk, staff, path, body):  # noqa: F811
     before = desk.access()

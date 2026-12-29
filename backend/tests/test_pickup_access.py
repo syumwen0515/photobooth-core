@@ -108,7 +108,7 @@ def test_first_migration_interrupted_at_every_write(shop, writes):  # noqa: F811
 
     before = Snapshot(shop)
     points, order = _crash_points(shop, writes, shop.restart)
-    assert order == [GUARD, LEDGER, ACCESS, GUARD]  # 遷移中 → 歷史碼 → 授權檔 → 完成
+    assert order == [GUARD, LEDGER, ACCESS, GUARD, CODES]  # 遷移中 → 歷史碼 → 授權檔 → 完成 → 註明取件碼檔案由新版產生
     for point in points:
         before.restore()
         shutil.rmtree(shop.private, ignore_errors=True)

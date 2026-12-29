@@ -26,6 +26,8 @@ LATE = "late"                      # 超過取件期限才收到
 UNCONFIRMED = "unconfirmed"        # 開放到一半中斷
 HISTORY = "history"                # 歷史碼紀錄顯示這個取件碼已經結束
 
+FileInfo = Optional[Tuple[int, int, int]]  # (大小, 修改時間 ns, 改變時間)，改變時間見 file_times.py；檔案不存在時 None
+
 UNLIMITED = "unlimited"
 UNLIMITED_POLICY: Dict[str, Any] = {"session_id": UNLIMITED, "until": None}
 
@@ -34,8 +36,13 @@ def new_id() -> str:
     return secrets.token_hex(8)
 
 
-def new_photo(file: str, size: Optional[int], mtime_ns: Optional[int], sha256: Optional[str], received_at: Optional[int]) -> Dict[str, Any]:
-    return {"file": file, "size": size, "mtime_ns": mtime_ns, "sha256": sha256, "received_at": received_at}
+def new_photo(file: str, info: FileInfo, sha256: Optional[str], received_at: Optional[int]) -> Dict[str, Any]:
+    return {"file": file, **file_fields(info), "sha256": sha256, "received_at": received_at}
+
+
+def file_fields(info: FileInfo) -> Dict[str, Optional[int]]:
+    size, mtime_ns, changed_ns = info or (None, None, None)
+    return {"size": size, "mtime_ns": mtime_ns, "changed_ns": changed_ns}
 
 
 def new_grant(photo_id: str, code: Optional[str], *, session_id: Optional[str], state: str = ACTIVE, reason: Optional[str] = None,
@@ -213,10 +220,12 @@ class Data:
                 raise ValueError("場次期限不正確")
         for photo in (*self.photos.values(), *self.undo.values()):
             if not isinstance(photo["file"], str) or not all(photo[key] is None or type(photo[key]) is int for key in ("size", "mtime_ns")) \
+                    or type(photo.get("changed_ns")) not in (int, type(None)) \
                     or not (photo["sha256"] is None or isinstance(photo["sha256"], str)):
                 raise ValueError("照片紀錄不正確")
             if (change := photo.get("changed")) is not None and not (
-                type(change["at"]) is int and all(change[key] is None or type(change[key]) is int for key in ("size", "mtime_ns"))
+                type(change["at"]) is int
+                and all(change.get(key) is None or type(change[key]) is int for key in ("size", "mtime_ns", "changed_ns"))
             ):
                 raise ValueError("照片變動紀錄不正確")
         for grant in self.grants.values():
