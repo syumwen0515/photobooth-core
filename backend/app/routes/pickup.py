@@ -69,6 +69,8 @@ async def photo_download_page(code: str, request: Request) -> HTMLResponse:
         # 直接給可以重新輸入的頁面，不必先按連結
         return _pickup_page(request, 404, "not-found")
     except HTTPException as exc:
+        if exc.status_code == 503:
+            return _pickup_page(request, 503, "unavailable")
         if exc.status_code != 429:
             raise
         return _pickup_page(request, 429, exc.headers[config.RATE_LIMIT_REASON_HEADER], exc.headers)

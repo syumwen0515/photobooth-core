@@ -1,7 +1,6 @@
-"""取件碼：產生、儲存、查詢，以及猜錯次數過多時的暫停。"""
+"""取件碼：產生、查詢，以及猜錯次數過多時的暫停。能不能取件由 pickup_access 判斷。"""
 
 import hashlib
-import json
 import logging
 import math
 import secrets
@@ -11,7 +10,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from fastapi import HTTPException, Request
 
-from app import app_state, config, rate_limits, request_security, scan_guard
+from app import app_state, config, pickup_access, pickup_data, rate_limits, request_security, scan_guard
 from app.persistence import atomic_write_json
 
 logger = logging.getLogger(__name__)
@@ -94,7 +93,8 @@ class PickupNotFound(Exception):
 def resolve_pickup_code(request: Request, raw_code: Any) -> Tuple[str, Path]:
     """所有公開取件入口（網頁輸入、/download、/api/photo；LINE 另計次數）共用的查詢流程。
 
-    順序：被暫停 → 429；超過每分鐘查詢次數 → 429；格式或查無 → 記一次錯誤並拋 _PickupNotFound。
+    順序：被暫停 → 429；超過每分鐘查詢次數 → 429；授權資料讀不到 → 503，不計次；
+    格式不符、查無、已停用或暫停 → 都記一次錯誤並拋 PickupNotFound，對外看不出差別。
     成功查詢不會清除錯誤紀錄，避免攻擊者夾帶自己的有效取件碼重設計數。
     """
     ip = rate_limits.rate_limit_key(request_security.get_client_ip(request))
@@ -117,66 +117,30 @@ def resolve_pickup_code(request: Request, raw_code: Any) -> Tuple[str, Path]:
             },
         )
     code = normalize_pickup_code(raw_code)
-    filename = code_to_file.get(code) if code else None
-    if filename:
-        file_path = config.INCOMING_DIR / filename
-        try:
-            file_path.resolve().relative_to(config.INCOMING_DIR.resolve())
-        except ValueError:
-            file_path = None
-        if file_path is not None and file_path.is_file():
-            return code, file_path
+    try:
+        path = pickup_access.locate(code or "")
+    except pickup_access.UnavailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    if path is not None:
+        return code, path
     _record_pickup_failure(ip, now)
     raise PickupNotFound()
 
 
-# ── 取件碼儲存（filename → code）────────────────────────────
+# ── 目前可以取件的碼 ─────────────────────────────────────────
+# pickup_access 的副本，也是 photo_codes.json 的內容（格式和舊版相同，退版時使用）。只用來查詢與顯示，不決定能不能取件。
 code_by_file: Dict[str, str] = {}   # filename → code
 code_to_file: Dict[str, str] = {}  # code → filename（反向查表）
 
 
-def load_photo_codes() -> None:
-    global code_by_file, code_to_file
-    if config.PHOTO_CODES_FILE.exists():
-        try:
-            photo_codes = json.loads(config.PHOTO_CODES_FILE.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
-            logger.error("取件碼資料無法讀取，拒絕重新指派: %s", exc)
-            raise RuntimeError("取件碼資料無法讀取，請先從備份復原") from exc
-        if (
-            not isinstance(photo_codes, dict)
-            or any(not isinstance(name, str) or not isinstance(code, str) for name, code in photo_codes.items())
-            or len(set(photo_codes.values())) != len(photo_codes)
-        ):
-            logger.error("取件碼資料格式無效，拒絕重新指派")
-            raise RuntimeError("取件碼資料格式無效，請先從備份復原")
-        code_by_file = photo_codes
-        code_to_file = {code: name for name, code in code_by_file.items()}
-
-
-def save_photo_codes() -> None:
-    atomic_write_json(config.PHOTO_CODES_FILE, code_by_file, indent=None)
-
-
-def _unused_code() -> str:
-    for length in (6,) * 20 + (8,) * 20:
-        code = _generate_code(length)
-        if code not in code_to_file:
-            return code
-    raise RuntimeError("無法產生唯一取件碼")
-
-
-def assign_codes(filenames: Iterable[str]) -> None:
-    """為還沒有取件碼的照片指派取件碼，全部只寫入一次；寫入失敗時一個都不保留。"""
-    added: Dict[str, str] = {}
+def _follow_access(removed: Iterable[str], added: Dict[str, str]) -> None:
+    """授權變更後更新副本。新增的寫不進去時不保留；移除的一律移除。"""
+    for filename in removed:
+        code_to_file.pop(code_by_file.pop(filename, None), None)
+    code_by_file.update(added)
+    code_to_file.update({code: filename for filename, code in added.items()})
     try:
-        for filename in filenames:
-            if filename not in code_by_file:
-                code = _unused_code()
-                added[filename] = code_by_file[filename] = code
-                code_to_file[code] = filename
-        if added:
-            save_photo_codes()
+        save_photo_codes()
     except Exception:
         for filename, code in added.items():
             code_by_file.pop(filename, None)
@@ -184,18 +148,59 @@ def assign_codes(filenames: Iterable[str]) -> None:
         raise
 
 
+pickup_access.on_change(_follow_access)
+
+
+def load_photo_codes() -> None:
+    """載入取件授權，並讓副本跟上。首次由舊版升級而 photo_codes.json 損壞時拋出 RuntimeError，不重新指派。"""
+    global code_by_file, code_to_file
+    saved = pickup_access.load()
+    code_by_file = pickup_access.usable_codes()
+    code_to_file = {code: name for name, code in code_by_file.items()}
+    if pickup_access.problem() is None and saved != code_by_file and (code_by_file or saved or config.PHOTO_CODES_FILE.exists()):
+        try:
+            save_photo_codes()
+        except OSError as exc:
+            logger.error("✗ photo_codes.json 無法更新：%s", exc)
+
+
+def save_photo_codes() -> None:
+    atomic_write_json(config.PHOTO_CODES_FILE, code_by_file, indent=None)
+
+
+def _unused_code(data: pickup_data.Data) -> str:
+    """沒有用過的取件碼。歷史紀錄不完整時只發 8 碼：以前絕大多數是 6 碼，不會重複。"""
+    lengths = (6,) * 20 + (8,) * 20 if pickup_access.history_complete() else (8,) * 40
+    for length in lengths:
+        code = _generate_code(length)
+        if code not in data.by_code and code not in code_to_file and not pickup_access.code_used(code):
+            return code
+    raise RuntimeError("無法產生唯一取件碼")
+
+
+def assign_codes(filenames: Iterable[str], *, existing: bool = False) -> None:
+    """為還沒有取件碼的照片指派取件碼，全部只寫入一次；寫入失敗時一個都不保留。existing 見 pickup_access.issue()。"""
+    pickup_access.issue([name for name in filenames if name not in code_by_file], _unused_code, existing=existing)
+
+
+def issue_code(filename: str) -> pickup_access.Issued:
+    """收到一張照片：建立取件授權並記下內容雜湊。會讀檔與寫檔，不可在事件迴圈裡直接呼叫。"""
+    return pickup_access.issue([filename], _unused_code, with_hash=True)[filename]
+
+
 def assign_code(filename: str) -> str:
-    assign_codes([filename])
-    return code_by_file[filename]
+    return code_by_file.get(filename) or issue_code(filename).code
 
 
 def lookup_code(code: str) -> Optional[str]:
-    """LINE Bot 用：code 必須是 normalize_pickup_code() 整理過的取件碼。"""
-    return code_to_file.get(code)
+    """LINE Bot 用，和網頁取件相同的判斷；code 必須是 normalize_pickup_code() 整理過的取件碼。"""
+    path = pickup_access.locate(code)
+    return path.name if path else None
 
 
-def forget_code(filename: str) -> None:
-    """照片已經不在：取件碼失效（呼叫端負責 save_photo_codes()）。"""
-    code = code_by_file.pop(filename, None)
-    if code:
-        code_to_file.pop(code, None)
+def forget_codes(filenames: Iterable[str], reason: str = pickup_access.DELETED) -> None:
+    """照片已經不在：取件碼失效，不再發給其他照片。會寫檔，不可在事件迴圈裡直接呼叫。"""
+    names = list(filenames)
+    pickup_access.end(names, reason)
+    for filename in names:  # 讀不到授權資料時也不再顯示
+        code_to_file.pop(code_by_file.pop(filename, None), None)

@@ -10,8 +10,8 @@ from typing import Any, Dict, List, Optional, Tuple
 from fastapi import Request
 
 from app import (
-    app_state, auth, backup, cloudflared_manager, config, connection_settings, errors, lifecycle, mfa_limits, mfa_tickets,
-    ngrok_manager, ngrok_policy, persistence, photo_library, photo_stats, pickup_codes, realtime, request_security,
+    app_state, auth, backup, cloudflared_manager, config, connection_settings, errors, intake_gate, lifecycle, mfa_limits, mfa_tickets,
+    ngrok_manager, ngrok_policy, persistence, photo_library, photo_stats, pickup_access, pickup_codes, realtime, request_security,
     settings_files, site_settings, template_store, thumbnails, tunnels,
 )
 from app.runtime_settings import SettingsValidationError
@@ -33,6 +33,14 @@ async def _wait_for_requests() -> None:
             f"等了 {config.BACKUP_RESTORE_DRAIN_SECONDS} 秒，還有 {app_state.inflight_requests} 個操作沒有完成"
             "（例如照片上傳或自拍合成），已取消還原。請稍後再按一次「確認還原」"
         )
+
+
+async def _wait_for_intake() -> None:
+    """等進行中的相機收件、發布與取件授權變更結束；它們的寫檔在執行緒裡，不算在請求裡。"""
+    if not await intake_gate.drained(config.BACKUP_RESTORE_DRAIN_SECONDS):
+        raise RestoreNotStartedError("還有照片正在收件或處理，已取消還原。請稍後再按一次「確認還原」")
+    if not await asyncio.get_running_loop().run_in_executor(None, pickup_access.retry_save):
+        raise RestoreNotStartedError("有停用的取件碼還沒有保存到磁碟，已取消還原。請先檢查磁碟空間")
 
 
 async def _wait_for_thumbnails() -> None:
@@ -76,8 +84,6 @@ def _reload_state_after_restore() -> List[str]:
     app_state.runtime_settings.load(strict=True)
     app_state.apply_runtime_settings()
     app_state.runtime_settings.save_record()
-    pickup_codes.code_by_file.clear()
-    pickup_codes.code_to_file.clear()
     pickup_codes.load_photo_codes()
     photo_library.take_in_existing()
     try:
@@ -170,6 +176,7 @@ async def run_restore(pending, encryption_key: bytes, username: str, request: Op
         watcher_stopped = True
         await loop.run_in_executor(None, lifecycle.stop_incoming_watcher)
         await _wait_for_thumbnails()
+        await _wait_for_intake()
         previous_access = _current_access_settings()
         previous_ngrok = (connection_settings.load_ngrok_domain(), connection_settings.load_ngrok_token())
         previous_cloudflare = connection_settings.cloudflare_settings()

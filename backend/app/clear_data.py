@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Callable, List, Tuple
 
 from app import (
-    account_lock, auth, backup, config, leftover_process, mfa_accounts, persistence, private_dir, settings_record, storage_lock,
+    account_lock, auth, backup, config, leftover_process, mfa_accounts, persistence, pickup_access, private_dir, settings_record, storage_lock,
 )
 
 CLEARED, FAILED, CANCELLED = 0, 1, 3  # first_run_setup.bat 依結束代碼顯示結果
@@ -29,7 +29,7 @@ _GROUPS: Tuple[Tuple[str, Tuple[Path, ...], Tuple[Path, ...]], ...] = (
         config.TUNNEL_STATE_LEGACY_FILE, config.NGROK_CONFIG_FILE, config.CLOUDFLARE_CONFIG_FILE, config.LINE_CONFIG_FILE,
         config.NGROK_TRAFFIC_POLICY_FILE,
     ), ()),
-    ("所有照片、縮圖與取件碼", (config.GALLERY_HIDDEN_FILE, config.PHOTO_STATS_FILE), (config.INCOMING_DIR, config.THUMB_DIR)),
+    ("所有照片、縮圖與取件碼", (config.PICKUP_ACCESS_FILE, config.GALLERY_HIDDEN_FILE, config.PHOTO_STATS_FILE), (config.INCOMING_DIR, config.THUMB_DIR)),
     ("首頁底圖、網站圖示、首頁文字、公告與相簿設定", (
         config.FAVICON_FILE, config.INDEX_TEXT_FILE, config.ANNOUNCEMENT_CONFIG_FILE, config.GALLERY_CONFIG_FILE,
     ), (config.BG_DIR,)),
@@ -117,6 +117,7 @@ def _delete_all() -> List[str]:
             return False
 
     attempt("對外通道的啟動授權", _cancel_tunnel_approval)
+    attempt("歷史取件碼紀錄", pickup_access.forget_everything)  # 刪除照片之前先記下，之後不會再發給別人
     for _, files, folders in _GROUPS:
         for folder in folders:
             found: List[Path] = []

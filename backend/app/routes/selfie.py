@@ -156,6 +156,9 @@ async def customer_composite(
         raise HTTPException(status_code=400, detail="照片格式不支援或尺寸過大")
     except FileNotFoundError:  # 合成途中模板剛好被刪除
         raise HTTPException(status_code=404, detail="找不到模板")
-    code, _ = await photo_library.publish(filename, source="selfie", template=tpl)
+    try:
+        code, _ = await photo_library.publish(filename, source="selfie", template=tpl)
+    except photo_library.PhotoGoneError:
+        raise HTTPException(status_code=503, detail=config.PICKUP_UNAVAILABLE_DETAIL)
     logger.info(f"✓ 客戶自拍合成: {filename}")
     return {"code": code, "download_url": f"/download/{code}"}

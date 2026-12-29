@@ -17,7 +17,10 @@ os.environ["MFA_SECRETS_DIR"] = str(_test_root / "secrets")
 # 測試比對的是原始碼；送給瀏覽器的壓縮版由 test_page_minify.py 與 e2e/ 檢查
 os.environ["RELOAD_ADMIN_HTML"] = "true"
 
-from app import auth, config, master_key, mfa_limits, mfa_tickets, photo_stats  # noqa: E402
+from app import (  # noqa: E402
+    auth, config, master_key, mfa_limits, mfa_tickets, photo_stats, pickup_access, pickup_codes, pickup_data,
+    pickup_records,
+)
 
 config.create_storage_dirs()  # 正式環境由服務啟動時建立；多數測試不經過完整的啟動
 
@@ -77,3 +80,35 @@ def _sessions_have_accounts(tmp_path, monkeypatch):
         return create_session(identity, **options)
 
     monkeypatch.setattr(auth, "create_session", with_account)
+
+
+@pytest.fixture(autouse=True)
+def _pickup_records(_mfa_state, monkeypatch):
+    """每個測試從沒有取件授權的狀態開始。
+
+    許多測試直接把取件碼放進 pickup_codes 的查表，代表「這張照片有正常的取件碼」。正式程式不採信查表，只看授權資料，
+    所以這裡替那些碼補上授權；正式程式的判斷不因此放寬，沒有授權的碼由 test_pickup_access.py 直接檢查。
+    """
+    def remove_files():
+        for path in (config.PICKUP_ACCESS_FILE, *(config.MFA_SECRETS_DIR / name for name in (
+                config.PICKUP_GUARD_FILE_NAME, config.PICKUP_LEDGER_FILE_NAME))):
+            path.unlink(missing_ok=True)
+
+    remove_files()
+    for name, value in (("_data", pickup_data.Data(intake=dict(pickup_data.UNLIMITED_POLICY))), ("_guard", None),
+                        ("_ledger", pickup_records.Ledger.new(complete=True)), ("_problem", None), ("_unsaved", False),
+                        ("_private_dir_lost", False)):
+        monkeypatch.setattr(pickup_access, name, value)
+    locate = pickup_access.locate
+
+    def with_grant(code):
+        name = pickup_codes.code_to_file.get(code)
+        if name and code not in pickup_access._data.by_code:
+            info = pickup_access._file_info(name)
+            pickup_access._data.add(pickup_data.new_photo(name, *(info or (None, None)), None, 0),
+                                    pickup_data.new_grant(pickup_data.new_id(), code, session_id=pickup_data.UNLIMITED))
+        return locate(code)
+
+    monkeypatch.setattr(pickup_access, "locate", with_grant)
+    yield
+    remove_files()

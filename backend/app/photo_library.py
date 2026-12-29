@@ -10,13 +10,20 @@ import re
 import stat
 import time
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
-from app import config, errors, photo_metadata, photo_stats, pickup_codes, realtime, site_settings, thumbnails
+from app import (
+    config, errors, intake_gate, photo_metadata, photo_stats, pickup_access, pickup_codes, realtime, site_settings, thumbnails,
+)
 
 logger = logging.getLogger(__name__)
 
 gallery_list_cache: List[Any] = []  # [monotonic 時間, 檔名列表]；空 list 表示無快取
+_publishing: Set["asyncio.Task[Any]"] = set()  # 保留參照，執行到一半不會被回收
+
+
+class PhotoGoneError(RuntimeError):
+    """等待還原或重置的期間，照片已經被清除。"""
 
 
 def scan_incoming_names() -> List[str]:
@@ -76,14 +83,23 @@ def new_photo_path(original_name: str) -> Path:
     return path
 
 
+def _has_code(filename: str) -> bool:
+    return pickup_access.has_photo(filename) or filename in pickup_codes.code_by_file
+
+
 def _rename_to_unique(filename: str) -> str:
     target = new_photo_path(filename)
     (config.INCOMING_DIR / filename).rename(target)
-    if filename in pickup_codes.code_by_file:
-        # 相機重複使用舊檔名，舊照片已被蓋掉：舊取件碼不能領到新客人的照片
-        logger.warning("相機重複使用檔名，舊照片已被取代，原取件碼失效: %s", filename)
-        _forget([filename])
     return target.name
+
+
+def _forget_replaced(filename: str) -> None:
+    """相機重複使用舊檔名，舊照片已被蓋掉：舊取件碼不能領到新客人的照片。會寫檔。"""
+    logger.warning("相機重複使用檔名，舊照片已被取代，原取件碼失效: %s", filename)
+    try:
+        pickup_codes.forget_codes([filename], pickup_access.REPLACED)
+    except pickup_access.NotSavedError as exc:  # 已經停用；新照片仍要繼續收件，背景會再保存
+        logger.error("✗ %s", exc)
 
 
 async def take_in(filename: str) -> Optional[str]:
@@ -98,11 +114,16 @@ async def take_in(filename: str) -> Optional[str]:
         if attempt:
             await asyncio.sleep(config.INCOMING_RENAME_RETRY_SECONDS)
         try:
-            return _rename_to_unique(filename)
+            renamed = _rename_to_unique(filename)
         except FileNotFoundError:
             return None
         except OSError as exc:
             error = exc
+            continue
+        if _has_code(filename):
+            await asyncio.get_running_loop().run_in_executor(None, _forget_replaced, filename)
+            _forget([filename])
+        return renamed
     logger.warning("照片無法改名，沿用相機檔名: %s（%s）", filename, error)
     return filename
 
@@ -138,7 +159,7 @@ def take_in_existing() -> None:
     try:
         names = []
         for name in scan_incoming_names():
-            if name in pickup_codes.code_by_file:
+            if _has_code(name):
                 continue
             if not is_system_name(name):
                 try:
@@ -146,8 +167,8 @@ def take_in_existing() -> None:
                 except OSError as exc:
                     logger.warning("照片無法改名，沿用相機檔名: %s（%s）", name, exc)
             names.append(name)
-        if names:
-            pickup_codes.assign_codes(names)
+        pickup_codes.assign_codes(names, existing=True)
+        if names and pickup_access.problem() is None:  # 讀不到授權資料時先不發碼，修好後重新啟動再補
             photo_stats.record_captures(names, "camera")
             logger.info(f"✓ 已為 {len(names)} 張現有照片補發取件碼")
     except Exception as e:
@@ -161,13 +182,26 @@ async def announce_unsupported(filename: str) -> None:
 
 async def publish(
     filename: str, source: str = "camera", template: Optional[Dict[str, Any]] = None,
-) -> Tuple[str, bool]:
-    """指派取件碼、計入統計並通知後台；回傳 (取件碼, 這次是否真的通知)。同一張照片重複呼叫不會重複計算。"""
-    is_new = filename not in pickup_codes.code_by_file
-    code = pickup_codes.assign_code(filename)
-    if is_new:
-        photo_stats.record_capture(filename, source, template)
-    return code, await realtime.photo_announcer.announce(filename, code)
+) -> Tuple[Optional[str], bool]:
+    """建立取件授權、計入統計並通知後台；回傳 (取件碼, 這次是否真的通知)。同一張照片重複呼叫不會重複計算。
+
+    照片已經存檔，所以取件碼暫時發不出來（授權資料讀不到）時是 None，取件被暫停時仍有取件碼。
+    呼叫的請求中途取消也會做完，取件碼與統計才會一致。
+    """
+    task = asyncio.get_running_loop().create_task(_publish(filename, source, template))
+    _publishing.add(task)
+    task.add_done_callback(_publishing.discard)
+    return await asyncio.shield(task)
+
+
+async def _publish(filename: str, source: str, template: Optional[Dict[str, Any]]) -> Tuple[Optional[str], bool]:
+    async with intake_gate.working() as waited:
+        if waited and not (config.INCOMING_DIR / filename).exists():
+            raise PhotoGoneError(f"照片已經被清除: {filename}")
+        issued = await asyncio.get_running_loop().run_in_executor(None, pickup_codes.issue_code, filename)
+        if issued.created:
+            photo_stats.record_capture(filename, source, template)
+    return issued.code, await realtime.photo_announcer.announce(filename, issued.code)
 
 
 def _delete_thumbs(filename: str) -> None:
@@ -185,20 +219,28 @@ def _forget(filenames: List[str]) -> None:
 
 
 def forget_records(filenames: List[str]) -> None:
-    """縮圖以外的紀錄。這些資料由事件迴圈獨自修改，不可在執行緒裡呼叫。"""
+    """縮圖以外的紀錄。這些資料由事件迴圈獨自修改，不可在執行緒裡呼叫。
+
+    取件碼要寫檔：服務執行中先在執行緒裡呼叫 pickup_codes.forget_codes()，這裡就不必再寫一次。
+    """
     for name in filenames:
         realtime.photo_announcer.forget(name)
-        pickup_codes.forget_code(name)
     gallery_list_cache.clear()
     if filenames:
-        pickup_codes.save_photo_codes()
+        pickup_codes.forget_codes(filenames)
         photo_stats.forget(filenames)
         site_settings.forget_gallery_hidden(filenames)
 
 
+def missing_photos() -> List[str]:
+    """有取件碼或授權紀錄，但檔案已經不在的照片。"""
+    names = pickup_access.known_files() | set(pickup_codes.code_by_file)
+    return [name for name in names if not (config.INCOMING_DIR / name).exists()]
+
+
 def forget_missing() -> None:
     """清掉檔案已經不在的取件碼。"""
-    _forget([name for name in pickup_codes.code_by_file if not (config.INCOMING_DIR / name).exists()])
+    _forget(missing_photos())
 
 
 def delete_photos(paths: Iterable[Path], *, forget: bool = True) -> Tuple[List[str], List[str]]:

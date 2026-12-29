@@ -12,7 +12,7 @@ from fastapi import APIRouter, Cookie, Depends, File, HTTPException, Query, Requ
 from fastapi.responses import Response
 
 from app import (
-    app_state, auth, config, errors, photo_deletion, photo_library, photo_metadata, pickup_codes, realtime, request_security, schemas,
+    app_state, auth, config, errors, photo_deletion, photo_library, photo_metadata, pickup_access, pickup_codes, realtime, request_security, schemas,
     site_settings, step_up, storage_jobs, thumbnails, web,
 )
 
@@ -28,10 +28,16 @@ def _filter_incoming_names(names: List[str], query: str) -> List[str]:
     code_needle = re.sub(r"[\s\-]", "", needle).upper()
     result = []
     for name in names:
-        code = pickup_codes.code_by_file.get(name) or ""
+        code = _pickup(name)["code"] or ""
         if (code_needle and code_needle in code) or needle in name.lower():
             result.append(name)
     return result
+
+
+def _pickup(filename: str) -> Dict[str, Optional[str]]:
+    """照片卡片上的取件碼與取件狀態。暫停中也顯示取件碼，現場人員才能確認客人拿的是哪一張。"""
+    code, state = pickup_access.photo_state(filename)
+    return {"code": code or pickup_codes.code_by_file.get(filename), "pickup": state}
 
 
 def _photo_path(filename: str) -> Path:
@@ -76,7 +82,7 @@ async def list_incoming(
         logger.exception("公開相簿隱藏清單無法讀取")
         hidden = frozenset()  # 照片管理仍要能用；公開相簿則會停止提供
     photos = [
-        {"filename": n, "code": pickup_codes.code_by_file.get(n), "gallery_hidden": n in hidden}
+        {"filename": n, **_pickup(n), "gallery_hidden": n in hidden}
         for n in matched[start:start + page_size]
     ]
     return {
@@ -251,9 +257,12 @@ async def upload_incoming(
     except Exception as e:
         logger.exception("照片儲存失敗")
         raise HTTPException(status_code=500, detail=f"儲存失敗: {errors.public_error(e)}")
-    code, _ = await photo_library.publish(safe_name, source="upload")
+    try:
+        await photo_library.publish(safe_name, source="upload")
+    except photo_library.PhotoGoneError:
+        raise HTTPException(status_code=409, detail="上傳期間系統剛好重置，照片已被清除，請重新上傳")
     logger.info(f"✓ 管理員上傳照片: {safe_name}")
-    return {"filename": safe_name, "code": code}
+    return {"filename": safe_name, **_pickup(safe_name)}
 
 
 @router.post(f"{config.API_ADMIN_PREFIX}/open-incoming-folder", tags=["Incoming"])

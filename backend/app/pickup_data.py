@@ -1,0 +1,226 @@
+"""取件授權的資料模型：照片、授權與場次各有永久識別碼，以及「這筆授權現在能不能取件」的規則。
+
+這裡只有資料與規則，不讀寫檔案。Data 建立之後就不再修改：要改時先 copy()，寫入成功才換上，
+所以事件迴圈隨時可以直接讀取，不必等待正在寫檔的執行緒。
+"""
+
+import json
+import secrets
+import time
+from typing import Any, Dict, Iterator, List, Optional, Tuple
+
+from app import config
+from app.pickup_records import Entry, Policy, encode_records, is_count, valid_policy
+
+ACTIVE, HELD, REVOKED, EXPIRED = "active", "held", "revoked", "expired"
+_STATES = frozenset((ACTIVE, HELD, REVOKED, EXPIRED))
+
+# 暫停的原因（後台的說明文字在 i18n.js 的 pickup.reason.*）
+DATA_LOST = "data-lost"            # 授權檔遺失或損壞後重建
+STALE = "stale"                    # 授權檔是舊的副本，或屬於另一份資料
+GUARD_LOST = "guard-lost"          # 受保護資料夾的紀錄不見了，無法確認授權檔是不是最新
+RESTORED = "restored"              # 還原備份時無法確認
+DOWNGRADE = "downgrade"            # 舊版程式發出的取件碼，無法確認照片來源
+INTAKE_UNKNOWN = "intake-unknown"  # 收到照片時無法確認收件政策
+LATE = "late"                      # 超過取件期限才收到
+UNCONFIRMED = "unconfirmed"        # 開放到一半中斷
+HISTORY = "history"                # 歷史碼紀錄顯示這個取件碼已經結束
+
+UNLIMITED = "unlimited"
+UNLIMITED_POLICY: Dict[str, Any] = {"session_id": UNLIMITED, "until": None}
+
+
+class NewerFormatError(RuntimeError):
+    """由較新的版本寫入：不可當成損壞重建，也不可覆寫。"""
+
+
+def new_id() -> str:
+    return secrets.token_hex(8)
+
+
+def new_photo(file: str, size: Optional[int], mtime_ns: Optional[int], sha256: Optional[str], received_at: Optional[int]) -> Dict[str, Any]:
+    return {"file": file, "size": size, "mtime_ns": mtime_ns, "sha256": sha256, "received_at": received_at}
+
+
+def new_grant(photo_id: str, code: Optional[str], *, session_id: Optional[str], state: str = ACTIVE, reason: Optional[str] = None,
+              until: Optional[int] = None, issued_at: Optional[int] = None) -> Dict[str, Any]:
+    return {"photo_id": photo_id, "session_id": session_id, "code": code, "state": state, "until": until, "issued_at": issued_at,
+            "revoked_at": None, "reason": reason, "replaces": None, "version": 1}
+
+
+def _sessions() -> Dict[str, Any]:
+    return {UNLIMITED: {"until": None, "version": 1}}
+
+
+class Data:
+    """一份完整的授權資料。by_file、by_code、grant_of 是由紀錄推出來的索引，不寫入檔案。"""
+
+    __slots__ = ("store_id", "restrictions", "openings", "opening", "intake", "sessions", "photos", "grants", "saved_at",
+                 "hold_unrecorded", "history_gap", "to_record", "by_file", "by_code", "grant_of")
+
+    def __init__(self, store_id: Optional[str] = None, intake: Policy = None) -> None:
+        self.store_id = store_id or new_id()
+        self.restrictions = 0
+        self.openings = 0
+        self.opening: List[str] = []         # 最近一次開放的授權；確認紀錄的次數跟上之前都不算數
+        self.intake = intake
+        self.sessions = _sessions()
+        self.photos: Dict[str, Dict[str, Any]] = {}
+        self.grants: Dict[str, Dict[str, Any]] = {}
+        self.saved_at = 0
+        self.hold_unrecorded: Optional[str] = None  # 剛重建或還原：資料夾裡還沒有紀錄的照片以這個原因暫停
+        self.history_gap = False             # 有取件碼沒能記入歷史
+        self.to_record: List[Entry] = []     # 還原後才能記入歷史的碼
+        self.by_file: Dict[str, str] = {}
+        self.by_code: Dict[str, str] = {}
+        self.grant_of: Dict[str, str] = {}
+
+    def copy(self) -> "Data":
+        other = Data.__new__(Data)
+        for name in Data.__slots__:
+            value = getattr(self, name)
+            setattr(other, name, value.copy() if isinstance(value, (dict, list)) else value)
+        return other
+
+    # ── 修改（只對 copy() 出來的資料使用）────────────────────
+
+    def add(self, photo: Dict[str, Any], grant: Dict[str, Any], grant_id: Optional[str] = None) -> str:
+        photo_id, grant_id = grant["photo_id"], grant_id or new_id()
+        self.photos[photo_id], self.by_file[photo["file"]] = photo, photo_id
+        self.grants[grant_id], self.grant_of[photo_id] = grant, grant_id
+        if grant["code"]:
+            self.by_code[grant["code"]] = grant_id
+        return grant_id
+
+    def change_photo(self, photo_id: str, **changes: Any) -> None:
+        self.photos[photo_id] = {**self.photos[photo_id], **changes}
+
+    def change_grant(self, grant_id: str, **changes: Any) -> None:
+        old = self.grants[grant_id]
+        if "code" in changes and old["code"] and changes["code"] != old["code"]:
+            self.by_code.pop(old["code"], None)
+        self.grants[grant_id] = {**old, **changes, "version": old["version"] + 1}
+
+    def hold(self, grant_id: str, reason: str) -> bool:
+        """暫停有效的授權；已撤銷、過期或原本就暫停的不變。"""
+        if self.grants[grant_id]["state"] != ACTIVE:
+            return False
+        self.change_grant(grant_id, state=HELD, reason=reason)
+        return True
+
+    def hold_all(self, reason: str) -> None:
+        for grant_id in list(self.grants):
+            self.hold(grant_id, reason)
+
+    def revoke(self, grant_id: str, reason: str) -> None:
+        self.change_grant(grant_id, state=REVOKED, code=None, reason=reason, revoked_at=int(time.time()))
+
+    def drop_photos(self, photo_ids: List[str]) -> None:
+        """一次移除多張：逐張尋找它的授權會隨張數變成平方時間。"""
+        gone = set(photo_ids)
+        for photo_id in gone:
+            photo = self.photos.pop(photo_id)
+            if self.by_file.get(photo["file"]) == photo_id:
+                del self.by_file[photo["file"]]
+            self.grant_of.pop(photo_id, None)
+        for grant_id in [grant_id for grant_id, grant in self.grants.items() if grant["photo_id"] in gone]:
+            self._drop_grant(grant_id)
+
+    def _drop_grant(self, grant_id: str) -> None:
+        code = self.grants.pop(grant_id)["code"]
+        if code and self.by_code.get(code) == grant_id:
+            del self.by_code[code]
+
+    # ── 查詢 ───────────────────────────────────────────────
+
+    def current(self, filename: str) -> Optional[Tuple[str, str]]:
+        """檔名目前的 (photo_id, grant_id)。"""
+        photo_id = self.by_file.get(filename)
+        return None if photo_id is None else (photo_id, self.grant_of[photo_id])
+
+    def deadline(self, grant: Dict[str, Any]) -> Optional[int]:
+        """有單筆期限時只看單筆期限；否則看所屬場次。"""
+        if grant["until"] is not None:
+            return grant["until"]
+        return self.sessions[grant["session_id"]]["until"] if grant["session_id"] in self.sessions else None
+
+    def refusal(self, grant_id: str, now: float) -> Optional[str]:
+        """不能取件的原因；可以取件時回傳 None。檔案本身由 pickup_access 另外檢查。"""
+        grant = self.grants[grant_id]
+        photo = self.photos.get(grant["photo_id"])
+        if photo is None:
+            return "missing"
+        if grant["state"] != ACTIVE:  # 已撤銷、過期與暫停；不認識的狀態在讀檔時就拒絕
+            return grant["state"]
+        if photo.get("changed"):
+            return HELD
+        if grant["session_id"] not in self.sessions:
+            return HELD
+        deadline = self.deadline(grant)
+        if deadline is not None and now >= deadline:
+            return EXPIRED
+        return None
+
+    def usable(self) -> Iterator[Tuple[str, str]]:
+        """目前可以取件的 (檔名, 取件碼)，也就是 photo_codes.json 的內容。"""
+        now = time.time()
+        for code, grant_id in self.by_code.items():
+            if self.refusal(grant_id, now) is None:
+                yield self.photos[self.grants[grant_id]["photo_id"]]["file"], code
+
+    # ── 檔案格式 ───────────────────────────────────────────
+
+    def encode(self) -> str:
+        head = json.dumps({
+            "format": config.PICKUP_FORMAT_VERSION, "store_id": self.store_id, "restrictions": self.restrictions,
+            "openings": self.openings, "opening": self.opening, "intake": self.intake, "sessions": self.sessions,
+            "saved_at": self.saved_at, "hold_unrecorded": self.hold_unrecorded, "history_gap": self.history_gap,
+            "to_record": self.to_record,
+        })
+        return f'{head[:-1]}, "photos": {encode_records(self.photos)}, "grants": {encode_records(self.grants)}}}'
+
+    @classmethod
+    def decode(cls, raw: Any) -> "Data":
+        """內容不正確時拋出 ValueError、KeyError 或 TypeError；格式比這個版本新時拋出 NewerFormatError。"""
+        if type(raw["format"]) is int and raw["format"] > config.PICKUP_FORMAT_VERSION:
+            raise NewerFormatError("取件授權資料由較新的版本建立，這個版本不能使用")
+        if raw["format"] != config.PICKUP_FORMAT_VERSION:
+            raise ValueError("格式不正確")
+        data = cls(raw["store_id"], raw["intake"])
+        for name in ("restrictions", "openings", "opening", "sessions", "photos", "grants", "saved_at", "hold_unrecorded", "history_gap"):
+            setattr(data, name, raw[name])
+        data.to_record = [tuple(entry) for entry in raw["to_record"]]
+        data._check()
+        for photo_id, photo in data.photos.items():
+            if data.by_file.setdefault(photo["file"], photo_id) != photo_id:
+                raise ValueError("檔名重複")
+        for grant_id, grant in data.grants.items():
+            if grant["code"] and data.by_code.setdefault(grant["code"], grant_id) != grant_id:
+                raise ValueError("取件碼重複")
+            previous = data.grants.get(data.grant_of.get(grant["photo_id"], ""))
+            if previous is None or previous["state"] == REVOKED:
+                data.grant_of[grant["photo_id"]] = grant_id
+            elif grant["state"] != REVOKED:
+                raise ValueError("同一張照片有兩筆授權")
+        if data.grant_of.keys() != data.photos.keys():
+            raise ValueError("照片與授權對不起來")
+        return data
+
+    def _check(self) -> None:
+        if not isinstance(self.store_id, str) or not valid_policy(self.intake) \
+                or not all(map(is_count, (self.restrictions, self.openings, self.saved_at))) \
+                or not (self.hold_unrecorded is None or isinstance(self.hold_unrecorded, str)) or type(self.history_gap) is not bool \
+                or not isinstance(self.opening, list) or any(len(entry) != 4 for entry in self.to_record):
+            raise ValueError("內容不正確")
+        for session in self.sessions.values():
+            if session["until"] is not None and type(session["until"]) is not int:
+                raise ValueError("場次期限不正確")
+        for photo in self.photos.values():
+            if not isinstance(photo["file"], str) or not all(photo[key] is None or type(photo[key]) is int for key in ("size", "mtime_ns")) \
+                    or not (photo["sha256"] is None or isinstance(photo["sha256"], str)):
+                raise ValueError("照片紀錄不正確")
+        for grant in self.grants.values():
+            if grant["state"] not in _STATES or not (grant["code"] is None or isinstance(grant["code"], str)) \
+                    or not (grant["until"] is None or type(grant["until"]) is int) or type(grant["version"]) is not int \
+                    or not (grant["session_id"] is None or isinstance(grant["session_id"], str)) or "reason" not in grant:
+                raise ValueError("授權紀錄不正確")

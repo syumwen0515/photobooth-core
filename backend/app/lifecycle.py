@@ -15,8 +15,8 @@ from fastapi import FastAPI
 from uvicorn.config import Config as UvicornConfig
 
 from app import (
-    app_state, auth, backup, config, connection_settings, line_bot, master_key, mfa_accounts, mfa_limits, mfa_tickets,
-    photo_library, photo_stats, pickup_codes, rate_limits, realtime, scan_guard, settings_files, storage_lock, thumbnails,
+    app_state, auth, backup, config, connection_settings, intake_gate, line_bot, master_key, mfa_accounts, mfa_limits, mfa_tickets,
+    photo_library, photo_stats, pickup_access, pickup_codes, rate_limits, realtime, scan_guard, settings_files, storage_lock, thumbnails,
     tunnels,
 )
 from app.watcher import start_watcher
@@ -123,6 +123,21 @@ async def _tunnel_watch_task() -> None:
             logger.exception("✗ 外網通道檢查失敗")
 
 
+async def _pickup_check_task() -> None:
+    """發現被外部程式覆蓋的照片並暫停取件、補算舊照片的內容雜湊，以及重試沒有保存成功的停用。"""
+    loop = asyncio.get_running_loop()
+    more = False
+    while True:
+        await asyncio.sleep(1 if more else config.PICKUP_CHECK_INTERVAL_SECONDS)
+        try:
+            async with intake_gate.working():
+                await loop.run_in_executor(None, pickup_access.retry_save)
+                more = await loop.run_in_executor(None, pickup_access.check_photos, intake_gate.closed)
+        except Exception:  # noqa: BLE001 — 檢查失敗不可讓背景工作停止
+            more = False
+            logger.exception("✗ 照片內容檢查失敗")
+
+
 def verify_line_in_background() -> None:
     """服務啟動與還原後確認 LINE 憑證是否有效；不等結果，連不到 LINE 也不影響服務。"""
     if line_bot.is_configured():
@@ -210,11 +225,16 @@ async def _handle_watched_photo(original_name: str) -> None:
     # 系統自己寫入的照片（後台上傳、自拍合成）寫入前已經檢查過
     if not photo_library.is_system_name(original_name) and not await photo_library.wait_until_readable(original_name):
         return
-    filename = await photo_library.take_in(original_name)
+    async with intake_gate.working():  # 還原或重置期間照片留在資料夾，結束後再改名
+        filename = await photo_library.take_in(original_name)
     if filename is None:
         return
     thumbnails.schedule_prewarm(filename)
-    _, announced = await photo_library.publish(filename)
+    try:
+        _, announced = await photo_library.publish(filename)
+    except photo_library.PhotoGoneError as exc:
+        logger.warning("%s", exc)
+        return
     if announced:
         # 取件碼等於照片的下載權限，不寫進日誌
         logger.info(f"🎫 取件碼已指派: {filename}")
@@ -259,6 +279,7 @@ async def _running():
     app_state.apply_runtime_settings()
     for warning in config.ENVIRONMENT_WARNINGS:
         logger.warning("⚠ 環境變數：%s", warning)
+    pickup_access.before_private_dir()
     master_key.prepare()
     app_state.runtime_settings.save_record()  # 受保護資料夾準備好之後才能寫入
     auth.init(config.ACCOUNTS_FILE)
@@ -286,6 +307,7 @@ async def _running():
         cleanup_task, perf_task,
         loop.create_task(_backup_housekeeping_task()), loop.create_task(_system_settings_watch_task()),
         loop.create_task(_tunnel_watch_task()), loop.create_task(_session_watch_task()),
+        loop.create_task(_pickup_check_task()),
     ]
     logger.info("✓ 拍貼機服務啟動完成")
     yield

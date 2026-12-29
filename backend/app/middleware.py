@@ -13,7 +13,7 @@ from starlette.middleware.gzip import GZipMiddleware
 from starlette.routing import Match
 
 from app import (
-    app_state, auth, auth_errors, config, rate_limits, request_security, route_security, scan_guard, site_settings,
+    app_state, auth, auth_errors, config, pickup_access, rate_limits, request_security, route_security, scan_guard, site_settings,
     storage_jobs, storage_space,
 )
 from app.request_limits import RequestBodyLimitMiddleware
@@ -116,6 +116,8 @@ async def gate_customer_composite(request: Request, call_next):
             return JSONResponse({"detail": "自拍活動尚未開放"}, status_code=403)
         if not rate_limits.check_selfie_rate_limit(request_security.get_client_ip(request)):
             return JSONResponse({"detail": "請求過於頻繁，請稍後再試"}, status_code=429)
+        if not pickup_access.intake_open():  # 合成之後也領不到，先請客人找工作人員；相機與後台上傳不受影響
+            return JSONResponse({"detail": config.PICKUP_UNAVAILABLE_DETAIL, "pickup": True}, status_code=503)
         storage = storage_space.status()
         if storage["blocked"]:
             logger.warning("儲存空間不足，暫停受理自拍合成（剩餘 %s bytes）", storage["free_bytes"])
