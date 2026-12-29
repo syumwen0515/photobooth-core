@@ -10,7 +10,7 @@ import time
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from app import config
-from app.pickup_records import Entry, NewerFormatError, Policy, encode_records, is_count, valid_policy
+from app.pickup_records import Entry, Ledger, NewerFormatError, Policy, encode_records, is_count, valid_policy
 
 ACTIVE, HELD, REVOKED, EXPIRED = "active", "held", "revoked", "expired"
 _STATES = frozenset((ACTIVE, HELD, REVOKED, EXPIRED))
@@ -69,7 +69,7 @@ class Data:
     """一份完整的授權資料。by_file、by_code、grant_of 是由紀錄推出來的索引，不寫入檔案。"""
 
     __slots__ = ("store_id", "restrictions", "openings", "opening", "undo", "intake", "sessions", "photos", "grants",
-                 "hold_unrecorded", "history_gap", "to_record", "upgrade", "by_file", "by_code", "grant_of")
+                 "hold_unrecorded", "history_gap", "to_record", "record_key", "upgrade", "by_file", "by_code", "grant_of")
 
     def __init__(self, store_id: Optional[str] = None, intake: Policy = None) -> None:
         self.store_id = store_id or new_id()
@@ -84,6 +84,7 @@ class Data:
         self.hold_unrecorded: Optional[str] = None  # 剛重建或還原：資料夾裡還沒有紀錄的照片以這個原因暫停
         self.history_gap = False             # 有取件碼沒能記入歷史
         self.to_record: List[Entry] = []     # 還沒能記入歷史碼紀錄的，和授權一起保存；寫入成功才移除
+        self.record_key: Optional[str] = None  # to_record 的指紋屬於哪一份歷史紀錄（它的金鑰）；沒有待補記時不必理會
         self.upgrade: Optional[str] = None   # PENDING、CONFIRMED（剛確認，確認紀錄跟上之前不算數），或不需要確認
         self.by_file: Dict[str, str] = {}
         self.by_code: Dict[str, str] = {}
@@ -227,7 +228,7 @@ class Data:
             "format": config.PICKUP_FORMAT_VERSION, "store_id": self.store_id, "restrictions": self.restrictions,
             "openings": self.openings, "opening": self.opening, "undo": self.undo, "intake": self.intake, "sessions": self.sessions,
             "hold_unrecorded": self.hold_unrecorded, "history_gap": self.history_gap,
-            "to_record": self.to_record, "upgrade": self.upgrade,
+            "to_record": self.to_record, "record_key": self.record_key if self.to_record else None, "upgrade": self.upgrade,
         })
         return f'{head[:-1]}, "photos": {encode_records(self.photos)}, "grants": {encode_records(self.grants)}}}'
 
@@ -242,6 +243,9 @@ class Data:
         for name in ("restrictions", "openings", "opening", "undo", "sessions", "photos", "grants", "hold_unrecorded", "history_gap"):
             setattr(data, name, raw[name])
         data.to_record = [tuple(entry) for entry in raw["to_record"]]
+        data.record_key = raw.get("record_key")
+        if data.record_key is not None:
+            Ledger.from_key(data.record_key)
         data.upgrade = raw.get("upgrade")
         data._check()
         for photo_id, photo in data.photos.items():

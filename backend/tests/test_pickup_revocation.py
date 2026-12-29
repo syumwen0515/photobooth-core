@@ -4,15 +4,17 @@ import json
 import shutil
 import threading
 import time
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 
 from app import (
-    app_state, auth, backup, config, main, mfa_tickets, photo_deletion, pickup_access, pickup_codes, pickup_data, pickup_revocation, realtime,
-    site_settings, step_up,
+    app_state, auth, backup, config, main, mfa_tickets, photo_deletion, pickup_access, pickup_codes, pickup_data, pickup_records,
+    pickup_revocation, private_dir, realtime, site_settings, step_up,
 )
 from mfa_helpers import fresh_totp, grant, post
 from pickup_helpers import Crash, Snapshot, name_of, open_shown, shop, writes  # noqa: F401 — fixture 由 pytest 依名稱取用
@@ -685,6 +687,216 @@ def test_losing_the_records_keeps_revoked_codes_ended(used):
     used.restart()
     assert open_shown() == 1  # 只有 C
     assert not used.usable(used.codes[A]) and not used.usable(used.codes[B]) and used.usable(used.codes[C])
+
+
+# ── 停用的紀錄只剩一份、或分散在不同備份時 ─────────────────────
+
+def _fresh_host(shop):  # noqa: F811
+    for name in ("storage", "private"):
+        shutil.rmtree(shop.root / name)
+    config.INCOMING_DIR.mkdir(parents=True)
+
+
+def _open_all():
+    if pickup_access.status()["openable"]:
+        open_shown()
+
+
+@pytest.mark.parametrize("lost", ["damaged", "missing"])
+def test_waiting_records_survive_losing_the_history(archived, monkeypatch, lost):
+    """歷史紀錄已滿 → 停用並刪除 → 歷史紀錄又損壞或不見：授權檔裡待補記的停用仍然認得出來。"""
+    monkeypatch.setattr(config, "PICKUP_LEDGER_MAX_BYTES", pickup_access._ledger.size + 40)
+    _revoke(A)
+    (config.INCOMING_DIR / A).unlink()
+    pickup_codes.forget_codes([A])
+    path = archived.private / LEDGER
+    path.write_bytes(path.read_bytes()[:40]) if lost == "damaged" else path.unlink()
+    archived.restart()
+    assert not pickup_access.history_complete() and pickup_access.code_used(archived.codes[A])
+    _restore(archived)
+    _open_all()
+    archived.restart()
+    assert not archived.usable(archived.codes[A]) and archived.usable(archived.codes[B])
+
+
+def test_waiting_records_of_another_history_pause_pickup(archived, writes):  # noqa: F811
+    """受保護資料夾換成另一份：認不出待補記的指紋，不能當成已經補記。"""
+    writes.broken = {LEDGER}
+    _revoke(A)
+    writes.broken = set()
+    state = config.PICKUP_ACCESS_FILE.read_bytes()
+    pickup_records.write_ledger(pickup_records.Ledger.new(complete=True))
+    archived.restart()
+    assert pickup_access.status()["problem"]
+    with pytest.raises(pickup_access.UnavailableError):
+        pickup_access.locate(archived.codes[B])
+    with pytest.raises(OSError):
+        backup.restore_backup(archived.archive, config.STORAGE_DIR)
+    assert config.PICKUP_ACCESS_FILE.read_bytes() == state
+
+
+def test_first_restore_remembers_revoked_photos_that_are_not_in_the_backup(archived):
+    """全新主機先還原「已停用、照片檔案不在」的備份，再還原更早的備份：已經知道停用，就不能重新開放。"""
+    older, newer = archived.archive, archived.root / "newer.zip"
+    _revoke(A)
+    (config.INCOMING_DIR / A).unlink()
+    backup.create_backup(newer, config.STORAGE_DIR)
+    _fresh_host(archived)
+    archived.archive = newer
+    _restore(archived)
+    archived.archive = older
+    _restore(archived)
+    _open_all()
+    archived.restart()
+    assert not archived.usable(archived.codes[A]) and archived.usable(archived.codes[B])
+
+
+def test_waiting_records_inside_a_backup_are_used_on_a_new_host(archived, monkeypatch):
+    older, newer = archived.archive, archived.root / "newer.zip"
+    monkeypatch.setattr(config, "PICKUP_LEDGER_MAX_BYTES", pickup_access._ledger.size + 40)
+    _revoke(A)
+    (config.INCOMING_DIR / A).unlink()
+    pickup_codes.forget_codes([A])
+    backup.create_backup(newer, config.STORAGE_DIR)
+    _fresh_host(archived)
+    archived.archive = newer
+    _restore(archived)
+    assert pickup_access.code_used(archived.codes[A])
+    archived.archive = older
+    _restore(archived)
+    _open_all()
+    archived.restart()
+    assert not archived.usable(archived.codes[A]) and archived.usable(archived.codes[B])
+
+
+def test_code_learned_after_the_revocation_is_remembered(archived):
+    """先從備份得知已停用（沒有原本的碼），之後才從更早的備份看到那個碼：也要記下來，只有舊格式的備份不能再開放它。"""
+    older, newer = archived.archive, archived.root / "newer.zip"
+    _revoke(A)
+    backup.create_backup(newer, config.STORAGE_DIR)
+    _fresh_host(archived)
+    archived.archive = newer
+    _restore(archived)
+    archived.archive = older
+    _restore(archived)
+    for _ in range(2):
+        assert pickup_access.code_used(archived.codes[A])
+        archived.restart()
+    (config.INCOMING_DIR / A).unlink()
+    pickup_codes.forget_codes([A])
+    legacy = archived.root / "legacy.zip"
+    with zipfile.ZipFile(older) as source, zipfile.ZipFile(legacy, "w") as target:
+        for item in source.infolist():
+            content, name = source.read(item), config.PICKUP_ACCESS_FILE.name
+            if item.filename.endswith("manifest.json"):
+                manifest = json.loads(content)
+                manifest["files"].pop(name)
+                content = json.dumps(manifest).encode()
+            if item.filename != name:
+                target.writestr(item, content)
+    archived.archive = legacy
+    _restore(archived)
+    _open_all()
+    archived.restart()
+    assert not archived.usable(archived.codes[A])
+
+
+def test_startup_reads_the_waiting_records_too(archived, writes):  # noqa: F811
+    """歷史紀錄和 photo_codes.json 都寫不進去 → 刪除 → 同名檔案又出現 → 重新啟動：舊碼不能跟著回來。"""
+    content = (config.INCOMING_DIR / A).read_bytes()
+    _revoke(A)
+    ended = _reissue(A)
+    writes.broken = {LEDGER, config.PHOTO_CODES_FILE.name}
+    (config.INCOMING_DIR / A).unlink()
+    pickup_codes.forget_codes([A])
+    (config.INCOMING_DIR / A).write_bytes(content)
+    writes.broken = {LEDGER}
+    archived.restart()
+    _open_all()
+    writes.broken = set()
+    for _ in range(2):
+        archived.restart()
+        assert not archived.usable(ended) and not archived.usable(archived.codes[A]) and archived.usable(archived.codes[B])
+
+
+# ── 停用前的檔案核對、重送與無法確認的結果 ─────────────────────
+
+@pytest.mark.parametrize("error", [PermissionError(13, "Permission denied"), OSError(5, "Input/output error")])
+def test_photo_that_cannot_be_read_stops_the_whole_batch(used, monkeypatch, error):
+    targets, real = {name: _version(name) for name in (A, B)}, pickup_access._stat
+
+    def fail(path):
+        if Path(path).name == B:
+            raise error
+        return real(path)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(pickup_access, "_stat", fail)
+        with pytest.raises(pickup_access.ChangedError, match="讀不到"):
+            pickup_access.revoke(targets)
+    assert used.usable(used.codes[A]) and used.record(B)["state"] == "active"
+    (config.INCOMING_DIR / B).unlink()  # 確定已經不在的照樣可以停用
+    assert pickup_access.revoke(targets).revoked == 2
+
+
+def test_photo_deleted_between_the_checks_is_a_change_not_a_crash(used, monkeypatch):
+    targets, real = {A: _version(A), B: _version(B)}, pickup_access.check_revoke
+
+    def then_deleted(asked):
+        result = real(asked)
+        monkeypatch.setattr(pickup_access, "check_revoke", real)
+        (config.INCOMING_DIR / A).unlink()
+        pickup_codes.forget_codes([A])
+        return result
+
+    monkeypatch.setattr(pickup_access, "check_revoke", then_deleted)
+    with pytest.raises(pickup_access.ChangedError):
+        pickup_access.revoke(targets)
+    assert used.usable(used.codes[B])
+
+
+@pytest.mark.parametrize("then", ["replaced", "missing", "touched"])
+def test_repeated_reissue_is_checked_against_the_file(used, then):
+    seen = _version(A)
+    done = pickup_codes.reissue(A, seen, False)
+    assert pickup_codes.reissued(A, seen) == done
+    if then == "missing":
+        (config.INCOMING_DIR / A).unlink()
+    else:
+        used.overwrite(A, b"another photo" if then == "replaced" else (config.INCOMING_DIR / A).read_bytes())
+    if then == "touched":  # 內容相同：核對之後照樣回傳
+        assert pickup_codes.reissued(A, seen)["code"] == done["code"]
+    else:
+        with pytest.raises(pickup_access.ChangedError):
+            pickup_codes.reissued(A, seen)
+
+
+@pytest.mark.parametrize("put_back", [True, False])
+def test_unconfirmed_guard_write_is_undone_or_reported(used, writes, monkeypatch, put_back):  # noqa: F811
+    """確認紀錄已經換成新的檔案、同步卻失敗，授權檔也寫不回去：改回原本的次數；連這也做不到就明說結果無法確認。"""
+    real, failed = private_dir.replace_file, []
+
+    def replaced_then_failed(name, content, label):
+        if name == GUARD and not failed:
+            real(name, content, label)
+            failed.append(name)
+            writes.broken = {"pickup_access.json"} | (set() if put_back else {GUARD})
+            raise private_dir.PrivateDirError("同步失敗")
+        real(name, content, label)
+
+    seen = _version(A)
+    with monkeypatch.context() as patched:
+        patched.setattr(private_dir, "replace_file", replaced_then_failed)
+        with pytest.raises(pickup_access.NotSavedError, match="沒有補發" if put_back else "無法確認補發的結果"):
+            pickup_codes.reissue(A, seen, False)
+    assert not _usable_codes(used, A)
+    writes.broken = set()
+    used.restart()
+    assert not used.usable(used.codes[A])
+    assert len(_usable_codes(used, A)) == (0 if put_back else 1)
+    new = _reissue(A)
+    used.restart()
+    assert _usable_codes(used, A) == {new}
 
 
 # ── API：權限與再次驗證 ─────────────────────────────────────

@@ -238,6 +238,17 @@ def reissue(filename: str, seen: str, reopening: bool) -> Dict[str, Any]:
     return pickup_access.reissue(filename, seen, _unused_code, reopening)
 
 
+def reissued(filename: str, seen: str) -> Dict[str, Any]:
+    """同一個補發要求重送：確認那個碼現在真的能領到同一張照片，才回傳當時的結果。可能要讀檔，不可在事件迴圈裡直接呼叫。"""
+    done = pickup_access.check_reissue(filename, seen).done
+    if done and pickup_access.needs_check(done["code"]):
+        _recheck(done["code"]).result()
+    done = pickup_access.check_reissue(filename, seen).done
+    if not done or pickup_access.locate(done["code"]) is None:
+        raise pickup_access.ChangedError("已經補發過，但照片檔案或取件狀態之後又改變了。請重新整理，以照片卡片上目前的狀態為準")
+    return done
+
+
 def assign_code(filename: str) -> str:
     return code_by_file.get(filename) or issue_code(filename).code
 

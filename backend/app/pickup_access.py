@@ -180,6 +180,7 @@ def usable_codes() -> Dict[str, str]:
 def _write_access(data: Data) -> None:
     if _guard is None and data.upgrade == pickup_data.PENDING:
         _write_guard(data, pickup_records.MIGRATING)  # 只留下授權檔時，下次啟動會當成確認紀錄遺失
+    data.record_key = _ledger.encoded_key()
     persistence.atomic_write_text(config.PICKUP_ACCESS_FILE, data.encode())
     persistence.sync_dir(config.PICKUP_ACCESS_FILE.parent)
 
@@ -260,6 +261,16 @@ def _save_tighter(data: Data, entries: List[Entry], removed: Iterable[str]) -> N
         _project_or_warn(removed, {})
 
 
+def _put_back_guard() -> bool:
+    """確認紀錄寫入失敗時，檔案可能已經換成新的，只是沒有同步：寫回原本的次數，下次啟動才不會把沒有完成的開放當成完成。"""
+    try:
+        if _guard is not None:
+            pickup_records.write_guard(_guard)
+        return _guard is not None
+    except private_dir.PrivateDirError:
+        return False
+
+
 def _save_looser(data: Data, opened: List[str], reopened: List[Entry], undo: Optional[Dict[str, Dict[str, Any]]] = None) -> None:
     """opened 在確認紀錄寫入之前都不算數，所以任何一步失敗或斷電，重新啟動後仍是暫停。
 
@@ -275,18 +286,23 @@ def _save_looser(data: Data, opened: List[str], reopened: List[Entry], undo: Opt
         grants = [data.grants[grant_id] for grant_id in opened]  # 確認修正版時，已停用的照片也在裡面，沒有取件碼
         used = {_ledger.fingerprint(grant["code"]) for grant in grants if grant["code"] and grant["state"] == pickup_data.ACTIVE}
         data.to_record = [entry for entry in data.to_record if entry[0] not in used or entry[1] in pickup_records.PERMANENT]
+    not_opened = True  # 理由同 _save_reissued()
     try:
         _write_access(data)
         if reopened:
             _write_ledger(data, reopened)
+        not_opened = False
         _write_guard(data)
     except (OSError, private_dir.PrivateDirError, pickup_records.LedgerFullError) as exc:
         back = before.copy()
         back.openings, back.opening, back.undo = data.openings, [], {}
         _data = back
+        not_opened = not_opened or _put_back_guard()
         try:
             _write_access(back)
-        except OSError:
+        except OSError as failed:
+            if not not_opened:
+                raise OSError(f"沒有開放任何取件，但磁碟上的結果無法確認（{failed.strerror or failed}）；重新啟動後可能變成開放。請排除磁碟問題後再試一次") from exc
             logger.error("✗ 開放取件失敗，而且無法寫回原本的授權資料；確認紀錄沒有更新，重新啟動後仍是暫停")
         raise OSError(f"無法保存，沒有開放任何取件（{getattr(exc, 'strerror', None) or exc}）") from exc
     _data = data
@@ -304,18 +320,25 @@ def _save_reissued(before: Data, ended: Data, data: Data, entries: List[Entry], 
     ended.openings = data.openings = max(before.openings, _guard.openings if _guard else 0) + 1
     ended.opening, ended.undo, data.opening, data.undo = [], {}, [grant_id], {}
     _data = ended
+    not_issued = True  # 確認紀錄寫入失敗時，檔案可能已經換成新的，新碼就算數了
     try:
         _record_history(data, entries)
         ended.history_gap, ended.to_record = data.history_gap, data.to_record
         _write_access(data)
+        not_issued = False
         _write_guard(data)
     except (OSError, private_dir.PrivateDirError) as exc:
         reason = getattr(exc, "strerror", None) or exc
+        not_issued = not_issued or _put_back_guard()
         try:
             _write_access(ended)
+            not_issued = True
             _write_guard(ended)
         except (OSError, private_dir.PrivateDirError):
             _unsaved = True
+            if not not_issued:
+                raise NotSavedError(f"無法確認補發的結果（{reason}）。新的取件碼沒有交出，但重新啟動後可能出現在照片卡片上；"
+                                    "系統會自動再試，請排除磁碟問題後重新整理，以卡片上的狀態為準") from exc
             raise NotSavedError(f"沒有補發新的取件碼。原本的取件碼已經停用，但無法保存（{reason}）；系統會自動再試，保存之前重新啟動可能恢復") from exc
         finally:
             _project_or_warn([filename], {})
@@ -647,15 +670,30 @@ def check_revoke(targets: Dict[str, str]) -> Dict[str, str]:
     return wanted
 
 
-def _notice_replaced(names: Iterable[str]) -> None:
+def _file_seen(photo: Dict[str, Any]) -> bool:
+    """檔案和紀錄相同，或確定已經不在（照樣可以停用）。讀不到、不是一般檔案時無法確認，拒絕。"""
+    try:
+        info = _stat(_photo_path(photo))
+    except FileNotFoundError:
+        return True
+    except (OSError, ValueError) as exc:
+        raise ChangedError(f"照片檔案讀不到，無法確認是不是畫面上的那一張（{getattr(exc, 'strerror', None) or exc}）。沒有停用任何取件") from exc
+    if info is None:
+        raise ChangedError(_REVOKE_CHANGED)
+    return _unchanged(photo.get("changed") or photo, info)
+
+
+def _notice_replaced(grant_ids: Dict[str, str]) -> None:
     """背景還沒檢查到的檔案改變先核對：內容不同時授權的版本會前進，之前看到的清單就不能再用。"""
     data, updates = _data, {}
-    for name in names:
-        photo_id = data.by_file[name]
+    for name, grant_id in grant_ids.items():
+        if grant_id not in data.grants:  # 剛剛被刪除
+            raise ChangedError(_REVOKE_CHANGED)
+        photo_id = data.grants[grant_id]["photo_id"]
         photo = data.photos[photo_id]
-        info = _file_info(name)
-        if info is None or _unchanged(photo.get("changed") or photo, info):  # 檔案不在時照樣可以停用
+        if _file_seen(photo):
             continue
+        info = _file_info(name)
         try:
             found = {photo_id: {"changed": _change(info, None)}} if photo.get("changed") else _compare(photo_id, photo)
         except OSError as exc:
@@ -666,11 +704,6 @@ def _notice_replaced(names: Iterable[str]) -> None:
             _apply(data, updates)
         except NotSavedError as exc:  # 已經暫停；背景會再試著保存
             logger.warning("照片被換掉的紀錄沒有保存：%s", exc)
-
-
-def _file_seen(photo: Dict[str, Any]) -> bool:
-    info = _file_info(photo["file"])
-    return info is None or _unchanged(photo.get("changed") or photo, info)
 
 
 def revoke(targets: Dict[str, str]) -> Revoked:
@@ -749,7 +782,8 @@ def reissue(filename: str, seen: str, new_code: Callable[[Data], str], reopening
     with _lock:
         plan = check_reissue(filename, seen)
         if plan.done:
-            return plan.done
+            _require_same_file(plan.photo_id)
+            return check_reissue(filename, seen).done
         if plan.reopening and not reopening:
             raise ChangedError("這張照片剛剛變成不能取件，補發需要重新驗證。沒有補發，請再試一次")
         if not retry_save():
@@ -845,9 +879,12 @@ def confirm_upgrade(token: str) -> int:
 
 def _open(data: Data, grant_ids: List[str]) -> int:
     opened, reopened = [], []
+    waiting = {entry[0] for entry in data.to_record if entry[1] in pickup_records.PERMANENT}
     for grant_id in grant_ids:
         grant = data.grants[grant_id]
         known = _ledger.find(grant["code"])
+        if known and known[0] in pickup_records.PERMANENT or _ledger.fingerprint(grant["code"]) in waiting:
+            raise ChangedError("有取件碼在歷史紀錄裡已經停用，沒有開放任何取件。請重新啟動服務，讓系統重新核對")
         if known and known[0] == pickup_records.DELETED:
             reopened.append(_ledger.entry(grant["code"], pickup_records.REOPENED, grant["photo_id"], data.photos[grant["photo_id"]]["sha256"]))
         data.change_grant(grant_id, state=pickup_data.ACTIVE, reason=None,
@@ -1077,9 +1114,13 @@ def _has_photos(folder: Path) -> bool:
 
 def read_files(access_file: Path, codes_file: Path) -> pickup_recovery.Files:
     """只讀取，不修改。讀不到（權限、磁碟、較新的格式）時拋出例外，不當成遺失。"""
+    access, ledger = _read_access(access_file), _read_record(pickup_records.read_ledger)
+    data = access[1]
+    if data and data.to_record and data.record_key and ledger[1] and data.record_key != ledger[1].encoded_key():
+        # 認不出這些指紋，當成已經補記就會忘記停用過哪些碼
+        raise OSError("授權檔裡待補記的停用紀錄屬於另一份歷史紀錄；請放回原本的受保護資料夾")
     return pickup_recovery.Files(
-        _read_access(access_file), _read_record(pickup_records.read_guard),
-        _read_record(pickup_records.read_ledger), _read_codes(codes_file),
+        access, _read_record(pickup_records.read_guard), ledger, _read_codes(codes_file),
         _private_dir_lost or _private_dir_replaced(), _codes_marked(codes_file),
         _has_photos(access_file.parent / config.INCOMING_DIR.name),
     )
@@ -1136,8 +1177,8 @@ def _save_resolved(files: pickup_recovery.Files, result: pickup_recovery.Result)
 
 # ── 還原備份 ─────────────────────────────────────────────────
 
-def _current_for_restore(storage_dir: Path) -> Optional[pickup_recovery.Result]:
-    """目前主機的授權；還沒有用過時是 None，備份裡的授權就全部暫停。
+def _current_for_restore(storage_dir: Path, backup: Optional[Data]) -> Tuple[Optional[pickup_recovery.Result], Ledger]:
+    """目前主機的授權與歷史紀錄；授權還沒有用過時是 None，備份裡的授權就全部暫停。
 
     讀不到時不能當成沒有：已停用的紀錄可能只在授權檔裡，還原會把它換掉。拋出 OSError，保留目前的資料。
     """
@@ -1148,8 +1189,12 @@ def _current_for_restore(storage_dir: Path) -> Optional[pickup_recovery.Result]:
         raise OSError(f"目前主機的取件授權讀不到，沒有還原：{getattr(exc, 'strerror', None) or exc}。請先排除讀取的問題再還原") from exc
     except pickup_recovery.CodesDamagedError as exc:  # 沒有授權檔；歷史紀錄在受保護資料夾，還原後照樣核對
         logger.warning("⚠ 目前主機的取件碼檔案已損壞，還原後全部先暫停：%s", exc)
-        return None
-    return None if result.first else result
+        return None, files.ledger[1] or Ledger.new(complete=False)
+    if not result.first:
+        return result, result.ledger
+    if files.ledger[1] is None and backup and backup.to_record and backup.record_key:  # 沿用備份的金鑰，才認得出備份裡待補記的停用
+        return None, Ledger.from_key(backup.record_key)
+    return None, result.ledger
 
 
 def _verified_hashes(folder: Path, current: Optional[pickup_recovery.Result], sizes: Dict[str, int]) -> Dict[str, str]:
@@ -1181,14 +1226,14 @@ def prepare_restore(storage_dir: Path, restored_dir: Path, manifest: Dict[str, A
     except pickup_records.NewerFormatError as exc:
         raise ValueError(f"備份裡的{exc}，沒有還原") from exc
     codes = _read_codes(restored_dir / config.PHOTO_CODES_FILE.name)[1]
-    current = _current_for_restore(storage_dir)
+    current, ledger = _current_for_restore(storage_dir, backup)
     if current is None and backup is None and not codes and not any(
             Path(name).suffix.lower() in config.SUPPORTED_IMAGE_FORMATS for name in photos):
         return lambda: None  # 兩邊都沒有取件資料
     hashes = _verified_hashes(storage_dir / incoming, current, {name: size for name, (size, _) in photos.items()})
 
     def write() -> None:
-        merged = pickup_recovery.merge(current, backup, codes, photos, hashes)
+        merged = pickup_recovery.merge(current, backup, codes, photos, hashes, ledger)
         for photo_id, photo in merged.photos.items():  # 解壓縮的檔案已經核對過雜湊；之後再被換掉就看得出來
             info = _file_info(photo["file"], restored_dir / incoming)
             times = {name: value for name, value in pickup_data.file_fields(info).items() if name != "size"}

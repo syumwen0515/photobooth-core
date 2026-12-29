@@ -150,7 +150,11 @@ async def reissue_pickup(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     if plan.done:  # 重新送出的要求：只回傳已經發出的結果，不改變任何資料，也不需要再驗證一次
         app_state.audit_note(repeated=True)
-        return {"filename": body.filename, **plan.done}
+        try:
+            done = await asyncio.get_running_loop().run_in_executor(None, pickup_codes.reissued, body.filename, body.version)
+        except pickup_access.ChangedError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return {"filename": body.filename, **done}
     # 目前不能取件的，補發等於重新開放：和「開放取件」一樣每次驗證，不採用 10 分鐘的範圍
     permit = await verification.confirm(body.password, body.code) if plan.reopening else step_up.ScopePermit(pb_session, step_up.REISSUE)
     issued = await _confirmed(request, permit, pickup_codes.reissue, body.filename, body.version, plan.reopening)

@@ -113,6 +113,17 @@ class Ledger:
     def new(cls, *, complete: bool) -> "Ledger":
         return cls(secrets.token_bytes(32), complete, {})
 
+    @classmethod
+    def from_key(cls, encoded: str) -> "Ledger":
+        """歷史紀錄不見或損壞時，用還沒補記的紀錄所屬的金鑰重建；換成新的金鑰就認不出那些指紋。格式錯誤時拋出 ValueError。"""
+        key = base64.b64decode(encoded, validate=True)
+        if len(key) != hashlib.sha256().digest_size:
+            raise ValueError("金鑰長度不正確")
+        return cls(key, False, {})
+
+    def encoded_key(self) -> str:
+        return base64.b64encode(self.key).decode("ascii")
+
     def fingerprint(self, code: str) -> str:
         return hmac.digest(self.key, code.encode("utf-8"), "sha256").hex()[:32]
 
@@ -144,7 +155,7 @@ class Ledger:
         return ledger
 
     def encode(self) -> bytes:
-        head = json.dumps({"format": config.PICKUP_FORMAT_VERSION, "key": base64.b64encode(self.key).decode("ascii")})
+        head = json.dumps({"format": config.PICKUP_FORMAT_VERSION, "key": self.encoded_key()})
         complete = "true " if self.complete else "false"  # 長度相同：剛好寫滿時，仍然能註明不完整
         if self._text is None:
             self._text = encode_records(self.entries)[1:-1]
