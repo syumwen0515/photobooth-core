@@ -182,7 +182,7 @@ class WebPickupTests(unittest.TestCase):
         self.assertEqual(response.status_code, 404)
         self.assertIn('id="pk-form"', response.text)
         self.assertIn('data-notice="not-found"', response.text)
-        self.assertNotIn("過期", response.text)
+        self.assertIn("可能是輸入錯誤、已過期或已停用", response.text)  # 只列出可能，不說是哪一種
         self.assertNotIn("ZZZZZZ", response.text)
         self.assertIn("noindex", response.text)
 

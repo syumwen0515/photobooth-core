@@ -1,8 +1,9 @@
     // ═══════════════════════════════════════════════
-    // 取件狀態：暫停中的取件、被換掉的照片與收件政策，需要 admin 確認後才開放
+    // 取件狀態、停用與補發；暫停中的取件、被換掉的照片與收件政策需要 admin 確認後才開放
     // ═══════════════════════════════════════════════
     const PICKUP_API = `${API_URL}/api/admin/pickup`;
-    const PICKUP_NOTES = ['held', 'changed', 'revoked', 'expired'];  // 照片卡片上要說明的狀態
+    const PICKUP_NOTES = ['held', 'changed', 'revoked', 'expired'];  // 不能取件的狀態
+    const PICKUP_REISSUABLE = ['active', 'held', 'revoked'];  // 過期的要先延長；檔案被換掉的要先確認是哪一張
 
     async function loadPickupStatus() {
         try {
@@ -27,6 +28,7 @@
         if (status.intake === 'unknown') rows.push([t('pickup.intake'), true, 'intake']);
         if (status.held > (status.upgrade ? status.reasons.upgrade || 0 : 0)) rows.push([t('pickup.held', status.held, _pickupReasons(status)), true, status.openable ? 'open' : null]);
         if (status.without_code) rows.push([t('pickup.withoutCode', status.without_code), false]);
+        if (status.without_reissue) rows.push([t('pickup.withoutReissue', status.without_reissue), false]);
         if (status.changed) rows.push([t('pickup.changed', status.changed), true]);
         if (!status.history_complete && !status.upgrade) rows.push([t('pickup.history'), false]);
         if (status.history_full) rows.push([t('pickup.historyFull', status.history_count), true]);
@@ -58,7 +60,8 @@
     function renderPickupStatus() {
         const status = _ov.pickup;
         const warnings = pickupWarnings();
-        document.querySelectorAll('[data-pickup="open-one"]').forEach(button => button.classList.toggle('hidden', !_logsIsSuperAdmin));
+        document.querySelectorAll('[data-pickup="open-one"], [data-pickup="reissue"]').forEach(button => button.classList.toggle('hidden', !_logsIsSuperAdmin));
+        document.getElementById('incomingRevokePickedBtn').classList.toggle('hidden', !_logsIsSuperAdmin);
         document.getElementById('pickupCard').classList.toggle('hidden', !warnings.length);
         if (!warnings.length) return;
         const actions = { open: () => _pickupButton(t('pickup.openAll', status.openable), 'open'),
@@ -77,8 +80,9 @@
         document.getElementById('pickupRows').replaceChildren(...rows);
     }
 
-    // 照片卡片：不能取件時說明原因，暫停中的可以單張開放
-    function renderPickupNote(filename, state, token) {
+    // 照片卡片：目前能不能取件；不能時說明原因，暫停中的可以單張開放
+    function renderPickupNote({ filename, pickup: state, pickup_token: token }) {
+        if (state === 'active') return _ovEl('div', 'inc-pickup-active', t('pickup.state.active'));
         if (!PICKUP_NOTES.includes(state)) return null;
         const note = _ovEl('div', 'inc-pickup-note');
         note.appendChild(_ovEl('span', '', t(`pickup.state.${state}`)));
@@ -90,6 +94,74 @@
             note.appendChild(button);
         }
         return note;
+    }
+
+    // 停用（所有帳號）與補發（只有 admin）；是不是 admin 由 renderPickupStatus() 再更新
+    function renderPickupActions({ filename, pickup: state, pickup_version: version, pickup_revoked: revoked }) {
+        if (!version) return [];
+        const button = (action, label, title, hidden) => {
+            const item = _ovEl('button', `btn-secondary photo-action${hidden ? ' hidden' : ''}`, t(label));
+            item.type = 'button';
+            item.title = t(title);
+            Object.assign(item.dataset, { pickup: action, filename, version, state });
+            return item;
+        };
+        const group = _ovEl('div', 'pickup-actions');
+        if (!revoked) group.append(button('revoke', 'pickup.revoke', 'pickup.revokeTitle', false));
+        if (PICKUP_REISSUABLE.includes(state)) group.append(button('reissue', 'pickup.reissue', 'pickup.reissueTitle', !_logsIsSuperAdmin));
+        return group.children.length ? [group] : [];
+    }
+
+    // 停用前的確認視窗：不可恢復的警告，以及要不要同時從公開相簿隱藏（預設勾選）
+    function revokeOptions() {
+        const box = _ovEl('div', 'confirm-extra');
+        box.appendChild(_ovEl('p', '', t('confirm.revokeWarning')));
+        const label = document.createElement('label');
+        const checkbox = document.createElement('input');
+        checkbox.type = 'checkbox';
+        checkbox.checked = true;
+        checkbox.id = 'revokeHideGallery';
+        label.append(checkbox, document.createTextNode(t('confirm.revokeGallery')));
+        box.appendChild(label);
+        return box;
+    }
+
+    // 送出停用。只有伺服器確認已經保存才顯示完成；其他情況都顯示原因，並重新讀取目前的狀態
+    async function sendRevoke(path, body, extra, done = () => {}) {
+        const hide = extra.querySelector('#revokeHideGallery').checked;
+        try {
+            const { data } = await axios.post(`${PICKUP_API}/${path}`, { ...body, hide_gallery: hide });
+            done();
+            if (data.gallery_error) showToast(data.gallery_error, 'error');
+            else showToast(t(hide ? 'pickup.revokedHidden' : 'pickup.revoked', data.revoked));
+        } catch (err) {
+            if (err.response?.status === 409 && !err.response.data?.backup_running) done();  // 選取的版本已經過時，要看過現在的狀態再選
+            showToast(err.response ? t('pickup.fail') + errorText(err) : t('pickup.unknownResult'), 'error');
+        }
+        loadPickupStatus();
+        await loadIncoming();
+    }
+
+    async function _revokeOne({ filename, version }) {
+        const extra = revokeOptions();
+        if (!await confirmAction(t('confirm.revoke', filename), { accept: t('pickup.revoke'), danger: true, extra })) return;
+        await sendRevoke('revoke', { filename, version }, extra);
+    }
+
+    // 目前可以取件的補發，10 分鐘內驗證過就不再詢問；已停用或暫停中的等於重新開放，每次都要驗證
+    async function _reissueOne({ filename, version, state }) {
+        const reopening = state !== 'active';
+        const message = [t(reopening ? 'confirm.reissueReopen' : 'confirm.reissue', filename), t('confirm.reissueSame')].join('\n');
+        const proof = await confirmAction(message, { accept: t('pickup.reissueTitle'), danger: !reopening, requirePassword: reopening });
+        if (!proof) return;
+        try {
+            const { data } = await axios.post(`${PICKUP_API}/reissue`, { ...(reopening && proof), filename, version });
+            showToast(t('pickup.reissued', data.code));
+        } catch (err) {
+            showToast(err.response ? t('pickup.fail') + errorText(err) : t('pickup.unknownResult'), 'error');
+        }
+        loadPickupStatus();
+        loadIncoming();
     }
 
     async function _confirmPickup(path, body, message, options, done) {
@@ -105,8 +177,10 @@
         loadIncoming();
     }
 
-    function runPickupAction({ pickup: action, filename, revision, token }) {
+    function runPickupAction({ pickup: action, filename, revision, token, version, state }) {
         if (action === 'view') return openPhotoViewer(filename);
+        if (action === 'revoke') return _revokeOne({ filename, version });
+        if (action === 'reissue') return _reissueOne({ filename, version, state });
         if (action === 'open' || action === 'open-one') {
             const { openable, open_token: all } = _ov.pickup;
             return _confirmPickup('open', action === 'open' ? { token: all } : { token, filenames: [filename] },

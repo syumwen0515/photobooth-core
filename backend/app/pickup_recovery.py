@@ -158,8 +158,8 @@ def _check_freshness(data: Data, guard: Optional[Guard]) -> Optional[str]:
     return None
 
 
-def _apply_history(data: Data, ledger: Ledger) -> int:
-    """歷史碼紀錄比授權檔先寫入：已經記入的，授權檔還沒跟上時也算數。"""
+def _apply_history(data: Data, ledger: Ledger, ended: str) -> int:
+    """歷史碼紀錄比授權檔先寫入：已經記入的，授權檔還沒跟上時也算數。ended 是停用的原因。"""
     changed = 0
     for grant_id, grant in list(data.grants.items()):
         known = ledger.find(grant["code"]) if grant["code"] else None
@@ -167,7 +167,7 @@ def _apply_history(data: Data, ledger: Ledger) -> int:
             continue
         sha256 = data.photos[grant["photo_id"]]["sha256"]
         if known[0] in (pickup_records.ENDED, pickup_records.REFUSED):
-            data.revoke(grant_id, pickup_data.HISTORY)
+            data.revoke(grant_id, ended)
         elif known[1] == grant["photo_id"] or (sha256 is not None and known[2] == sha256):
             if not data.hold(grant_id, pickup_data.HISTORY):
                 continue
@@ -224,11 +224,12 @@ def resolve(files: Files, file_info: FileInfo) -> Result:
             data.history_gap = True  # 等待確認期間的紀錄真的遺失過：之後確認了也不能說是完整的
         if data.history_gap and ledger.complete:  # 也寫在歷史紀錄本身，授權檔之後遺失時才看得出來
             ledger = ledger.as_incomplete()
-        if note := _check_freshness(data, guard):
+        note = _check_freshness(data, guard)
+        if note:
             notes.append(note)
         if data.upgrade == pickup_data.CONFIRMED and not data.history_gap and not ledger.complete:
             ledger = ledger.as_complete()  # 確認之後沒來得及寫入
-        if changed := _apply_history(data, ledger):
+        if changed := _apply_history(data, ledger, pickup_data.HISTORY if note else pickup_data.INTERRUPTED):
             data.restrictions += 1
             notes.append(f"{changed} 筆取件授權依歷史碼紀錄停用或暫停")
     if guard is not None:
@@ -279,17 +280,21 @@ def merge(current: Optional[Result], backup: Optional[Data], codes: Dict[str, st
         merged.sessions = dict(now.sessions)
     # 另一台主機刪除過的取件碼不在這裡的歷史紀錄；舊格式的備份看不出來自哪一台
     merged.history_gap = now is None or now.history_gap or backup is None or backup.history_gap or backup.store_id != now.store_id
+    before = [data.ended_grants() for data in (now, backup) if data]  # 補發之前的授權也留著，才知道哪些已經停用
     for item in _backup_photos(backup, codes):
         if item.file not in files:  # 備份裡沒有這張照片的檔案
             continue
         size, sha256 = files[item.file]
         held_by = _current_grant(now, item) if now else None
-        newer = held_by and item.grant and item.grant["version"] > now.grants[held_by]["version"]  # 目前主機曾經退回更早的備份
+        # 目前主機曾經退回更早的備份。備份裡的是補發之前的那一筆時，版本不能互相比較，以目前主機補發的為準
+        newer = held_by and item.grant and (item.grant_id == held_by or item.grant_id not in now.grants) \
+            and item.grant["version"] > now.grants[held_by]["version"]
         if held_by and hashes.get(item.file) == sha256 and not newer:
             photo_id = now.grants[held_by]["photo_id"]
             grant = dict(now.grants[held_by])
             if grant["reason"] == pickup_data.UPGRADE:  # 還原之後已經不是單純的升級，改用一般的開放
                 grant["reason"] = pickup_data.RESTORED
+            _keep_ended(merged, before, photo_id)
             merged.add({**now.photos[photo_id], "size": size, "sha256": sha256}, grant, held_by)
             continue
         code, state, reason = _restored_terms(item, sha256, now, ledger, held_by)
@@ -312,22 +317,31 @@ def merge(current: Optional[Result], backup: Optional[Data], codes: Dict[str, st
             # 備份時檔案已經被換掉，還沒確認是不是同一位客人：仍然要逐張確認
             photo.update(size=item.photo["size"], sha256=item.photo["sha256"],
                          changed={"at": (item.photo.get("changed") or {}).get("at") or int(time.time()), **pickup_data.file_fields((size, None, None)), "sha256": sha256})
+        _keep_ended(merged, before, photo_id)
         merged.add(photo, grant, item.grant_id if item.grant_id not in merged.grants else None)
     if now and ledger:
-        merged.to_record = list(current.entries) + _codes_left_behind(now, merged, ledger)
+        merged.to_record = list(current.entries) + _codes_left_behind(now, merged, ledger, backup)
     return merged
 
 
+def _keep_ended(merged: Data, before: List[Dict[str, Dict[str, Dict[str, Any]]]], photo_id: str) -> None:
+    for known in before:
+        for grant_id, grant in known.get(photo_id, {}).items():
+            merged.grants.setdefault(grant_id, grant)
+
+
 def _current_grant(now: Data, item: _Backup) -> Optional[str]:
-    """目前主機上同一個檔名、識別碼或取件碼相同的授權；照片內容是不是同一張另外核對。"""
+    """目前主機上同一個檔名、識別碼或取件碼相同的照片，現在的授權（可能已經補發過）；照片內容是不是同一張另外核對。"""
     grant_id = item.grant_id if item.grant_id in now.grants else now.by_code.get(item.code or "")
-    return grant_id if grant_id and now.photos[now.grants[grant_id]["photo_id"]]["file"] == item.file else None
+    photo_id = now.grants[grant_id]["photo_id"] if grant_id else None
+    return now.grant_of[photo_id] if photo_id and now.photos[photo_id]["file"] == item.file else None
 
 
 def _restored_terms(item: _Backup, sha256: str, now: Optional[Data], ledger: Optional[Ledger],
                     held_by: Optional[str]) -> Tuple[Optional[str], str, str]:
     """不能證明和目前主機的 held_by 是同一張照片時的 (取件碼, 狀態, 原因)。任何一邊已經撤銷或過期都算數。"""
-    known_grants = [grant for grant in (now.grants[held_by] if held_by else None, item.grant) if grant]
+    known_grants = [grant for grant in (
+        now.grants[held_by] if held_by else None, now.grants.get(item.grant_id) if now else None, item.grant) if grant]
     for ended in (pickup_data.REVOKED, pickup_data.EXPIRED):
         if grant := next((grant for grant in known_grants if grant["state"] == ended), None):
             return (None if ended == pickup_data.REVOKED else item.code), ended, grant["reason"] or pickup_data.RESTORED
@@ -346,11 +360,12 @@ def _restored_terms(item: _Backup, sha256: str, now: Optional[Data], ledger: Opt
     return code, pickup_data.HELD, pickup_data.RESTORED
 
 
-def _codes_left_behind(now: Data, merged: Data, ledger: Ledger) -> List[Entry]:
-    """目前主機的取件碼，還原後已經沒有對應的照片：記入歷史，不再發給別人。"""
+def _codes_left_behind(now: Data, merged: Data, ledger: Ledger, backup: Optional[Data]) -> List[Entry]:
+    """目前主機的取件碼，還原後已經沒有對應的照片：記入歷史，不再發給別人。備份裡已經停用的，永遠不能再用。"""
     entries = []
     for code, grant_id in now.by_code.items():
         photo_id = now.grants[grant_id]["photo_id"]
         if code not in merged.by_code:
-            entries.append(ledger.entry(code, pickup_records.DELETED, photo_id, now.photos[photo_id]["sha256"]))
+            ended = backup is not None and grant_id in backup.grants and backup.grants[grant_id]["state"] == pickup_data.REVOKED
+            entries.append(ledger.entry(code, pickup_records.ENDED if ended else pickup_records.DELETED, photo_id, now.photos[photo_id]["sha256"]))
     return entries

@@ -502,13 +502,15 @@ def test_routes_marked_every_time_only_write_with_a_confirmed_permit():
         if rule.check not in (route_security.EVERY, route_security.DEPENDS):
             continue
         module, name = rule.handler.split(".")
-        source = inspect.getsource(getattr(import_module(f"app.routes.{module}"), name))
+        routes = import_module(f"app.routes.{module}")
+        source = inspect.getsource(getattr(routes, name))
         awaited = [ast.unparse(node.value) for node in ast.walk(ast.parse(source)) if isinstance(node, ast.Await)]
         assert any(call.startswith("verification.confirm") for call in awaited), key
         if rule.check == route_security.EVERY:
             assert "SessionPermit(" not in source, key
         else:
-            assert rule.when and "sensitive_change(" in source, key
+            shared = inspect.getsource(routes._confirmed) if "await _confirmed(request, permit," in source else ""  # 取件的共用提交點
+            assert rule.when and "sensitive_change(" in source + shared, key
     assert len(EVERY_TIME) >= 18
 
 

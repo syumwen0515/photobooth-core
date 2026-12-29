@@ -65,7 +65,7 @@ def _accounts_need_it() -> bool:
         return False
 
 
-def _refuse_unusable_private_dir() -> None:
+def refuse_unusable_private_dir() -> None:
     """對外通道的啟動授權在受保護資料夾裡：讀不到就不能確定已經取消。"""
     if not private_dir.exists():
         if _accounts_need_it():
@@ -90,7 +90,8 @@ def _unlink(path: Path) -> None:
         path.unlink(missing_ok=True)
 
 
-def _cancel_tunnel_approval() -> None:
+def cancel_tunnel_approval() -> None:
+    """服務停止時使用：結束留下的通道程序，並取消啟動授權，之後不會自動對外開放。"""
     if not leftover_process.end_all():  # 紀錄刪掉之後就找不到它了
         raise OSError(leftover_process.WARNING)
     config.TUNNEL_PROCESS_FILE.unlink(missing_ok=True)
@@ -116,7 +117,7 @@ def _delete_all() -> List[str]:
             failures.append(f"{name}（{getattr(exc, 'strerror', None) or exc}）")
             return False
 
-    attempt("對外通道的啟動授權", _cancel_tunnel_approval)
+    attempt("對外通道的啟動授權", cancel_tunnel_approval)
     attempt("歷史取件碼紀錄", pickup_access.forget_everything)  # 刪除照片之前先記下，之後不會再發給別人
     for _, files, folders in _GROUPS:
         for folder in folders:
@@ -164,7 +165,7 @@ def clear(service_stopped: bool = False) -> List[str]:
         # 還原到一半時 storage 與暫存資料夾混在一起：先回到完整的狀態；不能處理就拒絕
         if notice := backup.recover_interrupted_restore(config.STORAGE_DIR):
             print(notice)
-        _refuse_unusable_private_dir()
+        refuse_unusable_private_dir()
         _refuse_links()
         with account_lock.hold_if_usable():  # 伺服器指令也會寫入 storage
             return _delete_all()

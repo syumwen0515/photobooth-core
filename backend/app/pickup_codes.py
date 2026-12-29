@@ -233,6 +233,11 @@ def replace_changed(filename: str, seen: str) -> None:
     pickup_access.replace_changed_photo(filename, seen, _unused_code)
 
 
+def reissue(filename: str, seen: str, reopening: bool) -> str:
+    """補發新的取件碼，原本的永久失效。會讀檔與寫檔，不可在事件迴圈裡直接呼叫。"""
+    return pickup_access.reissue(filename, seen, _unused_code, reopening)
+
+
 def assign_code(filename: str) -> str:
     return code_by_file.get(filename) or issue_code(filename).code
 

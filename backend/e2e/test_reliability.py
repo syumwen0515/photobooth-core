@@ -21,7 +21,7 @@ def test_wrong_pickup_link_lets_guest_retype_the_code(new_page):
     page.fill("#pk-code", "YYYYYY")
     expect(page.locator("#pk-msg")).to_have_text("")
     page.click("#pk-submit")
-    expect(page.locator("#pk-msg")).to_contain_text("找不到這張照片")
+    expect(page.locator("#pk-msg")).to_contain_text("找不到照片，可能是輸入錯誤、已過期或已停用")
 
 
 def test_pickup_page_tells_busy_from_too_many_wrong_codes(new_page):

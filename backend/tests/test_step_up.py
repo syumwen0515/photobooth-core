@@ -14,7 +14,7 @@ import pytest
 
 from app import (
     account_lock, app_state, auth, cloudflared_manager, config, line_bot, mfa_accounts, mfa_limits,
-    mfa_tickets, pickup_access, restore_flow, route_security, step_up, tunnels,
+    mfa_tickets, pickup_access, pickup_codes, restore_flow, route_security, step_up, tunnels,
 )
 from app.routes import reset
 from mfa_helpers import enable, finish_admin_setup, fresh_totp, grant, post
@@ -49,6 +49,10 @@ EVERY_TIME = {
     ("POST", "/api/admin/pickup/intake"): ("/api/admin/pickup/intake", {"policy": "unlimited"}),
     ("POST", "/api/admin/pickup/replacement"): (
         "/api/admin/pickup/replacement", {"filename": "a.jpg", "revision": PHOTO_REVISION, "same": True}),
+    ("POST", "/api/admin/pickup/revoke-selected"): (
+        "/api/admin/pickup/revoke-selected", {"photos": [{"filename": "a.jpg", "version": "x"}], "hide_gallery": False}),
+    # 這裡測的是重新開放；目前可以取件的補發只需要 10 分鐘內驗證過，在 test_pickup_revocation.py
+    ("POST", "/api/admin/pickup/reissue"): ("/api/admin/pickup/reissue", {"filename": "a.jpg", "version": "x"}),
     ("POST", "/api/admin/gallery-settings"): ("/api/admin/gallery-settings", {"enabled": True, "watermark_text": ""}),
     ("PUT", "/api/admin/accounts/password"): (
         "/api/admin/accounts/password", {"username": "other", "new_password": "changed-password-1"}),
@@ -96,7 +100,7 @@ def test_every_classified_operation_is_tested_here():
     fields = {key for key, rule in rules.items() if rule.check == route_security.FIELDS}
     depends = {key for key, rule in rules.items() if rule.check == route_security.DEPENDS}
     assert {key for key, rule in rules.items() if rule.check == route_security.EVERY} == set(EVERY_TIME) - fields - depends
-    assert depends <= set(EVERY_TIME)  # 表裡是需要驗證的那一種情況；其他情況在 test_high_impact_policies.py
+    assert depends <= set(EVERY_TIME)  # 表裡是需要驗證的那一種情況；其他情況在 test_high_impact_policies.py 與 test_pickup_revocation.py
     for scope, operations in SCOPED.items():
         assert {key for key, rule in rules.items()
                 if rule.check == route_security.SCOPED and rule.scope == scope} == set(operations) - fields
@@ -131,6 +135,10 @@ def world(admin, writes, monkeypatch):  # noqa: F811
     monkeypatch.setattr(tunnels, "dismiss_leftovers", lambda _confirmed, permit: auth.commit(permit, lambda: writes.append("dismiss")) or True)
     for name in ("check_open", "check_upgrade", "check_intake", "check_changed"):
         monkeypatch.setattr(pickup_access, name, lambda *_args: None)
+    monkeypatch.setattr(pickup_access, "check_revoke", lambda *_args: [])
+    monkeypatch.setattr(pickup_access, "check_reissue", lambda *_args: pickup_access.Reissue("photo", "grant", True, None))
+    monkeypatch.setattr(pickup_access, "revoke", lambda *_args: writes.append("revoke") or pickup_access.Revoked(1, 0, None))
+    monkeypatch.setattr(pickup_codes, "reissue", lambda *_args: writes.append("reissue") or "NEWCODE")
     monkeypatch.setattr(pickup_access, "open_held", lambda *_args: writes.append("open pickups") or 1)
     monkeypatch.setattr(pickup_access, "confirm_upgrade", lambda *_args: writes.append("confirm upgrade") or 1)
     monkeypatch.setattr(pickup_access, "set_unlimited_intake", lambda: writes.append("intake"))

@@ -91,14 +91,6 @@ def cached_file_response(
     return response
 
 
-def cached_bytes_response(data: bytes, request: Request, media_type: str, cache_control: str) -> Response:
-    """回傳已經讀進記憶體的圖片：確認過能不能看之後，送出的內容不會再改變。"""
-    headers = {"Cache-Control": cache_control, "Vary": "Accept", "ETag": f'"{hashlib.md5(data).hexdigest()}"'}
-    if _etag_matches(request, headers["ETag"]):
-        return Response(status_code=304, headers=headers)
-    return Response(data, media_type=media_type, headers=headers)
-
-
 _thumb_semaphore = asyncio.Semaphore(config.THUMB_MAX_CONCURRENCY)
 thumb_inflight: Dict[Path, "asyncio.Future[None]"] = {}
 

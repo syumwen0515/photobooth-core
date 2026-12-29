@@ -169,4 +169,5 @@ async def serve_photo_thumb(code: str, request: Request) -> Response:
         raise HTTPException(status_code=404, detail=config.PICKUP_NOT_FOUND_DETAIL)
     if content is None:
         raise HTTPException(status_code=500, detail="縮圖生成失敗")
-    return thumbnails.cached_bytes_response(content, request, media_type, config.THUMB_CACHE_CONTROL)
+    # 送出的是已經讀進記憶體的內容；快取標頭由 private_no_store 統一加上，不讓瀏覽器在停用後仍看得到
+    return Response(content, media_type=media_type, headers={"Vary": "Accept"})

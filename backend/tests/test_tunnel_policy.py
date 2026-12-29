@@ -1193,9 +1193,9 @@ def test_clearing_the_data_ends_the_leftover_process_first(running, monkeypatch,
     with monkeypatch.context() as patch:
         patch.setattr(leftover_process, "end", lambda _one: leftover_process.FAILED)
         with pytest.raises(OSError, match="沒有確定結束"):
-            clear_data._cancel_tunnel_approval()
+            clear_data.cancel_tunnel_approval()
         assert state_file().exists()
-    clear_data._cancel_tunnel_approval()
+    clear_data.cancel_tunnel_approval()
     assert child.wait(timeout=10) is not None and not state_file().exists()
 
 

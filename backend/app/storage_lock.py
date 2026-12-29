@@ -28,7 +28,8 @@ SERVICE = "service"
 RESTORE = "restore"
 BACKUP = "backup"
 CLEAR = "clear"
-_OFFLINE = {RESTORE: "還原", BACKUP: "備份", CLEAR: "清除資料"}  # 指令列工具：服務停止時才能執行
+DOWNGRADE = "downgrade"
+_OFFLINE = {RESTORE: "還原", BACKUP: "備份", CLEAR: "清除資料", DOWNGRADE: "退版準備"}  # 指令列工具：服務停止時才能執行
 
 _BUSY_ERRORS = {errno.EAGAIN, errno.EWOULDBLOCK, errno.EACCES, errno.EDEADLK}
 
@@ -142,6 +143,7 @@ def _busy(fd: int, role: str) -> StorageLockError:
         RESTORE: "，或改用後台「系統 → 備份與還原」，不必停止服務",
         BACKUP: "，或改用後台「系統 → 備份與還原」建立備份，不必停止服務",
         CLEAR: "，或改用後台「系統 → 系統重置」",
+        DOWNGRADE: "",
     }[role]
     return StorageLockError(
         f"網站服務正在使用這份資料{detail}，沒有{_OFFLINE[role]}。請先停止服務（Linux：sudo systemctl stop photobooth；"

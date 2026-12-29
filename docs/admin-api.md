@@ -64,6 +64,9 @@
 | DELETE | `/api/admin/incoming` | 清空所有照片 | 僅 `admin` | 是 | 每次 | — | 是 |
 | POST | `/api/admin/upload-incoming` | 上傳照片 | 任何帳號 | 是 | — | — | 是 |
 | GET | `/api/admin/pickup/status` | 檢視取件狀態 | 任何帳號 | 是 | — | — | 否 |
+| POST | `/api/admin/pickup/revoke` | 停用一張照片的取件 | 任何帳號 | 是 | — | — | 是 |
+| POST | `/api/admin/pickup/revoke-selected` | 批次停用選取照片的取件 | 僅 `admin` | 是 | 每次 | — | 是 |
+| POST | `/api/admin/pickup/reissue` | 補發取件碼 | 僅 `admin` | 是 | 依情況（目前可以取件：取件補發範圍 10 分鐘；已停用或暫停中：每次） | — | 是 |
 | POST | `/api/admin/pickup/open` | 開放暫停中的取件 | 僅 `admin` | 是 | 每次 | — | 是 |
 | POST | `/api/admin/pickup/upgrade` | 確認第一次升級的既有照片 | 僅 `admin` | 是 | 每次 | — | 是 |
 | POST | `/api/admin/pickup/intake` | 重新指定收件政策 | 僅 `admin` | 是 | 每次 | — | 是 |

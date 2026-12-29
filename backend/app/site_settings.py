@@ -93,6 +93,14 @@ def set_gallery_hidden(filename: str, hidden: bool) -> None:
         _save_gallery_hidden(set(current | {filename}) if hidden else set(current - {filename}))
 
 
+def hide_from_gallery(filenames: Iterable[str]) -> None:
+    """一次隱藏多張；已經隱藏的不變。"""
+    current = load_gallery_hidden()
+    wanted = current.union(filenames)
+    if wanted != current:
+        _save_gallery_hidden(set(wanted))
+
+
 def forget_gallery_hidden(filenames: Iterable[str]) -> None:
     """照片刪除後移出清單，之後同名的新照片才不會一開始就被隱藏。"""
     try:

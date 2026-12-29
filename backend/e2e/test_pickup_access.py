@@ -10,13 +10,13 @@ from conftest import ADMINS, api_log_in, confirm_again, photo_file, run_server
 
 STATUS = "**/api/admin/pickup/status"
 QUIET = {
-    "problem": None, "unsaved": False, "intake": "unlimited", "held": 0, "openable": 0, "without_code": 0, "reasons": {},
+    "problem": None, "unsaved": False, "intake": "unlimited", "held": 0, "openable": 0, "without_code": 0, "without_reissue": 0, "reasons": {},
     "held_files": [], "changed": 0, "changed_files": [], "unhashed": 0, "history_complete": True, "history_ratio": 0.0,
     "history_warning": False, "history_full": False, "history_count": 0,
     "upgrade": None, "change_time": True,
 }
 EVERYTHING = {
-    **QUIET, "unsaved": True, "intake": "unknown", "upgrade": {"count": 7, "token": "0" * 32}, "change_time": False, "held": 19, "openable": 10, "without_code": 2,
+    **QUIET, "unsaved": True, "intake": "unknown", "upgrade": {"count": 7, "token": "0" * 32}, "change_time": False, "held": 19, "openable": 10, "without_code": 2, "without_reissue": 1,
     "reasons": {"restored": 9, "guard-lost": 3, "upgrade": 7}, "changed": 1, "history_complete": False, "history_ratio": 0.85, "history_warning": True, "history_count": 170000,
     "changed_files": [{"filename": "1700000000000_a-very-long-camera-file-name-that-has-to-wrap-somewhere.jpg", "at": 1700000000,
                        "verified": False, "revision": "1-1-1", "state": "active"}],
@@ -58,7 +58,7 @@ def test_admin_reopens_after_the_records_were_lost(browser, host):
     (host.root / "storage" / "pickup_access.json").unlink()
     host.start()
     guest.goto(f"/download/{photos[0]['code']}", wait_until="domcontentloaded")
-    expect(guest.locator("#pk-msg")).to_have_text("找不到這張照片，請確認取件碼後重新輸入")
+    expect(guest.locator("#pk-msg")).to_have_text("找不到照片，可能是輸入錯誤、已過期或已停用。請確認取件碼後重新輸入，或洽主辦單位")
 
     api_log_in(page.request, host.url)
     page.goto("/admin#photos", wait_until="domcontentloaded")

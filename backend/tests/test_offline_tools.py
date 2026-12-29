@@ -34,7 +34,7 @@ def _run(env, module, *args, answer=None):
 PAUSED = """
 import sys
 from app import backup, clear_data
-owner, name = {{'backup': (backup, '_write_archive'), 'clear': (clear_data, '_cancel_tunnel_approval')}}[{tool!r}]
+owner, name = {{'backup': (backup, '_write_archive'), 'clear': (clear_data, 'cancel_tunnel_approval')}}[{tool!r}]
 real = getattr(owner, name)
 def paused(*args, **options):
     print('paused', flush=True)
@@ -836,5 +836,5 @@ def test_storage_reached_through_a_link_is_the_same_storage(used):
 
 
 def test_every_role_has_its_own_message():
-    assert set(storage_lock._OFFLINE) == {storage_lock.RESTORE, storage_lock.BACKUP, storage_lock.CLEAR}
+    assert set(storage_lock._OFFLINE) == {storage_lock.RESTORE, storage_lock.BACKUP, storage_lock.CLEAR, storage_lock.DOWNGRADE}
     assert config.STORAGE_DIR / persistence.DAMAGED_DIR_NAME in {folder for _, _, folders in clear_data._GROUPS for folder in folders}

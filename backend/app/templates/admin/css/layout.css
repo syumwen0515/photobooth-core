@@ -21,6 +21,8 @@
         .btn-secondary.btn-icon:hover { color: var(--text-main); }
         .photo-actions { display: grid; gap: 2px; }
         .photo-actions .photo-action { width: 100%; min-height: 32px; padding: 4px 0; border: none; font-size: 0.8125rem; }
+        .pickup-actions { display: flex; gap: 2px; }
+        .pickup-actions .photo-action { flex: 1; }
         .photo-actions .btn-secondary:hover { background: rgba(184, 197, 214, 0.18); }
         .photo-actions .btn-danger:hover { background: rgba(248, 113, 113, 0.08); }
         .admin-tools { display: flex; align-items: center; gap: 0.5rem; }
@@ -164,6 +166,7 @@
         .pickup-row { flex-wrap: wrap; }
         .pickup-row .ov-row-text { flex: 1 1 18rem; min-width: 0; overflow-wrap: anywhere; }
         .pickup-buttons { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+        .inc-pickup-active { font-size: 0.8125rem; font-weight: 300; color: var(--text-sub); }
         .inc-pickup-note { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 0 0.5rem; font-size: 0.8125rem; font-weight: 300; color: var(--danger-text); }
 
         @media (max-width: 1100px) {

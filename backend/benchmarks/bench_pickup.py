@@ -123,9 +123,23 @@ def measure(args: argparse.Namespace) -> Dict[str, Any]:
             raise SystemExit("核對內容後仍不能取件，量測沒有意義")
     results["檔案變動後的取件核對"] = recheck
     results["刪除照片"] = [timed(lambda: photo_library.delete_photos([config.INCOMING_DIR / name])) for name in new]
+    single = min(args.rounds, count // 2)
+
+    def version(name: str) -> str:
+        return pickup_access.photo_state(name)["pickup_version"]
+
+    results["單筆補發"] = [timed(lambda: pickup_codes.reissue(name, version(name), False)) for name in names[:single]]
+    results["單筆停用"] = [timed(lambda: pickup_access.revoke({name: version(name)})) for name in names[:single]]
+    size, batches = min(config.PICKUP_REVOKE_MAX, max(1, (count - single) // args.starts)), []
+    for start in range(single, count, size)[:args.starts]:
+        targets = {name: version(name) for name in names[start:start + size]}
+        batches.append(timed(lambda: pickup_access.revoke(targets)))
+        if any(pickup_access.locate(code_of(index)) for index in range(start, start + len(targets))):
+            raise SystemExit("批次停用後仍能取件，量測沒有意義")
+    results["批次停用"] = batches
     results["寫入期間事件迴圈的延遲"] = asyncio.run(loop_delay(config, pickup_codes, content))
     return {
-        "照片": count, "歷史取件碼": len(ledger.entries), "授權檔 MB": round(config.PICKUP_ACCESS_FILE.stat().st_size / 1e6, 2),
+        "照片": count, "歷史取件碼": len(ledger.entries), "每批停用": size, "授權檔 MB": round(config.PICKUP_ACCESS_FILE.stat().st_size / 1e6, 2),
         "歷史紀錄 MB": round(ledger.size / 1e6, 2), "毫秒": {name: summary(values) for name, values in results.items()},
     }
 
@@ -181,7 +195,7 @@ def verdict(result: Dict[str, Any]) -> Optional[Dict[str, bool]]:
         return None
     ms = result["毫秒"]
     return {
-        f"寫入 P95 < {WRITE_P95_MS} ms": max(ms["新照片發布"]["P95"], ms["刪除照片"]["P95"]) < WRITE_P95_MS,
+        f"寫入 P95 < {WRITE_P95_MS} ms": max(ms[name]["P95"] for name in ("新照片發布", "刪除照片", "單筆補發", "單筆停用", "批次停用")) < WRITE_P95_MS,
         f"正常啟動 ≤ {STARTUP_MS} ms（以全部時間計，比額外耗時嚴格）": ms["正常啟動"]["最大"] <= STARTUP_MS,
     }
 
@@ -191,9 +205,9 @@ def main() -> int:
     parser.add_argument("--temp", type=Path, help="暫存資料夾建立在哪裡；要和正式 storage 同一顆磁碟，結果才有意義")
     parser.add_argument("--photos", type=int, nargs="+", default=[1000, 5000, 20000], help="照片張數")
     parser.add_argument("--history", type=int, default=100_000, help="歷史取件碼筆數")
-    parser.add_argument("--rounds", type=int, default=200, help="發布、核對與刪除各量幾次")
+    parser.add_argument("--rounds", type=int, default=200, help="發布、核對、刪除、補發與停用各量幾次")
     parser.add_argument("--lookups", type=int, default=2000, help="取件判斷量幾次")
-    parser.add_argument("--starts", type=int, default=10, help="首次遷移與正常啟動各量幾次")
+    parser.add_argument("--starts", type=int, default=10, help="首次遷移、正常啟動與批次停用各量幾次")
     parser.add_argument("--photo-mb", type=float, default=8, help="每張新照片的大小")
     parser.add_argument("--json", type=Path, help="另外把完整結果存成這個檔案；已存在時不覆寫")
     parser.add_argument("--child", action="store_true", help=argparse.SUPPRESS)
@@ -217,7 +231,7 @@ def main() -> int:
         result = run_isolated(args, count)
         result["門檻"] = verdict(result)
         report["結果"].append(result)
-        print(f"\n{count:,} 張，{result['歷史取件碼']:,} 筆歷史取件碼，授權檔 {result['授權檔 MB']} MB（單位：毫秒）")
+        print(f"\n{count:,} 張（每批停用 {result['每批停用']} 張），{result['歷史取件碼']:,} 筆歷史取件碼，授權檔 {result['授權檔 MB']} MB（單位：毫秒）")
         for name, values in result["毫秒"].items():
             print(f"  {name}：" + "，".join(f"{key} {value:,}" for key, value in values.items()))
         for name, passed in (result["門檻"] or {}).items():

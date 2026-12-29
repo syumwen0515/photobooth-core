@@ -26,6 +26,12 @@ LATE = "late"                      # 超過取件期限才收到
 UNCONFIRMED = "unconfirmed"        # 開放到一半中斷
 HISTORY = "history"                # 歷史碼紀錄顯示這個取件碼已經結束
 UPGRADE = "upgrade"                # 沒有授權紀錄的既有照片：等 admin 確認是第一次升級
+PREPARED = "prepared"              # 退回舊版之前先全部暫停，回到新版後由 admin 開放
+
+# 停用的原因
+MANUAL = "manual"                  # 由後台停用
+REISSUED = "reissued"              # 為了補發新的取件碼；仍是照片目前的授權時，代表補發沒有完成
+INTERRUPTED = "interrupted"        # 停用或補發寫到一半中斷，重新啟動後依歷史碼紀錄維持停用
 
 # Data.upgrade：這份資料由沒有授權紀錄的既有照片建立，來源要由 admin 確認一次
 PENDING, CONFIRMED = "pending", "confirmed"
@@ -134,6 +140,25 @@ class Data:
 
     def revoke(self, grant_id: str, reason: str) -> None:
         self.change_grant(grant_id, state=REVOKED, code=None, reason=reason, revoked_at=int(time.time()))
+
+    def replace_grant(self, grant_id: str, code: str, issued_at: int) -> str:
+        """補發：同一張照片換一筆新的授權，沿用場次與期限；原本的必須已經停用，留著保存前後關係。"""
+        old = self.grants[grant_id]
+        session_id = old["session_id"] if old["session_id"] in self.sessions else UNLIMITED
+        grant = new_grant(old["photo_id"], code, session_id=session_id, until=old["until"], issued_at=issued_at)
+        issued_id = new_id()
+        self.grants[issued_id] = {**grant, "replaces": grant_id}
+        self.grant_of[old["photo_id"]] = issued_id
+        self.by_code[code] = issued_id
+        return issued_id
+
+    def ended_grants(self) -> Dict[str, Dict[str, Dict[str, Any]]]:
+        """每張照片以前的授權：photo_id → {grant_id: 授權}，不含目前的那一筆。全部都已經停用。"""
+        found: Dict[str, Dict[str, Dict[str, Any]]] = {}
+        for grant_id, grant in self.grants.items():
+            if self.grant_of[grant["photo_id"]] != grant_id:
+                found.setdefault(grant["photo_id"], {})[grant_id] = grant
+        return found
 
     def drop_photos(self, photo_ids: List[str]) -> None:
         """一次移除多張：逐張尋找它的授權會隨張數變成平方時間。"""
