@@ -245,7 +245,7 @@ PHOTO_CODES_FILE = STORAGE_DIR / "photo_codes.json"
 PICKUP_ACCESS_FILE = STORAGE_DIR / "pickup_access.json"
 PICKUP_FORMAT_VERSION = 1
 # photo_codes.json 結尾的空白，代表由取件授權產生：授權紀錄全部不見時，靠它分辨「遺失」與「第一次升級」。舊版讀取時會忽略
-PICKUP_CODES_MARK = "\n\n"
+PICKUP_CODES_MARK = "  "  # 不用換行：Windows 寫檔時會把它改成兩個字元
 # 下面兩個放在受保護資料夾（storage 以外，不進備份）：storage 的檔案遺失或換成舊的時才看得出來
 PICKUP_GUARD_FILE_NAME = "pickup-guard.json"
 PICKUP_LEDGER_FILE_NAME = "pickup-ledger.json"

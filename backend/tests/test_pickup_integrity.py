@@ -225,6 +225,7 @@ def used(shop):  # noqa: F811
 def test_codes_file_written_here_is_still_readable_by_the_old_version(used):
     raw = config.PHOTO_CODES_FILE.read_bytes()
     assert raw.endswith(MARK) and json.loads(raw) == OLD  # 舊版用 json.loads 讀取，結尾空白不影響
+    assert not set(config.PICKUP_CODES_MARK) & set("\r\n")  # Windows 寫文字檔時會改寫換行，讀回來就認不出來
 
 
 @pytest.mark.parametrize("folder", [False, True])
