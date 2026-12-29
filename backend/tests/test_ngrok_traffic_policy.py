@@ -283,6 +283,7 @@ class TrafficPolicyApiTests(unittest.IsolatedAsyncioTestCase):
         req = SimpleNamespace(scope={"server": ("127.0.0.1", 8000)})
         with patch.object(connection_settings, "load_ngrok_token", return_value="tok"), \
                 patch.object(connection_settings, "load_ngrok_domain", return_value=None), \
+                patch.object(tunnels, "_approval", None), \
                 patch.object(ngrok_manager, "start_tunnel", return_value="https://x.ngrok.app") as start:
             res = await ngrok_routes.start_ngrok(
                     schemas.NgrokStartRequest(), req, pb_session=self.tokens["admin"], permit=auth.SessionPermit(self.tokens["admin"]))

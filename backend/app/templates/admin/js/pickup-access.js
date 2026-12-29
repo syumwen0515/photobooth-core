@@ -13,7 +13,7 @@
     }
 
     function _pickupReasons(status) {
-        return Object.entries(status.reasons).map(([reason, count]) => t('pickup.reasonItem', t(`pickup.reason.${reason}`), count)).join('、');
+        return Object.entries(status.reasons).map(([reason, count]) => t('pickup.reasonItem', t(`pickup.reason.${reason}`), count)).join(t('pickup.join'));
     }
 
     // 總覽與照片頁共用的說明：[文字, 是否要標成警告, 動作]
@@ -64,7 +64,7 @@
             _pickupRow(text, serious, action && _logsIsSuperAdmin ? [actions[action]()] : []));
         (status.problem ? [] : status.changed_files).forEach(file => {
             const at = new Date(file.at * 1000).toLocaleString(_lang, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
-            const text = [t('pickup.changedFile', file.filename, at), ...(file.verified ? [] : [t('pickup.unverified')])].join('，');
+            const text = t('pickup.changedFile', file.filename, at) + (file.verified ? '' : t('pickup.unverified'));
             const data = { filename: file.filename, revision: file.revision };
             rows.push(_pickupRow(text, false, [_pickupButton(t('pickup.view'), 'view', data),
                 ...(_logsIsSuperAdmin ? [_pickupButton(t('pickup.same'), 'same', data), _pickupButton(t('pickup.other'), 'other', data)] : [])]));

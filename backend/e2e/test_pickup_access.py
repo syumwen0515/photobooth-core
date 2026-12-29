@@ -1,0 +1,162 @@
+"""取件授權的畫面：總覽提醒、照片頁的確認、照片卡片，以及客人看到的說明。真的服務、真的檔案。"""
+
+import json
+import os
+
+import pytest
+from playwright.sync_api import expect
+
+from conftest import ADMINS, api_log_in, confirm_again, photo_file, run_server
+
+STATUS = "**/api/admin/pickup/status"
+QUIET = {
+    "problem": None, "unsaved": False, "intake": "unlimited", "held": 0, "openable": 0, "without_code": 0, "reasons": {},
+    "held_files": [], "changed": 0, "changed_files": [], "unhashed": 0, "history_complete": True, "history_ratio": 0.0,
+    "history_warning": False,
+}
+EVERYTHING = {
+    **QUIET, "unsaved": True, "intake": "unknown", "held": 12, "openable": 10, "without_code": 2,
+    "reasons": {"restored": 9, "guard-lost": 3}, "changed": 1, "history_complete": False, "history_ratio": 0.85, "history_warning": True,
+    "changed_files": [{"filename": "1700000000000_a-very-long-camera-file-name-that-has-to-wrap-somewhere.jpg", "at": 1700000000,
+                       "verified": False, "revision": "1-1", "state": "active"}],
+}
+
+
+@pytest.fixture(scope="module")
+def host(tmp_path_factory):
+    """自己的服務：要停止服務、弄丟檔案再啟動。"""
+    with run_server(tmp_path_factory.mktemp("pickup")) as url:
+        yield ADMINS[url]
+
+
+def _restart(admin) -> None:
+    admin.close()
+    admin.start()
+
+
+def _upload(page, headers, color):
+    response = page.request.post("/api/admin/upload-incoming", multipart={"file": photo_file(color)}, headers=headers)
+    assert response.ok, response.text()
+    return response.json()
+
+
+def _status(page):
+    return page.request.get("/api/admin/pickup/status").json()
+
+
+def test_admin_reopens_after_the_records_were_lost(browser, host):
+    context = browser.new_context(base_url=host.url, locale="zh-TW", viewport={"width": 1280, "height": 900})
+    page = context.new_page()
+    headers = api_log_in(page.request, host.url)
+    photos = [_upload(page, headers, color) for color in ("teal", "red")]
+    guest = browser.new_context(base_url=host.url, locale="zh-TW").new_page()
+    guest.goto(f"/download/{photos[0]['code']}", wait_until="domcontentloaded")
+    expect(guest.locator("#pk-form")).to_have_count(0)
+
+    host.close()
+    (host.root / "storage" / "pickup_access.json").unlink()
+    host.start()
+    guest.goto(f"/download/{photos[0]['code']}", wait_until="domcontentloaded")
+    expect(guest.locator("#pk-msg")).to_have_text("找不到這張照片，請確認取件碼後重新輸入")
+
+    api_log_in(page.request, host.url)
+    page.goto("/admin#photos", wait_until="domcontentloaded")
+    card = page.locator("#pickupCard")
+    expect(card).to_contain_text("2 張照片暫停取件")
+    expect(page.locator(".inc-pickup-note")).to_have_count(2)
+    first = page.locator(f'.inc-card[data-filename="{photos[0]["filename"]}"]')
+    first.get_by_role("button", name="開放取件").click()
+    page.locator("#confirmCancelBtn").click()
+    assert _status(page)["held"] == 2  # 取消不改變任何東西
+    first.get_by_role("button", name="開放取件").click()
+    confirm_again(page)
+    expect(card).to_contain_text("1 張照片暫停取件")
+    page.get_by_role("button", name="開放 1 張取件").click()
+    confirm_again(page)
+    expect(card).to_be_hidden()
+    expect(page.locator(".inc-pickup-note")).to_have_count(0)
+    guest.goto(f"/download/{photos[1]['code']}", wait_until="domcontentloaded")
+    expect(guest.locator("#pk-form")).to_have_count(0)
+    context.close()
+    guest.context.close()
+
+
+@pytest.mark.parametrize("same", [True, False])
+def test_admin_confirms_a_photo_that_was_replaced(browser, host, same):
+    context = browser.new_context(base_url=host.url, locale="zh-TW", viewport={"width": 390, "height": 844})
+    page = context.new_page()
+    headers = api_log_in(page.request, host.url)
+    photo = _upload(page, headers, "navy")
+    path = host.root / "storage" / "incoming" / photo["filename"]
+    path.write_bytes(photo_file("orange")["buffer"])
+    os.utime(path, (1_700_000_000, 1_700_000_000))
+    page.goto("/admin#overview", wait_until="domcontentloaded")
+    for _ in range(80):  # 背景每 30 秒檢查一次
+        if _status(page)["changed"]:
+            break
+        page.wait_for_timeout(500)
+    page.reload(wait_until="domcontentloaded")
+    row = page.locator("#ovAttention .ov-row", has_text="檔案被其他程式換掉")
+    expect(row).to_be_visible()
+    row.get_by_role("button").click()
+    card = page.locator("#pickupCard")
+    expect(card).to_contain_text(photo["filename"])
+    card.get_by_role("button", name="查看照片").click()
+    expect(page.locator("#photoViewer")).to_be_visible()
+    page.keyboard.press("Escape")
+    card.get_by_role("button", name="原照片的修正版" if same else "另一張照片").click()
+    confirm_again(page)
+    expect(card).to_be_hidden()
+    assert page.request.get(f"/api/photo/{photo['code']}").status == (200 if same else 404)
+    listed = page.request.get("/api/admin/incoming").json()["photos"]
+    code = next(entry["code"] for entry in listed if entry["filename"] == photo["filename"])
+    assert (code == photo["code"]) is same
+    expect(page.locator(f'.inc-card[data-filename="{photo["filename"]}"] .inc-code span').last).to_have_text(code)
+    context.close()
+
+
+@pytest.mark.parametrize("language", ["zh-TW", "en"])
+@pytest.mark.parametrize("width", [390, 1280])
+def test_every_message_fits_and_is_translated(open_admin, language, width):
+    page = open_admin("photos", lambda page: page.route(STATUS, lambda route: route.fulfill(json=EVERYTHING)),
+                      viewport={"width": width, "height": 900})
+    if language == "en":
+        page.click("#langToggle")
+    card = page.locator("#pickupCard")
+    expect(card).to_contain_text("Reopen 10 pickups" if language == "en" else "開放 10 張取件")
+    text = card.inner_text()
+    assert "pickup." not in text and "{0}" not in text and "undefined" not in text
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    small = card.evaluate("el => [...el.querySelectorAll('*')].filter(e => e.children.length === 0 && e.textContent.trim()"
+                          " && parseFloat(getComputedStyle(e).fontSize) < 13).length")
+    assert small == 0
+    if width < 760:
+        assert all(button.bounding_box()["height"] >= 44 for button in card.locator("button").all())
+
+
+def test_quiet_when_nothing_needs_attention(open_admin):
+    page = open_admin("photos", lambda page: page.route(STATUS, lambda route: route.fulfill(json=QUIET)))
+    page.wait_for_load_state("domcontentloaded")
+    expect(page.locator("#pickupCard")).to_be_hidden()
+
+
+def test_guest_sees_a_calm_message_when_the_records_cannot_be_read(browser, host):
+    path = host.root / "storage" / "pickup_access.json"
+    good = path.read_text(encoding="utf-8")
+    host.close()
+    path.write_text(json.dumps(json.loads(good) | {"format": 99}), encoding="utf-8")
+    try:
+        host.start()
+        context = browser.new_context(base_url=host.url, locale="zh-TW", viewport={"width": 390, "height": 844})
+        page = context.new_page()
+        page.goto("/download/ABC234", wait_until="domcontentloaded")
+        expect(page.locator("#pk-msg")).to_contain_text("目前暫停取件")
+        page.fill("#pk-code", "ABC234")
+        page.click("#pk-submit")
+        expect(page.locator("#pk-msg")).to_contain_text("目前暫停取件")
+        context.close()
+        assert json.loads(path.read_text(encoding="utf-8"))["format"] == 99  # 沒有被舊格式蓋掉
+    finally:
+        host.close()
+        path.write_text(good, encoding="utf-8")
+        host.start()

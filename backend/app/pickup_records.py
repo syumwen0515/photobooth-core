@@ -98,6 +98,7 @@ class Ledger:
     def __init__(self, key: bytes, complete: bool, entries: Dict[str, List[Optional[str]]]) -> None:
         self.key, self.complete, self.entries = key, complete, entries
         self.size = 0  # 最近一次讀寫的位元組數
+        self._text: Optional[str] = None  # entries 的 JSON（不含大括號）；紀錄只會增加，不必每刪一張照片就全部重新轉換
 
     @classmethod
     def new(cls, *, complete: bool) -> "Ledger":
@@ -114,19 +115,24 @@ class Ledger:
 
     def with_entries(self, added: Iterable[Entry]) -> "Ledger":
         """加入後的新紀錄。永遠不能再用的碼，不會因為後來的紀錄而變成可以再用。"""
-        entries = dict(self.entries)
+        entries, new, changed = dict(self.entries), {}, False
         for fingerprint, reason, photo_id, sha256 in added:
             if fingerprint not in entries or entries[fingerprint][0] not in (ENDED, REFUSED):
-                entries[fingerprint] = [reason, photo_id, sha256]
+                changed |= fingerprint in self.entries
+                entries[fingerprint] = new[fingerprint] = [reason, photo_id, sha256]
         ledger = Ledger(self.key, self.complete, entries)
         ledger.size = self.size  # 寫入成功才會更新
+        if self._text is not None and not changed:
+            ledger._text = ", ".join(filter(None, (self._text, encode_records(new)[1:-1])))
         return ledger
 
     def encode(self) -> bytes:
         head = json.dumps({
             "format": config.PICKUP_FORMAT_VERSION, "key": base64.b64encode(self.key).decode("ascii"), "complete": self.complete,
         })
-        return f'{head[:-1]}, "entries": {encode_records(self.entries)}}}'.encode("ascii")
+        if self._text is None:
+            self._text = encode_records(self.entries)[1:-1]
+        return f'{head[:-1]}, "entries": {{{self._text}}}}}'.encode("ascii")
 
     def used_ratio(self) -> float:
         return self.size / config.PICKUP_LEDGER_MAX_BYTES

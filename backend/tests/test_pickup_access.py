@@ -785,3 +785,15 @@ def test_records_with_wrong_content_count_as_damaged(used):
         private_dir.replace_file(GUARD, json.dumps(guard | change).encode(), "x")
         with pytest.raises(pickup_records.DamagedError):
             pickup_records.read_guard()
+
+
+def test_history_written_piece_by_piece_reads_back_the_same(shop):
+    shop.restart()
+    ledger = pickup_records.Ledger.new(complete=True)
+    for step in ([], [ledger.entry("ABC234", pickup_records.REOPENED, "p1")], [], [ledger.entry("ABC235", pickup_records.ENDED)],
+                 [ledger.entry("ABC234", pickup_records.ENDED, "p1", "0" * 64)], [ledger.entry(f"ABD{i}", pickup_records.DELETED) for i in range(1200)]):
+        ledger = ledger.with_entries(step)
+        pickup_records.write_ledger(ledger)
+        saved = pickup_records.read_ledger()
+        assert (saved.entries, saved.key, saved.complete, saved.size) == (ledger.entries, ledger.key, True, ledger.size)
+    assert len(saved.entries) == 1202 and saved.find("ABC234")[0] == pickup_records.ENDED
