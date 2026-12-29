@@ -139,10 +139,10 @@
 | DELETE | `/api/admin/incoming/{filename}` | 刪除單張（子帳號另有[數量限制](security.md#重要操作的再次驗證)，超過時 `403`）|
 | POST | `/api/admin/incoming/delete` | 刪除選取的照片（`filenames` 一次最多 500 張，加上 `password`、`code`，每次再次驗證）；子帳號超過數量限制時 `403`，一張都不刪；已經不在的照片會略過，回傳 `deleted`、`errors`、`count` |
 | DELETE | `/api/admin/incoming` | 清除全部（僅 `admin`，每次再次驗證）|
-| GET | `/api/admin/pickup/status` | 取件狀態：`problem`（授權資料讀不到的原因）、`unsaved`、`intake`（`unknown` 代表收件政策不明）、`held`、`openable`、`open_token`、`without_code`、`without_reissue`（補發沒有完成的張數）、`reasons`、`held_files`、`upgrade`（等待確認第一次升級的 `count` 與 `token`，不需要時是 `null`）、`change_time`（照片磁碟的改變時間能不能用，`null` 是無法檢查）、`changed`、`changed_files`（含 `revision`）、`unhashed`、`history_complete`、`history_ratio`、`history_warning`；不含取件碼 |
-| POST | `/api/admin/pickup/revoke` | 停用一張照片的取件：`filename`、`version`（照片列表的 `pickup_version`）、`hide_gallery`（預設 `true`）。回傳 `revoked`、`already`（原本就已停用）、`gallery_hidden`、`gallery_error`。子帳號超過 10 分鐘 50 張時 `403`；狀態和畫面上不同時 `409`；已經停用但無法保存時 `500`，重送會再試一次 |
-| POST | `/api/admin/pickup/revoke-selected` | 批次停用（僅 `admin`，每次再次驗證）：`photos` 是 1 到 500 個 `{"filename", "version"}`，其餘同上。任何一張不同就 `409`，全部不停用 |
-| POST | `/api/admin/pickup/reissue` | 補發新的取件碼（僅 `admin`）：`filename`、`version`。目前可以取件的，10 分鐘內以 `reissue` 範圍驗證過即可；已停用或暫停中的每次都要 `password`、`code`。回傳新的 `code` 與照片狀態；同一個要求重送時回傳同一個碼。已過期、檔案被換掉或狀態不同時 `409`，無法保存時 `500` |
+| GET | `/api/admin/pickup/status` | 取件狀態：`problem`（授權資料讀不到的原因）、`unsaved`、`intake`（`unknown` 代表收件政策不明）、`held`、`openable`、`open_token`、`without_code`、`without_reissue`（補發沒有完成的張數）、`interrupted`（停用或補發途中服務中斷，維持停用的張數）、`reasons`、`held_files`、`upgrade`（等待確認第一次升級的 `count` 與 `token`，不需要時是 `null`）、`change_time`（照片磁碟的改變時間能不能用，`null` 是無法檢查）、`changed`、`changed_files`（含 `revision`）、`unhashed`、`history_complete`、`history_ratio`、`history_warning`；不含取件碼 |
+| POST | `/api/admin/pickup/revoke` | 停用一張照片的取件：`filename`、`version`（照片列表的 `pickup_version`）、`hide_gallery`（預設 `true`）。回傳 `revoked`、`already`（原本就已停用）、`gallery_hidden`、`gallery_error`。子帳號超過 10 分鐘 50 張時 `403`；狀態和畫面上不同時 `409`；已經停用但無法保存時 `500`，系統會自動再試，重送也會。重送時結果相同，但不改變公開相簿，仍然公開時由 `gallery_error` 說明 |
+| POST | `/api/admin/pickup/revoke-selected` | 批次停用（僅 `admin`，每次再次驗證）：`photos` 是 1 到 500 個 `{"filename", "version"}`，其餘同上。任何一張不同（包含已經由別人停用）就 `409`，全部不停用 |
+| POST | `/api/admin/pickup/reissue` | 補發新的取件碼（僅 `admin`）：`filename`、`version`。目前可以取件的，10 分鐘內以 `reissue` 範圍驗證過即可；已停用或暫停中的每次都要 `password`、`code`。回傳新的 `code` 與照片狀態；同一個要求重送時回傳同一個碼，不必再驗證。補發後、回覆前又被別人變更時 `409`。已過期、不知道原本的期限、檔案被換掉或狀態不同時 `409`，無法保存時 `500` |
 | POST | `/api/admin/pickup/open` | 開放暫停中的取件（僅 `admin`，每次再次驗證）。`token` 是狀態裡的 `open_token`；只開放單張時是照片列表的 `pickup_token`，並帶 `filenames`。看過之後照片換了、刪除了或已經處理過時 `409`。回傳 `opened` |
 | POST | `/api/admin/pickup/upgrade` | 確認沒有授權紀錄的既有照片來自第一次升級（僅 `admin`，每次再次驗證）：原本的取件碼照舊使用，收件政策不限期限。`token` 是狀態裡 `upgrade` 的值，照片改變過或已經確認過時 `409`。回傳 `opened` |
 | POST | `/api/admin/pickup/intake` | 收件政策不明時重新指定（僅 `admin`，每次再次驗證）。目前只接受 `{"policy": "unlimited"}`；政策已經確定時 `409` |

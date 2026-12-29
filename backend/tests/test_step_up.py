@@ -135,10 +135,10 @@ def world(admin, writes, monkeypatch):  # noqa: F811
     monkeypatch.setattr(tunnels, "dismiss_leftovers", lambda _confirmed, permit: auth.commit(permit, lambda: writes.append("dismiss")) or True)
     for name in ("check_open", "check_upgrade", "check_intake", "check_changed"):
         monkeypatch.setattr(pickup_access, name, lambda *_args: None)
-    monkeypatch.setattr(pickup_access, "check_revoke", lambda *_args: [])
+    monkeypatch.setattr(pickup_access, "check_revoke", lambda *_args: pickup_access.Revocation([], []))
     monkeypatch.setattr(pickup_access, "check_reissue", lambda *_args: pickup_access.Reissue("photo", "grant", True, None))
-    monkeypatch.setattr(pickup_access, "revoke", lambda *_args: writes.append("revoke") or pickup_access.Revoked(1, 0, None))
-    monkeypatch.setattr(pickup_codes, "reissue", lambda *_args: writes.append("reissue") or "NEWCODE")
+    monkeypatch.setattr(pickup_access, "revoke", lambda *_args: writes.append("revoke") or pickup_access.Revoked(1, 0, None, []))
+    monkeypatch.setattr(pickup_codes, "reissue", lambda name, *_args: writes.append("reissue") or pickup_access.photo_state(name))
     monkeypatch.setattr(pickup_access, "open_held", lambda *_args: writes.append("open pickups") or 1)
     monkeypatch.setattr(pickup_access, "confirm_upgrade", lambda *_args: writes.append("confirm upgrade") or 1)
     monkeypatch.setattr(pickup_access, "set_unlimited_intake", lambda: writes.append("intake"))

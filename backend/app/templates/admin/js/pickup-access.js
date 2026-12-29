@@ -29,6 +29,7 @@
         if (status.held > (status.upgrade ? status.reasons.upgrade || 0 : 0)) rows.push([t('pickup.held', status.held, _pickupReasons(status)), true, status.openable ? 'open' : null]);
         if (status.without_code) rows.push([t('pickup.withoutCode', status.without_code), false]);
         if (status.without_reissue) rows.push([t('pickup.withoutReissue', status.without_reissue), false]);
+        if (status.interrupted) rows.push([t('pickup.interrupted', status.interrupted), false]);
         if (status.changed) rows.push([t('pickup.changed', status.changed), true]);
         if (!status.history_complete && !status.upgrade) rows.push([t('pickup.history'), false]);
         if (status.history_full) rows.push([t('pickup.historyFull', status.history_count), true]);
@@ -133,7 +134,7 @@
             const { data } = await axios.post(`${PICKUP_API}/${path}`, { ...body, hide_gallery: hide });
             done();
             if (data.gallery_error) showToast(data.gallery_error, 'error');
-            else showToast(t(hide ? 'pickup.revokedHidden' : 'pickup.revoked', data.revoked));
+            else showToast(t(hide ? 'pickup.revokedHidden' : 'pickup.revoked', data.revoked + data.already));
         } catch (err) {
             if (err.response?.status === 409 && !err.response.data?.backup_running) done();  // 選取的版本已經過時，要看過現在的狀態再選
             showToast(err.response ? t('pickup.fail') + errorText(err) : t('pickup.unknownResult'), 'error');

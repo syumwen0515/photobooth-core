@@ -11,7 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import (
-    app_state, auth, backup, config, main, mfa_tickets, photo_deletion, pickup_access, pickup_codes, pickup_data, pickup_revocation,
+    app_state, auth, backup, config, main, mfa_tickets, photo_deletion, pickup_access, pickup_codes, pickup_data, pickup_revocation, realtime,
     site_settings, step_up,
 )
 from mfa_helpers import fresh_totp, grant, post
@@ -33,7 +33,7 @@ def _revoke(*names):
 
 
 def _reissue(name, reopening=True):
-    return pickup_codes.reissue(name, _version(name), reopening)
+    return pickup_codes.reissue(name, _version(name), reopening)["code"]
 
 
 def _usable_codes(shop, name):  # noqa: F811
@@ -107,6 +107,39 @@ def test_ended_codes_are_never_given_to_another_photo(used, monkeypatch):
     assert used.take(name_of(5)) == "FRESH2" and _reissue(C) == "FRESH3"
 
 
+def test_batch_with_a_photo_someone_else_revoked_changes_nothing(used):
+    """確認之後，其中一張已經由別人停用：不是同一個要求重送，整批都不執行。"""
+    seen = {name: _version(name) for name in (A, B)}
+    _revoke(B)
+    state = used.state()
+    with pytest.raises(pickup_access.ChangedError):
+        pickup_access.revoke(seen)
+    assert used.usable(used.codes[A]) and used.state() == state
+    fresh = {name: _version(name) for name in (A, B)}
+    done = pickup_access.revoke(fresh)
+    assert (done.revoked, done.already, done.confirmed) == (1, 1, [A, B])
+    again = pickup_access.revoke({A: fresh[A]})
+    assert (again.revoked, again.already, again.confirmed) == (0, 1, [])
+
+
+def test_replaced_file_changes_the_version_the_admin_saw(used):
+    """看過清單之後檔案被換掉，或等待確認期間又被換掉：原本的要求都不執行。只補算雜湊、內容相同時不變。"""
+    seen = {name: _version(name) for name in (A, B)}
+    path = config.INCOMING_DIR / B
+    path.write_bytes(path.read_bytes())  # 重新存檔，內容相同
+    pickup_access.check_photos(lambda: False)
+    assert _version(B) == seen[B]
+    for content in (b"another guest", b"yet another guest"):
+        used.overwrite(A, content)
+        pickup_access.check_photos(lambda: False)
+        assert _version(A) != seen[A]
+        with pytest.raises(pickup_access.ChangedError):
+            pickup_access.revoke(seen)
+        assert used.usable(used.codes[B])
+        seen[A] = _version(A)
+    assert pickup_access.revoke(seen).revoked == 2
+
+
 def test_revoked_files_that_were_deleted_keep_their_history(used):
     _revoke(A)
     new = _reissue(B)
@@ -142,15 +175,24 @@ def test_revoking_interrupted_at_every_write(used, writes, names):  # noqa: F811
             assert result.problem is None and not any(used.usable(used.codes[name]) for name in names)
 
 
-def test_history_that_cannot_be_written_does_not_undo_a_revocation(used, writes):  # noqa: F811
-    """歷史紀錄寫不進去：停用已經存在授權檔，照樣有效；改發較長的碼，並且之後補記。"""
+@pytest.mark.parametrize("retried", ["restart", "background"])
+def test_history_that_cannot_be_written_is_kept_with_the_grants(used, writes, retried):  # noqa: F811
+    """歷史紀錄寫不進去：停用的碼改存在授權檔，重新啟動後仍然記得；寫得進去時補記。"""
     writes.broken = {LEDGER}
     assert _revoke(A).problem is None and not pickup_access.history_complete()
     new = _reissue(B)
     assert _usable_codes(used, B) == {new} and len(new) == 8
+    ended = [used.codes[name] for name in (A, B)]
+    for _ in range(2):
+        used.restart()
+        assert all(pickup_access.code_used(code) and not used.usable(code) for code in ended) and _usable_codes(used, B) == {new}
+        assert len(used.access()["to_record"]) == 2 and not any(code in json.dumps(used.access()) for code in ended)
     writes.broken = set()
+    used.restart() if retried == "restart" else pickup_access.retry_save()
+    assert not pickup_access._data.to_record and all(pickup_access._ledger.find(code)[0] == "r" for code in ended)
+    _revoke(C)
     used.restart()
-    assert not used.usable(used.codes[A]) and not used.usable(used.codes[B]) and _usable_codes(used, B) == {new}
+    assert used.access()["to_record"] == [] and all(pickup_access._ledger.find(code)[0] == "r" for code in ended)
 
 
 @pytest.mark.parametrize("broken", [GUARD, "pickup_access.json"])
@@ -158,7 +200,7 @@ def test_revoking_that_cannot_be_saved_still_blocks_and_says_so(used, writes, br
     writes.broken = {broken}
     seen = _version(A)
     result = pickup_access.revoke({A: seen})
-    assert result.revoked == 1 and "無法保存" in result.problem and "重新啟動後可能恢復" in result.problem
+    assert result.revoked == 1 and "無法保存" in result.problem and "重新啟動可能恢復" in result.problem
     assert not used.usable(used.codes[A]) and pickup_access.status()["unsaved"]
     again = pickup_access.revoke({A: seen})  # 還是寫不進去：重複執行也不能說已經完成
     assert (again.revoked, again.already) == (0, 1) and again.problem
@@ -219,6 +261,22 @@ def test_reissue_keeps_the_deadline(used):
     assert not _usable_codes(used, name_of(5))
 
 
+def test_unknown_session_never_becomes_unlimited(used):
+    """場次紀錄不見、也沒有單筆期限：不知道原本什麼時候到期，不能靠補發或開放變成不限期限。"""
+    name = name_of(5)
+    used.set_session("s1", int(time.time()) + 3600)
+    code = used.take(name)
+    data = pickup_access._data.copy()
+    data.sessions.pop("s1")
+    data.hold(data.current(name)[1], "restored")
+    pickup_access._save_tighter(data, [], [name])
+    state = used.state()
+    with pytest.raises(pickup_access.ChangedError, match="期限"):
+        _reissue(name)
+    assert pickup_access.photo_state(name)["pickup_token"] is None and pickup_access.status()["openable"] == 0
+    assert used.state() == state and not used.usable(code)
+
+
 def test_replaced_file_is_never_given_a_new_code_before_it_is_confirmed(used):
     seen = _version(A)
     used.overwrite(A, b"another guest")  # 還沒有人發現
@@ -235,11 +293,11 @@ def test_replaced_file_is_never_given_a_new_code_before_it_is_confirmed(used):
 def test_same_request_again_returns_the_code_that_was_already_issued(used):
     """瀏覽器沒有收到回應而重送：不會再產生一個碼，也不會讓剛交出去的碼失效。"""
     seen = _version(A)
-    new = pickup_codes.reissue(A, seen, False)
+    new = pickup_codes.reissue(A, seen, False)["code"]
     state = used.state()
-    assert pickup_codes.reissue(A, seen, False) == new and used.state() == state
+    assert pickup_codes.reissue(A, seen, False)["code"] == new and used.state() == state
     used.restart()
-    assert pickup_codes.reissue(A, seen, False) == new and _usable_codes(used, A) == {new}
+    assert pickup_codes.reissue(A, seen, False)["code"] == new and _usable_codes(used, A) == {new}
     newer = _reissue(A)  # 重新整理之後再補發：這是新的要求
     assert newer != new and _usable_codes(used, A) == {newer}
     with pytest.raises(pickup_access.ChangedError):  # 更早的要求不能蓋過新的狀態
@@ -277,7 +335,7 @@ def test_reissuing_interrupted_at_every_write(used, writes, revoked_first):  # n
             else:  # 沒有完成：不能留下沒有核准的新碼，也不能恢復原本的
                 assert not usable, (step, when)
             status = pickup_access.status()  # 沒有完成時總覽一定看得到：還沒有新的碼，或新的碼還在暫停
-            assert status["without_reissue"] + status["held"] == int(not usable and used.record(A)["reason"] != pickup_data.MANUAL), (step, when)
+            assert status["without_reissue"] + status["interrupted"] + status["held"] == int(not usable and used.record(A)["reason"] != pickup_data.MANUAL), (step, when)
             assert used.usable(used.codes[B])
             state = used.state()
             used.restart()
@@ -333,8 +391,8 @@ def test_revoking_reissuing_and_deleting_the_same_photo_at_once(used):
             pickup_codes.forget_codes([name])
 
         with ThreadPoolExecutor(4) as pool:
-            jobs = [lambda: pickup_access.revoke({name: seen}), lambda: pickup_codes.reissue(name, seen, False),
-                    lambda: pickup_codes.reissue(name, seen, False), *([delete] if index % 2 else [lambda: None])]
+            jobs = [lambda: pickup_access.revoke({name: seen}), lambda: pickup_codes.reissue(name, seen, False)["code"],
+                    lambda: pickup_codes.reissue(name, seen, False)["code"], *([delete] if index % 2 else [lambda: None])]
             results = [job.result(30) for job in [pool.submit(run, action) for action in jobs]]
         assert not used.usable(old)
         issued = {code for code in results[1:3] if code}
@@ -386,6 +444,75 @@ def test_revoked_then_deleted_photo_stays_revoked_after_a_restore(archived):
         open_shown()
     assert not any(archived.usable(code) for code in (archived.codes[A], archived.codes[B]))
     assert pickup_access.code_used(new)
+
+
+@pytest.mark.parametrize("full", [False, True])
+@pytest.mark.parametrize("gone", ["deleted", "cleared"])
+def test_unrecorded_revocation_survives_deleting_restart_and_restore(archived, writes, monkeypatch, gone, full):  # noqa: F811
+    """歷史紀錄寫不進去或已滿 → 停用、補發 → 刪除或清空 → 重新啟動 → 還原 → 全部開放：停用的碼仍然不能用。"""
+    with monkeypatch.context() as patched:
+        if full:
+            patched.setattr(config, "PICKUP_LEDGER_MAX_BYTES", pickup_access._ledger.size + 40)
+        else:
+            writes.broken = {LEDGER}
+        _revoke(A)
+        _reissue(B)
+        if gone == "cleared" and not full:  # 清空時一定要寫得進歷史紀錄，否則整個拒絕
+            with pytest.raises(OSError):
+                pickup_access.clear()
+            writes.broken = set()
+        for name in (A, B, C):
+            (config.INCOMING_DIR / name).unlink()
+        pickup_access.clear() if gone == "cleared" else pickup_codes.forget_codes([A, B, C])
+        archived.restart()
+        archived.restart()
+        assert all(pickup_access.code_used(archived.codes[name]) for name in (A, B))
+        _restore(archived)
+        open_shown()
+        archived.restart()
+        assert not any(archived.usable(archived.codes[name]) for name in (A, B)) and archived.usable(archived.codes[C])
+
+
+def test_code_deleted_and_opened_again_while_the_history_cannot_be_written(archived, writes):  # noqa: F811
+    writes.broken = {LEDGER}
+    (config.INCOMING_DIR / C).unlink()
+    pickup_codes.forget_codes([C])
+    _restore(archived)
+    open_shown()
+    writes.broken = set()
+    for _ in range(3):  # 補記之後也不能把已經開放的當成已刪除
+        archived.restart()
+        assert archived.usable(archived.codes[C])
+
+
+@pytest.mark.parametrize("reissued_here", [False, True])
+@pytest.mark.parametrize("opened", [0, 1, 3])
+def test_revocation_in_a_backup_wins_whatever_the_version(archived, opened, reissued_here):
+    """主機 A 停用之後的備份，還原到已經用較早備份開放過的主機 B：版本比較大也不能讓停用的碼繼續有效。"""
+    older, newer = archived.archive, archived.root / "newer.zip"
+    _revoke(A)
+    backup.create_backup(newer, config.STORAGE_DIR)
+    for name in ("storage", "private"):
+        shutil.rmtree(archived.root / name)
+    config.INCOMING_DIR.mkdir(parents=True)
+    _restore(archived)
+    open_shown()
+    for _ in range(opened):
+        data = pickup_access._data.copy()
+        data.hold(data.current(A)[1], "restored")
+        pickup_access._save_tighter(data, [], [A])
+        open_shown()
+    assert older.exists() and archived.usable(archived.codes[A])
+    new = _reissue(A) if reissued_here else None
+    archived.archive = newer
+    for _ in range(2):
+        _restore(archived)
+        if pickup_access.status()["openable"]:
+            open_shown()
+        archived.restart()
+        assert not archived.usable(archived.codes[A]) and pickup_access.code_used(archived.codes[A])
+        assert _usable_codes(archived, A) == ({new} if new else set())  # 這台主機另外補發的不受影響
+        assert archived.usable(archived.codes[B])
 
 
 @pytest.mark.parametrize("cleared", [False, True])
@@ -523,6 +650,40 @@ def test_reopening_by_reissue_is_verified_every_time(desk, state):
     assert not _usable_codes(desk, name)
     done = _send(client, "reissue", name, _proof(client))
     assert done.status_code == 200 and _usable_codes(desk, name) == {done.json()["code"]}
+
+
+@pytest.mark.parametrize("state", ["active", "held", "revoked"])
+def test_reissue_sent_again_returns_the_same_result_without_a_new_verification(desk, state):
+    """沒有收到回應而重送：回傳已經發出的結果，不改變資料，也不要求再驗證一次。只有 admin 可以。"""
+    client, name = desk.admin, desk.names[state]
+    version, proof = _version(name), _proof(client)
+    if state == "active":
+        grant(client.cookies["pb_session"], step_up.REISSUE)
+    first = _send(client, "reissue", name, proof, version)
+    mfa_tickets.clear()
+    records = desk.state()
+    again = _send(client, "reissue", name, proof, version)
+    assert first.status_code == again.status_code == 200 and again.json() == first.json() and desk.state() == records
+    assert _send(TestClient(main.app), "reissue", name, proof, version).status_code == 401
+    pickup_access.revoke({name: _version(name)})  # 之後停用了：不能再回傳那個碼
+    late = _send(client, "reissue", name, proof, version)
+    assert late.status_code == 409 and first.json()["code"] not in late.text
+
+
+@pytest.mark.parametrize("then", ["revoke", "reissue"])
+def test_result_changed_before_the_answer_is_not_handed_out(desk, monkeypatch, then):
+    """補發完成後、回覆之前，另一個人又停用或補發：不能回覆已經失效的碼，也不能混合兩個時間點的狀態。"""
+    client, name = desk.admin, desk.names["active"]
+    grant(client.cookies["pb_session"], step_up.REISSUE)
+    issued = []
+
+    async def broadcast(_message):
+        issued.append(pickup_access.photo_state(name)["code"])
+        _revoke(name) if then == "revoke" else _reissue(name)
+
+    monkeypatch.setattr(realtime.manager, "broadcast", broadcast)
+    answer = _send(client, "reissue", name)
+    assert answer.status_code == 409 and issued[0] not in answer.text and not desk.usable(issued[0])
 
 
 @pytest.mark.parametrize("state, text", [("expired", "過期"), ("changed", "換掉")])
@@ -674,6 +835,17 @@ def test_revoking_hides_the_photo_from_the_gallery_unless_told_otherwise(desk, m
     monkeypatch.setattr(site_settings, "_save_gallery_hidden", fail)
     answer = _send(desk.admin, "revoke", names["changed"]).json()
     assert answer["revoked"] == 1 and not answer["gallery_hidden"] and "沒有從公開相簿隱藏" in answer["gallery_error"]
+
+
+def test_old_request_does_not_change_the_gallery_again(desk):
+    """已經停用、之後由別人決定繼續公開：重新送出的舊要求不能再把它隱藏，也不能說已經隱藏。"""
+    name = desk.names["active"]
+    version = _version(name)
+    assert _send(desk.admin, "revoke", name, hide_gallery=False).json()["gallery_error"] is None
+    again = _send(desk.admin, "revoke", name, version=version).json()
+    assert (again["revoked"], again["already"], again["gallery_hidden"]) == (0, 1, False) and "沒有改變公開相簿" in again["gallery_error"]
+    assert not site_settings.load_gallery_hidden()
+    assert _send(desk.admin, "revoke", name).json()["gallery_hidden"] is True  # 看過目前的狀態再做的，照樣隱藏
 
 
 def test_gallery_and_pickup_stay_independent(desk, monkeypatch):

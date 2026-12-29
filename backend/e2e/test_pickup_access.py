@@ -10,13 +10,13 @@ from conftest import ADMINS, api_log_in, confirm_again, photo_file, run_server
 
 STATUS = "**/api/admin/pickup/status"
 QUIET = {
-    "problem": None, "unsaved": False, "intake": "unlimited", "held": 0, "openable": 0, "without_code": 0, "without_reissue": 0, "reasons": {},
+    "problem": None, "unsaved": False, "intake": "unlimited", "held": 0, "openable": 0, "without_code": 0, "without_reissue": 0, "interrupted": 0, "reasons": {},
     "held_files": [], "changed": 0, "changed_files": [], "unhashed": 0, "history_complete": True, "history_ratio": 0.0,
     "history_warning": False, "history_full": False, "history_count": 0,
     "upgrade": None, "change_time": True,
 }
 EVERYTHING = {
-    **QUIET, "unsaved": True, "intake": "unknown", "upgrade": {"count": 7, "token": "0" * 32}, "change_time": False, "held": 19, "openable": 10, "without_code": 2, "without_reissue": 1,
+    **QUIET, "unsaved": True, "intake": "unknown", "upgrade": {"count": 7, "token": "0" * 32}, "change_time": False, "held": 19, "openable": 10, "without_code": 2, "without_reissue": 1, "interrupted": 1,
     "reasons": {"restored": 9, "guard-lost": 3, "upgrade": 7}, "changed": 1, "history_complete": False, "history_ratio": 0.85, "history_warning": True, "history_count": 170000,
     "changed_files": [{"filename": "1700000000000_a-very-long-camera-file-name-that-has-to-wrap-somewhere.jpg", "at": 1700000000,
                        "verified": False, "revision": "1-1-1", "state": "active"}],

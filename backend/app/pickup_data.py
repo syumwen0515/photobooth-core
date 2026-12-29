@@ -31,7 +31,7 @@ PREPARED = "prepared"              # 退回舊版之前先全部暫停，回到�
 # 停用的原因
 MANUAL = "manual"                  # 由後台停用
 REISSUED = "reissued"              # 為了補發新的取件碼；仍是照片目前的授權時，代表補發沒有完成
-INTERRUPTED = "interrupted"        # 停用或補發寫到一半中斷，重新啟動後依歷史碼紀錄維持停用
+INTERRUPTED = "interrupted"        # 停用或補發寫到一半中斷，依歷史碼紀錄維持停用；分不出是哪一種
 
 # Data.upgrade：這份資料由沒有授權紀錄的既有照片建立，來源要由 admin 確認一次
 PENDING, CONFIRMED = "pending", "confirmed"
@@ -83,7 +83,7 @@ class Data:
         self.grants: Dict[str, Dict[str, Any]] = {}
         self.hold_unrecorded: Optional[str] = None  # 剛重建或還原：資料夾裡還沒有紀錄的照片以這個原因暫停
         self.history_gap = False             # 有取件碼沒能記入歷史
-        self.to_record: List[Entry] = []     # 還原後才能記入歷史的碼
+        self.to_record: List[Entry] = []     # 還沒能記入歷史碼紀錄的，和授權一起保存；寫入成功才移除
         self.upgrade: Optional[str] = None   # PENDING、CONFIRMED（剛確認，確認紀錄跟上之前不算數），或不需要確認
         self.by_file: Dict[str, str] = {}
         self.by_code: Dict[str, str] = {}
@@ -182,6 +182,10 @@ class Data:
         """檔名目前的 (photo_id, grant_id)。"""
         photo_id = self.by_file.get(filename)
         return None if photo_id is None else (photo_id, self.grant_of[photo_id])
+
+    def limit_unknown(self, grant: Dict[str, Any]) -> bool:
+        """屬於某個場次，但場次紀錄不在、也沒有單筆期限：不知道原本什麼時候到期，不能當成不限期限。"""
+        return grant["session_id"] is not None and grant["session_id"] not in self.sessions and grant["until"] is None
 
     def deadline(self, grant: Dict[str, Any]) -> Optional[int]:
         """有單筆期限時只看單筆期限；否則看所屬場次。"""

@@ -46,7 +46,7 @@ def busy(shop):  # noqa: F811
     pickup_access._save_tighter(data, [], [shop.names["held"], shop.names["expired"]])
     _version = {state: pickup_access.photo_state(shop.names[state])["pickup_version"] for state in STATES}
     pickup_access.revoke({shop.names["revoked"]: _version["revoked"]})
-    shop.new = pickup_codes.reissue(shop.names["reissued"], _version["reissued"], False)
+    shop.new = pickup_codes.reissue(shop.names["reissued"], _version["reissued"], False)["code"]
     (config.INCOMING_DIR / shop.names["missing"]).unlink()
     return shop
 

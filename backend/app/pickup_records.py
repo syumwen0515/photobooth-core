@@ -28,6 +28,7 @@ DELETED = "d"     # 照片已刪除：只有同一張照片從備份還原、並
 REOPENED = "x"    # 上面那種情況已經開放：由原本的照片使用中
 REFUSED = "n"     # 舊版程式自動補發、沒有採用的碼
 _REASONS = frozenset((ENDED, DELETED, REOPENED, REFUSED))
+PERMANENT = frozenset((ENDED, REFUSED))  # 永遠不能再用的碼
 
 Policy = Optional[Dict[str, Any]]                      # {"session_id", "until"}；None 代表無法確認
 Entry = Tuple[str, str, Optional[str], Optional[str]]  # (取件碼指紋, 原因, photo_id, 照片的 SHA-256)
@@ -123,7 +124,7 @@ class Ledger:
         """加入後的新紀錄。永遠不能再用的碼，不會因為後來的紀錄而變成可以再用。"""
         entries, new, changed = dict(self.entries), {}, False
         for fingerprint, reason, photo_id, sha256 in added:
-            if fingerprint not in entries or entries[fingerprint][0] not in (ENDED, REFUSED):
+            if fingerprint not in entries or entries[fingerprint][0] not in PERMANENT:
                 changed |= fingerprint in self.entries
                 entries[fingerprint] = new[fingerprint] = [reason, photo_id, sha256]
         ledger = Ledger(self.key, self.complete, entries)

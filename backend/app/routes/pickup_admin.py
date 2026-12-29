@@ -36,7 +36,7 @@ def _check(check: Callable[..., Any], *args: Any) -> None:
 
 
 async def _confirmed(request: Request, permit: auth.Permit, change: Callable[..., Any], *args: Any,
-                     first: Callable[[], None] = lambda: None, then: Callable[[], None] = lambda: None) -> Any:
+                     first: Callable[[], None] = lambda: None, then: Callable[[Any], None] = lambda _result: None) -> Any:
     """提交點：登入仍有效、沒有剛開始的備份、還原或重置，才開始寫入。開始之後，請求取消或登出都會做完。
 
     first 在提交點執行，拋出例外時不寫入；then 在寫入完成後於事件迴圈執行，還原與重置仍然要等它。
@@ -48,7 +48,7 @@ async def _confirmed(request: Request, permit: auth.Permit, change: Callable[...
                 first()
                 writing = asyncio.get_running_loop().run_in_executor(None, change, *args)
             result = await writing
-            then()
+            then(result)
             # 確定執行了才停止備份：沒有執行（409）時不可白白停掉。這裡不刪除照片，備份不會讀到一半不見的檔案
             storage_jobs.stop_confirmed_backup(request)
             return result
@@ -75,7 +75,7 @@ async def _revoke(request: Request, permit: auth.Permit, photos: Iterable[schema
 
     def reserve() -> None:
         nonlocal entry
-        entry = pickup_revocation.reserve(permit.identity, len(pickup_access.check_revoke(targets)))
+        entry = pickup_revocation.reserve(permit.identity, len(pickup_access.check_revoke(targets).grant_ids))
 
     def write() -> pickup_access.Revoked:
         revoked = 0
@@ -86,13 +86,15 @@ async def _revoke(request: Request, permit: auth.Permit, photos: Iterable[schema
         finally:
             pickup_revocation.settle(entry, revoked)
 
-    def hide() -> None:
-        """停用已經生效，隱藏失敗時不可當成兩件事都完成。"""
+    def hide(done: pickup_access.Revoked) -> None:
+        """停用已經生效，隱藏失敗時不可當成兩件事都完成。重新送出的舊要求不改變相簿：之後可能有人決定要公開。"""
         if not hide_gallery:
             return
         try:
-            site_settings.hide_from_gallery(name for name in targets if pickup_access.has_photo(name))
-            gallery["gallery_hidden"] = True
+            site_settings.hide_from_gallery(name for name in done.confirmed if pickup_access.has_photo(name))
+            gallery["gallery_hidden"] = site_settings.load_gallery_hidden().issuperset(targets)
+            if not gallery["gallery_hidden"]:
+                gallery["gallery_error"] = "取件先前已經停用，這次沒有改變公開相簿；仍然公開的照片請在卡片上隱藏"
         except (OSError, ValueError, RuntimeError) as exc:
             logger.exception("停用取件後，無法從公開相簿隱藏")
             gallery["gallery_error"] = f"取件已停用，但沒有從公開相簿隱藏：{errors.public_error(exc)}"
@@ -143,11 +145,15 @@ async def reissue_pickup(
         plan = pickup_access.check_reissue(body.filename, body.version)
     except pickup_access.ChangedError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if plan.done:  # 重新送出的要求：只回傳已經發出的結果，不改變任何資料，也不需要再驗證一次
+        app_state.audit_note(repeated=True)
+        return {"filename": body.filename, **plan.done}
     # 目前不能取件的，補發等於重新開放：和「開放取件」一樣每次驗證，不採用 10 分鐘的範圍
     permit = await verification.confirm(body.password, body.code) if plan.reopening else step_up.ScopePermit(pb_session, step_up.REISSUE)
-    code = await _confirmed(request, permit, pickup_codes.reissue, body.filename, body.version, plan.reopening)
-    app_state.audit_note(repeated=plan.done is not None)
-    return {"filename": body.filename, **pickup_access.photo_state(body.filename), "code": code}
+    issued = await _confirmed(request, permit, pickup_codes.reissue, body.filename, body.version, plan.reopening)
+    if pickup_access.photo_state(body.filename) != issued:  # 等待期間其他人又停用或補發：不能把已經失效的碼交給客人
+        raise HTTPException(status_code=409, detail="已經補發，但取件狀態隨即又被變更。請重新整理，以照片卡片上目前的狀態為準")
+    return {"filename": body.filename, **issued}
 
 
 # ── 管理員的確認 ────────────────────────────────────────────

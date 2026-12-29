@@ -166,7 +166,7 @@ def _apply_history(data: Data, ledger: Ledger, ended: str) -> int:
         if known is None or known[0] == pickup_records.REOPENED:
             continue
         sha256 = data.photos[grant["photo_id"]]["sha256"]
-        if known[0] in (pickup_records.ENDED, pickup_records.REFUSED):
+        if known[0] in pickup_records.PERMANENT:
             data.revoke(grant_id, ended)
         elif known[1] == grant["photo_id"] or (sha256 is not None and known[2] == sha256):
             if not data.hold(grant_id, pickup_data.HISTORY):
@@ -272,7 +272,7 @@ def merge(current: Optional[Result], backup: Optional[Data], codes: Dict[str, st
     hashes 是目前主機上仍然存在、沒有被換掉的照片的雜湊，不在裡面的不能證明是同一張。
     """
     now = current.data if current else None
-    ledger = current.ledger if current else None
+    ledger = current.ledger.with_entries(current.entries) if current else None  # 還沒能寫進歷史紀錄的也算數
     merged = Data(now.store_id if now else None, now.intake if now else None)
     merged.restrictions, merged.openings = (now.restrictions + 1, now.openings) if now else (1, 0)
     merged.hold_unrecorded = pickup_data.RESTORED  # 備份裡沒有取件碼的照片
@@ -289,7 +289,9 @@ def merge(current: Optional[Result], backup: Optional[Data], codes: Dict[str, st
         # 目前主機曾經退回更早的備份。備份裡的是補發之前的那一筆時，版本不能互相比較，以目前主機補發的為準
         newer = held_by and item.grant and (item.grant_id == held_by or item.grant_id not in now.grants) \
             and item.grant["version"] > now.grants[held_by]["version"]
-        if held_by and hashes.get(item.file) == sha256 and not newer:
+        # 同一筆授權在備份裡已經停用或過期：版本再小也不能靠目前的狀態恢復。目前是之後補發的另一筆時不受影響
+        ended = held_by and item.grant_id == held_by and item.grant and item.grant["state"] in (pickup_data.REVOKED, pickup_data.EXPIRED)
+        if held_by and hashes.get(item.file) == sha256 and not newer and not ended:
             photo_id = now.grants[held_by]["photo_id"]
             grant = dict(now.grants[held_by])
             if grant["reason"] == pickup_data.UPGRADE:  # 還原之後已經不是單純的升級，改用一般的開放
@@ -346,7 +348,7 @@ def _restored_terms(item: _Backup, sha256: str, now: Optional[Data], ledger: Opt
         if grant := next((grant for grant in known_grants if grant["state"] == ended), None):
             return (None if ended == pickup_data.REVOKED else item.code), ended, grant["reason"] or pickup_data.RESTORED
     known = ledger.find(item.code) if ledger and item.code else None
-    if known and known[0] in (pickup_records.ENDED, pickup_records.REFUSED):
+    if known and known[0] in pickup_records.PERMANENT:
         return None, pickup_data.REVOKED, pickup_data.HISTORY
     code = item.code
     if known and not (known[1] is not None and known[1] == item.photo_id or known[2] is not None and known[2] == sha256):
