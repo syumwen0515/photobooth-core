@@ -40,6 +40,8 @@ def admin(new_page, session):
         page.goto("about:blank")
         page.goto(f"/admin#{page_id}", wait_until="domcontentloaded")
         page.wait_for_selector(f"#page-{page_id}:visible .wa-card:visible")
+        # 頁面進場的位移動畫（0.35 秒）期間，座標有小數誤差，量到的高度會是 43.99997
+        page.wait_for_function("id => document.getElementById(id).getAnimations().every(a => a.playState === 'finished')", arg=f"page-{page_id}")
 
     def refresh(**changes):
         status.clear()
