@@ -106,11 +106,13 @@ def _check_freshness(data: Data, guard: Optional[Guard]) -> Optional[str]:
     """授權檔不能證明是最新時暫停全部；回傳說明。"""
     if guard is None:
         data.hold_all(pickup_data.GUARD_LOST)
+        data.hold_unrecorded = pickup_data.GUARD_LOST
         data.intake = None
         data.restrictions += 1
         return "取件授權的確認紀錄不見了，無法確認授權是不是最新，已暫停既有照片的取件"
-    if data.store_id != guard.store_id or data.restrictions < guard.restrictions:
+    if data.store_id != guard.store_id or data.restrictions < guard.restrictions or data.openings < guard.openings:
         data.hold_all(pickup_data.STALE)
+        data.hold_unrecorded = pickup_data.STALE  # 副本裡沒有的照片，之後可能被暫停過
         data.intake = None if data.store_id != guard.store_id else guard.intake
         data.store_id, data.restrictions = guard.store_id, max(data.restrictions, guard.restrictions) + 1
         return "取件授權資料是舊的副本，或屬於另一份資料，已暫停既有照片的取件"
@@ -214,6 +216,7 @@ class _Backup(NamedTuple):
     photo_id: Optional[str] = None
     grant_id: Optional[str] = None
     grant: Optional[Dict[str, Any]] = None
+    photo: Optional[Dict[str, Any]] = None
 
 
 def _backup_photos(data: Optional[Data], codes: Dict[str, str]) -> List[_Backup]:
@@ -221,7 +224,7 @@ def _backup_photos(data: Optional[Data], codes: Dict[str, str]) -> List[_Backup]
         return [_Backup(name, code) for name, code in codes.items()]
     return [
         _Backup(photo["file"], data.grants[data.grant_of[photo_id]]["code"], photo_id, data.grant_of[photo_id],
-                data.grants[data.grant_of[photo_id]])
+                data.grants[data.grant_of[photo_id]], photo)
         for photo_id, photo in data.photos.items()
     ]
 
@@ -245,7 +248,8 @@ def merge(current: Optional[Result], backup: Optional[Data], codes: Dict[str, st
             continue
         size, sha256 = files[item.file]
         held_by = _current_grant(now, item) if now else None
-        if held_by and hashes.get(item.file) == sha256:
+        newer = held_by and item.grant and item.grant["version"] > now.grants[held_by]["version"]  # 目前主機曾經退回更早的備份
+        if held_by and hashes.get(item.file) == sha256 and not newer:
             photo_id = now.grants[held_by]["photo_id"]
             merged.add({**now.photos[photo_id], "size": size, "sha256": sha256}, dict(now.grants[held_by]), held_by)
             continue
@@ -261,7 +265,13 @@ def merge(current: Optional[Result], backup: Optional[Data], codes: Dict[str, st
         if item.grant:
             session = item.grant["session_id"]
             grant.update(issued_at=item.grant.get("issued_at"), session_id=session if session in merged.sessions else None)
+        # 版本只會前進，之後才分得出哪一份比較新
+        grant["version"] = 1 + max([known["version"] for known in (item.grant, held_by and now.grants[held_by]) if known], default=0)
         photo = pickup_data.new_photo(item.file, size, None, sha256, received_at(item.file, None))
+        if item.photo and (item.photo.get("changed") or item.photo["sha256"] not in (None, sha256)):
+            # 備份時檔案已經被換掉，還沒確認是不是同一位客人：仍然要逐張確認
+            photo.update(size=item.photo["size"], sha256=item.photo["sha256"],
+                         changed={"at": (item.photo.get("changed") or {}).get("at") or int(time.time()), "size": size, "mtime_ns": None, "sha256": sha256})
         merged.add(photo, grant, item.grant_id if item.grant_id not in merged.grants else None)
     if now and ledger:
         merged.to_record = list(current.entries) + _codes_left_behind(now, merged, ledger)
@@ -289,7 +299,7 @@ def _restored_terms(item: _Backup, sha256: str, now: Optional[Data], ledger: Opt
         code = None  # 這個碼以前屬於另一張照片，或無法確認是同一張
     if now and code in now.by_code:
         holder = now.photos[now.grants[now.by_code[code]]["photo_id"]]
-        if holder["file"] != item.file:  # 目前主機優先
+        if holder["file"] != item.file or item.grant_id not in (None, now.by_code[code]):  # 目前主機優先
             code = None
     return code, pickup_data.HELD, pickup_data.RESTORED
 

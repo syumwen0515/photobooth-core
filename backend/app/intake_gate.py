@@ -15,6 +15,12 @@ from app import config
 
 _active = 0
 _closed = False
+_generation = 0  # 還原與重置的次數
+
+
+def generation() -> int:
+    """跨過還原或重置的工作，同一個檔名可能已經是另一張照片；開始時記下，之後不同就要重新判斷。"""
+    return _generation
 
 
 def closed() -> bool:
@@ -22,16 +28,14 @@ def closed() -> bool:
 
 
 @contextlib.asynccontextmanager
-async def working() -> AsyncIterator[bool]:
-    """進行一件會改變照片紀錄或取件授權的工作；回傳是否等過還原或重置（照片可能已經不在）。"""
+async def working() -> AsyncIterator[None]:
+    """進行一件會改變照片紀錄或取件授權的工作。"""
     global _active
-    waited = False
     while closed():
-        waited = True
         await asyncio.sleep(config.INTAKE_GATE_POLL_SECONDS)
     _active += 1  # 和上面的檢查之間沒有 await，不會有別人插進來
     try:
-        yield waited
+        yield
     finally:
         _active -= 1
 
@@ -50,5 +54,6 @@ async def close(timeout: float) -> bool:
 
 
 def reopen() -> None:
-    global _closed
+    global _closed, _generation
     _closed = False
+    _generation += 1

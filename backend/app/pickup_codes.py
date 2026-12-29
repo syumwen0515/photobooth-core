@@ -139,6 +139,8 @@ def _follow_access(removed: Iterable[str], added: Dict[str, str]) -> None:
         code_to_file.pop(code_by_file.pop(filename, None), None)
     code_by_file.update(added)
     code_to_file.update({code: filename for filename, code in added.items()})
+    if not pickup_access.saved():
+        return  # 授權保存之後再一起更新
     try:
         save_photo_codes()
     except Exception:
@@ -157,7 +159,7 @@ def load_photo_codes() -> None:
     saved = pickup_access.load()
     code_by_file = pickup_access.usable_codes()
     code_to_file = {code: name for name, code in code_by_file.items()}
-    if pickup_access.problem() is None and saved != code_by_file and (code_by_file or saved or config.PHOTO_CODES_FILE.exists()):
+    if pickup_access.saved() and saved != code_by_file and (code_by_file or saved or config.PHOTO_CODES_FILE.exists()):
         try:
             save_photo_codes()
         except OSError as exc:

@@ -222,10 +222,11 @@ perf_task: Optional["asyncio.Task[None]"] = None
 
 
 async def _handle_watched_photo(original_name: str) -> None:
+    generation = intake_gate.generation()
     # 系統自己寫入的照片（後台上傳、自拍合成）寫入前已經檢查過
     if not photo_library.is_system_name(original_name) and not await photo_library.wait_until_readable(original_name):
         return
-    received = await photo_library.receive(original_name)
+    received = await photo_library.receive(original_name, generation)
     if received is None:
         return
     filename, announced = received

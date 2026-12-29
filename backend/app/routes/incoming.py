@@ -1,6 +1,7 @@
 """拍攝照片的列表、上傳與刪除。"""
 
 import asyncio
+import functools
 import logging
 import re
 import subprocess
@@ -250,12 +251,7 @@ async def upload_incoming(
         await loop.run_in_executor(None, photo_metadata.validate_photo, content)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-
-    def save() -> str:
-        dest = photo_library.new_photo_path(file.filename)
-        dest.write_bytes(content)
-        return dest.name
-
+    save = functools.partial(photo_library.save_new_photo, file.filename, content)
     try:
         safe_name, _ = await photo_library.save_and_publish(save, "upload")
     except Exception as e:

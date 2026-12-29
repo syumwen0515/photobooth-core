@@ -93,9 +93,10 @@ async def serve_photo(code: str, request: Request, dl: int = 0, prefetch: int = 
     管理端 /static/incoming/ 仍是相機原檔；這裡是公開取件出口，不得改回直接回傳原檔。
     """
     try:
-        _, file_path = pickup_codes.resolve_pickup_code(request, code)
+        code, file_path = pickup_codes.resolve_pickup_code(request, code)
     except pickup_codes.PickupNotFound:
         raise HTTPException(status_code=404, detail=config.PICKUP_NOT_FOUND_DETAIL)
+    still_allowed = functools.partial(pickup_access.still_allowed, code, file_path)
     try:
         cleaned = await asyncio.get_running_loop().run_in_executor(
             None, photo_metadata.plan_clean_photo, file_path
@@ -104,7 +105,7 @@ async def serve_photo(code: str, request: Request, dl: int = 0, prefetch: int = 
         logger.error(f"取件照片中繼資料移除失敗 {file_path.name}: {e}")
         raise HTTPException(status_code=422, detail="照片檔案已損壞，請洽現場人員")
     filename = file_path.name
-    if not pickup_access.still_same(filename):  # 查到之後、讀完之前檔案被換掉
+    if not still_allowed():  # 查到之後、讀完之前檔案被換掉，或取件碼已經停用
         raise HTTPException(status_code=404, detail=config.PICKUP_NOT_FOUND_DETAIL)
     if not prefetch:
         photo_stats.record_pickup(filename)
@@ -112,8 +113,8 @@ async def serve_photo(code: str, request: Request, dl: int = 0, prefetch: int = 
     media_type = {"png": "image/png", "gif": "image/gif", "webp": "image/webp"}.get(ext.lstrip("."), "image/jpeg")
     disposition = f"attachment; filename*=UTF-8''{quote(filename)}" if dl else "inline"
     return StreamingResponse(
-        # 同步產生器由 Starlette 放到 threadpool 讀檔；傳送途中檔案被換掉時中斷下載
-        cleaned.iter_bytes(functools.partial(pickup_access.still_same, filename)),
+        # 同步產生器由 Starlette 放到 threadpool 讀檔；傳送途中檔案被換掉或取件碼停用時中斷下載
+        cleaned.iter_bytes(still_allowed),
         media_type=media_type,
         headers={"Content-Disposition": disposition, "Content-Length": str(cleaned.size)},
     )
@@ -136,7 +137,7 @@ async def mark_photo_picked(code: str, request: Request) -> Response:
 async def serve_photo_thumb(code: str, request: Request) -> Response:
     """取件預覽縮圖（480px，無浮水印）：依 Accept header 回傳 WebP 或 JPEG，相容 iOS 13 等不支援 WebP 的瀏覽器。"""
     try:
-        _, src_path = pickup_codes.resolve_pickup_code(request, code)
+        code, src_path = pickup_codes.resolve_pickup_code(request, code)
     except pickup_codes.PickupNotFound:
         raise HTTPException(status_code=404, detail=config.PICKUP_NOT_FOUND_DETAIL)
     filename = src_path.name
@@ -156,8 +157,9 @@ async def serve_photo_thumb(code: str, request: Request) -> Response:
             await thumbnails.ensure_thumb(thumb_path, thumbnails.generate_thumbnail, src_path, thumb_path, fmt)
         except Exception as e:
             logger.error(f"取件縮圖生成失敗 {filename}: {e}")
-            raise HTTPException(status_code=500, detail="縮圖生成失敗")
-        if not pickup_access.still_same(filename):  # 產生期間檔案被換掉：這張縮圖可能是別人的照片
+            if pickup_access.still_allowed(code, src_path):
+                raise HTTPException(status_code=500, detail="縮圖生成失敗")
+        if not pickup_access.still_allowed(code, src_path):  # 產生期間檔案被換掉：這張縮圖可能是別人的照片
             thumbnails.delete_photo_thumbs(filename)
             raise HTTPException(status_code=404, detail=config.PICKUP_NOT_FOUND_DETAIL)
     return thumbnails.cached_file_response(thumb_path, request, media_type, config.THUMB_CACHE_CONTROL)

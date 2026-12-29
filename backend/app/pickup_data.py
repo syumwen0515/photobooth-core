@@ -10,7 +10,7 @@ import time
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from app import config
-from app.pickup_records import Entry, Policy, encode_records, is_count, valid_policy
+from app.pickup_records import Entry, NewerFormatError, Policy, encode_records, is_count, valid_policy
 
 ACTIVE, HELD, REVOKED, EXPIRED = "active", "held", "revoked", "expired"
 _STATES = frozenset((ACTIVE, HELD, REVOKED, EXPIRED))
@@ -28,10 +28,6 @@ HISTORY = "history"                # 歷史碼紀錄顯示這個取件碼已經�
 
 UNLIMITED = "unlimited"
 UNLIMITED_POLICY: Dict[str, Any] = {"session_id": UNLIMITED, "until": None}
-
-
-class NewerFormatError(RuntimeError):
-    """由較新的版本寫入：不可當成損壞重建，也不可覆寫。"""
 
 
 def new_id() -> str:
@@ -218,6 +214,10 @@ class Data:
             if not isinstance(photo["file"], str) or not all(photo[key] is None or type(photo[key]) is int for key in ("size", "mtime_ns")) \
                     or not (photo["sha256"] is None or isinstance(photo["sha256"], str)):
                 raise ValueError("照片紀錄不正確")
+            if (change := photo.get("changed")) is not None and not (
+                type(change["at"]) is int and all(change[key] is None or type(change[key]) is int for key in ("size", "mtime_ns"))
+            ):
+                raise ValueError("照片變動紀錄不正確")
         for grant in self.grants.values():
             if grant["state"] not in _STATES or not (grant["code"] is None or isinstance(grant["code"], str)) \
                     or not (grant["until"] is None or type(grant["until"]) is int) or type(grant["version"]) is not int \

@@ -98,19 +98,22 @@ def locate(code: str) -> Optional[Path]:
     return path
 
 
-def still_same(filename: str) -> bool:
-    """剛讀完的照片，檔案仍然是有紀錄的那一個：locate() 之後、讀完之前被換掉時不可送出。"""
-    data = _data
-    photo_id = data.by_file.get(filename)
+def still_allowed(code: str, path: Path) -> bool:
+    """讀完照片、送出之前再確認一次：取件碼不會重複使用，所以仍然找到同一個檔案，就是同一筆授權，而且檔案沒有被換掉。"""
     try:
-        return photo_id is not None and _unchanged(data.photos[photo_id], _photo_path(data.photos[photo_id]).stat())
-    except OSError:
+        return locate(code) == path
+    except UnavailableError:
         return False
 
 
 def intake_open() -> bool:
     """現在收到的照片能不能直接取件；手機自拍的客人當場就要用，不能時不受理。"""
     return _problem is None and "state" not in pickup_recovery.intake_terms(_data)
+
+
+def saved() -> bool:
+    """目前的授權已經在磁碟上。還沒有時不可改寫 photo_codes.json：它可能是唯一還有取件碼的檔案。"""
+    return _problem is None and not _unsaved
 
 
 def problem() -> Optional[str]:
@@ -238,11 +241,11 @@ def retry_save() -> bool:
             try:
                 _write_access(_data)
                 _write_guard(_data)
-                _project([], {})
             except (OSError, private_dir.PrivateDirError) as exc:
                 logger.error("✗ 取件授權仍然無法保存：%s", exc)
                 return False
             _unsaved = False
+            _project_or_warn([], {})
             logger.warning("✓ 先前沒有保存的取件授權已經保存")
         return not _unsaved
 
@@ -384,7 +387,10 @@ def check_photos(stop: Callable[[], bool]) -> bool:
     for entry in present:
         photo_id = data.by_file[entry.name]
         photo = data.photos[photo_id]
-        if photo.get("changed"):
+        if change := photo.get("changed"):  # 等待確認期間又被換掉：admin 看到的縮圖與版本要跟著更新
+            info = _file_info(entry.name)
+            if info and info != (change["size"], change["mtime_ns"]):
+                updates[photo_id] = {"changed": _change(*info, None)}
             continue
         try:
             if _unchanged(photo, entry.stat()) or _unchanged(photo, info := _photo_path(photo).stat()):  # Windows 的資料夾清單可能是舊的
@@ -513,16 +519,18 @@ def set_unlimited_intake() -> None:
 
 
 def revision(filename: str) -> str:
-    """管理員看到的是哪一個內容；確認之前又被換掉時要重新看過。"""
-    info = _file_info(filename)
-    return f"{info[0]}-{info[1]}" if info else ""
+    """等待確認的是哪一個檔案內容：背景檢查時看到的那一個，舊縮圖也在那時清掉。之後又被換掉時要重新看過。"""
+    photo_id = _data.by_file.get(filename)
+    change = _data.photos[photo_id].get("changed") if photo_id else None
+    return f"{change['size']}-{change['mtime_ns']}" if change else ""
 
 
 def check_changed(filename: str, seen: str) -> str:
     """等待確認的照片的 photo_id。"""
     _require_available()
     photo_id = _data.by_file.get(filename)
-    if photo_id is None or not _data.photos[photo_id].get("changed") or not seen or revision(filename) != seen:
+    info = _file_info(filename)
+    if photo_id is None or not seen or revision(filename) != seen or not info or f"{info[0]}-{info[1]}" != seen:
         raise ChangedError("這張照片的檔案或狀態已經改變，沒有做任何變更。請重新整理後再確認一次")
     return photo_id
 
@@ -539,6 +547,7 @@ def replace_changed_photo(filename: str, seen: str, new_code: Callable[[Data], s
     with _lock:
         check_changed(filename, seen)
         _hash_seen(filename, seen)
+        thumbnails.delete_photo_thumbs(filename)
         end([filename], REPLACED)
         issue([filename], new_code, with_hash=True)
 
@@ -548,8 +557,10 @@ def keep_changed_photo(filename: str, seen: str) -> None:
     with _lock:
         photo_id = check_changed(filename, seen)
         hashed = _hash_seen(filename, seen)
+        thumbnails.delete_photo_thumbs(filename)
         data = _data.copy()
         data.change_photo(photo_id, sha256=hashed[0], size=hashed[1], mtime_ns=hashed[2], changed=None)
+        data.change_grant(data.grant_of[photo_id])  # 版本前進：之前看到的「開放取件」要重新看過這個內容
         _save_looser(data, [data.grant_of[photo_id]], [])
 
 
@@ -677,7 +688,7 @@ def read_files(access_file: Path, codes_file: Path) -> pickup_recovery.Files:
     )
 
 
-READ_ERRORS = (OSError, private_dir.PrivateDirError, pickup_data.NewerFormatError)
+READ_ERRORS = (OSError, private_dir.PrivateDirError, pickup_records.NewerFormatError)
 
 
 def load() -> Optional[Dict[str, str]]:
@@ -761,7 +772,7 @@ def prepare_restore(storage_dir: Path, restored_dir: Path, manifest: Dict[str, A
               if (path := PurePosixPath(name)).parent.as_posix() == incoming}
     try:
         backup = _read_access(restored_dir / config.PICKUP_ACCESS_FILE.name)[1]
-    except pickup_data.NewerFormatError as exc:
+    except pickup_records.NewerFormatError as exc:
         raise ValueError(f"備份裡的{exc}，沒有還原") from exc
     codes = _read_codes(restored_dir / config.PHOTO_CODES_FILE.name)[1]
     current = _current_for_restore(storage_dir)
@@ -774,7 +785,9 @@ def prepare_restore(storage_dir: Path, restored_dir: Path, manifest: Dict[str, A
         merged = pickup_recovery.merge(current, backup, codes, photos, hashes)
         for photo_id, photo in merged.photos.items():  # 解壓縮的檔案已經核對過雜湊；之後再被換掉就看得出來
             info = _file_info(photo["file"], restored_dir / incoming)
-            merged.change_photo(photo_id, mtime_ns=info[1] if info else None)
+            mtime_ns = info[1] if info else None
+            changes = {"changed": {**photo["changed"], "mtime_ns": mtime_ns}} if photo.get("changed") else {"mtime_ns": mtime_ns}
+            merged.change_photo(photo_id, **changes)
         persistence.atomic_write_text(restored_dir / config.PICKUP_ACCESS_FILE.name, merged.encode())
         persistence.atomic_write_json(restored_dir / config.PHOTO_CODES_FILE.name, dict(merged.usable()), indent=None)
         held = sum(1 for grant in merged.grants.values() if grant["state"] == pickup_data.HELD)

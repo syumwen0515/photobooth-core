@@ -5,12 +5,14 @@
 import json
 import logging
 import shutil
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
 
 from app import (
     config, persistence, photo_library, pickup_access, pickup_codes, pickup_data, pickup_recovery, pickup_records, private_dir,
+    thumbnails,
 )
 from app.routes import reset
 from pickup_helpers import Crash, Snapshot, name_of, open_shown, shop, writes  # noqa: F401 — fixture 由 pytest 依名稱取用
@@ -270,6 +272,59 @@ def test_newer_format_is_left_untouched_and_everything_is_paused(used):
     assert pickup_codes.issue_code(name_of(9)) == (None, False)  # 照片留著，修好後重新啟動再補
     assert config.PICKUP_ACCESS_FILE.read_text() == newer and (config.INCOMING_DIR / name_of(9)).is_file()
     assert pickup_access.status()["problem"]
+
+
+@pytest.mark.parametrize("name", [GUARD, LEDGER])
+def test_newer_protected_record_is_left_untouched(used, name):
+    good = (used.private / name).read_bytes()
+    newer = json.dumps(json.loads(good) | {"format": config.PICKUP_FORMAT_VERSION + 1}).encode()
+    private_dir.replace_file(name, newer, "x")
+    used.restart()
+    assert pickup_access.problem() and (used.private / name).read_bytes() == newer
+    with pytest.raises(pickup_access.UnavailableError):
+        pickup_access.locate(used.codes[0])
+    private_dir.replace_file(name, good, "x")
+    used.restart()
+    assert all(used.usable(code) for code in used.codes)
+
+
+@pytest.mark.parametrize("lost", ["guard", "openings", "restrictions"])
+def test_photo_missing_from_an_uncertain_copy_waits_for_the_admin(used, lost):
+    """授權檔是較早的副本（或無從比對）時，資料夾裡它沒有的照片可能被暫停或停用過：不可當成新照片開放。"""
+    older = config.PICKUP_ACCESS_FILE.read_bytes()
+    name = name_of(8)
+    code = used.take(name)
+    if lost == "restrictions":
+        data = pickup_access._data.copy()
+        data.change_grant(data.current(name)[1], state="held", reason="restored")
+        pickup_access._save_tighter(data, [], [name])
+    elif lost == "openings":
+        data = pickup_access._data.copy()
+        pickup_access._save_looser(data, [], [])
+    else:
+        _lose(used, GUARD)
+    config.PICKUP_ACCESS_FILE.write_bytes(older)
+    config.PHOTO_CODES_FILE.unlink()
+    used.restart()
+    assert used.record(name)["state"] == "held" and not used.usable(code)
+    assert not any(used.usable(known) for known in used.codes)
+    used.restart()
+    assert used.record(name)["state"] == "held"
+
+
+def test_first_migration_that_cannot_be_saved_keeps_the_only_copy_of_the_codes(shop, writes):  # noqa: F811
+    """授權檔寫不進去時，photo_codes.json 是唯一的取件碼資料：還沒保存之前不可改寫。"""
+    shop.upgrade_from({name: code for name, code in OLD_CODES.items() if name != "IMG_0001.jpg"} | {"gone.jpg": "GHJ89KLM"})
+    (config.INCOMING_DIR / "gone.jpg").unlink()
+    before = config.PHOTO_CODES_FILE.read_bytes()
+    writes.broken = {ACCESS}
+    shop.restart()
+    assert config.PHOTO_CODES_FILE.read_bytes() == before and shop.usable("ABC234")
+    assert not pickup_access.retry_save() and config.PHOTO_CODES_FILE.read_bytes() == before
+    writes.broken = set()
+    assert pickup_access.retry_save()
+    shop.restart()
+    assert shop.usable("ABC234") and shop.usable("DEF567")
 
 
 def test_unreadable_file_is_not_treated_as_lost(used, monkeypatch):
@@ -563,6 +618,14 @@ def test_full_history_does_not_block_a_reset(used, monkeypatch):
     assert pickup_access.code_used(used.codes[0]) and not pickup_access.history_complete()
 
 
+@pytest.mark.parametrize("spare", [0, 1])
+def test_full_history_can_still_say_it_is_incomplete(used, monkeypatch, spare):
+    monkeypatch.setattr(config, "PICKUP_LEDGER_MAX_BYTES", (used.private / LEDGER).stat().st_size + spare)
+    pickup_access.clear()
+    used.restart()
+    assert not pickup_access.history_complete() and len(pickup_codes._unused_code(pickup_access._data)) == 8
+
+
 def test_records_contain_no_readable_code(used):
     pickup_codes.forget_codes([name_of(0)])
     for name in (GUARD, LEDGER):
@@ -706,6 +769,63 @@ def test_confirmation_applies_only_to_the_file_the_admin_saw(used):
     assert pickup_access.locate(used.codes[3]) is None
 
 
+def test_replaced_again_while_waiting_for_the_admin(used):
+    """第一次發現之後又被換掉：背景再檢查一次之前，畫面上看到的縮圖還是舊的，不能確認。"""
+    name = name_of(3)
+    thumb = config.THUMB_DIR / f"{name}.thumb.webp"
+    used.overwrite(name, b"first")
+    used.check()
+    thumb.write_bytes(b"thumbnail of the first file")
+    used.overwrite(name, b"second")
+    with pytest.raises(pickup_access.ChangedError):
+        pickup_access.keep_changed_photo(name, pickup_access.revision(name))
+    seen = pickup_access.revision(name)
+    used.check()
+    assert not thumb.exists() and pickup_access.revision(name) != seen
+    thumb.write_bytes(b"written late by a thumbnail job")
+    pickup_access.keep_changed_photo(name, pickup_access.revision(name))
+    assert not thumb.exists() and used.usable(used.codes[3])
+
+
+@pytest.mark.parametrize("public", [False, True])
+@pytest.mark.parametrize("moment", ["讀取之後", "寫入之後"])
+def test_thumbnail_of_a_file_replaced_meanwhile_is_not_kept(used, monkeypatch, public, moment):
+    from PIL import Image
+    name = name_of(3)
+    source, thumb = config.INCOMING_DIR / name, config.THUMB_DIR / "x.webp"
+    Image.new("RGB", (64, 48), "teal").save(source)
+    target = "_open_for_thumb" if moment == "讀取之後" else "_write_thumb"
+    real = getattr(thumbnails, target)
+
+    def replaced_meanwhile(*args):
+        result = real(*args)
+        used.overwrite(name, b"another guest")
+        return result
+
+    monkeypatch.setattr(thumbnails, target, replaced_meanwhile)
+    with pytest.raises(RuntimeError):
+        (thumbnails.generate_public_thumbnail if public else thumbnails.generate_thumbnail)(source, thumb)
+    assert not thumb.exists()
+
+
+def test_confirming_new_content_makes_the_old_open_button_invalid(paused):
+    name = name_of(0)
+    seen = pickup_access.photo_state(name)["pickup_token"]
+    paused.overwrite(name, b"retouched")
+    paused.check()
+    pickup_access.keep_changed_photo(name, pickup_access.revision(name))
+    with pytest.raises(pickup_access.ChangedError):
+        pickup_access.open_held([name], seen)
+    assert open_shown([name]) == 1
+
+
+def test_uploads_with_the_same_name_at_the_same_moment_never_share_a_file(shop, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(photo_library.time, "time", lambda: 1_700_000_000.0)
+    with ThreadPoolExecutor(8) as pool:
+        names = list(pool.map(lambda i: photo_library.save_new_photo("IMG_1.jpg", b"%d" % i), range(40)))
+    assert len(set(names)) == 40 and [(config.INCOMING_DIR / name).read_bytes() for name in names] == [b"%d" % i for i in range(40)]
+
+
 # ── 重新開放 ───────────────────────────────────────────────
 
 def test_reopening_covers_only_what_the_admin_saw_and_only_paused_photos(paused):
@@ -819,7 +939,7 @@ def test_records_with_wrong_content_count_as_damaged(used):
         config.PICKUP_ACCESS_FILE.write_text(json.dumps(good | change))
         assert pickup_access._read_access(config.PICKUP_ACCESS_FILE) == (pickup_recovery.DAMAGED, None), change
     guard = json.loads((used.private / GUARD).read_text())
-    for change in ({"state": "open"}, {"restrictions": "1"}, {"intake": []}, {"format": 2}):
+    for change in ({"state": "open"}, {"restrictions": "1"}, {"intake": []}, {"format": 0}):
         private_dir.replace_file(GUARD, json.dumps(guard | change).encode(), "x")
         with pytest.raises(pickup_records.DamagedError):
             pickup_records.read_guard()

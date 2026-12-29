@@ -6,7 +6,8 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from app import app_state, config, connection_settings, line_bot, main, photo_metadata, pickup_access, pickup_codes, site_settings, thumbnails
+from app import app_state, config, connection_settings, line_bot, main, photo_metadata, pickup_access, pickup_codes, site_settings, storage_jobs, thumbnails
+from app.routes import pickup_admin
 from mfa_helpers import fresh_totp, post
 from pickup_helpers import name_of, shop  # noqa: F401 — fixture 由 pytest 依名稱取用
 from test_line_bot import FakeLine, SECRET, webhook
@@ -217,6 +218,33 @@ def test_photo_replaced_while_it_is_being_sent_never_reaches_the_guest(desk, mon
     response = TestClient(main.app).get(f"/api/photo/{code}{'/thumb' if when == 'thumbnail' else ''}")
     assert response.status_code == 404 and response.json()["detail"] == config.PICKUP_NOT_FOUND_DETAIL
     assert not list(config.THUMB_DIR.glob(f"{name}*"))
+
+
+def test_download_stops_when_the_photo_was_confirmed_as_another_guests(desk, monkeypatch):
+    """傳送途中檔案被換掉，admin 又立刻確認成另一張照片：檔案本身已經正常，但不屬於這個取件碼。"""
+    name, code = desk.names["active"], desk.codes["active"]
+
+    def swap_and_confirm():
+        desk.overwrite(name, _jpeg("red"))
+        desk.check()
+        pickup_codes.replace_changed(name, pickup_access.revision(name))
+
+    real_iter = photo_metadata.CleanedPhoto.iter_bytes
+    monkeypatch.setattr(photo_metadata.CleanedPhoto, "iter_bytes", lambda self, *args: (swap_and_confirm(), real_iter(self, *args))[1])
+    with pytest.raises(OSError):
+        TestClient(main.app).get(f"/api/photo/{code}")
+    assert desk.usable(desk.record(name)["code"]) and not desk.usable(code)
+
+
+def test_confirmation_that_no_longer_applies_does_not_stop_a_backup(desk, monkeypatch):
+    stopped = []
+    monkeypatch.setattr(pickup_admin, "_check", lambda *_args: None)  # 送出時還有效，驗證期間才改變
+    monkeypatch.setattr(storage_jobs, "stop_confirmed_backup", stopped.append)
+    revision = desk.admin.get(f"{PICKUP}/status").json()["changed_files"][0]["revision"]
+    for path, body in (("open", {"token": "older"}), ("intake", {"policy": "unlimited"}),
+                       ("replacement", {"filename": desk.names["active"], "revision": revision, "same": True})):
+        assert _confirm(desk.admin, path, **body).status_code == 409 and not stopped, path
+    assert _confirm(desk.admin, "open", token=_shown()).status_code == 200 and len(stopped) == 1
 
 
 @pytest.mark.parametrize("flag", ["maintenance_active", "reset_active"])

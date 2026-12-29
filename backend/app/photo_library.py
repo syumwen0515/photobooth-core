@@ -8,6 +8,7 @@ import asyncio
 import logging
 import re
 import stat
+import threading
 import time
 from pathlib import Path
 from typing import Any, Callable, Coroutine, Dict, Iterable, List, Optional, Set, Tuple, TypeVar
@@ -20,6 +21,7 @@ logger = logging.getLogger(__name__)
 
 gallery_list_cache: List[Any] = []  # [monotonic 時間, 檔名列表]；空 list 表示無快取
 _working: Set["asyncio.Task[Any]"] = set()  # 保留參照，執行到一半不會被回收
+_naming = threading.Lock()  # 選檔名到建立檔案之間，同名的上傳與相機照片不可互相覆蓋
 _T = TypeVar("_T")
 
 
@@ -80,13 +82,23 @@ def new_photo_path(original_name: str) -> Path:
     return path
 
 
+def save_new_photo(original_name: str, content: bytes) -> str:
+    """寫入後台上傳的照片，回傳新檔名。同時上傳同名的照片也不會寫到同一個檔案。"""
+    with _naming:
+        path = new_photo_path(original_name)
+        path.touch(exist_ok=False)
+    path.write_bytes(content)
+    return path.name
+
+
 def _has_code(filename: str) -> bool:
     return pickup_access.has_photo(filename) or filename in pickup_codes.code_by_file
 
 
 def _rename_to_unique(filename: str) -> str:
-    target = new_photo_path(filename)
-    (config.INCOMING_DIR / filename).rename(target)
+    with _naming:
+        target = new_photo_path(filename)
+        (config.INCOMING_DIR / filename).rename(target)
     return target.name
 
 
@@ -131,7 +143,7 @@ async def wait_until_readable(filename: str) -> bool:
     改名後會出現在總覽的「無法使用的檔案」，不會發出取件碼；之後重新傳入同一張即可正常收下。
     """
     path = config.INCOMING_DIR / filename
-    loop = asyncio.get_running_loop()
+    loop, generation = asyncio.get_running_loop(), intake_gate.generation()
     for attempt in range(config.INCOMING_READ_ATTEMPTS):
         if attempt:
             await asyncio.sleep(config.INCOMING_READ_RETRY_SECONDS)
@@ -143,8 +155,8 @@ async def wait_until_readable(filename: str) -> bool:
             return False
         except (OSError, ValueError) as exc:
             error = exc
-    async with intake_gate.working() as waited:
-        if not waited:
+    async with intake_gate.working():
+        if generation == intake_gate.generation():
             logger.warning("照片不完整或無法讀取，不發出取件碼: %s（%s）", filename, error)
             try:
                 path.replace(path.with_suffix(config.INCOMPLETE_PHOTO_EXTENSION))
@@ -230,10 +242,15 @@ async def save_and_publish(save: Callable[[], str], source: str, template: Optio
     return await _finish(work())
 
 
-async def receive(original_name: str) -> Optional[Tuple[str, bool]]:
-    """相機放入的照片：改名與建立取件授權是同一件工作。回傳 (檔名, 這次是否真的通知)；檔案已不在時是 None。"""
+async def receive(original_name: str, generation: int) -> Optional[Tuple[str, bool]]:
+    """相機放入的照片：改名與建立取件授權是同一件工作。回傳 (檔名, 這次是否真的通知)；檔案已不在時是 None。
+
+    generation 是發現照片當時的 intake_gate.generation()。
+    """
     async def work() -> Optional[Tuple[str, bool]]:
         async with intake_gate.working():  # 還原或重置期間照片留在資料夾，結束後再處理
+            if generation != intake_gate.generation() and _has_code(original_name):
+                return None  # 還原後同一個檔名已經是備份裡的照片，授權也以還原的結果為準，不可當成新照片
             filename = await take_in(original_name)
             if filename is None or not (config.INCOMING_DIR / filename).exists():
                 return None

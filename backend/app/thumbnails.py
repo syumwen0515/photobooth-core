@@ -149,6 +149,22 @@ def _write_thumb(thumb_path: Path, data: bytes) -> None:
     os.replace(tmp_path, thumb_path)
 
 
+def _write_photo_thumb(src_path: Path, seen: os.stat_result, thumb_path: Path, data: bytes) -> None:
+    """照片在產生期間被換掉時不留下縮圖：晚一步寫入會蓋回舊內容，讓別人看到不是自己的照片。"""
+    def check() -> None:
+        try:
+            now = src_path.stat()
+        except FileNotFoundError:
+            now = None
+        if now is None or (now.st_size, now.st_mtime_ns) != (seen.st_size, seen.st_mtime_ns):
+            thumb_path.unlink(missing_ok=True)
+            raise RuntimeError(f"產生縮圖期間照片被換掉或刪除: {src_path.name}")
+
+    check()
+    _write_thumb(thumb_path, data)
+    check()
+
+
 def _open_for_thumb(src_path: Path, mode: str) -> Image.Image:
     img = Image.open(io.BytesIO(src_path.read_bytes()))
     img.draft("RGB", (config.THUMB_SIZE * 2, config.THUMB_SIZE * 2))  # JPEG 縮減解碼，非 JPEG 無作用
@@ -156,6 +172,7 @@ def _open_for_thumb(src_path: Path, mode: str) -> Image.Image:
 
 
 def generate_thumbnail(src_path: Path, thumb_path: Path, fmt: str = "WEBP") -> None:
+    seen = src_path.stat()
     img = _open_for_thumb(src_path, "RGB")
     img.thumbnail((config.THUMB_SIZE, config.THUMB_SIZE), Image.LANCZOS)
     buf = io.BytesIO()
@@ -163,7 +180,7 @@ def generate_thumbnail(src_path: Path, thumb_path: Path, fmt: str = "WEBP") -> N
         img.save(buf, config.JPEG_FORMAT, quality=config.THUMB_JPEG_QUALITY, optimize=True)
     else:
         img.save(buf, config.WEBP_FORMAT, quality=72, method=4)
-    _write_thumb(thumb_path, buf.getvalue())
+    _write_photo_thumb(src_path, seen, thumb_path, buf.getvalue())
 
 
 def template_webp_path(template_id: str) -> Path:
@@ -268,6 +285,7 @@ def generate_public_thumbnail(
     fmt: str = config.WEBP_FORMAT,
 ) -> None:
     """縮圖 + 浮水印，供公開相簿使用（與管理端縮圖分開快取）。"""
+    seen = src_path.stat()
     img = _open_for_thumb(src_path, "RGBA")
     img.thumbnail((config.THUMB_SIZE, config.THUMB_SIZE), Image.LANCZOS)
     w, h = img.size
@@ -308,4 +326,4 @@ def generate_public_thumbnail(
         result.save(buf, config.JPEG_FORMAT, quality=config.THUMB_JPEG_QUALITY, optimize=True)
     else:
         result.save(buf, config.WEBP_FORMAT, quality=72, method=4)
-    _write_thumb(thumb_path, buf.getvalue())
+    _write_photo_thumb(src_path, seen, thumb_path, buf.getvalue())

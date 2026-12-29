@@ -37,6 +37,10 @@ class DamagedError(ValueError):
     """檔案存在，但內容不能採用。讀不到（權限、磁碟）則是 PrivateDirError，兩者的處理不同。"""
 
 
+class NewerFormatError(RuntimeError):
+    """由較新的版本寫入：不可當成損壞重建，也不可覆寫。"""
+
+
 class LedgerFullError(RuntimeError):
     """歷史碼紀錄已達上限；舊紀錄全部保留，新的沒有寫入。"""
 
@@ -68,6 +72,8 @@ def is_count(value: Any) -> bool:
 
 def _parse(raw: bytes) -> Dict[str, Any]:
     data = json.loads(raw)
+    if isinstance(data, dict) and type(data.get("format")) is int and data["format"] > config.PICKUP_FORMAT_VERSION:
+        raise NewerFormatError("取件授權資料由較新的版本建立，這個版本不能使用")
     if not isinstance(data, dict) or data.get("format") != config.PICKUP_FORMAT_VERSION:
         raise ValueError("格式不正確")
     return data
@@ -127,12 +133,11 @@ class Ledger:
         return ledger
 
     def encode(self) -> bytes:
-        head = json.dumps({
-            "format": config.PICKUP_FORMAT_VERSION, "key": base64.b64encode(self.key).decode("ascii"), "complete": self.complete,
-        })
+        head = json.dumps({"format": config.PICKUP_FORMAT_VERSION, "key": base64.b64encode(self.key).decode("ascii")})
+        complete = "true " if self.complete else "false"  # 長度相同：剛好寫滿時，仍然能註明不完整
         if self._text is None:
             self._text = encode_records(self.entries)[1:-1]
-        return f'{head[:-1]}, "entries": {{{self._text}}}}}'.encode("ascii")
+        return f'{head[:-1]}, "complete": {complete}, "entries": {{{self._text}}}}}'.encode("ascii")
 
     def used_ratio(self) -> float:
         return self.size / config.PICKUP_LEDGER_MAX_BYTES

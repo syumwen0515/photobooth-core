@@ -1,11 +1,13 @@
 """還原備份時的取件授權：同一台主機、另一台主機、舊格式備份，以及和相機收件、發布、重置的互斥。"""
 import asyncio
 import contextlib
+import io
 import json
 import shutil
 import threading
 
 import pytest
+from PIL import Image
 
 from app import (
     app_state, backup, config, intake_gate, lifecycle, persistence, photo_deletion, photo_library, pickup_access, pickup_codes, pickup_records,
@@ -171,6 +173,57 @@ def test_state_and_deadline_survive_when_the_current_file_is_missing(host):
     assert pickup_access.photo_state(A)["pickup_token"] is None
 
 
+def test_going_back_to_an_older_backup_then_a_newer_one_does_not_reopen(host):
+    """較新的備份裡已經改變過的授權，不能因為目前主機退回較早的狀態就當成沒有發生。"""
+    older, newer = host.archive, host.root / "newer.zip"
+    data = pickup_access._data.copy()
+    data.change_grant(data.current(A)[1], state="held", reason="history")
+    data.change_grant(data.current(B)[1], until=1)
+    data.change_grant(data.current(C)[1], state="revoked")
+    pickup_access._save_tighter(data, [], [A, B, C])
+    backup.create_backup(newer, config.STORAGE_DIR)
+    data = pickup_access._data.copy()  # 目前主機的授權退回較早、版本較小的狀態
+    for name in (A, B, C):
+        data.grants[data.current(name)[1]].update(state="active", reason=None, until=None, version=1)
+    pickup_access._save_looser(data, [], [])
+    host.archive = newer
+    _restore(host)
+    assert not any(host.usable(code) for code in host.codes.values())
+    assert [host.record(name)["state"] for name in (A, B, C)] == ["held", "held", "revoked"] and host.record(B)["until"] == 1
+    assert older.exists() and host.record(A)["version"] > 2
+
+
+@pytest.mark.parametrize("noticed", [True, False])
+def test_photo_already_replaced_when_the_backup_was_made_still_needs_its_own_confirmation(host, noticed):
+    """備份裡的檔案和授權對不起來：還原不能把它變成一般的暫停，讓「全部開放」一起放行。"""
+    host.overwrite(A, b"another guest")
+    if noticed:
+        host.check()
+    archive = host.root / "changed.zip"
+    backup.create_backup(archive, config.STORAGE_DIR)
+    for name in ("storage", "private"):
+        shutil.rmtree(host.root / name)
+    config.INCOMING_DIR.mkdir(parents=True)
+    host.archive = archive
+    _restore(host)
+    assert pickup_access.photo_state(A)["pickup"] == "changed" and open_shown() == 2 and not host.usable(host.codes[A])
+    host.check()
+    pickup_access.keep_changed_photo(A, pickup_access.revision(A))
+    assert open_shown([A]) == 1 and host.usable(host.codes[A])
+
+
+def test_code_already_reissued_for_the_same_name_is_not_shared(host):
+    """目前主機上同一個檔名、同一個碼，但已經是另一筆授權（另一張照片）。"""
+    data = pickup_access._data.copy()
+    photo_id, grant_id = data.current(A)
+    photo, grant = data.photos[photo_id], data.grants[grant_id]
+    data.drop_photos([photo_id])
+    data.add({**photo, "sha256": "0" * 64}, {**grant, "photo_id": "other"}, "other-grant")
+    pickup_access._save_tighter(data, [], [])
+    _restore(host)
+    assert host.record(A)["code"] is None and not host.usable(host.codes[A])
+
+
 def test_code_this_host_gave_to_another_photo_is_not_shared(host, monkeypatch):
     """兩台主機剛好發過同一個碼：這台主機的優先，備份裡的照片不能用這個碼開放。"""
     for name in ("storage", "private"):
@@ -330,7 +383,7 @@ def test_camera_photo_removed_while_waiting_gets_no_code(host, gate):
     async def scenario():
         host.photo(D)
         assert await intake_gate.close(1)
-        receiving = asyncio.create_task(photo_library.receive(D))
+        receiving = asyncio.create_task(photo_library.receive(D, intake_gate.generation()))
         await asyncio.sleep(0.05)
         (config.INCOMING_DIR / D).unlink()
         intake_gate.reopen()
@@ -338,6 +391,62 @@ def test_camera_photo_removed_while_waiting_gets_no_code(host, gate):
 
     asyncio.run(scenario())
     assert not pickup_access.has_photo(D)
+
+
+def test_event_from_before_a_restore_does_not_touch_the_restored_photo(host, gate, monkeypatch):
+    """還原前相機送來 IMG_0007.jpg，處理到一半就還原；備份裡剛好也有同一個檔名，它的取件碼不能被當成舊的停用。"""
+    async def scenario(waiting_for_the_file):
+        async def ready(_name):
+            if waiting_for_the_file:
+                await replace()
+            return True
+
+        async def replace():
+            assert await intake_gate.close(1)
+            host.photo("IMG_0007.jpg", b"from the backup")
+            pickup_codes.issue_code("IMG_0007.jpg")
+            intake_gate.reopen()
+
+        monkeypatch.setattr(photo_library, "wait_until_readable", ready)
+        if waiting_for_the_file:
+            await lifecycle._handle_watched_photo("IMG_0007.jpg")
+        else:
+            seen = intake_gate.generation()
+            await replace()
+            assert await photo_library.receive("IMG_0007.jpg", seen) is None
+
+    for waiting in (True, False):
+        asyncio.run(scenario(waiting))
+        assert host.usable(pickup_codes.code_by_file["IMG_0007.jpg"])
+        pickup_codes.forget_codes(["IMG_0007.jpg"])
+
+
+def test_incomplete_file_check_is_repeated_after_a_restore(host, gate, monkeypatch):
+    """還原前傳到一半的檔案，還原後同一個檔名已經是完整的照片：不可改名成 .incomplete。"""
+    monkeypatch.setattr(config, "INCOMING_READ_ATTEMPTS", 1)
+    good = io.BytesIO()
+    Image.new("RGB", (32, 24), "teal").save(good, "JPEG")
+    host.photo("IMG_0008.jpg", good.getvalue()[:200])
+    real = photo_library.photo_metadata.validate_photo
+
+    def validate(content):
+        if len(content) == 200:
+            intake_gate._closed = True
+        real(content)
+
+    monkeypatch.setattr(photo_library.photo_metadata, "validate_photo", validate)
+
+    async def scenario():
+        checking = asyncio.create_task(photo_library.wait_until_readable("IMG_0008.jpg"))
+        while not intake_gate.closed():
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.05)
+        host.photo("IMG_0008.jpg", good.getvalue())
+        intake_gate.reopen()
+        assert await asyncio.wait_for(checking, 10)
+
+    asyncio.run(scenario())
+    assert (config.INCOMING_DIR / "IMG_0008.jpg").read_bytes() == good.getvalue()
 
 
 def test_reset_waits_for_a_selfie_that_is_still_being_saved(host, gate, monkeypatch):
@@ -491,7 +600,7 @@ def test_the_event_loop_never_waits_for_the_disk_or_the_lock(host, gate, monkeyp
     async def scenario():
         loops.append(threading.get_ident())
         await photo_library.publish(D)
-        await photo_library.receive(host.photo("IMG_0001.jpg"))
+        await photo_library.receive(host.photo("IMG_0001.jpg"), intake_gate.generation())
         await photo_library.save_and_publish(lambda: host.photo(name_of(9)), "upload")
         await photo_deletion.carry_out(photo_deletion.Deletion([A], None))
         await asyncio.get_running_loop().run_in_executor(None, restore_flow._reload_photos_after_restore)

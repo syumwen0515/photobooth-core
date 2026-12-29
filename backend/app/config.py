@@ -247,7 +247,7 @@ PICKUP_FORMAT_VERSION = 1
 # 下面兩個放在受保護資料夾（storage 以外，不進備份）：storage 的檔案遺失或換成舊的時才看得出來
 PICKUP_GUARD_FILE_NAME = "pickup-guard.json"
 PICKUP_LEDGER_FILE_NAME = "pickup-ledger.json"
-PICKUP_LEDGER_MAX_BYTES = 32 * 1024 * 1024  # 約 35 萬筆；滿了不丟棄舊紀錄，改成提醒並換用較長的取件碼
+PICKUP_LEDGER_MAX_BYTES = 32 * 1024 * 1024  # 約 20 萬筆以上；滿了不丟棄舊紀錄，改成提醒並換用較長的取件碼
 PICKUP_LEDGER_WARN_RATIO = 0.8
 PICKUP_CHECK_INTERVAL_SECONDS = 30    # 多久檢查一次照片檔案有沒有被換掉
 PICKUP_CHECK_BATCH_SECONDS = 20       # 一輪最多花多久計算照片內容，之後存檔並讓其他工作先進行
