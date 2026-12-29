@@ -47,6 +47,8 @@ _LEGACY_INITIAL_PASSWORD = re.compile(r"(管理員密碼（[^）\n]*）[：:]\s*
 _LEGACY_PICKUP_CODE = re.compile(r"((?:取件碼已指派|管理員上傳照片|客戶自拍合成): .+? → )(\S+)")
 # LINE 使用者 ID（舊版會寫進日誌；LINE SDK 的錯誤訊息也可能帶到）
 _LINE_USER_ID = re.compile(r"\bU[0-9a-f]{32}\b")
+# 後台搜尋照片的文字可能是取件碼（uvicorn 的存取紀錄帶著完整網址）
+_SEARCH_QUERY = re.compile(r"(?i)([?&]q=)([^&\s\"'#]+)")
 _OTPAUTH = re.compile(r"(?i)otpauth://\S+")
 _BEARER = re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}")
 _IPV4 = re.compile(r"(?<![\w.])(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?![\w.])")
@@ -108,6 +110,7 @@ class Redactor:
         text = _LEGACY_PICKUP_CODE.sub(lambda m: m.group(1) + REDACTED, text)
         text = _LINE_USER_ID.sub("U" + REDACTED, text)
         text = _OTPAUTH.sub("otpauth://" + REDACTED, text)
+        text = _SEARCH_QUERY.sub(lambda m: m.group(1) + REDACTED, text)
         text = _BEARER.sub(lambda m: f"{m.group(1)} {REDACTED}", text)
         text = _KEY_VALUE.sub(
             lambda m: m.group("key") + (REDACTED if m.group("value") != REDACTED else m.group("value")), text,
@@ -147,8 +150,8 @@ class _FileFormatter(logging.Formatter):
         text = super().format(record)
         try:
             text = self._redactor.redact(text)
-        except Exception:
-            pass
+        except Exception:  # 和 RedactingFormatter 相同：遮蔽失敗時不寫入原文
+            text = f"[{self.formatTime(record)}] {record.levelname}: （日誌遮蔽失敗，內容已省略）"
         lines = text.splitlines() or [""]
         return "\n".join([lines[0]] + [CONTINUATION_INDENT + line for line in lines[1:]])
 

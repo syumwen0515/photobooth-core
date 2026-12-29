@@ -16,6 +16,7 @@ from app.backup_crypto import new_backup_key
 from app.backup_keys import build_key_file, parse_key_file, save_new_key_file
 from mfa_helpers import BACKEND, run_python
 from test_storage_lock import (  # noqa: F401
+    confirm_upgrade,
     NEW, OLD, _content, _environment, _journal, _paused_restore, _refused_start, _restore, _service, host, posix_only,
 )
 
@@ -60,10 +61,11 @@ def _finish(process) -> str:
 
 @pytest.fixture
 def used(host):  # noqa: F811
-    """由目前版本的服務啟動過、有帳號與主金鑰的主機。"""
+    """由目前版本的服務啟動過、有帳號與主金鑰，admin 也確認過第一次升級的主機。"""
     root, env = host
     with _service(env):
         pass
+    confirm_upgrade(env)
     return root, env
 
 
@@ -198,7 +200,13 @@ def test_backup_can_be_restored_with_identical_content(used, encrypt):
     assert done.returncode == 0, done.stderr
     after = _content(root / "storage")
     old, new = (json.loads(content.pop("accounts.json"))[0] for content in (before, after))
-    assert after == before
+    # 清除時取件碼已記入歷史：照片與取件碼都回來，但取件先暫停，等 admin 確認
+    old_access, new_access = (json.loads(content.pop("pickup_access.json")) for content in (before, after))
+    codes = json.loads(before.pop("photo_codes.json"))
+    assert json.loads(after.pop("photo_codes.json")) == {} and after == before
+    assert {new_access["photos"][grant["photo_id"]]["file"]: grant["code"] for grant in new_access["grants"].values()} == codes
+    assert {grant["state"] for grant in old_access["grants"].values()} == {"active"}
+    assert {grant["state"] for grant in new_access["grants"].values()} == {"held"}
     assert new.pop("auth_version") > old.pop("auth_version") and new == old  # 還原後以前的登入失效，其他欄位相同
 
 

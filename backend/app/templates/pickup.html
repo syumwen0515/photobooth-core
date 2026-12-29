@@ -169,6 +169,7 @@
             'pk.blocked':   '輸入錯誤太多次，請 {0} 分鐘後再試',
             'pk.busy':      '目前使用人數較多，請等一分鐘再試',
             'pk.scan':      '這個網路的請求異常頻繁，請 {0} 分鐘後再試',
+            'pk.unavailable': '目前暫停取件，照片都還在。請詢問現場工作人員，或稍後再試',
             'pk.error':     '暫時無法查詢，請稍後再試',
         },
         'en': {
@@ -183,6 +184,7 @@
             'pk.blocked':   'Too many wrong codes. Please try again in {0} min.',
             'pk.busy':      'It is busy right now. Please try again in a minute.',
             'pk.scan':      'Unusual traffic from this network. Please try again in {0} min.',
+            'pk.unavailable': 'Pickup is paused for now. Your photos are safe. Please ask the staff or try again later.',
             'pk.error':     'Unable to look up right now. Please try again later.',
         }
     };
@@ -223,8 +225,9 @@
 
     /* 取件連結無效或暫停查詢時，伺服器直接回這個頁面並附上原因 */
     if (form.dataset.notice) {
-        showMessage(form.dataset.notice === 'not-found'
-            ? t('pk.notFound') : limitMessage(form.dataset.notice, form.dataset.retryAfter));
+        var NOTICES = { 'not-found': 'pk.notFound', 'unavailable': 'pk.unavailable' };
+        showMessage(NOTICES[form.dataset.notice]
+            ? t(NOTICES[form.dataset.notice]) : limitMessage(form.dataset.notice, form.dataset.retryAfter));
     }
 
     input.addEventListener('input', function () { if (msg.textContent) showMessage(''); });
@@ -257,6 +260,8 @@
                 showMessage(t('pk.error'));
             } else if (resp.status === 404) {
                 showMessage(t('pk.notFound'));
+            } else if (resp.status === 503) {
+                showMessage(t('pk.unavailable'));
             } else if (resp.status === 429) {
                 showMessage(limitMessage(resp.headers.get('X-Limit-Reason'), resp.headers.get('Retry-After')));
             } else {

@@ -131,7 +131,7 @@
 ## 拍攝照片（incoming）
 | 方法 | 端點 | 說明 |
 |------|------|------|
-| GET | `/api/admin/incoming` | 照片列表（含取件碼，新到舊分頁）。參數 `page`（預設 1，超出範圍回最後一頁）、`page_size`（預設 24，上限 200）、`q`（取件碼或檔名片段）；回傳 `photos`、`count`（符合數）、`total`（全部）、`page`、`pages` |
+| GET | `/api/admin/incoming` | 照片列表（含取件碼，新到舊分頁）。參數 `page`（預設 1，超出範圍回最後一頁）、`page_size`（預設 24，上限 200）、`q`（取件碼或檔名片段）；回傳 `photos`（每張有 `code` 與取件狀態 `pickup`：`active`、`held`、`changed`、`revoked`、`expired`；可以開放時另有 `pickup_token`）、`count`（符合數）、`total`（全部）、`page`、`pages` |
 | POST | `/api/admin/upload-incoming` | 單一請求上傳一張照片（JPG / PNG / WebP，最大 50 MB，內容不是照片時回 400）；管理介面支援多選並逐檔送出 |
 | GET | `/api/admin/incoming/thumb/{filename}` | 取得縮圖（480px；依 `Accept` 回傳 WebP 或 JPEG，有快取）|
 | PUT | `/api/admin/incoming/{filename}/gallery` | 設定單張照片是否在首頁相簿公開（`{"hidden": true}`）；不影響取件 |
@@ -139,6 +139,11 @@
 | DELETE | `/api/admin/incoming/{filename}` | 刪除單張（子帳號另有[數量限制](security.md#重要操作的再次驗證)，超過時 `403`）|
 | POST | `/api/admin/incoming/delete` | 刪除選取的照片（`filenames` 一次最多 500 張，加上 `password`、`code`，每次再次驗證）；子帳號超過數量限制時 `403`，一張都不刪；已經不在的照片會略過，回傳 `deleted`、`errors`、`count` |
 | DELETE | `/api/admin/incoming` | 清除全部（僅 `admin`，每次再次驗證）|
+| GET | `/api/admin/pickup/status` | 取件狀態：`problem`（授權資料讀不到的原因）、`unsaved`、`intake`（`unknown` 代表收件政策不明）、`held`、`openable`、`open_token`、`without_code`、`reasons`、`held_files`、`upgrade`（等待確認第一次升級的 `count` 與 `token`，不需要時是 `null`）、`change_time`（照片磁碟的改變時間能不能用，`null` 是無法檢查）、`changed`、`changed_files`（含 `revision`）、`unhashed`、`history_complete`、`history_ratio`、`history_warning`；不含取件碼 |
+| POST | `/api/admin/pickup/open` | 開放暫停中的取件（僅 `admin`，每次再次驗證）。`token` 是狀態裡的 `open_token`；只開放單張時是照片列表的 `pickup_token`，並帶 `filenames`。看過之後照片換了、刪除了或已經處理過時 `409`。回傳 `opened` |
+| POST | `/api/admin/pickup/upgrade` | 確認沒有授權紀錄的既有照片來自第一次升級（僅 `admin`，每次再次驗證）：原本的取件碼照舊使用，收件政策不限期限。`token` 是狀態裡 `upgrade` 的值，照片改變過或已經確認過時 `409`。回傳 `opened` |
+| POST | `/api/admin/pickup/intake` | 收件政策不明時重新指定（僅 `admin`，每次再次驗證）。目前只接受 `{"policy": "unlimited"}`；政策已經確定時 `409` |
+| POST | `/api/admin/pickup/replacement` | 確認被換掉的照片（僅 `admin`，每次再次驗證）：`filename`、`revision`（狀態裡的值，檔案又改變時 `409`）、`same`（`true` 沿用取件碼，`false` 停用並建立新的） |
 | POST | `/api/admin/open-incoming-folder` | 以系統檔案總管開啟 incoming 資料夾（僅限本機，遠端回傳 403）|
 
 ## ngrok
@@ -223,7 +228,7 @@
 | 方法 | 端點 | 說明 |
 |------|------|------|
 | GET | `/pickup` | 網頁取件：輸入取件碼的頁面 |
-| POST | `/api/pickup` | 查詢取件碼（JSON `{"code": "..."}`，成功回傳 `download_url`；格式不符與查無照片一律 404 同一訊息）|
+| POST | `/api/pickup` | 查詢取件碼（JSON `{"code": "..."}`，成功回傳 `download_url`；格式不符、查無照片、已停用、過期或暫停一律 404 同一訊息；授權資料讀不到時 503）|
 | GET | `/download/{code}` | 取件頁面（速率限制：`PUBLIC_RATE_LIMIT`/分/IP）|
 | GET | `/api/photo/{code}` | 取得照片原檔（`?dl=1` 強制下載；`prefetch=1` 不計入取件統計；速率限制同上）|
 | POST | `/api/photo/{code}/picked` | 客人按下載後計入取件統計，每張只算一次（速率限制同上）|
@@ -232,4 +237,4 @@
 ## 即時通訊
 | 方法 | 端點 | 說明 |
 |------|------|------|
-| WS | `/ws/photos` | 新照片（`new_incoming`）、不能使用的檔案（`unsupported_incoming`）與照片已刪除（`photos_deleted`，含張數 `count`）的即時通知（需登入）|
+| WS | `/ws/photos` | 新照片（`new_incoming`）、不能使用的檔案（`unsupported_incoming`）、照片已刪除（`photos_deleted`，含張數 `count`）與取件狀態改變（`pickup_changed`）的即時通知（需登入）|

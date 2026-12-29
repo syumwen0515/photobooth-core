@@ -1,15 +1,16 @@
 """系統重置。"""
 
 import asyncio
+import inspect
 import logging
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple, Union
 
-from fastapi import APIRouter, Cookie, Depends, Request
+from fastapi import APIRouter, Cookie, Depends, HTTPException, Request
 
 from app import (
-    app_state, backup, config, connection_settings, errors, ngrok_policy, persistence,
-    photo_library, photo_stats, realtime, schemas, site_settings, step_up, storage_jobs, template_store, thumbnails,
+    app_state, backup, config, connection_settings, errors, intake_gate, ngrok_policy, persistence,
+    photo_library, photo_stats, pickup_access, pickup_codes, realtime, schemas, site_settings, step_up, storage_jobs, template_store, thumbnails,
     tunnels, web,
 )
 
@@ -65,14 +66,32 @@ def _reset_line() -> str:
     return "已清除（繼續使用環境變數的憑證）" if connection_settings.reload_line_bot() else "已清除"
 
 
-def _reset_photos() -> str:
-    """刪掉的照片才清除取件碼：刪不掉的照片還在磁碟上，要留著取件碼才找得到、也才能再刪一次。"""
-    deleted, failures = photo_library.delete_photos(path for path in config.INCOMING_DIR.iterdir() if path.is_file())
-    photo_library.forget_missing()
+def _delete_all_photos() -> Tuple[List[str], List[str], List[str]]:
+    """刪除照片檔案並停用取件碼；回傳 (已刪除, 失敗說明, 紀錄還要清掉的檔名)。照片多時要花一段時間，在執行緒裡進行。"""
+    photos = [path for path in config.INCOMING_DIR.iterdir() if path.is_file()]  # 開始刪除之後才送來的照片留到重置結束再收件
+    deleted, failures = photo_library.delete_photos(photos, forget=False)
+    gone = list(dict.fromkeys([*deleted, *photo_library.missing_photos()]))
+    pickup_codes.forget_codes(gone)
+    if not failures:
+        pickup_access.clear()
+    return deleted, failures, gone
+
+
+def _finish_photos(deleted: List[str], failures: List[str], gone: List[str]) -> str:
+    photo_library.forget_records(gone)
     _raise_if_failed(len(deleted), failures)
     realtime.photo_announcer.clear()
     _delete_files_in(config.THUMB_DIR)
     return f"已刪除 {len(deleted)} 張"
+
+
+def _reset_photos() -> str:
+    """刪掉的照片才清除取件碼：刪不掉的照片還在磁碟上，要留著取件碼才找得到、也才能再刪一次。"""
+    return _finish_photos(*_delete_all_photos())
+
+
+async def _reset_photos_in_thread() -> str:
+    return _finish_photos(*await asyncio.get_running_loop().run_in_executor(None, _delete_all_photos))
 
 
 def _reset_background() -> str:
@@ -162,11 +181,11 @@ def _delete_previous(names: List[str]) -> str:
 
 
 # 依序執行；每一項各自成敗，其中一項失敗不影響其他項目。新增 storage 設定時在這裡加一項。
-_RESET_STEPS: Tuple[Tuple[str, Callable[[], str]], ...] = (
+_RESET_STEPS: Tuple[Tuple[str, Callable[[], Union[str, Awaitable[str]]]], ...] = (
     ("ngrok_config", _reset_ngrok),
     ("cloudflare_config", _reset_cloudflare),
     ("line_config", _reset_line),
-    ("incoming_photos", _reset_photos),
+    ("incoming_photos", _reset_photos_in_thread),
     ("background", _reset_background),
     ("system_settings", _reset_system_settings),
     ("favicon", _reset_favicon),
@@ -181,11 +200,15 @@ _RESET_STEPS: Tuple[Tuple[str, Callable[[], str]], ...] = (
 )
 
 
+_running: Optional["asyncio.Task[Dict[str, Any]]"] = None  # 保留參照，請求取消後不會被回收
+
+
 @router.post(f"{config.API_ADMIN_PREFIX}/reset", tags=["System"])
 async def reset_system(
     request: Request, body: Optional[schemas.ResetRequest] = None, pb_session: Optional[str] = Cookie(default=None),
     verification: step_up.Confirmation = Depends(step_up.every_time),
 ) -> Dict[str, Any]:
+    global _running
     username = web.require_super_admin(pb_session, "僅 admin 可重置系統")
     # 重置會刪除所有照片、模板與設定且無法復原：每次再次驗證
     storage_jobs.require_free()
@@ -193,9 +216,18 @@ async def reset_system(
     async with web.sensitive_change(permit):
         storage_jobs.require_idle(request)
         app_state.reset_active = True
+        # 請求中途取消不會停止正在刪除照片的執行緒：全部做完才解除互斥
+        _running = asyncio.get_running_loop().create_task(_exclusive_reset(username, body.delete_previous if body else []))
+    return await asyncio.shield(_running)
+
+
+async def _exclusive_reset(username: str, delete_previous: List[str]) -> Dict[str, Any]:
     try:
-        return await _run_reset(username, body.delete_previous if body else [])
+        if not await intake_gate.close(config.BACKUP_RESTORE_DRAIN_SECONDS):
+            raise HTTPException(status_code=409, detail="還有照片正在收件或處理，沒有重置任何資料。請稍後再試一次")
+        return await _run_reset(username, delete_previous)
     finally:
+        intake_gate.reopen()
         app_state.reset_active = False
 
 
@@ -204,7 +236,8 @@ async def _run_reset(username: str, delete_previous: List[str]) -> Dict[str, Any
     failed = []
     for name, step in _RESET_STEPS:
         try:
-            results[name] = step()
+            result = step()
+            results[name] = await result if inspect.isawaitable(result) else result
         except Exception as exc:  # noqa: BLE001 — 逐項回報，不讓一項失敗中斷其餘項目
             failed.append(name)
             logger.exception("系統重置步驟失敗: %s", name)

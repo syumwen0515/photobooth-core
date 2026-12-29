@@ -17,7 +17,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, BinaryIO, Callable, Collection, Iterator, Optional
 
 from app import (
-    account_lock, auth, backup_outputs, config, event_mode, mfa_accounts, persistence, private_dir, settings_record,
+    account_lock, auth, backup_outputs, config, event_mode, mfa_accounts, persistence, pickup_access, private_dir, settings_record,
     storage_lock,
 )
 from app.backup_crypto import (
@@ -868,6 +868,7 @@ def _restore_archive(
                     raise ValueError(f"備份檔案驗證失敗: {name}")
 
         _check_restored_settings(temporary_dir, refuse_invalid_settings)
+        merge_pickup_access = pickup_access.prepare_restore(storage_dir, temporary_dir, expected_files)
         _sync_tree(temporary_dir)
         swapped = False
         try:
@@ -875,6 +876,7 @@ def _restore_archive(
                 if manifest.get("includes_sensitive") is False:
                     _keep_current_sensitive_files(storage_dir, temporary_dir, archive_files)
                 _merge_accounts(storage_dir / config.ACCOUNTS_FILE.name, temporary_dir / config.ACCOUNTS_FILE.name)
+                merge_pickup_access()
                 end_event_mode()
                 old_moved = _swap_with_journal(storage_dir, temporary_dir, previous_dir)
                 swapped = True

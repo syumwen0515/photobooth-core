@@ -133,8 +133,8 @@ def atomic_write_bytes(path: Path, content: bytes) -> None:
             temporary_path.unlink(missing_ok=True)
 
 
-def atomic_write_json(path: Path, value: Any, *, indent: int | None = 2) -> None:
+def atomic_write_json(path: Path, value: Any, *, indent: int | None = 2, end: str = "") -> None:
     atomic_write_text(
         path,
-        json.dumps(value, ensure_ascii=False, indent=indent),
+        json.dumps(value, ensure_ascii=False, indent=indent) + end,
     )

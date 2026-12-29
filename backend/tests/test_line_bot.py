@@ -47,6 +47,9 @@ def line(tmp_path, monkeypatch):
     monkeypatch.delenv("LINE_CHANNEL_SECRET", raising=False)
     monkeypatch.delenv("LINE_CHANNEL_ACCESS_TOKEN", raising=False)
     monkeypatch.setattr(config, "LINE_CONFIG_FILE", tmp_path / "line_config.json")
+    monkeypatch.setattr(config, "INCOMING_DIR", tmp_path)  # 照片不在時，LINE 和網頁一樣回覆找不到
+    for name in ("a.jpg", "b.jpg", "c.jpg"):
+        (tmp_path / name).write_bytes(b"x")
     monkeypatch.setattr(pickup_codes, "code_to_file", {"ABC234": "a.jpg", "ABCD2345": "b.jpg", "THANKS": "c.jpg"})
     monkeypatch.setattr(connection_settings, "get_public_base_url", lambda: "https://photo.example.com")
     fake = FakeLine()

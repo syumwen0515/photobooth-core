@@ -1,0 +1,38 @@
+"""量測工具還能執行、數字的算法正確，而且只用自己的暫存資料夾。實際的效能不在這裡判斷。"""
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+BACKEND = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(BACKEND / "benchmarks"))
+import bench_pickup  # noqa: E402
+
+
+def test_percentiles_use_the_nearest_rank():
+    assert bench_pickup.summary(list(range(100, 0, -1))) == {"樣本": 100, "P50": 50, "P95": 95, "P99": 99, "最大": 100}
+    assert bench_pickup.summary([3.0]) == {"樣本": 1, "P50": 3.0, "P95": 3.0, "P99": 3.0, "最大": 3.0}
+
+
+def test_small_run_measures_every_step_and_leaves_nothing(tmp_path, monkeypatch):
+    # 正式服務的設定就算在環境變數裡，也不會傳給量測程序
+    monkeypatch.setenv("PRODUCTION_MODE", "true")
+    monkeypatch.setenv("NGROK_AUTHTOKEN", "must-not-be-used")
+    temp, output = tmp_path / "temp", tmp_path / "result.json"
+    temp.mkdir()
+    command = [sys.executable, str(BACKEND / "benchmarks" / "bench_pickup.py"), "--temp", str(temp), "--photos", "30", "--history", "50",
+               "--rounds", "3", "--lookups", "5", "--starts", "2", "--photo-mb", "0.01", "--json", str(output)]
+    done = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+    assert done.returncode == 0, done.stderr
+    (result,) = json.loads(output.read_text(encoding="utf-8"))["結果"]
+    assert {name: values["樣本"] for name, values in result["毫秒"].items() if not name.startswith("寫入期間")} == {
+        "首次遷移的啟動": 2, "正常啟動": 2, "新照片發布": 3, "取件判斷": 5, "檔案變動後的取件核對": 3, "刪除照片": 3}
+    assert not list(temp.iterdir())
+    again = subprocess.run(command, cwd=tmp_path, capture_output=True, timeout=60)
+    assert again.returncode == 2  # 不覆寫既有的檔案
+
+
+def test_failed_run_also_cleans_up(tmp_path):
+    done = subprocess.run([sys.executable, str(BACKEND / "benchmarks" / "bench_pickup.py"), "--temp", str(tmp_path), "--photos", "-1"],
+                          capture_output=True, timeout=60)
+    assert done.returncode != 0 and not list(tmp_path.iterdir())

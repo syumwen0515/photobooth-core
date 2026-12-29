@@ -1,9 +1,9 @@
 """自拍活動開關與客人端的版型、合成。"""
 
 import asyncio
+import functools
 import json
 import logging
-import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Cookie, File, Form, HTTPException, Request, UploadFile
@@ -116,16 +116,7 @@ def _composite_job(
             slot_positions[slot["slot_id"]] = position
     slots = [slot for group in groups for slot in group]
     jpeg = composite_service.encode_jpeg(composite_service.compose(template, slots, photos, slot_positions))
-    ts = int(time.time() * 1000)
-    suffix = 0
-    while True:
-        name = f"{ts}_selfie{f'_{suffix}' if suffix else ''}.jpg"
-        try:
-            with open(config.INCOMING_DIR / name, "xb") as f:
-                f.write(jpeg)
-            return name
-        except FileExistsError:
-            suffix += 1
+    return photo_library.save_new_photo("selfie.jpg", jpeg)
 
 
 @router.post(f"{config.API_CUSTOMER_PREFIX}/composite", tags=["Selfie"], summary="客戶端：自拍合成")
@@ -144,18 +135,17 @@ async def customer_composite(
         # 409：客人拍到一半時後台改了張數；自拍頁據此保留照片並說明要補拍或拿掉幾張
         raise HTTPException(status_code=409, detail=f"此模板需要 {len(groups)} 張照片")
     crop_positions = _parse_positions(positions, len(files))
-    loop = asyncio.get_running_loop()
     try:
         async with _composite_semaphore:
             raw_photos = [
                 await web.read_upload_limited(f, config.COMPOSITE_MAX_UPLOAD_BYTES, "照片檔案過大")
                 for f in files
             ]
-            filename = await loop.run_in_executor(None, _composite_job, template_id, groups, raw_photos, crop_positions)
+            save = functools.partial(_composite_job, template_id, groups, raw_photos, crop_positions)
+            filename, code = await photo_library.save_and_publish(save, "selfie", tpl)
     except ValueError:
         raise HTTPException(status_code=400, detail="照片格式不支援或尺寸過大")
     except FileNotFoundError:  # 合成途中模板剛好被刪除
         raise HTTPException(status_code=404, detail="找不到模板")
-    code, _ = await photo_library.publish(filename, source="selfie", template=tpl)
     logger.info(f"✓ 客戶自拍合成: {filename}")
     return {"code": code, "download_url": f"/download/{code}"}

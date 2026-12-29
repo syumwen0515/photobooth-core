@@ -168,7 +168,7 @@ def open_lock_file(name: str) -> int:
         return fd
 
 
-def read_file(name: str, label: str) -> Optional[bytes]:
+def read_file(name: str, label: str, max_bytes: int = config.MFA_SECRET_FILE_MAX_BYTES) -> Optional[bytes]:
     """讀取檢查過的檔案；不存在時回傳 None。"""
     with _opened_dir() as dir_fd:
         try:
@@ -183,8 +183,8 @@ def read_file(name: str, label: str) -> Optional[bytes]:
             os.close(fd)
             raise
         with os.fdopen(fd, "rb") as source:
-            content = source.read(config.MFA_SECRET_FILE_MAX_BYTES + 1)
-        if len(content) > config.MFA_SECRET_FILE_MAX_BYTES:
+            content = source.read(max_bytes + 1)
+        if len(content) > max_bytes:
             raise PrivateDirError(f"{label}的大小不正確")
         return content
 

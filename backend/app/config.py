@@ -69,6 +69,7 @@ WS_PHOTO_ROUTE = "/ws/photos"
 WS_MESSAGE_TYPE_NEW_INCOMING = "new_incoming"
 WS_MESSAGE_TYPE_UNSUPPORTED_INCOMING = "unsupported_incoming"
 WS_MESSAGE_TYPE_PHOTOS_DELETED = "photos_deleted"
+WS_MESSAGE_TYPE_PICKUP_CHANGED = "pickup_changed"
 
 # 檔案上傳設定
 MAX_FILE_SIZE_BYTES = 50 * 1024 * 1024  # 50 MB
@@ -239,6 +240,25 @@ NGROK_DEFAULT_PORT = _env.integer("PORT", 8000, 1, 65535)
 # LINE BOT 設定
 LINE_CONFIG_FILE = STORAGE_DIR / "line_config.json"
 PHOTO_CODES_FILE = STORAGE_DIR / "photo_codes.json"
+
+# 取件授權（pickup_access.py）：誰能領哪一張照片。photo_codes.json 只是副本，格式和舊版相同
+PICKUP_ACCESS_FILE = STORAGE_DIR / "pickup_access.json"
+PICKUP_FORMAT_VERSION = 1
+# photo_codes.json 結尾的空白，代表由取件授權產生。只是輔助：有它就知道授權紀錄是遺失；沒有時不能推論是第一次升級。舊版讀取時會忽略
+PICKUP_CODES_MARK = "  "  # 不用換行：Windows 寫檔時會把它改成兩個字元
+# 下面兩個放在受保護資料夾（storage 以外，不進備份）：storage 的檔案遺失或換成舊的時才看得出來
+PICKUP_GUARD_FILE_NAME = "pickup-guard.json"
+PICKUP_LEDGER_FILE_NAME = "pickup-ledger.json"
+PICKUP_LEDGER_MAX_BYTES = 32 * 1024 * 1024  # 約 20 萬筆以上；滿了不丟棄舊紀錄，改成提醒並換用較長的取件碼
+PICKUP_LEDGER_WARN_RATIO = 0.8
+PICKUP_LEDGER_ENTRY_BYTES = 160  # 一筆最多占多少；剩下的空間比這少就算已滿
+PICKUP_CHECK_INTERVAL_SECONDS = 30    # 多久檢查一次照片檔案有沒有被換掉
+PICKUP_CHECK_BATCH_SECONDS = 20       # 一輪最多花多久計算照片內容，之後存檔並讓其他工作先進行
+PICKUP_CHECK_PAUSE_SECONDS = 0.05     # 每算完一張停一下，不占滿磁碟
+PICKUP_RECHECK_SECONDS = 5             # 有人取件時才核對的照片，同一張最快多久再讀一次
+PICKUP_RECHECK_THREADS = 2            # 同時核對幾張；多的排隊，不占用其他工作的執行緒
+PICKUP_STATUS_LIST_LIMIT = 50         # 後台一次列出幾張等待確認的照片
+INTAKE_GATE_POLL_SECONDS = 0.1        # 收件與還原、重置互相等待時的檢查間隔（intake_gate.py）
 PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "").strip()
 if re.match(r"(?i)https?://[^/\s]", PUBLIC_BASE_URL):
     # 主機名稱不分大小寫，統一成小寫才能與瀏覽器送來的來源比對
@@ -445,6 +465,7 @@ RATE_LIMIT_REASON_WRONG_CODES = "wrong-codes"
 RATE_LIMIT_REASON_BUSY = "busy"
 RATE_LIMIT_REASON_SCAN = "blocked"
 PICKUP_NOT_FOUND_DETAIL = "找不到照片，請確認取件碼是否正確"
+PICKUP_UNAVAILABLE_DETAIL = "目前暫時無法取件，請洽現場工作人員"  # 授權資料讀不到，和取件碼無關
 # 取件碼「猜錯」鎖定：同一來源 IP（IPv6 以 /64 計）在時間內輸入錯誤達門檻，暫停該來源的所有取件查詢。
 # 只算錯誤次數：正常客人輸入正確取件碼後載入縮圖、下載原圖都不會累計。
 PICKUP_FAIL_LIMIT = _env.integer("PICKUP_FAIL_LIMIT", 30, 1)
@@ -609,6 +630,9 @@ BACKUP_GUARD_EXEMPT_PREFIXES = (
 )
 BACKUP_HOUSEKEEPING_INTERVAL_SECONDS = 60   # 逾時備份與待還原檔的背景清除間隔
 
+# 取件授權的狀態與管理員確認
+API_ADMIN_PICKUP_ROUTE = f"{API_ADMIN_PREFIX}/pickup"
+
 # 後台上傳還原
 API_ADMIN_RESTORE_ROUTE = f"{API_ADMIN_PREFIX}/restore"
 API_ADMIN_RESTORE_UPLOAD_ROUTE = f"{API_ADMIN_RESTORE_ROUTE}/upload"
@@ -756,6 +780,10 @@ AUDIT_ACTION_LABELS = {
     ("DELETE", f"{API_ADMIN_PREFIX}/incoming"): ("清空所有照片", "Delete all photos"),
     ("PUT", f"{API_ADMIN_PREFIX}/incoming/{{filename}}/gallery"): ("切換公開相簿顯示", "Change photo visibility in gallery"),
     ("POST", f"{API_ADMIN_PREFIX}/upload-incoming"): ("上傳照片", "Upload photo"),
+    ("POST", f"{API_ADMIN_PICKUP_ROUTE}/open"): ("開放暫停中的取件", "Reopen paused pickups"),
+    ("POST", f"{API_ADMIN_PICKUP_ROUTE}/upgrade"): ("確認第一次升級的既有照片", "Confirm existing photos after the first upgrade"),
+    ("POST", f"{API_ADMIN_PICKUP_ROUTE}/intake"): ("重新指定收件政策", "Set the pickup policy for new photos"),
+    ("POST", f"{API_ADMIN_PICKUP_ROUTE}/replacement"): ("確認被換掉的照片", "Confirm a replaced photo"),
     ("POST", f"{API_ADMIN_STATS_ROUTE}/reset"): ("活動統計歸零", "Reset event statistics"),
     ("POST", f"{API_ADMIN_PREFIX}/open-incoming-folder"): ("開啟照片資料夾", "Open photo folder"),
     ("POST", f"{API_ADMIN_PREFIX}/ngrok/domain"): ("修改 ngrok 網域", "Edit ngrok domain"),

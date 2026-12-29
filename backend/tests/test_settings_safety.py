@@ -12,7 +12,7 @@ from app.backup_crypto import new_backup_key
 from app.config import SYSTEM_SETTING_SPECS
 from app.runtime_settings import RuntimeSettings, SettingsValidationError
 from mfa_helpers import run_cli
-from test_storage_lock import NEW, _content, _environment, _fill, _output, _restore, _service, host  # noqa: F401
+from test_storage_lock import NEW, _content, _environment, _fill, restored_but_held, _output, _restore, _service, confirm_upgrade, host  # noqa: F401
 
 LIMITS = {"admin_allowed_networks": ["203.0.113.0/24"], "pickup_fail_limit": 3, "log_level": "WARNING"}
 DEFAULTS = {spec["key"]: spec["default"] for spec in SYSTEM_SETTING_SPECS}
@@ -228,6 +228,7 @@ def limited(host):  # noqa: F811
     path.write_text(json.dumps(LIMITS), encoding="utf-8")
     with _service(env):
         pass
+    confirm_upgrade(env)  # 之後的測試要看客人能不能照常取件
     assert json.loads((root / "private" / config.SETTINGS_RECORD_FILE_NAME).read_text()) == LIMITS
     return root, env, path
 
@@ -257,6 +258,7 @@ def test_service_restarts_with_the_confirmed_limits(limited, how):
 
 def test_service_without_a_confirmed_copy_only_opens_admin_locally(host):  # noqa: F811
     root, env = host
+    confirm_upgrade(env)
     path = root / "storage" / NAME
     path.write_text("{")
     with _service(env) as (process, url):
@@ -294,7 +296,7 @@ def test_restart_after_a_command_line_restore(limited, content, kept):
     done = _restore(env, root / "r.zip")
     assert done.returncode == 0 and ("備份裡的系統參數設定檔" in done.stderr) == kept, done.stderr
     with _service(env) as (_, url):
-        assert httpx.get(f"{url}/api/photo/BACKUP").status_code == 200
+        assert restored_but_held(root / "storage")
         assert _outside_admin(url) == (200 if content is None else 403)
     expected = LIMITS["admin_allowed_networks"] if kept else ["192.0.2.0/24"] if content else []
     assert _shown(env)["admin_allowed_networks"] == expected

@@ -84,6 +84,7 @@
             _logsIsSuperAdmin = isSuperAdmin;
             applyGalleryAccess();
             renderStats();
+            renderPickupStatus();
             renderServiceStates();
             document.getElementById('sidebarUser').textContent =
                 t(isSuperAdmin ? 'nav.roleAdmin' : 'nav.roleSub', res.data.current);

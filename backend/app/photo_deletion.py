@@ -19,7 +19,7 @@ import time
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Set, Tuple
 
-from app import auth, config, photo_library
+from app import auth, config, intake_gate, photo_library, pickup_codes
 
 
 class DeletionRefused(RuntimeError):
@@ -121,10 +121,13 @@ def _delete_files(names: List[str]) -> Tuple[List[str], List[str]]:
 async def _carry_out(deletion: Deletion) -> Tuple[List[str], List[str]]:
     deleted: List[str] = []
     try:
-        deleted, failed = await asyncio.get_running_loop().run_in_executor(
-            None, functools.partial(_delete_files, deletion.names),
-        )
-        photo_library.forget_records(deleted)
+        async with intake_gate.working():
+            loop = asyncio.get_running_loop()
+            deleted, failed = await loop.run_in_executor(None, functools.partial(_delete_files, deletion.names))
+            try:
+                await loop.run_in_executor(None, pickup_codes.forget_codes, deleted)
+            finally:  # 取件碼已經停用；沒保存成功時，其他紀錄仍要更新
+                photo_library.forget_records(deleted)
         return deleted, failed
     finally:
         _release(deletion, len(deleted))

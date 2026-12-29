@@ -255,7 +255,7 @@
     }
 
     function uploadPhotoFiles(files) {
-        enqueueUploads(files, '/api/admin/upload-incoming', photo => prependIncomingCard(photo.filename, photo.code));
+        enqueueUploads(files, '/api/admin/upload-incoming', photo => prependIncomingCard(photo.filename, photo.code, photo.pickup, photo.pickup_token));
     }
 
     function enqueueUploads(files, url, onDone) {

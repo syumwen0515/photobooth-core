@@ -1,6 +1,6 @@
 """incoming/ 照片的共用流程：列出、發布（取件碼 + 通知後台）與刪除。
 
-相機放入的檔案先由 take_in() 改成不重複的檔名；相機放入、後台上傳與客人自拍都走 publish()；
+相機放入的檔案先由 take_in() 改成不重複的檔名；相機放入走 receive()，後台上傳與客人自拍走 save_and_publish()；
 後台的刪除由 photo_deletion 登記後呼叫 delete_photos()；系統重置直接呼叫。
 """
 
@@ -8,15 +8,21 @@ import asyncio
 import logging
 import re
 import stat
+import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Coroutine, Dict, Iterable, List, Optional, Set, Tuple, TypeVar
 
-from app import config, errors, photo_metadata, photo_stats, pickup_codes, realtime, site_settings, thumbnails
+from app import (
+    config, errors, intake_gate, photo_metadata, photo_stats, pickup_access, pickup_codes, realtime, site_settings, thumbnails,
+)
 
 logger = logging.getLogger(__name__)
 
 gallery_list_cache: List[Any] = []  # [monotonic 時間, 檔名列表]；空 list 表示無快取
+_working: Set["asyncio.Task[Any]"] = set()  # 保留參照，執行到一半不會被回收
+_naming = threading.Lock()  # 選檔名到建立檔案之間，同名的上傳與相機照片不可互相覆蓋
+_T = TypeVar("_T")
 
 
 def scan_incoming_names() -> List[str]:
@@ -76,14 +82,33 @@ def new_photo_path(original_name: str) -> Path:
     return path
 
 
+def save_new_photo(original_name: str, content: bytes) -> str:
+    """寫入後台上傳或自拍合成的照片，回傳新檔名。同時上傳同名的照片也不會寫到同一個檔案。"""
+    with _naming:
+        path = new_photo_path(original_name)
+        path.touch(exist_ok=False)
+    path.write_bytes(content)
+    return path.name
+
+
+def _has_code(filename: str) -> bool:
+    return pickup_access.has_photo(filename) or filename in pickup_codes.code_by_file
+
+
 def _rename_to_unique(filename: str) -> str:
-    target = new_photo_path(filename)
-    (config.INCOMING_DIR / filename).rename(target)
-    if filename in pickup_codes.code_by_file:
-        # 相機重複使用舊檔名，舊照片已被蓋掉：舊取件碼不能領到新客人的照片
-        logger.warning("相機重複使用檔名，舊照片已被取代，原取件碼失效: %s", filename)
-        _forget([filename])
+    with _naming:
+        target = new_photo_path(filename)
+        (config.INCOMING_DIR / filename).rename(target)
     return target.name
+
+
+def _forget_replaced(filename: str) -> None:
+    """相機重複使用舊檔名，舊照片已被蓋掉：舊取件碼不能領到新客人的照片。會寫檔。"""
+    logger.warning("相機重複使用檔名，舊照片已被取代，原取件碼失效: %s", filename)
+    try:
+        pickup_codes.forget_codes([filename], pickup_access.REPLACED)
+    except pickup_access.NotSavedError as exc:  # 已經停用；新照片仍要繼續收件，背景會再保存
+        logger.error("✗ %s", exc)
 
 
 async def take_in(filename: str) -> Optional[str]:
@@ -98,11 +123,16 @@ async def take_in(filename: str) -> Optional[str]:
         if attempt:
             await asyncio.sleep(config.INCOMING_RENAME_RETRY_SECONDS)
         try:
-            return _rename_to_unique(filename)
+            renamed = _rename_to_unique(filename)
         except FileNotFoundError:
             return None
         except OSError as exc:
             error = exc
+            continue
+        if _has_code(filename):
+            await asyncio.get_running_loop().run_in_executor(None, _forget_replaced, filename)
+            forget_records([filename])
+        return renamed
     logger.warning("照片無法改名，沿用相機檔名: %s（%s）", filename, error)
     return filename
 
@@ -113,7 +143,7 @@ async def wait_until_readable(filename: str) -> bool:
     改名後會出現在總覽的「無法使用的檔案」，不會發出取件碼；之後重新傳入同一張即可正常收下。
     """
     path = config.INCOMING_DIR / filename
-    loop = asyncio.get_running_loop()
+    loop, generation = asyncio.get_running_loop(), intake_gate.generation()
     for attempt in range(config.INCOMING_READ_ATTEMPTS):
         if attempt:
             await asyncio.sleep(config.INCOMING_READ_RETRY_SECONDS)
@@ -125,20 +155,25 @@ async def wait_until_readable(filename: str) -> bool:
             return False
         except (OSError, ValueError) as exc:
             error = exc
-    logger.warning("照片不完整或無法讀取，不發出取件碼: %s（%s）", filename, error)
-    try:
-        path.replace(path.with_suffix(config.INCOMPLETE_PHOTO_EXTENSION))
-    except OSError as exc:
-        logger.warning("不完整的照片無法改名: %s（%s）", filename, exc)
-    return False
+    async with intake_gate.working():
+        if generation == intake_gate.generation():
+            logger.warning("照片不完整或無法讀取，不發出取件碼: %s（%s）", filename, error)
+            try:
+                path.replace(path.with_suffix(config.INCOMPLETE_PHOTO_EXTENSION))
+            except OSError as exc:
+                logger.warning("不完整的照片無法改名: %s（%s）", filename, exc)
+            return False
+    return await wait_until_readable(filename)  # 剛還原或重置完，同一個檔名可能已經是另一個檔案
 
 
 def take_in_existing() -> None:
     """啟動或還原後，處理服務停止期間放入、尚未有取件碼的照片。"""
+    if pickup_access.problem() is not None:
+        return  # 讀不到授權資料，分不出哪些照片已經有紀錄：不改名也不發碼，修好後重新啟動再處理
     try:
         names = []
         for name in scan_incoming_names():
-            if name in pickup_codes.code_by_file:
+            if _has_code(name):
                 continue
             if not is_system_name(name):
                 try:
@@ -146,8 +181,8 @@ def take_in_existing() -> None:
                 except OSError as exc:
                     logger.warning("照片無法改名，沿用相機檔名: %s（%s）", name, exc)
             names.append(name)
+        pickup_codes.assign_codes(names, existing=True)
         if names:
-            pickup_codes.assign_codes(names)
             photo_stats.record_captures(names, "camera")
             logger.info(f"✓ 已為 {len(names)} 張現有照片補發取件碼")
     except Exception as e:
@@ -159,15 +194,70 @@ async def announce_unsupported(filename: str) -> None:
     await realtime.manager.broadcast({"type": config.WS_MESSAGE_TYPE_UNSUPPORTED_INCOMING, "filename": filename})
 
 
-async def publish(
-    filename: str, source: str = "camera", template: Optional[Dict[str, Any]] = None,
-) -> Tuple[str, bool]:
-    """指派取件碼、計入統計並通知後台；回傳 (取件碼, 這次是否真的通知)。同一張照片重複呼叫不會重複計算。"""
-    is_new = filename not in pickup_codes.code_by_file
-    code = pickup_codes.assign_code(filename)
-    if is_new:
+async def _finish(work: Coroutine[Any, Any, _T]) -> _T:
+    """呼叫的請求中途取消也會做完，檔案、取件碼與統計才會一致。"""
+    task = asyncio.get_running_loop().create_task(work)
+    _working.add(task)
+    task.add_done_callback(_working.discard)
+    return await asyncio.shield(task)
+
+
+async def _record(filename: str, source: str, template: Optional[Dict[str, Any]] = None) -> Optional[str]:
+    """建立取件授權並計入統計；在 intake_gate.working() 裡呼叫。"""
+    issued = await asyncio.get_running_loop().run_in_executor(None, pickup_codes.issue_code, filename)
+    if issued.created:
         photo_stats.record_capture(filename, source, template)
-    return code, await realtime.photo_announcer.announce(filename, code)
+    return issued.code
+
+
+async def _announce(filename: str, code: Optional[str]) -> bool:
+    return await realtime.photo_announcer.announce(filename, code, pickup_access.photo_state(filename))
+
+
+async def publish(filename: str, source: str = "camera") -> Tuple[Optional[str], bool]:
+    """為已經在資料夾裡的照片建立取件授權並通知後台；回傳 (取件碼, 這次是否真的通知)。同一張照片重複呼叫不會重複計算。
+
+    取件碼暫時發不出來（授權資料讀不到）時是 None；取件被暫停時仍有取件碼。
+    """
+    async def work() -> Tuple[Optional[str], bool]:
+        async with intake_gate.working():
+            code = await _record(filename, source)
+        return code, await _announce(filename, code)
+
+    return await _finish(work())
+
+
+async def save_and_publish(save: Callable[[], str], source: str, template: Optional[Dict[str, Any]] = None) -> Tuple[str, Optional[str]]:
+    """後台上傳與客人自拍：寫入照片與建立取件授權是同一件工作，還原或重置不會插在中間。回傳 (檔名, 取件碼)。
+
+    save 在執行緒裡把照片寫進資料夾並回傳檔名。
+    """
+    async def work() -> Tuple[str, Optional[str]]:
+        async with intake_gate.working():
+            filename = await asyncio.get_running_loop().run_in_executor(None, save)
+            code = await _record(filename, source, template)
+        await _announce(filename, code)
+        return filename, code
+
+    return await _finish(work())
+
+
+async def receive(original_name: str, generation: int) -> Optional[Tuple[str, bool]]:
+    """相機放入的照片：改名與建立取件授權是同一件工作。回傳 (檔名, 這次是否真的通知)；檔案已不在時是 None。
+
+    generation 是發現照片當時的 intake_gate.generation()。
+    """
+    async def work() -> Optional[Tuple[str, bool]]:
+        async with intake_gate.working():  # 還原或重置期間照片留在資料夾，結束後再處理
+            if generation != intake_gate.generation() and _has_code(original_name):
+                return None  # 還原後同一個檔名已經是備份裡的照片，授權也以還原的結果為準，不可當成新照片
+            filename = await take_in(original_name)
+            if filename is None or not (config.INCOMING_DIR / filename).exists():
+                return None
+            code = await _record(filename, "camera")
+        return filename, await _announce(filename, code)
+
+    return await _finish(work())
 
 
 def _delete_thumbs(filename: str) -> None:
@@ -178,33 +268,33 @@ def _delete_thumbs(filename: str) -> None:
 
 
 def _forget(filenames: List[str]) -> None:
-    """照片已不在：清掉縮圖、取件碼、待取件統計與公開相簿隱藏設定。"""
-    for name in filenames:
-        _delete_thumbs(name)
+    pickup_codes.forget_codes(filenames)
     forget_records(filenames)
 
 
 def forget_records(filenames: List[str]) -> None:
-    """縮圖以外的紀錄。這些資料由事件迴圈獨自修改，不可在執行緒裡呼叫。"""
+    """照片已不在：清掉通知、統計與公開相簿隱藏設定。這些資料由事件迴圈獨自修改，不可在執行緒裡呼叫。
+
+    取件碼要寫授權檔，先在執行緒裡呼叫 pickup_codes.forget_codes()。
+    """
     for name in filenames:
         realtime.photo_announcer.forget(name)
-        pickup_codes.forget_code(name)
     gallery_list_cache.clear()
     if filenames:
-        pickup_codes.save_photo_codes()
         photo_stats.forget(filenames)
         site_settings.forget_gallery_hidden(filenames)
 
 
-def forget_missing() -> None:
-    """清掉檔案已經不在的取件碼。"""
-    _forget([name for name in pickup_codes.code_by_file if not (config.INCOMING_DIR / name).exists()])
+def missing_photos() -> List[str]:
+    """有取件碼或授權紀錄，但檔案已經不在的照片。"""
+    names = pickup_access.known_files() | set(pickup_codes.code_by_file)
+    return [name for name in names if not (config.INCOMING_DIR / name).exists()]
 
 
 def delete_photos(paths: Iterable[Path], *, forget: bool = True) -> Tuple[List[str], List[str]]:
     """刪除照片與它的縮圖、取件碼；回傳 (已刪除檔名, 失敗說明)。
 
-    forget=False 只刪除照片與縮圖，可以在執行緒裡呼叫；之後要回到事件迴圈呼叫 forget_records()。
+    forget=False 只刪除照片與縮圖，可以在執行緒裡呼叫；之後要呼叫 pickup_codes.forget_codes()（執行緒）與 forget_records()（事件迴圈）。
     """
     deleted: List[str] = []
     failures: List[str] = []
@@ -216,8 +306,7 @@ def delete_photos(paths: Iterable[Path], *, forget: bool = True) -> Tuple[List[s
             failures.append(f"{path.name}: {errors.public_error(exc)}")
             continue
         deleted.append(path.name)
-        if not forget:
-            _delete_thumbs(path.name)
+        _delete_thumbs(path.name)
     if forget:
         _forget(deleted)
     return deleted, failures

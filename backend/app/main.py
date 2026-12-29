@@ -16,7 +16,7 @@ except ConfigurationError as exc:
 
 from app import auth_errors, lifecycle, middleware, route_security
 from app.routes import (
-    accounts, backups, cloudflare, gallery, incoming, line, live, logs, mfa, ngrok, pages, pickup, reset,
+    accounts, backups, cloudflare, gallery, incoming, line, live, logs, mfa, ngrok, pages, pickup, pickup_admin, reset,
     selfie, settings, site, stats, system, templates, tunnel,
 )
 from app.web import CachedStaticFiles
@@ -24,7 +24,7 @@ from app.web import CachedStaticFiles
 logger = logging.getLogger(__name__)
 
 ROUTE_MODULES = (
-    pages, live, system, accounts, mfa, site, backups, gallery, incoming, tunnel, ngrok, cloudflare, line, pickup,
+    pages, live, system, accounts, mfa, site, backups, gallery, incoming, tunnel, ngrok, cloudflare, line, pickup, pickup_admin,
     templates, selfie, settings, stats, logs, reset,
 )
 

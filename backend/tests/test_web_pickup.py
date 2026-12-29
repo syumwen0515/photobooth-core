@@ -32,7 +32,10 @@ class NormalizePickupCodeTests(unittest.TestCase):
             self.assertIsNone(pickup_codes.normalize_pickup_code(value), repr(value))
 
     def test_line_lookup_takes_normalized_codes_only(self):
-        with patch.dict(pickup_codes.code_to_file, {"ABCDEF": "photo.jpg"}, clear=True):
+        with tempfile.TemporaryDirectory() as folder, patch.object(config, "INCOMING_DIR", Path(folder)), patch.dict(
+            pickup_codes.code_to_file, {"ABCDEF": "photo.jpg"}, clear=True
+        ):
+            (Path(folder) / "photo.jpg").write_bytes(b"x")  # 照片不在時，LINE 和網頁一樣回覆找不到
             self.assertEqual(pickup_codes.lookup_code("ABCDEF"), "photo.jpg")
             self.assertIsNone(pickup_codes.lookup_code("abc def"))
 

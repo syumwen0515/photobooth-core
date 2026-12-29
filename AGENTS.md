@@ -73,7 +73,7 @@ $env:LINE_CHANNEL_ACCESS_TOKEN="your_line_token"
 ..\python\python.exe -m uvicorn app.main:app --no-proxy-headers --host 0.0.0.0 --port 8000
 ```
 
-`start.sh` / `start.bat` 以 `PORT` 環境變數指定監聽埠（預設 8000）。回歸測試位於 `backend/tests/`，於 `backend/` 下執行 `python -m pytest -q tests`。
+`start.sh` / `start.bat` 以 `PORT` 環境變數指定監聽埠（預設 8000）。回歸測試位於 `backend/tests/`，於 `backend/` 下執行 `python -m pytest -q tests`。效能量測在 `backend/benchmarks/`，用法見該資料夾的 README。
 
 `PRODUCTION_MODE=true` 時啟動必須設定 `SECURE_COOKIES=true`、HTTPS `PUBLIC_BASE_URL` 和單一 worker；此檢查不驗證代理 TLS 或公開網路。多個 worker 與重複啟動在任何模式都會被拒絕（`storage_lock.py`、`lifecycle._require_single_worker()`）。`deploy/` 是 Linux／Windows 服務與營運範本，實際監控、告警、加密備份及定期還原演練須由營運方設定。以 CLI 備份與還原前須停止服務與照片寫入（服務執行中 CLI 還原會被拒絕；後台備份／還原會自行處理）；不自動刪照。
 
@@ -100,7 +100,7 @@ backend/app/
 │   ├── site.py  gallery.py  incoming.py    ← 網站外觀與內容／公開相簿／拍攝照片
 │   ├── stats.py                            ← 活動統計／儲存空間狀態
 │   ├── ngrok.py  cloudflare.py  line.py    ← 對外連線
-│   └── pickup.py  selfie.py  templates.py  ← 取件／客人自拍／模板管理
+│   └── pickup.py  pickup_admin.py  selfie.py  templates.py  ← 取件／取件授權的狀態與確認／客人自拍／模板管理
 ├── schemas.py       ← 所有 request body 的 Pydantic 模型
 ├── route_security.py ← 所有路由的安全分類與執行前的檢查；沒有登記的一律拒絕
 ├── step_up.py       ← 重要操作的再次驗證：每次驗證 `every_time`、10 分鐘範圍 `within(scope)`
@@ -127,9 +127,15 @@ backend/app/
 ├── hash_queue.py    ← 核對復原碼的背景執行緒（一次一個、限制排隊）
 │
 ├── photo_deletion.py ← 後台刪除照片：提交點登記（子帳號的數量限制）、背景刪除檔案
-├── photo_library.py ← 照片共用流程：publish()（取件碼 + 通知）、delete_photos()、列出檔案
+├── photo_library.py ← 照片共用流程：receive()（相機）、save_and_publish()（上傳與自拍）、publish()（取件碼 + 通知）、delete_photos()、列出檔案
 ├── photo_events.py  ← 新照片通知：同一張照片只通知後台一次
-├── pickup_codes.py  ← 取件碼產生、儲存、查詢與猜錯暫停
+├── pickup_access.py ← 取件授權的目前狀態與每一種變更的寫入順序；所有取件入口都由 locate() 判斷
+├── file_times.py    ← 檔案最後一次有任何改變的時間（Linux 的 ctime、Windows 的 ChangeTime），以及磁碟支不支援；可直接執行來檢查
+├── pickup_data.py   ← 取件授權的資料模型與「現在能不能取件」的規則（不讀寫檔案）
+├── pickup_recovery.py ← 啟動、遺失、損壞、退版與還原時，由手上的檔案決定每筆授權的狀態（只計算）
+├── pickup_records.py ← 受保護資料夾裡的確認紀錄與歷史取件碼
+├── intake_gate.py   ← 收件、發布與授權變更和還原、重置互斥
+├── pickup_codes.py  ← 取件碼產生、查詢與猜錯暫停；`code_by_file` 是取件授權的副本，不決定能不能取件
 ├── photo_stats.py   ← 活動統計：每日張數、取件率、版型使用（不存取件碼）
 ├── storage_space.py ← 磁碟剩餘空間：過低提醒與暫停自拍的共用判斷
 ├── watcher.py       ← Watchdog 監聽 incoming/（新增與改名），寫入完成後呼叫 on_photo
@@ -192,7 +198,7 @@ backend/app/
 **縮圖快取命名規則：**
 - 管理端縮圖：`storage/thumbs/{filename}.thumb.webp`（含原始檔名）
 - 公開縮圖（含浮水印）：`storage/thumbs/pub_{md5(filename)}.webp`（hash 命名，避免中文/特殊字元相容問題）
-- 新照片寫入完成後由 `lifecycle._handle_watched_photo()` 觸發 `_prewarm_thumbs()`（一次一張）；縮圖一律經 `_write_thumb()` 原子寫入。首頁底圖用 `Cache-Control: no-cache` + ETag，網址不加時間戳
+- 新照片寫入完成後由 `lifecycle._handle_watched_photo()` 觸發 `_prewarm_thumbs()`（一次一張）；縮圖一律經 `_write_thumb()` 原子寫入；後台與取件的縮圖用 `ensure_photo_thumb()`，縮圖的修改時間等於照片的才算有效。首頁底圖用 `Cache-Control: no-cache` + ETag，網址不加時間戳
 
 **公開相簿設定：**
 - `storage/gallery_config.json` — `{"enabled": false, "watermark_text": "..."}` （預設值定義在 `config.py` 的 `GALLERY_CONFIG_DEFAULTS`）
@@ -205,6 +211,8 @@ backend/app/
 - `LOG_DIR` 的 `tunnel-revoked-*.json`（檔名依受保護資料夾的路徑） — 下面的紀錄無法更新時，註明哪一次啟動授權已經結束、活動模式已經結束，或正常結束的紀錄已經用過
 - `LOG_DIR` 的 `tunnel-process-*.json` — 下面的紀錄無法更新時，記下執行中的通道程序，服務當掉後才找得到並結束它
 - 受保護資料夾的 `tunnel-state.json` — admin 核准啟動的通道、當時設定的指紋、上次的網址、活動模式、正常結束紀錄與通道程序的編號，由 `tunnels.py` 寫入；不在 `storage/` 內，備份帶不走。舊版的 `storage/tunnel_state.json` 只用來提醒，不會據此啟動
+
+**取件授權：** `storage/pickup_access.json`、`storage/photo_codes.json`（副本）與受保護資料夾的 `pickup-guard.json`、`pickup-ledger.json`。各檔案以誰為準、寫入順序與中斷時的處理只寫在 `docs/configuration.md`「取件授權的檔案」
 
 **活動統計：**
 - `storage/photo_stats.json` — 各日張數、取件數與版型使用次數；系統重置會清除，刪除照片不會減少已累計的張數
@@ -280,6 +288,16 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 
 | 日期 | 決策 | 原因 |
 |------|------|------|
+| 2026-12-29 | 照片是不是同一個檔案，除了大小與修改時間，再比對檔案系統的改變時間（`file_times.py`）；不同時在取件當下讀那一張核對內容（`pickup_access.check_now()`），平常取件不讀檔。後製仍可直接存回 `incoming/`，由 `admin` 確認 | PR 76 獨立審查 P1-01。修改時間可以由程式改回，光看它會漏掉同大小的替換。沒有改成「發布後由系統另存一份」：照片要占兩倍空間，相機與後製流程也要跟著改，要使用者核定。Windows 的資料夾清單沒有改變時間，逐張查詢太慢，背景檢查不做 |
+| 2026-12-29 | 沒有任何授權紀錄的既有照片一律先暫停，由 `admin` 確認一次「第一次升級」才開放（`Data.upgrade`、`pickup_recovery._source()`）。確認前 `photo_codes.json` 繼續留著原本的取件碼 | PR 76 第二輪獨立審查 P1-02。舊版資料沒有任何能證明「從來沒用過」的內容：缺少紀錄、記號或金鑰都可能是遺失後造成的（例如受保護資料夾遺失後重設驗證器，金鑰又會相符）。留著取件碼，還沒確認就退版時不會重新發碼 |
+| 2026-12-29 | 新版寫的 `photo_codes.json` 結尾多兩個空格（`PICKUP_CODES_MARK`），只當輔助：有它就知道是資料遺失，不提供「第一次升級」的確認 | PR 76 獨立審查 P1-02。不增加檔案，舊版的 `json.loads` 會忽略空白，仍可退版；任何程式重新寫過都會去掉它，所以沒有它不能推論任何事 |
+| 2026-12-29 | 改變時間能不能用，啟動時在照片資料夾實際試一次（`file_times.works_in()`），不看檔案系統的名稱；不能用時只提醒，不擋取件 | PR 76 第二輪獨立審查 P1-01。同一種檔案系統在不同的驅動程式與掛載方式下行為不同；每次取件都檢查會重複寫日誌 |
+| 2026-12-29 | 還原別台主機的備份，或確認紀錄不見而無法核對筆數時，歷史取件碼一律標示為不完整，寫在歷史紀錄本身 | PR 76 獨立審查 P1-03。另一台主機停用過哪些碼，這裡不可能知道 |
+| 2026-12-29 | 取件授權獨立成資料（`pickup_access.json`），照片、授權、場次各有識別碼；`photo_codes.json` 維持舊格式，只當副本。期限、撤銷與場次的欄位先建立，功能在之後的 PR | 使用者核定的方案 D，PR 1。原本只有「檔名 → 取件碼」，無法表達暫停、停用與期限；改掉舊檔格式會讓舊版拒絕啟動 |
+| 2026-12-29 | 不能證明有效就暫停：遺失、損壞、版本不一致、還原無法確認都不放寬，由 `admin` 每次再次驗證後開放。停用次數與收件政策另外記在受保護資料夾 | 使用者核定。只看 `storage/` 分不出最新與舊的副本；備份帶不走受保護資料夾，所以別台主機的備份不能自己證明有效 |
+| 2026-12-29 | 停用時先改記憶體再寫檔，開放時最後一份紀錄寫入才算數 | 使用者核定的 P1-C。任何一步中斷，重新啟動都只會比較嚴 |
+| 2026-12-29 | 被換掉的照片在授權之外另記 `changed`，授權本身不動；確認前不能取件 | 使用者核定的 P1-B。原授權要保留，已停用或過期的也不能因為檔案改變而恢復 |
+| 2026-12-29 | 歷史取件碼只存指紋、不自動清除；不完整或已滿時改發 8 碼並顯示警告 | 使用者核定。以前幾乎都是 6 碼，改用 8 碼不需要知道發過哪些碼 |
 | 2026-12-28 | 通道異常結束後預設不恢復（安全模式），`admin` 可開啟最長 24 小時的活動模式；活動模式、正常結束紀錄與啟動授權放在同一個檔案；正常結束紀錄在啟動時先註銷才採用；服務重開時先結束上次留下的通道程序 | 使用者核定方案 C。停止紀錄寫不進磁碟時，重開後分不出手動停止與斷電，原本會重新對外開放。同一個檔案一次寫入，手動停止才能同時結束三者。留下的程序會讓安全模式形同虛設 |
 | 2026-12-27 | 服務與 CLI 還原共用一個 storage 使用權（`storage_lock.py`）：作業系統檔案鎖，放在 storage 的上一層，服務持有到程序結束。取得順序是使用權 → 帳號鎖 → `auth.revocations` | P1-01、P1-02。PID 檔與「檔案存在」在當機後會誤判；鎖放在 storage 裡會被還原換掉，放在 `MFA_SECRETS_DIR` 則會因環境變數不同而鎖到不同的檔案。服務關閉時不提早釋放，因為背景執行緒可能還在寫檔 |
 | 2026-12-27 | 替換 storage 前先寫下復原紀錄；替換未完成時回到還原前，確認已完成時保留還原後的內容，無法確定時拒絕啟動 | 兩次改名之間斷電時 storage 不存在，原本下次啟動會建立一份空的資料與新的 admin |
@@ -484,9 +502,11 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 - 由網頁發起的帳號變更**必須**把 `Permit` 交給 `edit_accounts()`；建立登入等後續動作放在 `save(then)`。**不得**在 `web.sensitive_change()` 裡使用 `await`，**不得**在持有 `auth.revocations` 時取得帳號鎖，**不得**在事件迴圈直接呼叫會等待這個鎖的函式（登出、取消、開始設定）
 - **不得**在 API 的錯誤回應放入使用者送出的內容
 - **不得**在事件迴圈直接核對復原碼或設定授權碼 — 經 `hash_queue.run()`，並先檢查格式與錯誤次數
+- **不得**以 `photo_codes.json`、`pickup_codes.code_by_file`、檔名或取件碼決定能不能取件或是不是同一張照片，一律經 `pickup_access.locate()`；公開取件入口先 `await pickup_codes.check_photo()` 再 `resolve_pickup_code()`；**不得**讓檔案遺失、損壞或版本不一致放寬取件，或把不明的收件政策當成不限期限
+- 會改變照片紀錄或取件授權的工作**必須**從寫入照片檔案起就在同一個 `intake_gate.working()` 裡面做；**不得**在事件迴圈直接寫授權檔。開放取件**不得**改為 10 分鐘內免重複，**不得**丟棄歷史取件碼
 - **不得**在取件碼或照片端點跳過速率限制（`check_code_rate_limit`）
 - **不得**讓取件與版型圖片共用同一個計數，或把 `public_rate_limit` 調回單一客人的尺度 — 場地 Wi-Fi 的客人共用一個 IP；防猜碼靠 `_pickup_fail_log` 的錯誤計數
-- **不得**直接 `manager.broadcast` 新照片 — 一律經 `photo_library.publish()`，否則後台會重複計數；日誌不得寫出取件碼
+- **不得**直接 `manager.broadcast` 新照片 — 一律經 `photo_library` 的 `receive()`、`save_and_publish()` 或 `publish()`，否則後台會重複計數；日誌不得寫出取件碼
 - **不得**在不驗證路徑的情況下讀取或刪除用戶端提供的 filename
 - **不得**在 WebSocket endpoint 跳過 Session 驗證
 - **不得**在 HTML 模板中直接插入未驗證的用戶輸入（經 `_normalize_pickup_code()` 白名單且查表成功的取件碼除外）
@@ -514,7 +534,7 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 - **不得**把 axios 或其他腳本改回從外部 CDN 載入，或在 `script-src` 加入外部來源 — 場地網路連不到 CDN 時會無法登入
 - **不得**讓公開相簿在 `gallery_hidden.json` 讀取失敗時當成「沒有隱藏的照片」— 必須回 503；新增其他公開列出照片的端點時，同樣要排除隱藏的照片
 - **不得**讓 `/app` 在沒有 `?kiosk=1` 時自動清除畫面 — 客人自己的手機要保留取件碼
-- **不得**在 `photo_stats.json` 寫入取件碼，或讓統計失敗影響拍照與取件；照片來源（自拍、版型）由 `photo_library.publish()` 的參數傳入
+- **不得**在 `photo_stats.json` 寫入取件碼，或讓統計失敗影響拍照與取件；照片來源（自拍、版型）由 `photo_library.save_and_publish()` 的參數傳入
 - **不得**在 login form 加回 `method="post"` 或 `action="..."` 屬性 — 登入由 axios JSON POST 提交，並以 CSRF token 和 Origin 驗證保護。
 - **不得**在管理端狀態變更、登入或 WebSocket 移除 CSRF／Origin／IP 白名單或 Session 檢查；新的管理路由應納入既有管理端保護範圍。
 - **不得**在 `update_gallery_settings` 移除 `invalidate_public_thumbs()` 呼叫 — 浮水印已 bake 進縮圖，不清快取舊浮水印永不消失

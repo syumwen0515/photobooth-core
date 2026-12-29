@@ -407,6 +407,7 @@
         document.getElementById('themeLabel').textContent = _theme === 'dark' ? t('toolbar.dark') : t('toolbar.light');
         renderServiceStates();
         renderMfa();
+        renderPickupStatus();
         translateTemplateCards();
     }
 

@@ -12,8 +12,8 @@ from linebot.v3.messaging import (
 )
 from linebot.v3.webhooks import MessageEvent
 
+from app import pickup_access, pickup_codes
 from app.config import LINE_API_TIMEOUT_SECONDS, LINE_CODE_RATE_LIMIT, LINE_CODE_RATE_WINDOW, LINE_RATE_TRACKED_USERS_MAX
-from app.pickup_codes import normalize_pickup_code
 
 logger = logging.getLogger(__name__)
 
@@ -22,6 +22,7 @@ HELP_TEXT = (
     "取件碼是 6 或 8 個英文字母與數字，不分大小寫，沒有 0、O、1、I。"
 )
 NOT_FOUND_TEXT = "找不到對應的照片，請確認取件碼是否正確。\n（取件碼是 6 或 8 個英文字母與數字，不分大小寫）"
+UNAVAILABLE_TEXT = "目前暫時無法取件，請洽現場工作人員。"
 _UNVERIFIED: Dict[str, Any] = {"state": "unverified", "name": None, "detail": None, "checked_at": None}
 
 # 每位 LINE 使用者的查詢時間戳（防止透過 LINE 無限次猜取件碼）
@@ -86,7 +87,10 @@ def _sender_key(source) -> str:
 def _pickup_reply(code: str, sender: str, in_group: bool) -> Optional[str]:
     if not _allow_lookup(sender):
         return None if in_group else "查詢太頻繁，請稍後再試。"
-    filename = _code_lookup(code) if _code_lookup else None
+    try:
+        filename = _code_lookup(code) if _code_lookup else None
+    except pickup_access.UnavailableError:
+        return None if in_group and code.isalpha() else UNAVAILABLE_TEXT
     if not filename:
         # 群組裡沒有數字的 6 個字母多半是聊天（例如 thanks），不是打錯的取件碼
         return None if in_group and code.isalpha() else NOT_FOUND_TEXT
@@ -102,7 +106,7 @@ def _pickup_reply(code: str, sender: str, in_group: bool) -> Optional[str]:
 
 def _handle_message(event: MessageEvent) -> None:
     in_group = _group_id(event.source) is not None
-    code = normalize_pickup_code(getattr(event.message, "text", None))  # 貼圖、圖片沒有文字
+    code = pickup_codes.normalize_pickup_code(getattr(event.message, "text", None))  # 貼圖、圖片沒有文字
     if code:
         reply = _pickup_reply(code, _sender_key(event.source), in_group)
     else:

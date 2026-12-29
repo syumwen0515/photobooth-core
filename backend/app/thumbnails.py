@@ -91,6 +91,14 @@ def cached_file_response(
     return response
 
 
+def cached_bytes_response(data: bytes, request: Request, media_type: str, cache_control: str) -> Response:
+    """回傳已經讀進記憶體的圖片：確認過能不能看之後，送出的內容不會再改變。"""
+    headers = {"Cache-Control": cache_control, "Vary": "Accept", "ETag": f'"{hashlib.md5(data).hexdigest()}"'}
+    if _etag_matches(request, headers["ETag"]):
+        return Response(status_code=304, headers=headers)
+    return Response(data, media_type=media_type, headers=headers)
+
+
 _thumb_semaphore = asyncio.Semaphore(config.THUMB_MAX_CONCURRENCY)
 thumb_inflight: Dict[Path, "asyncio.Future[None]"] = {}
 
@@ -124,7 +132,7 @@ async def _prewarm_thumbs(filename: str) -> None:
             if not src_path.exists():
                 return
             thumb_path = config.THUMB_DIR / f"{filename}.thumb{config.WEBP_EXTENSION}"
-            await ensure_thumb(thumb_path, generate_thumbnail, src_path, thumb_path, config.WEBP_FORMAT)
+            await ensure_photo_thumb(thumb_path, src_path, config.WEBP_FORMAT)
             gallery_cfg = site_settings.load_gallery_config()
             if gallery_cfg.get("enabled", False):
                 wm_text = gallery_cfg.get("watermark_text") or config.GALLERY_CONFIG_DEFAULTS["watermark_text"]
@@ -149,6 +157,38 @@ def _write_thumb(thumb_path: Path, data: bytes) -> None:
     os.replace(tmp_path, thumb_path)
 
 
+def photo_thumb_is_current(thumb_path: Path, src_path: Path) -> bool:
+    """縮圖是不是照片目前這個檔案的：產生時把縮圖的修改時間設成和照片相同。照片被換掉又換回來時也分得出來。"""
+    try:
+        return thumb_path.stat().st_mtime_ns == src_path.stat().st_mtime_ns
+    except OSError:
+        return False
+
+
+async def ensure_photo_thumb(thumb_path: Path, src_path: Path, fmt: str) -> None:
+    """後台與取件用的縮圖；不是照片目前這個檔案的就重新產生。"""
+    if thumb_path.exists() and not photo_thumb_is_current(thumb_path, src_path):
+        thumb_path.unlink(missing_ok=True)
+    await ensure_thumb(thumb_path, generate_thumbnail, src_path, thumb_path, fmt)
+
+
+def _write_photo_thumb(src_path: Path, seen: os.stat_result, thumb_path: Path, data: bytes) -> None:
+    """照片在產生期間被換掉時不留下縮圖：晚一步寫入會蓋回舊內容，讓別人看到不是自己的照片。"""
+    def check() -> None:
+        try:
+            now = src_path.stat()
+        except FileNotFoundError:
+            now = None
+        if now is None or (now.st_size, now.st_mtime_ns) != (seen.st_size, seen.st_mtime_ns):
+            thumb_path.unlink(missing_ok=True)
+            raise RuntimeError(f"產生縮圖期間照片被換掉或刪除: {src_path.name}")
+
+    check()
+    _write_thumb(thumb_path, data)
+    os.utime(thumb_path, ns=(seen.st_mtime_ns, seen.st_mtime_ns))  # 見 photo_thumb_is_current()
+    check()
+
+
 def _open_for_thumb(src_path: Path, mode: str) -> Image.Image:
     img = Image.open(io.BytesIO(src_path.read_bytes()))
     img.draft("RGB", (config.THUMB_SIZE * 2, config.THUMB_SIZE * 2))  # JPEG 縮減解碼，非 JPEG 無作用
@@ -156,6 +196,7 @@ def _open_for_thumb(src_path: Path, mode: str) -> Image.Image:
 
 
 def generate_thumbnail(src_path: Path, thumb_path: Path, fmt: str = "WEBP") -> None:
+    seen = src_path.stat()
     img = _open_for_thumb(src_path, "RGB")
     img.thumbnail((config.THUMB_SIZE, config.THUMB_SIZE), Image.LANCZOS)
     buf = io.BytesIO()
@@ -163,7 +204,7 @@ def generate_thumbnail(src_path: Path, thumb_path: Path, fmt: str = "WEBP") -> N
         img.save(buf, config.JPEG_FORMAT, quality=config.THUMB_JPEG_QUALITY, optimize=True)
     else:
         img.save(buf, config.WEBP_FORMAT, quality=72, method=4)
-    _write_thumb(thumb_path, buf.getvalue())
+    _write_photo_thumb(src_path, seen, thumb_path, buf.getvalue())
 
 
 def template_webp_path(template_id: str) -> Path:
@@ -268,6 +309,7 @@ def generate_public_thumbnail(
     fmt: str = config.WEBP_FORMAT,
 ) -> None:
     """縮圖 + 浮水印，供公開相簿使用（與管理端縮圖分開快取）。"""
+    seen = src_path.stat()
     img = _open_for_thumb(src_path, "RGBA")
     img.thumbnail((config.THUMB_SIZE, config.THUMB_SIZE), Image.LANCZOS)
     w, h = img.size
@@ -308,4 +350,4 @@ def generate_public_thumbnail(
         result.save(buf, config.JPEG_FORMAT, quality=config.THUMB_JPEG_QUALITY, optimize=True)
     else:
         result.save(buf, config.WEBP_FORMAT, quality=72, method=4)
-    _write_thumb(thumb_path, buf.getvalue())
+    _write_photo_thumb(src_path, seen, thumb_path, buf.getvalue())

@@ -1,0 +1,193 @@
+"""受保護資料夾裡的兩份取件紀錄，用來判斷 storage 裡的授權資料能不能採用。
+
+- 確認紀錄（pickup-guard.json）：遷移是否完成、這份資料的代號、收緊權限的次數，以及目前的收件政策。
+- 歷史碼紀錄（pickup-ledger.json）：不能再發給其他照片的取件碼。只存指紋；取件碼很短，拿到整個資料夾的人
+  仍可反推，指紋的用途是避免直接看到內容。
+
+storage 的授權檔不見、損壞或換成舊的時，靠這裡看得出來。兩份都不進備份。
+"""
+
+import base64
+import binascii
+import hashlib
+import hmac
+import json
+import secrets
+from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Tuple
+
+from app import config, private_dir
+
+_GUARD_LABEL = "取件授權的確認紀錄"
+_LEDGER_LABEL = "歷史取件碼紀錄"
+
+MIGRATING, COMPLETE, EMPTY = "migrating", "complete", "empty"  # EMPTY：照片已由管理員清空，沒有授權檔是正常的
+
+# 歷史碼的原因
+ENDED = "r"       # 已撤銷或被另一張照片取代：永遠不能再用
+DELETED = "d"     # 照片已刪除：只有同一張照片從備份還原、並由 admin 開放時才能再用
+REOPENED = "x"    # 上面那種情況已經開放：由原本的照片使用中
+REFUSED = "n"     # 舊版程式自動補發、沒有採用的碼
+_REASONS = frozenset((ENDED, DELETED, REOPENED, REFUSED))
+
+Policy = Optional[Dict[str, Any]]                      # {"session_id", "until"}；None 代表無法確認
+Entry = Tuple[str, str, Optional[str], Optional[str]]  # (取件碼指紋, 原因, photo_id, 照片的 SHA-256)
+
+
+class DamagedError(ValueError):
+    """檔案存在，但內容不能採用。讀不到（權限、磁碟）則是 PrivateDirError，兩者的處理不同。"""
+
+
+class NewerFormatError(RuntimeError):
+    """由較新的版本寫入：不可當成損壞重建，也不可覆寫。"""
+
+
+class LedgerFullError(RuntimeError):
+    """歷史碼紀錄已達上限；舊紀錄全部保留，新的沒有寫入。"""
+
+
+class Guard(NamedTuple):
+    state: str
+    store_id: str
+    restrictions: int = 0    # 收緊權限的次數；storage 的次數比較小就是舊的副本
+    openings: int = 0        # 已完成的開放次數；storage 的次數比較大代表開放沒有完成
+    history: int = 0         # 歷史碼紀錄至少該有幾筆
+    intake: Policy = None
+
+    def encode(self) -> bytes:
+        return json.dumps({"format": config.PICKUP_FORMAT_VERSION, **self._asdict()}).encode("ascii")
+
+
+def valid_policy(value: Any) -> bool:
+    if value is None:
+        return True
+    return (
+        isinstance(value, dict) and isinstance(value.get("session_id"), str) and "until" in value
+        and (value["until"] is None or type(value["until"]) is int)
+    )
+
+
+def is_count(value: Any) -> bool:
+    return type(value) is int and value >= 0
+
+
+def _parse(raw: bytes) -> Dict[str, Any]:
+    data = json.loads(raw)
+    if isinstance(data, dict) and type(data.get("format")) is int and data["format"] > config.PICKUP_FORMAT_VERSION:
+        raise NewerFormatError("取件授權資料由較新的版本建立，這個版本不能使用")
+    if not isinstance(data, dict) or data.get("format") != config.PICKUP_FORMAT_VERSION:
+        raise ValueError("格式不正確")
+    return data
+
+
+def read_guard() -> Optional[Guard]:
+    raw = private_dir.read_file(config.PICKUP_GUARD_FILE_NAME, _GUARD_LABEL)
+    if raw is None:
+        return None
+    try:
+        data = _parse(raw)
+        guard = Guard(*(data[name] for name in Guard._fields))
+        if guard.state not in (MIGRATING, COMPLETE, EMPTY) or not isinstance(guard.store_id, str) or not valid_policy(guard.intake) \
+                or not all(map(is_count, (guard.restrictions, guard.openings, guard.history))):
+            raise ValueError("內容不正確")
+        return guard
+    except (ValueError, KeyError, RecursionError) as exc:
+        raise DamagedError(f"{_GUARD_LABEL}已損壞") from exc
+
+
+def write_guard(guard: Guard) -> None:
+    private_dir.replace_file(config.PICKUP_GUARD_FILE_NAME, guard.encode(), _GUARD_LABEL)
+
+
+class Ledger:
+    """歷史碼紀錄。complete=False 代表曾經遺失，不能保證記得所有用過的取件碼。"""
+
+    def __init__(self, key: bytes, complete: bool, entries: Dict[str, List[Optional[str]]]) -> None:
+        self.key, self.complete, self.entries = key, complete, entries
+        self.size = 0  # 最近一次讀寫的位元組數
+        self._text: Optional[str] = None  # entries 的 JSON（不含大括號）；紀錄只會增加，不必每刪一張照片就全部重新轉換
+
+    @classmethod
+    def new(cls, *, complete: bool) -> "Ledger":
+        return cls(secrets.token_bytes(32), complete, {})
+
+    def fingerprint(self, code: str) -> str:
+        return hmac.digest(self.key, code.encode("utf-8"), "sha256").hex()[:32]
+
+    def find(self, code: str) -> Optional[List[Optional[str]]]:
+        return self.entries.get(self.fingerprint(code))
+
+    def entry(self, code: str, reason: str, photo_id: Optional[str] = None, sha256: Optional[str] = None) -> Entry:
+        return self.fingerprint(code), reason, photo_id, sha256
+
+    def with_entries(self, added: Iterable[Entry]) -> "Ledger":
+        """加入後的新紀錄。永遠不能再用的碼，不會因為後來的紀錄而變成可以再用。"""
+        entries, new, changed = dict(self.entries), {}, False
+        for fingerprint, reason, photo_id, sha256 in added:
+            if fingerprint not in entries or entries[fingerprint][0] not in (ENDED, REFUSED):
+                changed |= fingerprint in self.entries
+                entries[fingerprint] = new[fingerprint] = [reason, photo_id, sha256]
+        ledger = Ledger(self.key, self.complete, entries)
+        ledger.size = self.size  # 寫入成功才會更新
+        if self._text is not None and not changed:
+            ledger._text = ", ".join(filter(None, (self._text, encode_records(new)[1:-1])))
+        return ledger
+
+    def encode(self) -> bytes:
+        head = json.dumps({"format": config.PICKUP_FORMAT_VERSION, "key": base64.b64encode(self.key).decode("ascii")})
+        complete = "true " if self.complete else "false"  # 長度相同：剛好寫滿時，仍然能註明不完整
+        if self._text is None:
+            self._text = encode_records(self.entries)[1:-1]
+        return f'{head[:-1]}, "complete": {complete}, "entries": {{{self._text}}}}}'.encode("ascii")
+
+    def as_incomplete(self) -> "Ledger":
+        """舊紀錄都留著，只註明不能保證記得所有用過的取件碼。之後不會自己變回完整。"""
+        return Ledger(self.key, False, self.entries)
+
+    def as_complete(self) -> "Ledger":
+        """只用在 admin 確認是第一次升級：之前沒有這份紀錄，不是遺失。"""
+        return Ledger(self.key, True, self.entries)
+
+    def full(self) -> bool:
+        return self.size + config.PICKUP_LEDGER_ENTRY_BYTES > config.PICKUP_LEDGER_MAX_BYTES
+
+    def used_ratio(self) -> float:
+        return self.size / config.PICKUP_LEDGER_MAX_BYTES
+
+
+def encode_records(records: Dict[str, Any]) -> str:
+    """分批轉成 JSON：一次轉完 20,000 張的資料時，事件迴圈會有幾十毫秒完全不能執行。"""
+    items = list(records.items())
+    parts = [json.dumps(dict(items[start:start + 500]), ensure_ascii=False)[1:-1] for start in range(0, len(items), 500)]
+    return "{" + ", ".join(parts) + "}"
+
+
+def _valid_entry(value: Any) -> bool:
+    return (
+        isinstance(value, list) and len(value) == 3 and value[0] in _REASONS
+        and all(item is None or isinstance(item, str) for item in value[1:])
+    )
+
+
+def read_ledger() -> Optional[Ledger]:
+    raw = private_dir.read_file(config.PICKUP_LEDGER_FILE_NAME, _LEDGER_LABEL, config.PICKUP_LEDGER_MAX_BYTES)
+    if raw is None:
+        return None
+    try:
+        data = _parse(raw)
+        key, entries = base64.b64decode(data["key"], validate=True), data["entries"]
+        if len(key) != hashlib.sha256().digest_size or type(data["complete"]) is not bool \
+                or not isinstance(entries, dict) or not all(map(_valid_entry, entries.values())):
+            raise ValueError("內容不正確")
+        ledger = Ledger(key, data["complete"], entries)
+        ledger.size = len(raw)
+        return ledger
+    except (ValueError, KeyError, TypeError, binascii.Error, RecursionError) as exc:
+        raise DamagedError(f"{_LEDGER_LABEL}已損壞") from exc
+
+
+def write_ledger(ledger: Ledger) -> None:
+    content = ledger.encode()
+    if len(content) > config.PICKUP_LEDGER_MAX_BYTES:
+        raise LedgerFullError("歷史取件碼紀錄已滿")
+    private_dir.replace_file(config.PICKUP_LEDGER_FILE_NAME, content, _LEDGER_LABEL)
+    ledger.size = len(content)

@@ -149,6 +149,27 @@ class PhotosDeleteRequest(PasswordConfirmRequest):
     filenames: List[str] = Field(min_length=1, max_length=config.INCOMING_DELETE_MAX)
 
 
+class PickupOpenRequest(PasswordConfirmRequest):
+    """token 代表管理員看到的那些照片；和現在不同時不開放。filenames 省略代表全部可以開放的。"""
+    filenames: Optional[List[str]] = Field(default=None, min_length=1, max_length=config.INCOMING_DELETE_MAX)
+    token: str = Field(min_length=1, max_length=64)
+
+
+class PickupUpgradeRequest(PasswordConfirmRequest):
+    token: str = Field(min_length=1, max_length=64)
+
+
+class PickupIntakeRequest(PasswordConfirmRequest):
+    policy: Literal["unlimited"]
+
+
+class PickupReplacementRequest(PasswordConfirmRequest):
+    """same：是原照片的後製修正版；否則是另一張照片。revision 是管理員看到的那一個檔案內容。"""
+    filename: str = Field(min_length=1, max_length=255)
+    revision: str = Field(pattern=r"^\d{1,20}(-\d{1,20}){2}$")
+    same: bool = Field(strict=True)
+
+
 class NgrokTokenRequest(BaseModel):
     auth_token: str
 
