@@ -127,6 +127,20 @@ def test_another_host_pauses_everything(host, fresh):
         assert host.usable(host.take(name_of(10)))
 
 
+def test_limited_photo_keeps_its_deadline_on_a_host_without_that_session(host):
+    host.set_session("s1", 4_000_000_000)
+    later = host.take(D)
+    host.archive = host.root / "limited.zip"
+    backup.create_backup(host.archive, config.STORAGE_DIR)
+    for name in ("storage", "private"):
+        shutil.rmtree(host.root / name)
+    config.INCOMING_DIR.mkdir(parents=True)
+    _restore(host)
+    pickup_access.open_held([D], 1)
+    host.restart()
+    assert host.usable(later) and host.record(D)["until"] == 4_000_000_000
+
+
 def test_code_this_host_gave_to_another_photo_is_not_shared(host, monkeypatch):
     """兩台主機剛好發過同一個碼：這台主機的優先，備份裡的照片不能用這個碼開放。"""
     for name in ("storage", "private"):

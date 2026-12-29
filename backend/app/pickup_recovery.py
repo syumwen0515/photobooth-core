@@ -269,7 +269,8 @@ def merge(current: Optional[Result], backup: Optional[Data], codes: Dict[str, st
         grant = pickup_data.new_grant(photo_id, code, session_id=None, state=state, reason=reason)
         if item.grant:
             session = item.grant["session_id"]
-            grant.update(until=item.grant["until"], issued_at=item.grant.get("issued_at"),
+            # 場次在這台主機可能不存在：把期限記在這一筆，之後開放也不會變成不限期限
+            grant.update(until=backup.deadline(item.grant), issued_at=item.grant.get("issued_at"),
                          session_id=session if session in merged.sessions else None)
         photo = pickup_data.new_photo(item.file, size, None, sha256, received_at(item.file, None))
         merged.add(photo, grant, item.grant_id if item.grant_id not in merged.grants else None)
