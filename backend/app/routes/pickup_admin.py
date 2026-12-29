@@ -75,7 +75,7 @@ async def _revoke(request: Request, permit: auth.Permit, photos: Iterable[schema
 
     def reserve() -> None:
         nonlocal entry
-        entry = pickup_revocation.reserve(permit.identity, len(pickup_access.check_revoke(targets).grant_ids))
+        entry = pickup_revocation.reserve(permit.identity, len(pickup_access.check_revoke(targets)))
 
     def write() -> pickup_access.Revoked:
         revoked = 0
@@ -87,14 +87,14 @@ async def _revoke(request: Request, permit: auth.Permit, photos: Iterable[schema
             pickup_revocation.settle(entry, revoked)
 
     def hide(done: pickup_access.Revoked) -> None:
-        """停用已經生效，隱藏失敗時不可當成兩件事都完成。重新送出的舊要求不改變相簿：之後可能有人決定要公開。"""
+        """停用已經生效，隱藏失敗時不可當成兩件事都完成。原本就已經停用的不改變相簿：之後可能有人決定要公開。"""
         if not hide_gallery:
             return
         try:
-            site_settings.hide_from_gallery(name for name in done.confirmed if pickup_access.has_photo(name))
+            site_settings.hide_from_gallery(name for name in done.names if pickup_access.has_photo(name))
             gallery["gallery_hidden"] = site_settings.load_gallery_hidden().issuperset(targets)
             if not gallery["gallery_hidden"]:
-                gallery["gallery_error"] = "取件先前已經停用，這次沒有改變公開相簿；仍然公開的照片請在卡片上隱藏"
+                gallery["gallery_error"] = "有照片先前已經停用取件，這次沒有改變它的公開相簿狀態；仍然公開的請在卡片上隱藏"
         except (OSError, ValueError, RuntimeError) as exc:
             logger.exception("停用取件後，無法從公開相簿隱藏")
             gallery["gallery_error"] = f"取件已停用，但沒有從公開相簿隱藏：{errors.public_error(exc)}"
@@ -128,7 +128,10 @@ async def revoke_selected_pickups(
 ) -> Dict[str, Any]:
     """停用選取照片的取件，每次再次驗證。任何一張和管理員確認的不同，就一張都不停用。"""
     web.require_super_admin(pb_session, "僅 admin 可批次停用取件")
-    _check(pickup_access.check_revoke, {photo.filename: photo.version for photo in body.photos})
+    targets = {photo.filename: photo.version for photo in body.photos}
+    if len(targets) != len(body.photos):  # 版本可能不同，不能只採用其中一個
+        raise HTTPException(status_code=400, detail="同一張照片重複出現，沒有停用任何取件")
+    _check(pickup_access.check_revoke, targets)
     permit = await verification.confirm(body.password, body.code)
     return await _revoke(request, permit, body.photos, body.hide_gallery)
 
@@ -151,7 +154,9 @@ async def reissue_pickup(
     # 目前不能取件的，補發等於重新開放：和「開放取件」一樣每次驗證，不採用 10 分鐘的範圍
     permit = await verification.confirm(body.password, body.code) if plan.reopening else step_up.ScopePermit(pb_session, step_up.REISSUE)
     issued = await _confirmed(request, permit, pickup_codes.reissue, body.filename, body.version, plan.reopening)
+    app_state.audit_executed()
     if pickup_access.photo_state(body.filename) != issued:  # 等待期間其他人又停用或補發：不能把已經失效的碼交給客人
+        app_state.audit_note(superseded=True)
         raise HTTPException(status_code=409, detail="已經補發，但取件狀態隨即又被變更。請重新整理，以照片卡片上目前的狀態為準")
     return {"filename": body.filename, **issued}
 

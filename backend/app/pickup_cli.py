@@ -13,7 +13,7 @@ import argparse
 import sys
 from typing import Dict, List
 
-from app import account_lock, backup, clear_data, config, persistence, pickup_access, private_dir, storage_lock
+from app import account_lock, clear_data, config, persistence, pickup_access, private_dir, storage_lock
 
 DONE, FAILED, CANCELLED = 0, 1, 3  # 和 clear_data 相同
 

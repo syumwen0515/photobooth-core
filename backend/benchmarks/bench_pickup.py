@@ -128,12 +128,17 @@ def measure(args: argparse.Namespace) -> Dict[str, Any]:
     def version(name: str) -> str:
         return pickup_access.photo_state(name)["pickup_version"]
 
+    def revoke(targets: Dict[str, str]) -> None:
+        result = pickup_access.revoke(targets)
+        if result.problem or result.revoked != len(targets):  # 沒有真的寫入磁碟的時間不能算進去
+            raise SystemExit(f"停用沒有完成，量測沒有意義：{result.problem or result}")
+
     results["單筆補發"] = [timed(lambda: pickup_codes.reissue(name, version(name), False)) for name in names[:single]]
-    results["單筆停用"] = [timed(lambda: pickup_access.revoke({name: version(name)})) for name in names[:single]]
+    results["單筆停用"] = [timed(lambda: revoke({name: version(name)})) for name in names[:single]]
     size, batches = min(config.PICKUP_REVOKE_MAX, max(1, (count - single) // args.starts)), []
     for start in range(single, count, size)[:args.starts]:
         targets = {name: version(name) for name in names[start:start + size]}
-        batches.append(timed(lambda: pickup_access.revoke(targets)))
+        batches.append(timed(lambda: revoke(targets)))
         if any(pickup_access.locate(code_of(index)) for index in range(start, start + len(targets))):
             raise SystemExit("批次停用後仍能取件，量測沒有意義")
     results["批次停用"] = batches

@@ -53,12 +53,7 @@ class Revoked(NamedTuple):
     revoked: int             # 這次停用的張數
     already: int             # 原本就已經停用的張數
     problem: Optional[str]   # 已經停用但還沒有保存到磁碟的說明；全部保存時是 None
-    confirmed: List[str]     # 操作的人看到的就是目前狀態的照片；重新送出的舊要求沒有，不能再改變其他設定
-
-
-class Revocation(NamedTuple):
-    grant_ids: List[str]     # 這次要停用的授權
-    confirmed: List[str]     # 同 Revoked.confirmed
+    names: List[str]         # 這次才停用的照片；重新送出的要求沒有，不能再改變其他設定
 
 
 class Reissue(NamedTuple):
@@ -277,7 +272,8 @@ def _save_looser(data: Data, opened: List[str], reopened: List[Entry], undo: Opt
     data.openings, data.opening = max(before.openings, _guard.openings if _guard else 0) + 1, opened
     data.undo = undo or {}
     if data.to_record:  # 剛開放的碼不能在之後補記成已刪除
-        used = {_ledger.fingerprint(data.grants[grant_id]["code"]) for grant_id in opened}
+        grants = [data.grants[grant_id] for grant_id in opened]  # 確認修正版時，已停用的照片也在裡面，沒有取件碼
+        used = {_ledger.fingerprint(grant["code"]) for grant in grants if grant["code"] and grant["state"] == pickup_data.ACTIVE}
         data.to_record = [entry for entry in data.to_record if entry[0] not in used or entry[1] in pickup_records.PERMANENT]
     try:
         _write_access(data)
@@ -442,8 +438,10 @@ def end(filenames: Iterable[str], reason: str = DELETED) -> None:
         photo_ids = [data.by_file[name] for name in dict.fromkeys(filenames) if name in data.by_file]
         if not photo_ids:
             return
-        entries = []
+        entries, ended = [], data.ended_grants() if len(data.grants) > len(data.photos) else {}
         for photo_id in photo_ids:
+            current = data.grant_of[photo_id]
+            entries += _ledger.grant_entries(photo_id, {**ended.get(photo_id, {}), current: data.grants[current]}, data.photos[photo_id]["sha256"])
             code = data.grants[data.grant_of[photo_id]]["code"]
             if code:
                 entries.append(_ledger.entry(code, reason, photo_id, data.photos[photo_id]["sha256"]))
@@ -459,6 +457,8 @@ def clear() -> None:
         if _problem is not None:
             raise OSError(_problem)
         entries = [_ledger.entry(code, pickup_records.DELETED, _data.grants[grant_id]["photo_id"]) for code, grant_id in _data.by_code.items()]
+        for grant_id, grant in _data.grants.items():
+            entries += _ledger.grant_entries(grant["photo_id"], {grant_id: grant})
         ledger = _ledger.with_entries(_data.to_record + entries)
         ledger.complete = history_complete()  # 沒記到的碼只註明在授權檔裡，授權檔移除之前要留下來
         data = Data(_data.store_id, dict(pickup_data.UNLIMITED_POLICY))
@@ -468,7 +468,7 @@ def clear() -> None:
                 pickup_records.write_ledger(ledger)
             except pickup_records.LedgerFullError as exc:  # 舊紀錄全部留著，只註明不完整；之後改發 8 碼
                 logger.error("✗ %d 個取件碼沒能記入歷史紀錄：%s", len(entries), exc)
-                data.to_record = [entry for entry in _data.to_record if entry[1] in pickup_records.PERMANENT]
+                data.to_record = [entry for entry in _data.to_record + entries if entry[1] in pickup_records.PERMANENT]
                 data.history_gap = bool(data.to_record)
                 _unrecorded = _unrecorded + entries
                 ledger = _ledger.as_incomplete()
@@ -624,47 +624,74 @@ def _apply(seen: Data, updates: Dict[str, Dict[str, Any]]) -> None:
 _REVOKE_CHANGED = "照片的取件狀態已經和畫面上不同，沒有停用任何取件。請重新整理後再試一次"
 
 
-def check_revoke(targets: Dict[str, str]) -> Revocation:
-    """這次要停用的授權。targets：檔名 → 畫面上看到的版本（photo_state 的 pickup_version）。
+def check_revoke(targets: Dict[str, str]) -> Dict[str, str]:
+    """這次要停用的 檔名 → grant_id。targets：檔名 → 畫面上看到的版本（photo_state 的 pickup_version）。
 
     任何一張和管理員看到的不同就整批拒絕。同一個要求重新送出時，全部都已經停用、版本剛好是停用之前的那一個：
-    結果相同，但分不出是不是別人停用的，所以 confirmed 不包含它們。只有一部分如此就是別人改過，一樣拒絕。
+    結果相同，不再停用任何一張。只有一部分如此就是別人改過，一樣拒絕。
     """
     _require_available()
-    data, wanted, confirmed, repeated = _data, [], [], False
+    data, wanted, repeated = _data, {}, False
     for name, seen in targets.items():
         known = data.current(name)
         grant = data.grants[known[1]] if known else None
         if known and _open_token(data, [known[1]]) == seen:
-            confirmed.append(name)
             if grant["state"] != pickup_data.REVOKED:
-                wanted.append(known[1])
+                wanted[name] = known[1]
         elif known and grant["state"] == pickup_data.REVOKED and _token([(known[1], grant["version"] - 1)]) == seen:
             repeated = True
         else:
             raise ChangedError(_REVOKE_CHANGED)
     if repeated and wanted:
         raise ChangedError(_REVOKE_CHANGED)
-    return Revocation(wanted, confirmed)
+    return wanted
+
+
+def _notice_replaced(names: Iterable[str]) -> None:
+    """背景還沒檢查到的檔案改變先核對：內容不同時授權的版本會前進，之前看到的清單就不能再用。"""
+    data, updates = _data, {}
+    for name in names:
+        photo_id = data.by_file[name]
+        photo = data.photos[photo_id]
+        info = _file_info(name)
+        if info is None or _unchanged(photo.get("changed") or photo, info):  # 檔案不在時照樣可以停用
+            continue
+        try:
+            found = {photo_id: {"changed": _change(info, None)}} if photo.get("changed") else _compare(photo_id, photo)
+        except OSError as exc:
+            raise ChangedError(_REVOKE_CHANGED) from exc
+        updates |= found
+    if updates:
+        try:
+            _apply(data, updates)
+        except NotSavedError as exc:  # 已經暫停；背景會再試著保存
+            logger.warning("照片被換掉的紀錄沒有保存：%s", exc)
+
+
+def _file_seen(photo: Dict[str, Any]) -> bool:
+    info = _file_info(photo["file"])
+    return info is None or _unchanged(photo.get("changed") or photo, info)
 
 
 def revoke(targets: Dict[str, str]) -> Revoked:
     """停用取件：單張與批次共用，日後整場停用也由這裡執行。立刻生效；照片檔案不變，停用的碼永遠不能再用。"""
+    _notice_replaced(check_revoke(targets))  # 可能要讀整個檔案，不佔住鎖
     with _lock:
-        wanted, confirmed = check_revoke(targets)
+        wanted = check_revoke(targets)
+        if not all(_file_seen(_data.photos[_data.by_file[name]]) for name in wanted):
+            raise ChangedError(_REVOKE_CHANGED)
         already, problem = len(targets) - len(wanted), None
         if wanted:
-            data, entries, names = _data.copy(), [], []
-            for grant_id in wanted:
-                names.append(data.photos[data.grants[grant_id]["photo_id"]]["file"])
+            data, entries = _data.copy(), []
+            for grant_id in wanted.values():
                 entries += _end_code(data, grant_id, pickup_data.MANUAL)
             try:
-                _save_tighter(data, entries, names)
+                _save_tighter(data, entries, wanted)
             except NotSavedError as exc:
                 problem = str(exc)
         elif not retry_save():  # 上一次還沒有保存成功：重複執行也不能說已經完成
             problem = "已經停用取件，但仍然無法保存；系統會自動再試，保存之前重新啟動可能恢復"
-        return Revoked(len(wanted), already, problem, confirmed)
+        return Revoked(len(wanted), already, problem, list(wanted))
 
 
 def _end_code(data: Data, grant_id: str, reason: str) -> List[Entry]:
@@ -684,7 +711,7 @@ def check_reissue(filename: str, seen: str) -> Reissue:
         raise ChangedError("找不到這張照片的取件紀錄，沒有補發。請重新整理後再試一次")
     photo_id, grant_id = known
     grant, refusal = data.grants[grant_id], data.refusal(grant_id, now)
-    if refusal is None and seen in _versions_before(data, grant["replaces"]):
+    if refusal is None and grant["replaces"] and _token([(grant["replaces"], grant.get("replaces_version"))]) == seen:
         return Reissue(photo_id, grant_id, False, _state_of(data, filename))
     if _open_token(data, [grant_id]) != seen:
         raise ChangedError("這張照片的取件狀態已經和畫面上不同，沒有補發。請重新整理後再試一次")
@@ -696,14 +723,6 @@ def check_reissue(filename: str, seen: str) -> Reissue:
     if data.limit_unknown(grant):
         raise ChangedError("找不到這張照片所屬的場次，無法確認原本的取件期限，所以沒有補發")
     return Reissue(photo_id, grant_id, refusal is not None, None)
-
-
-def _versions_before(data: Data, grant_id: Optional[str]) -> List[str]:
-    """補發之前，畫面上看到的那一筆授權可能的版本：原本有效的在補發時停用，版本多前進一次。"""
-    if grant_id not in data.grants:
-        return []
-    version = data.grants[grant_id]["version"]
-    return [_token([(grant_id, seen)]) for seen in (version, version - 1)]
 
 
 def _require_same_file(photo_id: str) -> None:
@@ -740,7 +759,8 @@ def reissue(filename: str, seen: str, new_code: Callable[[Data], str], reopening
         code = new_code(before)
         entries = [] if before.grants[plan.grant_id]["state"] == pickup_data.REVOKED else _end_code(ended, plan.grant_id, pickup_data.REISSUED)
         data = ended.copy()
-        _save_reissued(before, ended, data, entries, filename, data.replace_grant(plan.grant_id, code, int(time.time())))
+        _save_reissued(before, ended, data, entries, filename, data.replace_grant(
+            plan.grant_id, code, int(time.time()), before.grants[plan.grant_id]["version"]))
         return _state_of(_data, filename)
 
 
@@ -1117,12 +1137,17 @@ def _save_resolved(files: pickup_recovery.Files, result: pickup_recovery.Result)
 # ── 還原備份 ─────────────────────────────────────────────────
 
 def _current_for_restore(storage_dir: Path) -> Optional[pickup_recovery.Result]:
-    """目前主機的授權；讀不到或還沒有用過時是 None，備份裡的授權就全部暫停。"""
+    """目前主機的授權；還沒有用過時是 None，備份裡的授權就全部暫停。
+
+    讀不到時不能當成沒有：已停用的紀錄可能只在授權檔裡，還原會把它換掉。拋出 OSError，保留目前的資料。
+    """
     try:
         files = read_files(storage_dir / config.PICKUP_ACCESS_FILE.name, storage_dir / config.PHOTO_CODES_FILE.name)
         result = pickup_recovery.resolve(files, functools.partial(_file_info, folder=storage_dir / config.INCOMING_DIR.name))
-    except (*READ_ERRORS, pickup_recovery.CodesDamagedError) as exc:
-        logger.warning("⚠ 目前主機的取件授權讀不到，還原後全部先暫停：%s", exc)
+    except READ_ERRORS as exc:
+        raise OSError(f"目前主機的取件授權讀不到，沒有還原：{getattr(exc, 'strerror', None) or exc}。請先排除讀取的問題再還原") from exc
+    except pickup_recovery.CodesDamagedError as exc:  # 沒有授權檔；歷史紀錄在受保護資料夾，還原後照樣核對
+        logger.warning("⚠ 目前主機的取件碼檔案已損壞，還原後全部先暫停：%s", exc)
         return None
     return None if result.first else result
 

@@ -141,13 +141,16 @@ class Data:
     def revoke(self, grant_id: str, reason: str) -> None:
         self.change_grant(grant_id, state=REVOKED, code=None, reason=reason, revoked_at=int(time.time()))
 
-    def replace_grant(self, grant_id: str, code: str, issued_at: int) -> str:
-        """補發：同一張照片換一筆新的授權，沿用場次與期限；原本的必須已經停用，留著保存前後關係。"""
+    def replace_grant(self, grant_id: str, code: str, issued_at: int, seen: int) -> str:
+        """補發：同一張照片換一筆新的授權，沿用場次與期限；原本的必須已經停用，留著保存前後關係。
+
+        seen 是要求補發時原本授權的版本，同一個要求重送時才認得出來。
+        """
         old = self.grants[grant_id]
         session_id = old["session_id"] if old["session_id"] in self.sessions else UNLIMITED
         grant = new_grant(old["photo_id"], code, session_id=session_id, until=old["until"], issued_at=issued_at)
         issued_id = new_id()
-        self.grants[issued_id] = {**grant, "replaces": grant_id}
+        self.grants[issued_id] = {**grant, "replaces": grant_id, "replaces_version": seen}
         self.grant_of[old["photo_id"]] = issued_id
         self.by_code[code] = issued_id
         return issued_id
@@ -279,5 +282,6 @@ class Data:
         for grant in self.grants.values():
             if grant["state"] not in _STATES or not (grant["code"] is None or isinstance(grant["code"], str)) \
                     or not (grant["until"] is None or type(grant["until"]) is int) or type(grant["version"]) is not int \
-                    or not (grant["session_id"] is None or isinstance(grant["session_id"], str)) or "reason" not in grant:
+                    or not (grant["session_id"] is None or isinstance(grant["session_id"], str)) or "reason" not in grant \
+                    or type(grant.get("replaces_version")) not in (int, type(None)):
                 raise ValueError("授權紀錄不正確")

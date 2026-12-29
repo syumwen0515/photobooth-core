@@ -295,7 +295,7 @@ async def audit_admin_actions(request: Request, call_next):
         actor = note.get("actor") or actor
         ip = request_security.get_client_ip(request)
         if (
-            _audit_should_record(method, route_path, status, bool(actor))
+            (note.get("executed") or _audit_should_record(method, route_path, status, bool(actor)))
             and (has_session or not _audit_login_repeat(ip, status))
         ):
             detail = {key: str(value) for key, value in path_params.items()}

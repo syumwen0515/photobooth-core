@@ -162,6 +162,10 @@ def _apply_history(data: Data, ledger: Ledger, ended: str) -> int:
     """歷史碼紀錄比授權檔先寫入：已經記入的，授權檔還沒跟上時也算數。ended 是停用的原因。"""
     changed = 0
     for grant_id, grant in list(data.grants.items()):
+        if grant["state"] != pickup_data.REVOKED and ledger.grant_ended(grant_id):
+            data.revoke(grant_id, ended)
+            changed += 1
+            continue
         known = ledger.find(grant["code"]) if grant["code"] else None
         if known is None or known[0] == pickup_records.REOPENED:
             continue
@@ -310,7 +314,11 @@ def merge(current: Optional[Result], backup: Optional[Data], codes: Dict[str, st
         grant["until"] = min((limit for limit in limits if limit is not None), default=None)
         if item.grant:
             session = item.grant["session_id"]
-            grant.update(issued_at=item.grant.get("issued_at"), session_id=session if session in merged.sessions else None)
+            # 找不到場次、也沒有任何期限可以依據時留著場次識別碼：之後才知道期限不明，不會當成不限期限
+            grant.update(issued_at=item.grant.get("issued_at"),
+                         session_id=session if session in merged.sessions or backup.limit_unknown(item.grant) else None)
+        if held_by and grant["session_id"] is None and now.limit_unknown(now.grants[held_by]):
+            grant["session_id"] = now.grants[held_by]["session_id"]
         # 版本只會前進，之後才分得出哪一份比較新
         grant["version"] = 1 + max([known["version"] for known in (item.grant, held_by and now.grants[held_by]) if known], default=0)
         photo = pickup_data.new_photo(item.file, (size, None, None), sha256, received_at(item.file, None))
@@ -348,7 +356,7 @@ def _restored_terms(item: _Backup, sha256: str, now: Optional[Data], ledger: Opt
         if grant := next((grant for grant in known_grants if grant["state"] == ended), None):
             return (None if ended == pickup_data.REVOKED else item.code), ended, grant["reason"] or pickup_data.RESTORED
     known = ledger.find(item.code) if ledger and item.code else None
-    if known and known[0] in pickup_records.PERMANENT:
+    if known and known[0] in pickup_records.PERMANENT or ledger and ledger.grant_ended(item.grant_id):
         return None, pickup_data.REVOKED, pickup_data.HISTORY
     code = item.code
     if known and not (known[1] is not None and known[1] == item.photo_id or known[2] is not None and known[2] == sha256):
@@ -365,6 +373,10 @@ def _restored_terms(item: _Backup, sha256: str, now: Optional[Data], ledger: Opt
 def _codes_left_behind(now: Data, merged: Data, ledger: Ledger, backup: Optional[Data]) -> List[Entry]:
     """目前主機的取件碼，還原後已經沒有對應的照片：記入歷史，不再發給別人。備份裡已經停用的，永遠不能再用。"""
     entries = []
+    for data in filter(None, (now, backup)):  # 已經停用、還原後卻沒有留下來的授權
+        for grant_id, grant in data.grants.items():
+            if grant["state"] == pickup_data.REVOKED and grant_id not in merged.grants:
+                entries += ledger.grant_entries(grant["photo_id"], {grant_id: grant})
     for code, grant_id in now.by_code.items():
         photo_id = now.grants[grant_id]["photo_id"]
         if code not in merged.by_code:

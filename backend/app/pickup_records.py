@@ -29,6 +29,8 @@ REOPENED = "x"    # 上面那種情況已經開放：由原本的照片使用中
 REFUSED = "n"     # 舊版程式自動補發、沒有採用的碼
 _REASONS = frozenset((ENDED, DELETED, REOPENED, REFUSED))
 PERMANENT = frozenset((ENDED, REFUSED))  # 永遠不能再用的碼
+REVOKED = "revoked"  # 授權的狀態，同 pickup_data.REVOKED
+_GRANT = "grant:"  # 歷史紀錄裡，授權識別碼的指紋和取件碼的分開
 
 Policy = Optional[Dict[str, Any]]                      # {"session_id", "until"}；None 代表無法確認
 Entry = Tuple[str, str, Optional[str], Optional[str]]  # (取件碼指紋, 原因, photo_id, 照片的 SHA-256)
@@ -119,6 +121,14 @@ class Ledger:
 
     def entry(self, code: str, reason: str, photo_id: Optional[str] = None, sha256: Optional[str] = None) -> Entry:
         return self.fingerprint(code), reason, photo_id, sha256
+
+    def grant_entries(self, photo_id: str, grants: Dict[str, Dict[str, Any]], sha256: Optional[str] = None) -> List[Entry]:
+        """照片與授權即將移除時，記下永久停用的授權。由別台主機的備份得知的停用沒有取件碼可記，只能靠識別碼認出來。"""
+        return [self.entry(_GRANT + grant_id, ENDED, photo_id, sha256) for grant_id, grant in grants.items() if grant["state"] == REVOKED]
+
+    def grant_ended(self, grant_id: Optional[str]) -> bool:
+        known = self.find(_GRANT + grant_id) if grant_id else None
+        return known is not None and known[0] in PERMANENT
 
     def with_entries(self, added: Iterable[Entry]) -> "Ledger":
         """加入後的新紀錄。永遠不能再用的碼，不會因為後來的紀錄而變成可以再用。"""
