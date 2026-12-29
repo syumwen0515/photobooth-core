@@ -121,6 +121,7 @@
         if (pageId === 'logs' && _logsIsSuperAdmin) loadLogs();
         if (['overview', 'ngrok', 'cloudflare'].includes(pageId) && _tunnelCheckedAt) loadTunnelStatus();
         if (pageId === 'overview') { refreshOverview(); loadStorageStatus(); }
+        if (pageId === 'photos' || pageId === 'overview') loadPickupStatus();
         if (pageId === 'stats') loadStats();
         if (pageId === 'cloudflare') loadCloudflareStatus();
     }

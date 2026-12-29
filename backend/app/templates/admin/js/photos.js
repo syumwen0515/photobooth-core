@@ -41,7 +41,7 @@
             if (d.photos.length === 0) {
                 grid.replaceChildren(createIncomingMessage(_incoming.query ? 'photos.noMatch' : 'photos.noPhotos'));
             } else {
-                grid.replaceChildren(...d.photos.map(p => renderIncomingCard(p.filename, p.code, p.gallery_hidden)));
+                grid.replaceChildren(...d.photos.map(p => renderIncomingCard(p.filename, p.code, p.gallery_hidden, p.pickup)));
             }
             updatePhotoSelection();
         } catch (_) {
@@ -170,7 +170,7 @@
         });
     })();
 
-    function renderIncomingCard(filename, code, galleryHidden = false) {
+    function renderIncomingCard(filename, code, galleryHidden = false, pickup = null) {
         const card = document.createElement('div');
         card.className = 'rounded-lg border overflow-hidden inc-card-bg inc-card';
         card.dataset.filename = filename;
@@ -199,6 +199,7 @@
         codeValue.className = 'font-mono text-base font-medium tracking-[0.2em] text-wa-gray select-all';
         codeValue.textContent = code || '—';
         codeWrap.append(codeLabel, codeValue);
+        const pickupNote = renderPickupNote(filename, pickup);
 
         const printBtn = document.createElement('button');
         printBtn.dataset.filename = filename;
@@ -218,7 +219,7 @@
         const actions = document.createElement('div');
         actions.className = 'photo-actions';
         actions.append(printBtn, galleryBtn, deleteBtn);
-        body.append(codeWrap, actions);
+        body.append(codeWrap, ...(pickupNote ? [pickupNote] : []), actions);
         card.append(thumbWrap, body);
         applyGalleryHidden(card, galleryHidden);
         return card;
@@ -277,7 +278,7 @@
     }
     window.addEventListener('afterprint', () => { document.getElementById('printArea').textContent = ''; });
 
-    function prependIncomingCard(filename, code) {
+    function prependIncomingCard(filename, code, pickup) {
         const grid  = document.getElementById('incomingGrid');
         if (_incoming.seen.has(filename) || findIncomingCard(filename)) return;
         _incoming.seen.add(filename);
@@ -292,7 +293,7 @@
         _incoming.count += 1;
         const empty = grid.querySelector('.col-span-full');
         if (empty) empty.remove();
-        grid.prepend(renderIncomingCard(filename, code));
+        grid.prepend(renderIncomingCard(filename, code, false, pickup));
         // 第一頁超過每頁數量時，把最舊的一張推到下一頁
         const cards = grid.querySelectorAll('.inc-card');
         if (cards.length > _incoming.pageSize) cards[cards.length - 1].remove();

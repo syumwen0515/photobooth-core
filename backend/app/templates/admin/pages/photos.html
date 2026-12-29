@@ -1,4 +1,9 @@
     <section id="page-photos" class="admin-page" data-page="photos" data-group="event">
+        <!-- ▸ 取件狀態：有暫停中的取件或需要 admin 確認時才顯示 -->
+        <div id="pickupCard" class="wa-card hidden">
+            <div class="card-head"><div class="card-title-group"><span class="card-title" data-i18n="pickup.title">取件需要確認</span></div></div>
+            <div id="pickupRows" class="ov-list"></div>
+        </div>
         <!-- ▸ 照片列表 -->
         <div id="incomingCard" class="wa-card">
             <div class="card-head">

@@ -201,7 +201,7 @@ async def _publish(filename: str, source: str, template: Optional[Dict[str, Any]
         issued = await asyncio.get_running_loop().run_in_executor(None, pickup_codes.issue_code, filename)
         if issued.created:
             photo_stats.record_capture(filename, source, template)
-    return issued.code, await realtime.photo_announcer.announce(filename, issued.code)
+    return issued.code, await realtime.photo_announcer.announce(filename, issued.code, pickup_access.photo_state(filename)[1])
 
 
 def _delete_thumbs(filename: str) -> None:

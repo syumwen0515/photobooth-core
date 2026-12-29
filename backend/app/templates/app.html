@@ -303,6 +303,7 @@
             'app.fileFail': '有 {n} 張照片無法讀取，請改選其他照片（建議用 JPG 或 PNG）',
             'app.fileExtra': '選了 {n} 張，只使用前 {used} 張',
             'app.photoRejected': '有照片無法使用（格式不支援或太大），請點照片換一張',
+            'app.pickupPaused': '目前暫停取件，暫時無法合成。請通知現場工作人員，照片會先留在這個畫面。',
             'app.storageFull': '主機空間不足，暫時無法合成。請通知現場工作人員，照片會先留在這個畫面。',
             'app.maintenance': '網站正在維護，請稍後再按一次。照片會先留在這個畫面。',
             'app.offline': '網路連線中斷，請確認網路後再按一次。照片會先留在這個畫面。',
@@ -373,6 +374,7 @@
             'app.fileFail': '{n} photo(s) could not be read. Please choose others (JPG or PNG works best).',
             'app.fileExtra': 'You chose {n} photos; only the first {used} are used.',
             'app.photoRejected': 'A photo cannot be used (unsupported format or too large). Tap a photo to replace it.',
+            'app.pickupPaused': 'Pickup is paused for now. Please tell the staff. Your photos stay on this screen.',
             'app.storageFull': 'The server is out of space. Please tell the staff. Your photos stay on this screen.',
             'app.maintenance': 'The site is under maintenance. Please try again shortly. Your photos stay on this screen.',
             'app.offline': 'Connection lost. Check your network and try again. Your photos stay on this screen.',
@@ -1233,7 +1235,7 @@
         if (r.status === 400 || r.status === 413) return 'app.photoRejected';
         if (r.status !== 503) return 'app.fail';
         var body = await r.json().catch(function () { return {}; });
-        return body.storage ? 'app.storageFull' : body.maintenance ? 'app.maintenance' : 'app.fail';
+        return body.pickup ? 'app.pickupPaused' : body.storage ? 'app.storageFull' : body.maintenance ? 'app.maintenance' : 'app.fail';
     }
 
     $('btn-submit').addEventListener('click', async function () {

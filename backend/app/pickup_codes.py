@@ -188,6 +188,11 @@ def issue_code(filename: str) -> pickup_access.Issued:
     return pickup_access.issue([filename], _unused_code, with_hash=True)[filename]
 
 
+def replace_changed(filename: str, seen: str) -> None:
+    """admin 確認檔案已經是另一張照片：原取件碼永久失效，建立新的取件碼。會讀檔與寫檔。"""
+    pickup_access.replace_changed_photo(filename, seen, _unused_code)
+
+
 def assign_code(filename: str) -> str:
     return code_by_file.get(filename) or issue_code(filename).code
 

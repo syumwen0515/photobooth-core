@@ -23,7 +23,7 @@ from collections import Counter
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Dict, Iterable, List, NamedTuple, Optional, Set, Tuple
 
-from app import auth, config, persistence, pickup_data, pickup_records, pickup_recovery, private_dir
+from app import auth, config, persistence, pickup_data, pickup_records, pickup_recovery, private_dir, thumbnails
 from app.pickup_data import Data
 from app.pickup_records import Entry, Guard, Ledger
 
@@ -331,10 +331,15 @@ def clear() -> None:
         data = Data(_data.store_id, dict(pickup_data.UNLIMITED_POLICY))
         data.restrictions, data.openings = _data.restrictions + 1, _data.openings
         try:
-            pickup_records.write_ledger(ledger)
+            try:
+                pickup_records.write_ledger(ledger)
+            except pickup_records.LedgerFullError as exc:  # 舊紀錄全部留著，只註明不完整；之後改發 8 碼
+                logger.error("✗ %d 個取件碼沒能記入歷史紀錄：%s", len(entries), exc)
+                ledger = Ledger(_ledger.key, False, _ledger.entries)
+                pickup_records.write_ledger(ledger)
             _ledger = ledger
             _write_guard(data, pickup_records.EMPTY)  # 之後才移除授權檔，中斷時不會被當成遺失
-        except (private_dir.PrivateDirError, pickup_records.LedgerFullError) as exc:
+        except private_dir.PrivateDirError as exc:
             raise OSError(f"取件碼無法記入歷史紀錄：{exc}") from exc
         names, _data, _unsaved = list(_data.by_file), data, False
         config.PICKUP_ACCESS_FILE.unlink(missing_ok=True)
@@ -418,6 +423,11 @@ def _apply(seen: Data, updates: Dict[str, Dict[str, Any]]) -> None:
             _save_new(data)
             return
         logger.warning("⚠ %d 張照片的檔案被換掉，已暫停取件，等待 admin 確認：%s", len(changed), "、".join(changed[:5]))
+        for name in changed:  # 後台與相簿的縮圖是舊內容，確認時要看到現在的
+            try:
+                thumbnails.delete_photo_thumbs(name)
+            except OSError as exc:
+                logger.warning("縮圖刪除失敗: %s（%s）", name, exc)
         _save_tighter(data, [], changed)
 
 
@@ -465,10 +475,16 @@ def open_held(filenames: Optional[List[str]], expected: int) -> int:
         return len(opened)
 
 
+def check_intake() -> None:
+    _require_available()
+    if "state" not in pickup_recovery.intake_terms(_data):
+        raise ChangedError("收件政策目前是確定的，不需要重新指定。請重新整理頁面")
+
+
 def set_unlimited_intake() -> None:
     """admin 重新指定收件政策。目前只有不限期限；已經暫停的照片不會跟著開放。"""
     with _lock:
-        _require_available()
+        check_intake()
         data = _data.copy()
         data.intake = dict(pickup_data.UNLIMITED_POLICY)
         _save_looser(data, [], [])
@@ -489,13 +505,27 @@ def check_changed(filename: str, seen: str) -> str:
     return photo_id
 
 
+def _hash_seen(filename: str, seen: str) -> Tuple[str, int, int]:
+    hashed = _hash_file(config.INCOMING_DIR / filename)
+    if hashed is None or f"{hashed[1]}-{hashed[2]}" != seen:
+        raise ChangedError("這張照片剛剛又被換掉，沒有做任何變更。請重新整理後再確認一次")
+    return hashed
+
+
+def replace_changed_photo(filename: str, seen: str, new_code: Callable[[Data], str]) -> None:
+    """確認是另一張照片：結束原本的授權，以新的識別碼與取件碼重新收件。分兩次保存，中斷時照片暫時沒有取件碼。"""
+    with _lock:
+        check_changed(filename, seen)
+        _hash_seen(filename, seen)
+        end([filename], REPLACED)
+        issue([filename], new_code, with_hash=True)
+
+
 def keep_changed_photo(filename: str, seen: str) -> None:
     """確認是原照片的後製修正版：沿用原本的識別碼、取件碼與期限；原本就暫停、撤銷或過期的不變。"""
     with _lock:
         photo_id = check_changed(filename, seen)
-        hashed = _hash_file(config.INCOMING_DIR / filename)
-        if hashed is None or f"{hashed[1]}-{hashed[2]}" != seen:
-            raise ChangedError("這張照片剛剛又被換掉，沒有做任何變更。請重新整理後再確認一次")
+        hashed = _hash_seen(filename, seen)
         data = _data.copy()
         data.change_photo(photo_id, sha256=hashed[0], size=hashed[1], mtime_ns=hashed[2], changed=None)
         _save_looser(data, [data.grant_of[photo_id]], [])

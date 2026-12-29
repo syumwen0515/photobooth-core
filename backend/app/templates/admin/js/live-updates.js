@@ -25,7 +25,11 @@
         socket.onmessage = (event) => {
             const data = JSON.parse(event.data);
             if (data.type === 'new_incoming') {
-                prependIncomingCard(data.filename, data.code);
+                prependIncomingCard(data.filename, data.code, data.pickup);
+                if (data.pickup !== 'active') loadPickupStatus();
+            } else if (data.type === 'pickup_changed') {
+                loadPickupStatus();
+                loadIncoming();
             } else if (data.type === 'unsupported_incoming') {
                 showToast(t('unsupported.arrived', data.filename), 'error', null);
                 loadIncoming();

@@ -84,5 +84,6 @@
     // 總覽與統計頁開著時定期更新
     setInterval(() => {
         if (isPageActive('overview')) loadStorageStatus();
+        if (isPageActive('overview') || isPageActive('photos')) loadPickupStatus();
         if (isPageActive('stats')) loadStats();
     }, EVENT_REFRESH_MS);

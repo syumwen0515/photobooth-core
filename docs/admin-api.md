@@ -63,6 +63,10 @@
 | POST | `/api/admin/incoming/delete` | 批次刪除選取的照片 | 任何帳號 | 是 | 每次 | — | 是 |
 | DELETE | `/api/admin/incoming` | 清空所有照片 | 僅 `admin` | 是 | 每次 | — | 是 |
 | POST | `/api/admin/upload-incoming` | 上傳照片 | 任何帳號 | 是 | — | — | 是 |
+| GET | `/api/admin/pickup/status` | 檢視取件狀態 | 任何帳號 | 是 | — | — | 否 |
+| POST | `/api/admin/pickup/open` | 開放暫停中的取件 | 僅 `admin` | 是 | 每次 | — | 是 |
+| POST | `/api/admin/pickup/intake` | 重新指定收件政策 | 僅 `admin` | 是 | 每次 | — | 是 |
+| POST | `/api/admin/pickup/replacement` | 確認被換掉的照片 | 僅 `admin` | 是 | 每次 | — | 是 |
 | POST | `/api/admin/open-incoming-folder` | 在主機上開啟照片資料夾 | 任何帳號 | 是 | — | — | 是 |
 | GET | `/api/admin/gallery-settings` | 檢視公開相簿設定 | 任何帳號 | 是 | — | — | 否 |
 | POST | `/api/admin/gallery-settings` | 修改公開相簿設定 | 任何帳號 | 是 | 依情況（由關閉改為開啟：僅 `admin`，每次；其他修改：不需要） | — | 是 |

@@ -80,6 +80,7 @@
         document.getElementById('incomingUploadFile').addEventListener('change', e => uploadIncomingPhotos(e.target));
         initPhotoViewer();
         initPhotoSelect();
+        initPickupAccess();
         initPhotoDrop();
         document.getElementById('clearIncomingBtn').addEventListener('click', clearIncoming);
         initMfa();
@@ -122,6 +123,7 @@
         loadAccounts();  // 有結果後才顯示後台，所以最先讀取
         loadMfa();
         loadIncoming();
+        loadPickupStatus();
         loadGallerySettings();
         loadSelfieSettings();
         loadTemplates();

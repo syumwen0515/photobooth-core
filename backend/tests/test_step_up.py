@@ -14,7 +14,7 @@ import pytest
 
 from app import (
     account_lock, app_state, auth, cloudflared_manager, config, line_bot, mfa_accounts, mfa_limits,
-    mfa_tickets, restore_flow, route_security, step_up, tunnels,
+    mfa_tickets, pickup_access, restore_flow, route_security, step_up, tunnels,
 )
 from app.routes import reset
 from mfa_helpers import enable, finish_admin_setup, fresh_totp, grant, post
@@ -31,6 +31,7 @@ LIMIT_CHANGE = {"values": {"login_rate_limit": 20}}
 SETTINGS = "/api/admin/system-settings"
 
 LEFTOVER_STATE = "0" * 64
+PHOTO_REVISION = "7-1700000000000000000"
 
 # 每次驗證的操作：路由 → (方法, 網址, 除了密碼與驗證碼以外的內容)
 EVERY_TIME = {
@@ -43,6 +44,10 @@ EVERY_TIME = {
     ("DELETE", "/api/admin/backup/{job_id}"): ("/api/admin/backup/job", {}),
     ("DELETE", "/api/admin/incoming"): ("/api/admin/incoming", {}),
     ("POST", "/api/admin/incoming/delete"): ("/api/admin/incoming/delete", {"filenames": ["a.jpg"]}),
+    ("POST", "/api/admin/pickup/open"): ("/api/admin/pickup/open", {"filenames": ["a.jpg"], "expected": 1}),
+    ("POST", "/api/admin/pickup/intake"): ("/api/admin/pickup/intake", {"policy": "unlimited"}),
+    ("POST", "/api/admin/pickup/replacement"): (
+        "/api/admin/pickup/replacement", {"filename": "a.jpg", "revision": PHOTO_REVISION, "same": True}),
     ("POST", "/api/admin/gallery-settings"): ("/api/admin/gallery-settings", {"enabled": True, "watermark_text": ""}),
     ("PUT", "/api/admin/accounts/password"): (
         "/api/admin/accounts/password", {"username": "other", "new_password": "changed-password-1"}),
@@ -123,6 +128,11 @@ def world(admin, writes, monkeypatch):  # noqa: F811
     monkeypatch.setattr(tunnels, "_end_before_start", lambda _confirmed: None)
     monkeypatch.setattr(tunnels, "require_leftover_state", lambda _confirmed: None)
     monkeypatch.setattr(tunnels, "dismiss_leftovers", lambda _confirmed, permit: auth.commit(permit, lambda: writes.append("dismiss")) or True)
+    for name in ("check_open", "check_intake", "check_changed"):
+        monkeypatch.setattr(pickup_access, name, lambda *_args: None)
+    monkeypatch.setattr(pickup_access, "open_held", lambda *_args: writes.append("open pickups") or 1)
+    monkeypatch.setattr(pickup_access, "set_unlimited_intake", lambda: writes.append("intake"))
+    monkeypatch.setattr(pickup_access, "keep_changed_photo", lambda *_args: writes.append("keep photo"))
     monkeypatch.setattr(cloudflared_manager, "install_binary", lambda path, commit: commit(lambda: writes.append("install")) or path)
     monkeypatch.setattr(cloudflared_manager, "binary_version", lambda path: "1")
     admin.writes = writes

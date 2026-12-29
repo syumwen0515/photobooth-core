@@ -49,7 +49,7 @@ class Rule(NamedTuple):
 
 WEBSOCKET, MOUNT = "WEBSOCKET", "MOUNT"
 _ADMIN, _AUTH, _CUSTOMER = config.API_ADMIN_PREFIX, config.API_AUTH_PREFIX, config.API_CUSTOMER_PREFIX
-_BACKUP, _RESTORE = config.API_ADMIN_BACKUP_ROUTE, config.API_ADMIN_RESTORE_ROUTE
+_BACKUP, _RESTORE, _PICKUP = config.API_ADMIN_BACKUP_ROUTE, config.API_ADMIN_RESTORE_ROUTE, config.API_ADMIN_PICKUP_ROUTE
 _ACCOUNTS, _CONNECTIONS = step_up.ACCOUNTS, step_up.CONNECTIONS
 
 ROUTES: Dict[Tuple[str, str], Rule] = {
@@ -140,6 +140,10 @@ ROUTES: Dict[Tuple[str, str], Rule] = {
     ("POST", f"{_ADMIN}/incoming/delete"): Rule(SESSION, "incoming.delete_selected_incoming", "批次刪除選取的照片", EVERY),
     ("DELETE", f"{_ADMIN}/incoming"): Rule(ADMIN, "incoming.clear_incoming", "清空所有照片", EVERY),
     ("POST", f"{_ADMIN}/upload-incoming"): Rule(SESSION, "incoming.upload_incoming", "上傳照片"),
+    ("GET", f"{_PICKUP}/status"): Rule(SESSION, "pickup_admin.get_pickup_status", "檢視取件狀態"),
+    ("POST", f"{_PICKUP}/open"): Rule(ADMIN, "pickup_admin.open_held_pickups", "開放暫停中的取件", EVERY),
+    ("POST", f"{_PICKUP}/intake"): Rule(ADMIN, "pickup_admin.set_intake_policy", "重新指定收件政策", EVERY),
+    ("POST", f"{_PICKUP}/replacement"): Rule(ADMIN, "pickup_admin.confirm_replacement", "確認被換掉的照片", EVERY),
     ("POST", f"{_ADMIN}/open-incoming-folder"): Rule(SESSION, "incoming.open_incoming_folder", "在主機上開啟照片資料夾"),
     ("GET", f"{_ADMIN}/gallery-settings"): Rule(SESSION, "gallery.get_gallery_settings", "檢視公開相簿設定"),
     ("POST", f"{_ADMIN}/gallery-settings"): Rule(

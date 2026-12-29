@@ -118,7 +118,9 @@ class Ledger:
         for fingerprint, reason, photo_id, sha256 in added:
             if fingerprint not in entries or entries[fingerprint][0] not in (ENDED, REFUSED):
                 entries[fingerprint] = [reason, photo_id, sha256]
-        return Ledger(self.key, self.complete, entries)
+        ledger = Ledger(self.key, self.complete, entries)
+        ledger.size = self.size  # 寫入成功才會更新
+        return ledger
 
     def encode(self) -> bytes:
         head = json.dumps({

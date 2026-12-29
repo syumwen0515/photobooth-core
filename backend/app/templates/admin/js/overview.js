@@ -5,7 +5,7 @@
         photos: null, selfie: null, templates: null, templatesShown: null, ngrok: null, ngrokUrl: '', cloudflare: null, cloudflareUrl: '',
         tunnel: null, tunnelStale: false,
         line: null, lineWebhook: '', lineState: 'off', lineName: '', lineWarnings: [],
-        gallery: null, announcement: null, snow: null, proxyWarning: false, recent: null, storage: null, unsupported: null, mfa: null,
+        gallery: null, announcement: null, snow: null, proxyWarning: false, recent: null, storage: null, unsupported: null, mfa: null, pickup: null,
     };
     let _ovRenderQueued = false;
 
@@ -77,9 +77,11 @@
         'gallery_hidden.json': 'content', 'announcement_config.json': 'content', 'index_text.json': 'content',
         'fonts_meta.json': 'look', 'photo_stats.json': 'stats', 'ngrok_config.json': 'ngrok',
         'cloudflare_tunnel.json': 'cloudflare', 'line_config.json': 'line', 'system_settings.json': 'settings',
+        'pickup_access.json': 'photos', 'photo_codes.json': 'photos',
     };
     const DAMAGED_FILE_WARNINGS = {
         'gallery_hidden.json': 'ov.warn.damagedHidden', 'photo_stats.json': 'ov.warn.damagedStats',
+        'pickup_access.json': 'ov.warn.damagedPickup', 'photo_codes.json': 'ov.warn.damagedPickup',
     };
 
     function mfaWarnings() {
@@ -148,6 +150,11 @@
             row.classList.add('ov-row-warn');
             attention.push(row);
         }
+        pickupWarnings().forEach(([text, serious]) => {
+            const row = _ovRow(text, t('ov.check'), 'photos');
+            if (serious) row.classList.add('ov-row-warn');
+            attention.push(row);
+        });
         mfaWarnings().forEach(text => {
             const row = _ovRow(text, t('ov.check'), 'accounts');
             row.classList.add('ov-row-warn');

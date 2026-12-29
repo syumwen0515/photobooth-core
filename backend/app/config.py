@@ -69,6 +69,7 @@ WS_PHOTO_ROUTE = "/ws/photos"
 WS_MESSAGE_TYPE_NEW_INCOMING = "new_incoming"
 WS_MESSAGE_TYPE_UNSUPPORTED_INCOMING = "unsupported_incoming"
 WS_MESSAGE_TYPE_PHOTOS_DELETED = "photos_deleted"
+WS_MESSAGE_TYPE_PICKUP_CHANGED = "pickup_changed"
 
 # 檔案上傳設定
 MAX_FILE_SIZE_BYTES = 50 * 1024 * 1024  # 50 MB
@@ -624,6 +625,9 @@ BACKUP_GUARD_EXEMPT_PREFIXES = (
 )
 BACKUP_HOUSEKEEPING_INTERVAL_SECONDS = 60   # 逾時備份與待還原檔的背景清除間隔
 
+# 取件授權的狀態與管理員確認
+API_ADMIN_PICKUP_ROUTE = f"{API_ADMIN_PREFIX}/pickup"
+
 # 後台上傳還原
 API_ADMIN_RESTORE_ROUTE = f"{API_ADMIN_PREFIX}/restore"
 API_ADMIN_RESTORE_UPLOAD_ROUTE = f"{API_ADMIN_RESTORE_ROUTE}/upload"
@@ -771,6 +775,9 @@ AUDIT_ACTION_LABELS = {
     ("DELETE", f"{API_ADMIN_PREFIX}/incoming"): ("清空所有照片", "Delete all photos"),
     ("PUT", f"{API_ADMIN_PREFIX}/incoming/{{filename}}/gallery"): ("切換公開相簿顯示", "Change photo visibility in gallery"),
     ("POST", f"{API_ADMIN_PREFIX}/upload-incoming"): ("上傳照片", "Upload photo"),
+    ("POST", f"{API_ADMIN_PICKUP_ROUTE}/open"): ("開放暫停中的取件", "Reopen paused pickups"),
+    ("POST", f"{API_ADMIN_PICKUP_ROUTE}/intake"): ("重新指定收件政策", "Set the pickup policy for new photos"),
+    ("POST", f"{API_ADMIN_PICKUP_ROUTE}/replacement"): ("確認被換掉的照片", "Confirm a replaced photo"),
     ("POST", f"{API_ADMIN_STATS_ROUTE}/reset"): ("活動統計歸零", "Reset event statistics"),
     ("POST", f"{API_ADMIN_PREFIX}/open-incoming-folder"): ("開啟照片資料夾", "Open photo folder"),
     ("POST", f"{API_ADMIN_PREFIX}/ngrok/domain"): ("修改 ngrok 網域", "Edit ngrok domain"),

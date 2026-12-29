@@ -5,13 +5,14 @@
 所以快照看得到這個操作的作用。
 """
 import hashlib
+import os
 from pathlib import Path
 
 import pytest
 
 from app import (
     app_state, auth, backup, cloudflared_manager, config, connection_settings, event_mode, line_bot, mfa_tickets,
-    ngrok_manager, photo_deletion, photo_stats, pickup_codes, restore_flow, site_settings, step_up, template_store, tunnels,
+    ngrok_manager, photo_deletion, photo_stats, pickup_access, pickup_codes, restore_flow, site_settings, step_up, template_store, tunnels,
 )
 from app.backup_jobs import BackupJobManager
 from app.restore_jobs import STATE_VERIFIED, PendingRestore, RestoreManager
@@ -19,7 +20,9 @@ from app.runtime_settings import RuntimeSettings
 from mfa_helpers import enable, fresh_totp, grant
 from test_mfa_login import ADMIN, STAFF, _client, accounts, admin, staff  # noqa: F401
 from test_mfa_races import _log_out
-from test_step_up import ACCOUNTS, CONNECTIONS, EVERY_TIME, LEFTOVER_STATE, MFA_CHANGES, RUNNABLE, SCOPED, SCOPED_CASES, _proof, _run
+from test_step_up import (
+    ACCOUNTS, CONNECTIONS, EVERY_TIME, LEFTOVER_STATE, MFA_CHANGES, PHOTO_REVISION, RUNNABLE, SCOPED, SCOPED_CASES, _proof, _run,
+)
 
 STAFF_ALLOWED = {("POST", "/api/admin/incoming/delete"), ("POST", "/api/admin/step-up")} | {
     key for key in MFA_CHANGES if key[1] != "/api/admin/mfa/reset"}  # 子帳號本來就能對自己做
@@ -112,6 +115,15 @@ def house(admin, tmp_path, monkeypatch, request):  # noqa: F811
         monkeypatch.setattr(tunnels, "_leftovers", [{"provider": "ngrok", "owner": None, "pid": 1, "started": None}])
         monkeypatch.setattr(tunnels, "leftover_state", lambda: LEFTOVER_STATE if tunnels._leftovers else None)
         tunnels.save()
+
+    route = callspec.params.get("key", ("", ""))[1] if callspec else ""
+    if route == f"{config.API_ADMIN_PICKUP_ROUTE}/replacement":  # 要先有被換掉的照片
+        (config.INCOMING_DIR / "a.jpg").write_bytes(b"changed")
+        os.utime(config.INCOMING_DIR / "a.jpg", ns=(int(PHOTO_REVISION.partition("-")[2]),) * 2)
+        pickup_access.check_photos(lambda: False)
+    elif route.startswith(config.API_ADMIN_PICKUP_ROUTE):  # 要先有暫停中的照片與不明的收件政策
+        (config.MFA_SECRETS_DIR / config.PICKUP_GUARD_FILE_NAME).unlink()
+        pickup_codes.load_photo_codes()
 
     def snapshot():
         app_state.runtime_settings.load()
