@@ -626,6 +626,15 @@ def test_full_history_can_still_say_it_is_incomplete(used, monkeypatch, spare):
     assert not pickup_access.history_complete() and len(pickup_codes._unused_code(pickup_access._data)) == 8
 
 
+@pytest.mark.parametrize("break_it", [_lose, _damage])
+def test_incomplete_history_is_remembered_even_without_the_access_file(used, monkeypatch, break_it):
+    monkeypatch.setattr(config, "PICKUP_LEDGER_MAX_BYTES", (used.private / LEDGER).stat().st_size)
+    pickup_codes.forget_codes([name_of(0)])
+    break_it(used, ACCESS)
+    used.restart()
+    assert not pickup_access.history_complete() and len(pickup_codes._unused_code(pickup_access._data)) == 8
+
+
 def test_records_contain_no_readable_code(used):
     pickup_codes.forget_codes([name_of(0)])
     for name in (GUARD, LEDGER):
@@ -706,6 +715,8 @@ def test_confirming_an_edited_photo_keeps_the_code_and_the_deadline(used, writes
 
     def check(point, order):
         assert used.usable(code) is (point[0] == 3 or point == (2, "after")), (point, order)
+        if not used.usable(code):  # 仍要逐張確認，不可變成「全部開放」會一起放行的暫停
+            assert pickup_access.photo_state(name)["pickup"] == "changed" and name not in pickup_access._openable(pickup_access._data), point
 
     seen = pickup_access.revision(name)
     # 每次復原後檔案時間要相同，畫面上看到的版本才一致
@@ -808,6 +819,20 @@ def test_thumbnail_of_a_file_replaced_meanwhile_is_not_kept(used, monkeypatch, p
     assert not thumb.exists()
 
 
+def test_file_replaced_again_while_it_is_confirmed_as_another_photo_is_not_published(used, writes, monkeypatch):  # noqa: F811
+    """admin 看過的是第二張；寫入途中又被換成沒有人看過的第三張。"""
+    name = name_of(3)
+    used.overwrite(name, b"second")
+    used.check()
+    real = pickup_access.end
+    monkeypatch.setattr(pickup_access, "end", lambda *args: (real(*args), used.overwrite(name, b"third")))
+    pickup_codes.replace_changed(name, pickup_access.revision(name))
+    code = used.record(name)["code"]
+    assert pickup_access.locate(code) is None
+    used.check()
+    assert pickup_access.photo_state(name)["pickup"] == "changed" and pickup_access.locate(code) is None
+
+
 def test_confirming_new_content_makes_the_old_open_button_invalid(paused):
     name = name_of(0)
     seen = pickup_access.photo_state(name)["pickup_token"]
@@ -882,6 +907,27 @@ def test_older_access_file_with_newer_codes_never_opens_the_missing_photo(used):
     used.restart()
     assert used.record(name_of(9))["state"] == "held" and not used.usable(code)
     assert all(used.usable(code) for code in used.codes)
+
+
+def test_the_same_older_access_file_twice_never_opens_the_missing_photo(used):
+    """第一次換回舊的授權檔後照片暫停、副本也沒有它的碼；再換回一次，不可當成剛收到的新照片。"""
+    older = config.PICKUP_ACCESS_FILE.read_bytes()
+    name = name_of(8)
+    code = used.take(name)
+    for _ in range(3):
+        config.PICKUP_ACCESS_FILE.write_bytes(older)
+        used.restart()
+        assert used.record(name)["state"] == "held" and not used.usable(code) and name not in used.codes_file()
+
+
+def test_photo_that_arrived_paused_stays_paused_after_going_back_to_an_older_copy(used):
+    used.set_session("s1", 1)
+    older = config.PICKUP_ACCESS_FILE.read_bytes()
+    late = used.take(name_of(8))
+    config.PICKUP_ACCESS_FILE.write_bytes(older)
+    used.restart()
+    assert used.record(name_of(8))["state"] == "held" and not used.usable(late)
+    assert _held(used, *used.names)  # 看得出授權檔是舊的
 
 
 def test_old_version_cannot_unpause_by_issuing_new_codes(paused):

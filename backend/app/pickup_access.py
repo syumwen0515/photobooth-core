@@ -156,10 +156,19 @@ def _write_guard(data: Data, state: str = pickup_records.COMPLETE) -> None:
         _guard = guard
 
 
-def _save_new(data: Data) -> None:
-    """不影響既有授權的變更。"""
-    global _data
+def _save_new(data: Data, *, held: bool = False) -> None:
+    """不影響既有授權的變更。held：新的照片先暫停；要計入停用次數，授權檔退回較早的副本時才看得出來。"""
+    global _data, _unsaved
+    data.restrictions += held
     _write_access(data)
+    if held:
+        _data = data
+        try:
+            _write_guard(data)
+        except private_dir.PrivateDirError as exc:
+            _unsaved = True
+            logger.error("✗ 取件授權的確認紀錄無法保存，稍後會再試：%s", exc)
+        return
     if _guard is None or _guard.state != pickup_records.COMPLETE:
         _write_guard(data)
     _data = data
@@ -174,11 +183,18 @@ def _write_ledger(entries: List[Entry]) -> None:
 
 def _record_history(data: Data, entries: List[Entry]) -> None:
     """寫不進去時不擋停用：舊紀錄都留著，只註明歷史不完整，之後改發較長的取件碼。"""
-    global _unrecorded
+    global _ledger, _unrecorded
     if not entries:
         return
     try:
-        _write_ledger(entries)
+        try:
+            _write_ledger(entries)
+        except pickup_records.LedgerFullError:
+            # 舊紀錄都留著。不完整也要寫在歷史紀錄本身，只寫在授權檔時，授權檔遺失就看不出來
+            incomplete = Ledger(_ledger.key, False, _ledger.entries)
+            pickup_records.write_ledger(incomplete)
+            _ledger = incomplete
+            raise
     except (private_dir.PrivateDirError, pickup_records.LedgerFullError) as exc:
         data.history_gap = True
         _unrecorded = _unrecorded + entries
@@ -200,11 +216,15 @@ def _save_tighter(data: Data, entries: List[Entry], removed: Iterable[str]) -> N
         _project_or_warn(removed, {})
 
 
-def _save_looser(data: Data, opened: List[str], reopened: List[Entry]) -> None:
-    """opened 在確認紀錄寫入之前都不算數，所以任何一步失敗或斷電，重新啟動後仍是暫停。"""
+def _save_looser(data: Data, opened: List[str], reopened: List[Entry], undo: Optional[Dict[str, Dict[str, Any]]] = None) -> None:
+    """opened 在確認紀錄寫入之前都不算數，所以任何一步失敗或斷電，重新啟動後仍是暫停。
+
+    undo：photo_id → 確認之前的照片紀錄；沒有完成時照片回到那個狀態，仍然等待逐張確認。
+    """
     global _data
     before = _data
     data.openings, data.opening = max(before.openings, _guard.openings if _guard else 0) + 1, opened
+    data.undo = undo or {}
     try:
         _write_access(data)
         if reopened:
@@ -212,7 +232,7 @@ def _save_looser(data: Data, opened: List[str], reopened: List[Entry]) -> None:
         _write_guard(data)
     except (OSError, private_dir.PrivateDirError, pickup_records.LedgerFullError) as exc:
         back = before.copy()
-        back.openings, back.opening = data.openings, []
+        back.openings, back.opening, back.undo = data.openings, [], {}
         _data = back
         try:
             _write_access(back)
@@ -273,11 +293,13 @@ def _hash_file(path: Path) -> Optional[Tuple[str, int, int]]:
     return digest.hexdigest(), after.st_size, after.st_mtime_ns
 
 
-def issue(filenames: Iterable[str], new_code: Callable[[Data], str], *, existing: bool = False, with_hash: bool = False) -> Dict[str, Issued]:
+def issue(filenames: Iterable[str], new_code: Callable[[Data], str], *, existing: bool = False, with_hash: bool = False,
+          confirmed: Optional[Tuple[str, int, int]] = None) -> Dict[str, Issued]:
     """為還沒有授權的照片建立識別碼、授權與取件碼，全部只寫入一次；寫入失敗時一個都不保留。
 
     existing：啟動或還原後資料夾裡原有的照片。剛重建或還原時不能確認它們的來源，先暫停。
     with_hash：順便計算內容雜湊；一次很多張時留給背景，不拖慢啟動。
+    confirmed：admin 確認過的 (雜湊, 大小, 修改時間)。之後又被換掉的檔案和它不符，不能取件，並由背景檢查發現。
     """
     global _data
     with _lock:
@@ -294,7 +316,7 @@ def issue(filenames: Iterable[str], new_code: Callable[[Data], str], *, existing
                 result[name] = Issued(data.grants[known[1]]["code"], False)
                 continue
             info, digest = _file_info(name), None
-            if with_hash and info and (hashed := _hash_file(config.INCOMING_DIR / name)):
+            if hashed := confirmed or (_hash_file(config.INCOMING_DIR / name) if with_hash and info else None):
                 digest, info = hashed[0], hashed[1:]
             code = new_code(data)
             photo = pickup_data.new_photo(name, *(info or (None, None)), digest, pickup_recovery.received_at(name, info))
@@ -306,7 +328,7 @@ def issue(filenames: Iterable[str], new_code: Callable[[Data], str], *, existing
             data.hold_unrecorded = None
         if not any(item.created for item in result.values()) and data.hold_unrecorded == before.hold_unrecorded:
             return result
-        _save_new(data)
+        _save_new(data, held="state" in terms)
         try:
             if added:
                 _project([], added)
@@ -546,10 +568,10 @@ def replace_changed_photo(filename: str, seen: str, new_code: Callable[[Data], s
     """確認是另一張照片：結束原本的授權，以新的識別碼與取件碼重新收件。分兩次保存，中斷時照片暫時沒有取件碼。"""
     with _lock:
         check_changed(filename, seen)
-        _hash_seen(filename, seen)
+        confirmed = _hash_seen(filename, seen)
         thumbnails.delete_photo_thumbs(filename)
         end([filename], REPLACED)
-        issue([filename], new_code, with_hash=True)
+        issue([filename], new_code, confirmed=confirmed)
 
 
 def keep_changed_photo(filename: str, seen: str) -> None:
@@ -558,10 +580,10 @@ def keep_changed_photo(filename: str, seen: str) -> None:
         photo_id = check_changed(filename, seen)
         hashed = _hash_seen(filename, seen)
         thumbnails.delete_photo_thumbs(filename)
-        data = _data.copy()
+        data, before = _data.copy(), _data.photos[photo_id]
         data.change_photo(photo_id, sha256=hashed[0], size=hashed[1], mtime_ns=hashed[2], changed=None)
         data.change_grant(data.grant_of[photo_id])  # 版本前進：之前看到的「開放取件」要重新看過這個內容
-        _save_looser(data, [data.grant_of[photo_id]], [])
+        _save_looser(data, [data.grant_of[photo_id]], [], {photo_id: before})
 
 
 # ── 狀態 ───────────────────────────────────────────────────

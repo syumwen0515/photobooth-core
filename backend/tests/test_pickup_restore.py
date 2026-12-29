@@ -5,6 +5,7 @@ import io
 import json
 import shutil
 import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from PIL import Image
@@ -13,7 +14,7 @@ from app import (
     app_state, backup, config, intake_gate, lifecycle, persistence, photo_deletion, photo_library, pickup_access, pickup_codes, pickup_records,
     restore_flow, thumbnails,
 )
-from app.routes import reset
+from app.routes import reset, selfie
 from pickup_helpers import Crash, Snapshot, name_of, open_shown, shop, writes  # noqa: F401 — fixture 由 pytest 依名稱取用
 
 A, B, C, D = (name_of(index) for index in range(4))
@@ -222,6 +223,37 @@ def test_code_already_reissued_for_the_same_name_is_not_shared(host):
     pickup_access._save_tighter(data, [], [])
     _restore(host)
     assert host.record(A)["code"] is None and not host.usable(host.codes[A])
+
+
+def test_old_photo_without_a_hash_that_was_replaced_before_the_backup_needs_its_own_confirmation(shop):  # noqa: F811
+    shop.upgrade_from({A: "ABC234", B: "DEF567"})
+    shop.restart()
+    shop.overwrite(A, b"another guest, another size")
+    shop.archive = shop.root / "b.zip"
+    backup.create_backup(shop.archive, config.STORAGE_DIR)
+    for name in ("storage", "private"):
+        shutil.rmtree(shop.root / name)
+    config.INCOMING_DIR.mkdir(parents=True)
+    _restore(shop)
+    assert pickup_access.photo_state(A)["pickup"] == "changed" and open_shown() == 1
+    assert shop.usable("DEF567") and not shop.usable("ABC234")
+
+
+@pytest.mark.parametrize("same", [True, False])
+def test_old_format_backup_with_the_same_name_and_code_needs_the_same_content(shop, same):  # noqa: F811
+    """舊格式沒有識別碼：同名同碼不代表同一位客人，內容相同才能沿用取件碼。"""
+    shop.upgrade_from({A: "ABC234"})
+    if not same:
+        shop.photo(A, b"another guest")
+    shop.archive = shop.root / "old.zip"
+    backup.create_backup(shop.archive, config.STORAGE_DIR)
+    shop.photo(A)
+    shop.restart()
+    shop.check()
+    (config.INCOMING_DIR / A).unlink()  # 目前主機的檔案不在：不能直接沿用有效的授權
+    _restore(shop)
+    open_shown() if pickup_access.status()["openable"] else None
+    assert shop.usable("ABC234") is same and (shop.record(A)["code"] == "ABC234") is same
 
 
 def test_code_this_host_gave_to_another_photo_is_not_shared(host, monkeypatch):
@@ -542,6 +574,33 @@ def test_reset_waits_for_intake_and_leaves_no_photo_or_code(host, gate):
     assert not any(host.usable(code) for code in host.codes.values())
     assert all(pickup_access.code_used(code) for code in host.codes.values())
     assert host.usable(host.take(D))
+
+
+def test_selfies_camera_photos_and_uploads_at_the_same_moment_never_share_a_file(host, monkeypatch):
+    monkeypatch.setattr(photo_library.time, "time", lambda: 1_700_000_000.0)
+    monkeypatch.setattr(selfie.composite_service, "photo_pixels", lambda _data: 1)
+    monkeypatch.setattr(selfie.composite_service, "compose", lambda *_args: None)
+    monkeypatch.setattr(selfie.composite_service, "encode_jpeg", lambda _image: b"selfie")
+    monkeypatch.setattr(selfie.template_service, "open_template", lambda _data: None)
+    template = host.root / "template.png"
+    template.write_bytes(b"")
+    monkeypatch.setattr(selfie.template_store, "template_path", lambda _id: template)
+
+    def one(index):
+        if index % 3 == 0:
+            return selfie._composite_job("t", [], [], []), b"selfie"
+        content = b"%d" % index
+        if index % 3 == 1:
+            return photo_library.save_new_photo("selfie.jpg", content), content
+        folder = config.INCOMING_DIR / f"camera{index}"
+        folder.mkdir()
+        (folder / "selfie.jpg").write_bytes(content)
+        return photo_library._rename_to_unique(f"camera{index}/selfie.jpg"), content
+
+    with ThreadPoolExecutor(8) as pool:
+        made = list(pool.map(one, range(45)))
+    assert len({name for name, _ in made}) == 45
+    assert all((config.INCOMING_DIR / name).read_bytes() == content for name, content in made)
 
 
 def test_many_operations_at_once_lose_nothing(host, gate):

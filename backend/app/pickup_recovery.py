@@ -118,9 +118,14 @@ def _check_freshness(data: Data, guard: Optional[Guard]) -> Optional[str]:
         return "取件授權資料是舊的副本，或屬於另一份資料，已暫停既有照片的取件"
     if data.openings > guard.openings:
         for grant_id in data.opening:
-            if grant_id in data.grants:
+            if grant_id not in data.grants:
+                continue
+            photo_id = data.grants[grant_id]["photo_id"]
+            if photo_id in data.undo:  # 確認修正版沒有完成：回到等待逐張確認，不可變成「全部開放」會放行的暫停
+                data.photos[photo_id] = data.undo[photo_id]
+            else:
                 data.hold(grant_id, pickup_data.UNCONFIRMED)
-        data.opening = []
+        data.opening, data.undo = [], {}
         data.restrictions += 1
         data.intake = data.intake if data.intake == guard.intake else None
         return "上次開放取件沒有完成，已維持暫停"
@@ -166,6 +171,7 @@ def _follow_codes(data: Data, codes: Dict[str, str], ledger: Ledger, file_info: 
             entries.append(ledger.entry(code, pickup_records.REFUSED))
             continue
         terms = intake_terms(data)
+        data.restrictions += 1  # 同一份舊的授權檔再換回來一次時，也要看得出它是舊的
         _add(data, name, code, info, **{"reason": pickup_data.DOWNGRADE, **terms, "state": pickup_data.HELD})
     return entries
 
@@ -268,7 +274,8 @@ def merge(current: Optional[Result], backup: Optional[Data], codes: Dict[str, st
         # 版本只會前進，之後才分得出哪一份比較新
         grant["version"] = 1 + max([known["version"] for known in (item.grant, held_by and now.grants[held_by]) if known], default=0)
         photo = pickup_data.new_photo(item.file, size, None, sha256, received_at(item.file, None))
-        if item.photo and (item.photo.get("changed") or item.photo["sha256"] not in (None, sha256)):
+        if item.photo and (item.photo.get("changed") or item.photo["sha256"] not in (None, sha256)
+                           or item.photo["size"] not in (None, size)):
             # 備份時檔案已經被換掉，還沒確認是不是同一位客人：仍然要逐張確認
             photo.update(size=item.photo["size"], sha256=item.photo["sha256"],
                          changed={"at": (item.photo.get("changed") or {}).get("at") or int(time.time()), "size": size, "mtime_ns": None, "sha256": sha256})
@@ -299,7 +306,9 @@ def _restored_terms(item: _Backup, sha256: str, now: Optional[Data], ledger: Opt
         code = None  # 這個碼以前屬於另一張照片，或無法確認是同一張
     if now and code in now.by_code:
         holder = now.photos[now.grants[now.by_code[code]]["photo_id"]]
-        if holder["file"] != item.file or item.grant_id not in (None, now.by_code[code]):  # 目前主機優先
+        # 目前主機優先：同一筆授權才沿用；舊格式的備份沒有識別碼，要靠內容證明是同一張
+        same = item.grant_id == now.by_code[code] if item.grant_id else holder["sha256"] == sha256
+        if holder["file"] != item.file or not same:
             code = None
     return code, pickup_data.HELD, pickup_data.RESTORED
 

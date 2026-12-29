@@ -109,12 +109,11 @@ async def get_incoming_thumb(
     fmt = config.WEBP_FORMAT if config.WEBP_MEDIA_TYPE in request.headers.get("accept", "") else config.JPEG_FORMAT
     extension = config.WEBP_EXTENSION if fmt == config.WEBP_FORMAT else config.JPEG_EXTENSION
     thumb_path = config.THUMB_DIR / f"{filename}.thumb{extension}"
-    if not thumb_path.exists():
-        try:
-            await thumbnails.ensure_thumb(thumb_path, thumbnails.generate_thumbnail, src_path, thumb_path, fmt)
-        except Exception as e:
-            logger.error(f"縮圖生成失敗 {filename}: {e}")
-            raise HTTPException(status_code=500, detail="縮圖生成失敗")
+    try:
+        await thumbnails.ensure_photo_thumb(thumb_path, src_path, fmt)
+    except Exception as e:
+        logger.error(f"縮圖生成失敗 {filename}: {e}")
+        raise HTTPException(status_code=500, detail="縮圖生成失敗")
 
     return thumbnails.cached_file_response(
         thumb_path,

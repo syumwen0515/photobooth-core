@@ -28,17 +28,17 @@ def _check(check: Callable[..., Any], *args: Any) -> None:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
-async def _confirmed(request: Request, permit: auth.Permit, check: Callable[..., Any], change: Callable[..., Any], *args: Any) -> Any:
+async def _confirmed(request: Request, permit: auth.Permit, change: Callable[..., Any], *args: Any) -> Any:
     """提交點：登入仍有效、沒有剛開始的備份、還原或重置，才開始寫入。開始之後，請求取消或登出都會做完。"""
     async def commit() -> Any:
         async with intake_gate.working():
-            # 驗證期間資料可能已經改變：不能執行時，也不可停止建立中的備份
-            await asyncio.get_running_loop().run_in_executor(None, check, *args)
             async with web.sensitive_change(permit):
                 storage_jobs.refuse_started_job(request)
-                storage_jobs.stop_confirmed_backup(request)
                 writing = asyncio.get_running_loop().run_in_executor(None, change, *args)
-            return await writing
+            result = await writing
+            # 確定執行了才停止備份：沒有執行（409）時不可白白停掉。這裡不刪除照片，備份不會讀到一半不見的檔案
+            storage_jobs.stop_confirmed_backup(request)
+            return result
 
     storage_jobs.refuse_started_job(request)
     try:
@@ -60,7 +60,7 @@ async def open_held_pickups(
     web.require_super_admin(pb_session, "僅 admin 可開放暫停中的取件")
     _check(pickup_access.check_open, body.filenames, body.token)
     permit = await verification.confirm(body.password, body.code)
-    opened = await _confirmed(request, permit, pickup_access.check_open, pickup_access.open_held, body.filenames, body.token)
+    opened = await _confirmed(request, permit, pickup_access.open_held, body.filenames, body.token)
     app_state.audit_note(count=opened)
     return {"opened": opened}
 
@@ -75,7 +75,7 @@ async def set_intake_policy(
     app_state.audit_note(policy=body.policy)
     _check(pickup_access.check_intake)
     permit = await verification.confirm(body.password, body.code)
-    await _confirmed(request, permit, pickup_access.check_intake, pickup_access.set_unlimited_intake)
+    await _confirmed(request, permit, pickup_access.set_unlimited_intake)
     return {"policy": body.policy}
 
 
@@ -90,5 +90,5 @@ async def confirm_replacement(
     app_state.audit_note(filename=body.filename, kind="原照片的修正版" if body.same else "另一張照片")
     permit = await verification.confirm(body.password, body.code)
     change = pickup_access.keep_changed_photo if body.same else pickup_codes.replace_changed
-    await _confirmed(request, permit, pickup_access.check_changed, change, body.filename, body.revision)
+    await _confirmed(request, permit, change, body.filename, body.revision)
     return {"filename": body.filename, "same": body.same}

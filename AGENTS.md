@@ -197,7 +197,7 @@ backend/app/
 **縮圖快取命名規則：**
 - 管理端縮圖：`storage/thumbs/{filename}.thumb.webp`（含原始檔名）
 - 公開縮圖（含浮水印）：`storage/thumbs/pub_{md5(filename)}.webp`（hash 命名，避免中文/特殊字元相容問題）
-- 新照片寫入完成後由 `lifecycle._handle_watched_photo()` 觸發 `_prewarm_thumbs()`（一次一張）；縮圖一律經 `_write_thumb()` 原子寫入。首頁底圖用 `Cache-Control: no-cache` + ETag，網址不加時間戳
+- 新照片寫入完成後由 `lifecycle._handle_watched_photo()` 觸發 `_prewarm_thumbs()`（一次一張）；縮圖一律經 `_write_thumb()` 原子寫入；後台與取件的縮圖用 `ensure_photo_thumb()`，縮圖的修改時間等於照片的才算有效。首頁底圖用 `Cache-Control: no-cache` + ETag，網址不加時間戳
 
 **公開相簿設定：**
 - `storage/gallery_config.json` — `{"enabled": false, "watermark_text": "..."}` （預設值定義在 `config.py` 的 `GALLERY_CONFIG_DEFAULTS`）

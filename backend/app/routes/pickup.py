@@ -152,14 +152,16 @@ async def serve_photo_thumb(code: str, request: Request) -> Response:
         media_type = "image/jpeg"
         fmt = "JPEG"
 
-    if not thumb_path.exists():
-        try:
-            await thumbnails.ensure_thumb(thumb_path, thumbnails.generate_thumbnail, src_path, thumb_path, fmt)
-        except Exception as e:
-            logger.error(f"取件縮圖生成失敗 {filename}: {e}")
-            if pickup_access.still_allowed(code, src_path):
-                raise HTTPException(status_code=500, detail="縮圖生成失敗")
-        if not pickup_access.still_allowed(code, src_path):  # 產生期間檔案被換掉：這張縮圖可能是別人的照片
-            thumbnails.delete_photo_thumbs(filename)
-            raise HTTPException(status_code=404, detail=config.PICKUP_NOT_FOUND_DETAIL)
-    return thumbnails.cached_file_response(thumb_path, request, media_type, config.THUMB_CACHE_CONTROL)
+    content = None
+    try:
+        await thumbnails.ensure_photo_thumb(thumb_path, src_path, fmt)
+        content = await asyncio.get_running_loop().run_in_executor(None, thumb_path.read_bytes)
+    except Exception as e:
+        logger.error(f"取件縮圖生成失敗 {filename}: {e}")
+    # 讀完之後、送出之前再確認：檔案沒有被換掉、取件碼仍然有效，而且縮圖是這個檔案的
+    if not pickup_access.still_allowed(code, src_path):
+        thumbnails.delete_photo_thumbs(filename)
+        raise HTTPException(status_code=404, detail=config.PICKUP_NOT_FOUND_DETAIL)
+    if content is None:
+        raise HTTPException(status_code=500, detail="縮圖生成失敗")
+    return thumbnails.cached_bytes_response(content, request, media_type, config.THUMB_CACHE_CONTROL)

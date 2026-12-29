@@ -83,7 +83,7 @@ def new_photo_path(original_name: str) -> Path:
 
 
 def save_new_photo(original_name: str, content: bytes) -> str:
-    """寫入後台上傳的照片，回傳新檔名。同時上傳同名的照片也不會寫到同一個檔案。"""
+    """寫入後台上傳或自拍合成的照片，回傳新檔名。同時上傳同名的照片也不會寫到同一個檔案。"""
     with _naming:
         path = new_photo_path(original_name)
         path.touch(exist_ok=False)

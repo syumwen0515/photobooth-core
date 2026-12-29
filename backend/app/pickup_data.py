@@ -51,7 +51,7 @@ def _sessions() -> Dict[str, Any]:
 class Data:
     """一份完整的授權資料。by_file、by_code、grant_of 是由紀錄推出來的索引，不寫入檔案。"""
 
-    __slots__ = ("store_id", "restrictions", "openings", "opening", "intake", "sessions", "photos", "grants",
+    __slots__ = ("store_id", "restrictions", "openings", "opening", "undo", "intake", "sessions", "photos", "grants",
                  "hold_unrecorded", "history_gap", "to_record", "by_file", "by_code", "grant_of")
 
     def __init__(self, store_id: Optional[str] = None, intake: Policy = None) -> None:
@@ -59,6 +59,7 @@ class Data:
         self.restrictions = 0
         self.openings = 0
         self.opening: List[str] = []         # 最近一次開放的授權；確認紀錄的次數跟上之前都不算數
+        self.undo: Dict[str, Dict[str, Any]] = {}  # 最近一次確認修正版之前的照片紀錄，沒有完成時要回到這裡
         self.intake = intake
         self.sessions = _sessions()
         self.photos: Dict[str, Dict[str, Any]] = {}
@@ -168,7 +169,7 @@ class Data:
     def encode(self) -> str:
         head = json.dumps({
             "format": config.PICKUP_FORMAT_VERSION, "store_id": self.store_id, "restrictions": self.restrictions,
-            "openings": self.openings, "opening": self.opening, "intake": self.intake, "sessions": self.sessions,
+            "openings": self.openings, "opening": self.opening, "undo": self.undo, "intake": self.intake, "sessions": self.sessions,
             "hold_unrecorded": self.hold_unrecorded, "history_gap": self.history_gap,
             "to_record": self.to_record,
         })
@@ -182,7 +183,7 @@ class Data:
         if raw["format"] != config.PICKUP_FORMAT_VERSION:
             raise ValueError("格式不正確")
         data = cls(raw["store_id"], raw["intake"])
-        for name in ("restrictions", "openings", "opening", "sessions", "photos", "grants", "hold_unrecorded", "history_gap"):
+        for name in ("restrictions", "openings", "opening", "undo", "sessions", "photos", "grants", "hold_unrecorded", "history_gap"):
             setattr(data, name, raw[name])
         data.to_record = [tuple(entry) for entry in raw["to_record"]]
         data._check()
@@ -210,7 +211,7 @@ class Data:
         for session in self.sessions.values():
             if session["until"] is not None and type(session["until"]) is not int:
                 raise ValueError("場次期限不正確")
-        for photo in self.photos.values():
+        for photo in (*self.photos.values(), *self.undo.values()):
             if not isinstance(photo["file"], str) or not all(photo[key] is None or type(photo[key]) is int for key in ("size", "mtime_ns")) \
                     or not (photo["sha256"] is None or isinstance(photo["sha256"], str)):
                 raise ValueError("照片紀錄不正確")

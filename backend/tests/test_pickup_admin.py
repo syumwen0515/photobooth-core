@@ -1,12 +1,15 @@
 """取件授權的公開入口與後台 API：所有入口的判斷一致、失敗時看不出原因，以及 admin 的三種確認。"""
 import io
 import json
+import logging
+import os
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from app import app_state, config, connection_settings, line_bot, main, photo_metadata, pickup_access, pickup_codes, site_settings, storage_jobs, thumbnails
+from app import app_state, config, connection_settings, line_bot, log_store, main, photo_metadata, pickup_access, pickup_codes, site_settings, storage_jobs, thumbnails
 from app.routes import pickup_admin
 from mfa_helpers import fresh_totp, post
 from pickup_helpers import name_of, shop  # noqa: F401 — fixture 由 pytest 依名稱取用
@@ -236,14 +239,86 @@ def test_download_stops_when_the_photo_was_confirmed_as_another_guests(desk, mon
     assert desk.usable(desk.record(name)["code"]) and not desk.usable(code)
 
 
+def _thumb(desk, code):
+    return TestClient(main.app).get(f"/api/photo/{code}/thumb")
+
+
+def _color(content):
+    red, _, blue = Image.open(io.BytesIO(content)).convert("RGB").getpixel((20, 20))
+    return "red" if red > blue else "teal"
+
+
+@pytest.mark.parametrize("keep_time", [True, False])
+def test_thumbnail_made_while_the_file_was_replaced_is_not_reused(desk, keep_time):
+    """照片 A 被換成 B，後台產生了 B 的縮圖，之後又換回 A：A 的客人不可看到 B。"""
+    name, code = desk.names["active"], desk.codes["active"]
+    path = config.INCOMING_DIR / name
+    original, info = path.read_bytes(), path.stat()
+    desk.overwrite(name, _jpeg("red"))
+    shown = desk.admin.get(f"{config.API_ADMIN_PREFIX}/incoming/thumb/{name}")
+    assert _color(shown.content) == "red"
+    desk.overwrite(name, original)
+    if keep_time:
+        os.utime(path, ns=(info.st_mtime_ns, info.st_mtime_ns))
+    desk.check()
+    assert _color(_thumb(desk, code).content) == "teal"
+
+
+def test_cached_thumbnail_is_checked_again_after_it_is_read(desk, monkeypatch):
+    """縮圖已經在快取裡，讀取期間照片被確認成另一張：舊取件碼不可拿到新照片的縮圖。"""
+    name, code = desk.names["active"], desk.codes["active"]
+    assert _thumb(desk, code).status_code == 200
+    real, done = Path.read_bytes, []
+
+    def read(path):
+        if path.parent == config.THUMB_DIR and not done:
+            done.append(True)
+            desk.overwrite(name, _jpeg("red"))
+            desk.check()
+            pickup_codes.replace_changed(name, pickup_access.revision(name))
+            assert _thumb(desk, desk.record(name)["code"]).status_code == 200
+        return real(path)
+
+    monkeypatch.setattr(Path, "read_bytes", read)
+    assert _thumb(desk, code).status_code == 404 and done
+    assert _color(_thumb(desk, desk.record(name)["code"]).content) == "red"
+
+
+def test_thumbnail_is_revalidated_with_its_etag(desk):
+    first = _thumb(desk, desk.codes["active"])
+    again = TestClient(main.app).get(f"/api/photo/{desk.codes['active']}/thumb", headers={"If-None-Match": first.headers["etag"]})
+    assert again.status_code == 304 and not again.content
+
+
+def test_searching_for_a_code_is_not_written_to_the_access_log(desk):
+    record = logging.LogRecord("uvicorn.access", logging.INFO, "", 0, '%s - "%s %s HTTP/%s" %d',
+                               ("1.2.3.4", "GET", f"/api/admin/incoming?page=1&q={desk.codes['held']}&x=1", "1.1", 200), None)
+    for formatter in (log_store._FileFormatter(config.LOG_FORMAT, app_state.log_redactor),
+                      log_store.RedactingFormatter(None, app_state.log_redactor)):
+        text = formatter.format(record)
+        assert desk.codes["held"] not in text and "page=1&q=***&x=1" in text
+
+    class Broken:
+        def redact(self, _text):
+            raise RuntimeError
+
+    assert desk.codes["held"] not in log_store._FileFormatter(config.LOG_FORMAT, Broken()).format(record)
+
+
 def test_confirmation_that_no_longer_applies_does_not_stop_a_backup(desk, monkeypatch):
     stopped = []
-    monkeypatch.setattr(pickup_admin, "_check", lambda *_args: None)  # 送出時還有效，驗證期間才改變
+    monkeypatch.setattr(pickup_admin, "_check", lambda *_args: None)  # 送出時還有效，之後任何時候才改變
     monkeypatch.setattr(storage_jobs, "stop_confirmed_backup", stopped.append)
     revision = desk.admin.get(f"{PICKUP}/status").json()["changed_files"][0]["revision"]
     for path, body in (("open", {"token": "older"}), ("intake", {"policy": "unlimited"}),
                        ("replacement", {"filename": desk.names["active"], "revision": revision, "same": True})):
         assert _confirm(desk.admin, path, **body).status_code == 409 and not stopped, path
+    with monkeypatch.context() as patched:  # 最後一刻才改變：真正執行時才發現
+        def changed(*_args):
+            raise pickup_access.ChangedError("x")
+
+        patched.setattr(pickup_access, "open_held", changed)
+        assert _confirm(desk.admin, "open", token=_shown()).status_code == 409 and not stopped
     assert _confirm(desk.admin, "open", token=_shown()).status_code == 200 and len(stopped) == 1
 
 

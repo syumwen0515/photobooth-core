@@ -4,7 +4,6 @@ import asyncio
 import functools
 import json
 import logging
-import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Cookie, File, Form, HTTPException, Request, UploadFile
@@ -117,16 +116,7 @@ def _composite_job(
             slot_positions[slot["slot_id"]] = position
     slots = [slot for group in groups for slot in group]
     jpeg = composite_service.encode_jpeg(composite_service.compose(template, slots, photos, slot_positions))
-    ts = int(time.time() * 1000)
-    suffix = 0
-    while True:
-        name = f"{ts}_selfie{f'_{suffix}' if suffix else ''}.jpg"
-        try:
-            with open(config.INCOMING_DIR / name, "xb") as f:
-                f.write(jpeg)
-            return name
-        except FileExistsError:
-            suffix += 1
+    return photo_library.save_new_photo("selfie.jpg", jpeg)
 
 
 @router.post(f"{config.API_CUSTOMER_PREFIX}/composite", tags=["Selfie"], summary="客戶端：自拍合成")
