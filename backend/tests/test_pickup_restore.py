@@ -11,7 +11,7 @@ from app import (
     restore_flow, thumbnails,
 )
 from app.routes import reset
-from pickup_helpers import Crash, name_of, shop, writes  # noqa: F401 — fixture 由 pytest 依名稱取用
+from pickup_helpers import Crash, Snapshot, name_of, shop, writes  # noqa: F401 — fixture 由 pytest 依名稱取用
 
 A, B, C, D = (name_of(index) for index in range(4))
 
@@ -187,16 +187,13 @@ def test_first_start_after_a_restore_interrupted_at_every_write(host, writes):  
     pickup_codes.forget_codes([B], pickup_access.REPLACED)
     later = host.take(D)
     backup.restore_backup(host.archive, config.STORAGE_DIR)
-    for name in ("storage", "private"):
-        shutil.copytree(host.root / name, host.root / "saved" / name)
+    before = Snapshot(host)
     writes.start()
     host.restart()
     points = [(index, when) for index in range(1, len(writes.log) + 1) for when in ("before", "after")]
     assert writes.log[:3] == ["pickup-ledger.json", "pickup_access.json", "pickup-guard.json"]
     for point in points:
-        for name in ("storage", "private"):
-            shutil.rmtree(host.root / name)
-            shutil.copytree(host.root / "saved" / name, host.root / name)
+        before.restore()
         writes.start(point)
         with pytest.raises(Crash):
             host.restart()

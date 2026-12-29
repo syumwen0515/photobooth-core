@@ -1,6 +1,7 @@
 """取件授權測試共用：獨立的 storage 與受保護資料夾、模擬重新啟動，以及在每一個寫入點中斷。"""
 import json
 import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -132,6 +133,26 @@ def shop(tmp_path, monkeypatch):
     yield shop
     shop.forget_memory()
     site_settings.clear_cache()
+
+
+class Snapshot:
+    """還原到操作之前的磁碟內容，讓每一個中斷點都從同樣的狀態開始。"""
+
+    def __init__(self, shop: Shop) -> None:
+        self.shop, self.saved = shop, shop.root / "saved"
+        for name in ("storage", "private"):
+            if (shop.root / name).exists():
+                shutil.copytree(shop.root / name, self.saved / name)
+
+    def restore(self) -> None:
+        for name in ("storage", "private"):
+            shutil.rmtree(self.shop.root / name, ignore_errors=True)
+        shutil.copytree(self.saved / "storage", self.shop.root / "storage")
+        if (self.saved / "private").exists():
+            private_dir.ensure()  # Windows 的 copytree 不會帶著資料夾的權限，服務會拒絕使用
+            shutil.copytree(self.saved / "private", self.shop.private, copy_function=shutil.copyfile, dirs_exist_ok=True)
+            for path in self.shop.private.iterdir():
+                path.chmod(0o600)
 
 
 class Writes:

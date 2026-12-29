@@ -12,7 +12,7 @@ import pytest
 from app import (
     config, persistence, photo_library, pickup_access, pickup_codes, pickup_data, pickup_recovery, pickup_records, private_dir,
 )
-from pickup_helpers import Crash, name_of, shop, writes  # noqa: F401 — fixture 由 pytest 依名稱取用
+from pickup_helpers import Crash, Snapshot, name_of, shop, writes  # noqa: F401 — fixture 由 pytest 依名稱取用
 
 ACCESS, CODES = "pickup_access.json", "photo_codes.json"
 GUARD, LEDGER = "pickup-guard.json", "pickup-ledger.json"
@@ -34,22 +34,6 @@ def _crash_points(shop, writes, operation):  # noqa: F811
     writes.start()
     operation()
     return [(index, when) for index in range(1, len(writes.log) + 1) for when in ("before", "after")], list(writes.log)
-
-
-class Snapshot:
-    """還原到操作之前的磁碟內容，讓每一個中斷點都從同樣的狀態開始。"""
-
-    def __init__(self, shop) -> None:  # noqa: F811
-        self.shop = shop
-        for name in ("storage", "private"):
-            if (shop.root / name).exists():
-                shutil.copytree(shop.root / name, shop.root / "saved" / name)
-
-    def restore(self) -> None:
-        for name in ("storage", "private"):
-            shutil.rmtree(self.shop.root / name, ignore_errors=True)
-            if (self.shop.root / "saved" / name).exists():
-                shutil.copytree(self.shop.root / "saved" / name, self.shop.root / name)
 
 
 def _interrupted_everywhere(shop, writes, operation, check):  # noqa: F811
