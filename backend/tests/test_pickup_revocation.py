@@ -1144,6 +1144,114 @@ def test_unsaved_revocation_is_an_error_not_a_success(desk, monkeypatch):
     assert not desk.admin.get(f"{PICKUP}/status").json()["unsaved"]
 
 
+def _last_audit(client, *codes):
+    """最後一筆操作紀錄的 (狀態碼, 結果)，並確認紀錄裡沒有取件碼。"""
+    text = client.get("/api/admin/audit-log").text
+    assert not [code for code in codes if code and code in text]
+    entry = json.loads(text)["entries"][0]
+    return entry["status"], entry["detail"].get("outcome")
+
+
+@pytest.mark.parametrize("broken, status, outcome", [
+    ((), 200, "completed"), (("pickup_access.json",), 500, "failed"), ((GUARD,), 500, "failed"), (("sync",), 500, "failed"),
+    (("sync", "pickup_access.json"), 500, "failed"), (("sync", "pickup_access.json", GUARD), 500, "unconfirmed"),
+])
+def test_every_reissue_result_is_told_apart(desk, writes, monkeypatch, broken, status, outcome):  # noqa: F811
+    """正常、授權檔或確認紀錄寫不進去、已替換但同步失敗、寫回也失敗：任何時候最多一個有效的碼，重送與重新啟動不會多發。"""
+    client, name = desk.admin, desk.names["active"]
+    grant(client.cookies["pb_session"], step_up.REISSUE)
+    seen, old, real, failed = _version(name), desk.codes["active"], private_dir.replace_file, []
+
+    def replaced_then_failed(file, content, label):
+        real(file, content, label)
+        if file == GUARD and "sync" in broken and not failed:
+            failed.append(file)
+            writes.broken = set(broken) - {"sync"}
+            raise private_dir.PrivateDirError("同步失敗")
+
+    if "sync" not in broken:
+        writes.broken = set(broken)
+    with monkeypatch.context() as patched:
+        patched.setattr(private_dir, "replace_file", replaced_then_failed)
+        answer = _send(client, "reissue", name, version=seen)
+        assert answer.status_code == status and len(_usable_codes(desk, name)) == (status == 200) and not desk.usable(old)
+        assert _last_audit(client, old, answer.json().get("code")) == (status, outcome)
+        shown = client.get(f"{PICKUP}/status").json()
+        assert shown["unconfirmed"] is (outcome == "unconfirmed")
+        again = _send(client, "reissue", name, version=seen)  # 沒有收到回應或失敗後，原本的要求再送一次
+    if status == 200:
+        assert again.json() == answer.json()
+    else:
+        assert again.status_code == 409 and not _usable_codes(desk, name)
+        assert "重新啟動" in answer.json()["detail"] or outcome != "unconfirmed"
+        writes.broken = set()
+        assert pickup_access.retry_save() and not client.get(f"{PICKUP}/status").json()["unconfirmed"]
+    usable = _usable_codes(desk, name)
+    desk.restart()
+    assert _usable_codes(desk, name) == usable and not desk.usable(old)
+    new = _send(client, "reissue", name, _proof(client)).json()["code"]
+    desk.restart()
+    assert _usable_codes(desk, name) == {new}
+
+
+def test_unconfirmed_reissue_is_settled_by_a_restart_too(desk, writes, monkeypatch):  # noqa: F811
+    """結果不明時服務就重新啟動：以磁碟為準，卡片看得到唯一有效的碼；原本的要求重送只會取得同一個碼。"""
+    client, name = desk.admin, desk.names["active"]
+    grant(client.cookies["pb_session"], step_up.REISSUE)
+    seen, real, failed = _version(name), private_dir.replace_file, []
+
+    def replaced_then_failed(file, content, label):
+        real(file, content, label)
+        if file == GUARD and not failed:
+            failed.append(file)
+            writes.broken = {GUARD, "pickup_access.json"}
+            raise private_dir.PrivateDirError("同步失敗")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(private_dir, "replace_file", replaced_then_failed)
+        assert _send(client, "reissue", name, version=seen).status_code == 500
+    writes.broken = set()
+    desk.restart()
+    code = pickup_access.photo_state(name)["code"]
+    assert _usable_codes(desk, name) == {code} and not desk.usable(desk.codes["active"])
+    assert not client.get(f"{PICKUP}/status").json()["unconfirmed"]
+    assert _send(client, "reissue", name, version=seen).json()["code"] == code and _usable_codes(desk, name) == {code}
+
+
+def test_unconfirmed_notice_does_not_outlive_a_reset(used, writes, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(pickup_access, "_unsaved", True)
+    monkeypatch.setattr(pickup_access, "_unconfirmed", True)
+    assert pickup_access.status()["unconfirmed"]
+    pickup_access.clear()
+    monkeypatch.setattr(pickup_access, "_unsaved", True)  # 之後另一筆單純沒有保存的停用
+    assert pickup_access.status()["unsaved"] and not pickup_access.status()["unconfirmed"]
+
+
+@pytest.mark.parametrize("put_back", [True, False])
+def test_unconfirmed_opening_is_undone_or_reported(used, writes, monkeypatch, put_back):  # noqa: F811
+    data = pickup_access._data.copy()
+    data.hold(data.current(A)[1], "restored")
+    pickup_access._save_tighter(data, [], [A])
+    real, failed = private_dir.replace_file, []
+
+    def replaced_then_failed(file, content, label):
+        real(file, content, label)
+        if file == GUARD and not failed:
+            failed.append(file)
+            writes.broken = {"pickup_access.json"} | (set() if put_back else {GUARD})
+            raise private_dir.PrivateDirError("同步失敗")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(private_dir, "replace_file", replaced_then_failed)
+        with pytest.raises(OSError, match="沒有開放任何取件"):
+            open_shown()
+    assert not used.usable(used.codes[A]) and pickup_access.status()["unconfirmed"] is not put_back
+    writes.broken = set()
+    assert pickup_access.retry_save() and not pickup_access.status()["unconfirmed"]
+    used.restart()
+    assert not used.usable(used.codes[A]) and open_shown() == 1 and used.usable(used.codes[A])
+
+
 def test_every_entrance_refuses_the_old_code_and_accepts_the_new_one(desk):
     client, name, old = desk.admin, desk.names["active"], desk.codes["active"]
     grant(client.cookies["pb_session"], step_up.REISSUE)

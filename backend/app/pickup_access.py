@@ -24,7 +24,7 @@ from collections import Counter
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Dict, Iterable, List, NamedTuple, Optional, Set, Tuple
 
-from app import auth, config, file_times, persistence, pickup_data, pickup_records, pickup_recovery, private_dir, thumbnails
+from app import auth, config, file_times, gallery_restore, persistence, pickup_data, pickup_records, pickup_recovery, private_dir, thumbnails
 from app.pickup_data import Data
 from app.pickup_records import Entry, Guard, Ledger
 
@@ -47,6 +47,10 @@ class ChangedError(RuntimeError):
 
 class NotSavedError(OSError):
     """已經停用，但寫不進磁碟；重新啟動後可能恢復。"""
+
+
+class NotConfirmedError(NotSavedError):
+    """寫入和復原都失敗：磁碟上的結果不明，不可當成成功，也不可說成沒有執行。"""
 
 
 class Revoked(NamedTuple):
@@ -77,6 +81,7 @@ _problem: Optional[str] = None  # 讀不到授權資料的原因；有值時不�
 _checked_at: Dict[str, float] = {}  # photo_id → 上次因為有人取件而核對內容的時間
 _unrecorded: List[Entry] = []   # 歷史碼紀錄已滿之後刪除的照片的碼：只在這次執行期間記得，不再發給別的照片
 _unsaved = False                # 收緊的變更還沒寫進磁碟
+_unconfirmed = False             # 其中包含結果不明的補發或開放
 _private_dir_lost = False
 _change_time: Optional[bool] = None  # 照片資料夾的改變時間能不能用；None 是還沒檢查或無法檢查
 # pickup_codes 登記：(移除的檔名, 新增的 檔名 → 取件碼)，更新查表並寫 photo_codes.json
@@ -157,7 +162,8 @@ def known_files() -> Set[str]:
 
 def code_used(code: str) -> bool:
     """正在使用，或以前發過：不能再發給別的照片。"""
-    return code in _data.by_code or _ledger.find(code) is not None or _ledger.fingerprint(code) in {entry[0] for entry in _data.to_record + _unrecorded}
+    return code in _data.by_code or _ledger.find(code) is not None or _ledger.fingerprint(code) in {entry[0] for entry in _data.to_record + _unrecorded} \
+        or pickup_records.find_elsewhere(_data.other_records, code) is not None
 
 
 def history_complete() -> bool:
@@ -187,7 +193,9 @@ def _write_access(data: Data) -> None:
 
 def _write_guard(data: Data, state: str = pickup_records.COMPLETE) -> None:
     global _guard
-    guard = Guard(state, data.store_id, data.restrictions, data.openings, len(_ledger.entries), data.intake)
+    # 待補記的也算：授權檔之後遺失時，看得出歷史紀錄少了
+    history = _ledger.count() + len(data.to_record) + pickup_records.count_others(data.other_records)
+    guard = Guard(state, data.store_id, data.restrictions, data.openings, history, data.intake)
     if guard != _guard:
         pickup_records.write_guard(guard)
         _guard = guard
@@ -216,8 +224,10 @@ def _write_ledger(data: Data, entries: List[Entry]) -> None:
     """連同之前沒能寫入的一起寫；data.to_record 在下次寫授權檔時才從磁碟移除，重複記入的結果相同。"""
     global _ledger
     ledger = (_ledger if history_complete() else _ledger.as_incomplete()).with_entries(data.to_record + entries)
+    if data.other_records:
+        ledger = ledger.with_others(data.other_records)
     pickup_records.write_ledger(ledger)
-    _ledger, data.to_record = ledger, []
+    _ledger, data.to_record, data.other_records = ledger, [], {}
 
 
 def _record_history(data: Data, entries: List[Entry]) -> None:
@@ -226,7 +236,7 @@ def _record_history(data: Data, entries: List[Entry]) -> None:
     呼叫的人接著寫入授權檔；授權檔也寫不進去時才是沒有保存。
     """
     global _ledger, _unrecorded
-    if not entries:
+    if not entries and not data.other_records:
         return
     try:
         try:
@@ -259,6 +269,13 @@ def _save_tighter(data: Data, entries: List[Entry], removed: Iterable[str]) -> N
         raise NotSavedError(f"已經停用取件，但無法保存（{getattr(exc, 'strerror', None) or exc}）；系統會自動再試，保存之前重新啟動可能恢復") from exc
     finally:
         _project_or_warn(removed, {})
+
+
+def _not_confirmed(message: str) -> NotConfirmedError:
+    """磁碟上的結果不明：記憶體維持停用或暫停，並由 retry_save() 繼續寫回，直到確定沒有完成。"""
+    global _unsaved, _unconfirmed
+    _unsaved = _unconfirmed = True
+    return NotConfirmedError(message)
 
 
 def _put_back_guard() -> bool:
@@ -302,7 +319,7 @@ def _save_looser(data: Data, opened: List[str], reopened: List[Entry], undo: Opt
             _write_access(back)
         except OSError as failed:
             if not not_opened:
-                raise OSError(f"沒有開放任何取件，但磁碟上的結果無法確認（{failed.strerror or failed}）；重新啟動後可能變成開放。請排除磁碟問題後再試一次") from exc
+                raise _not_confirmed(f"沒有開放任何取件，但磁碟上的結果無法確認（{failed.strerror or failed}）；重新啟動後可能變成開放。系統會自動寫回，請先排除磁碟問題，不要重新啟動服務") from exc
             logger.error("✗ 開放取件失敗，而且無法寫回原本的授權資料；確認紀錄沒有更新，重新啟動後仍是暫停")
         raise OSError(f"無法保存，沒有開放任何取件（{getattr(exc, 'strerror', None) or exc}）") from exc
     _data = data
@@ -323,7 +340,7 @@ def _save_reissued(before: Data, ended: Data, data: Data, entries: List[Entry], 
     not_issued = True  # 確認紀錄寫入失敗時，檔案可能已經換成新的，新碼就算數了
     try:
         _record_history(data, entries)
-        ended.history_gap, ended.to_record = data.history_gap, data.to_record
+        ended.history_gap, ended.to_record, ended.other_records = data.history_gap, data.to_record, data.other_records
         _write_access(data)
         not_issued = False
         _write_guard(data)
@@ -337,8 +354,8 @@ def _save_reissued(before: Data, ended: Data, data: Data, entries: List[Entry], 
         except (OSError, private_dir.PrivateDirError):
             _unsaved = True
             if not not_issued:
-                raise NotSavedError(f"無法確認補發的結果（{reason}）。新的取件碼沒有交出，但重新啟動後可能出現在照片卡片上；"
-                                    "系統會自動再試，請排除磁碟問題後重新整理，以卡片上的狀態為準") from exc
+                raise _not_confirmed(f"無法確認補發的結果（{reason}）。新的取件碼沒有交出，但重新啟動後可能出現在照片卡片上；"
+                                    "系統會自動寫回，請先排除磁碟問題，不要重新啟動服務；之後重新整理，以卡片上的狀態為準") from exc
             raise NotSavedError(f"沒有補發新的取件碼。原本的取件碼已經停用，但無法保存（{reason}）；系統會自動再試，保存之前重新啟動可能恢復") from exc
         finally:
             _project_or_warn([filename], {})
@@ -357,7 +374,7 @@ def _project_or_warn(removed: Iterable[str], added: Dict[str, str]) -> None:
 
 def retry_save() -> bool:
     """停用沒有保存成功時再試一次；回傳是否已經全部保存。"""
-    global _unsaved
+    global _unsaved, _unconfirmed
     with _lock:
         if _unsaved and _problem is None:
             try:
@@ -366,10 +383,10 @@ def retry_save() -> bool:
             except (OSError, private_dir.PrivateDirError) as exc:
                 logger.error("✗ 取件授權仍然無法保存：%s", exc)
                 return False
-            _unsaved = False
+            _unsaved = _unconfirmed = False
             _project_or_warn([], {})
             logger.warning("✓ 先前沒有保存的取件授權已經保存")
-        if not _unsaved and _problem is None and _data.to_record and not _ledger.full():
+        if not _unsaved and _problem is None and (_data.to_record or _data.other_records) and not _ledger.full():
             _retry_history()
         return not _unsaved
 
@@ -475,14 +492,14 @@ def end(filenames: Iterable[str], reason: str = DELETED) -> None:
 
 def clear() -> None:
     """所有照片都已刪除（系統重置、清除上一場活動）：取件碼記入歷史，授權檔移除，收件政策回到不限期限。"""
-    global _data, _ledger, _unrecorded, _unsaved
+    global _data, _ledger, _unrecorded, _unsaved, _unconfirmed
     with _lock:
         if _problem is not None:
             raise OSError(_problem)
         entries = [_ledger.entry(code, pickup_records.DELETED, _data.grants[grant_id]["photo_id"]) for code, grant_id in _data.by_code.items()]
         for grant_id, grant in _data.grants.items():
             entries += _ledger.grant_entries(grant["photo_id"], {grant_id: grant})
-        ledger = _ledger.with_entries(_data.to_record + entries)
+        ledger = _ledger.with_entries(_data.to_record + entries).with_others(_data.other_records)
         ledger.complete = history_complete()  # 沒記到的碼只註明在授權檔裡，授權檔移除之前要留下來
         data = Data(_data.store_id, dict(pickup_data.UNLIMITED_POLICY))
         data.restrictions, data.openings = _data.restrictions + 1, _data.openings
@@ -492,18 +509,20 @@ def clear() -> None:
             except pickup_records.LedgerFullError as exc:  # 舊紀錄全部留著，只註明不完整；之後改發 8 碼
                 logger.error("✗ %d 個取件碼沒能記入歷史紀錄：%s", len(entries), exc)
                 data.to_record = [entry for entry in _data.to_record + entries if entry[1] in pickup_records.PERMANENT]
-                data.history_gap = bool(data.to_record)
+                data.other_records = _data.other_records
+                data.history_gap = bool(data.to_record or data.other_records)
                 _unrecorded = _unrecorded + entries
                 ledger = _ledger.as_incomplete()
                 pickup_records.write_ledger(ledger)
             _ledger = ledger
-            if data.to_record:  # 已停用的碼只剩授權檔記得：留著授權檔，裡面沒有照片
+            waiting = bool(data.to_record or data.other_records)
+            if waiting:  # 已停用的碼只剩授權檔記得：留著授權檔，裡面沒有照片
                 _write_access(data)
-            _write_guard(data, pickup_records.COMPLETE if data.to_record else pickup_records.EMPTY)  # 之後才移除授權檔，中斷時不會被當成遺失
+            _write_guard(data, pickup_records.COMPLETE if waiting else pickup_records.EMPTY)  # 之後才移除授權檔，中斷時不會被當成遺失
         except private_dir.PrivateDirError as exc:
             raise OSError(f"取件碼無法記入歷史紀錄：{exc}") from exc
-        names, _data, _unsaved = list(_data.by_file), data, False
-        if not data.to_record:
+        names, _data, _unsaved, _unconfirmed = list(_data.by_file), data, False, False
+        if not waiting:
             config.PICKUP_ACCESS_FILE.unlink(missing_ok=True)
         _project(names, {})
 
@@ -883,7 +902,8 @@ def _open(data: Data, grant_ids: List[str]) -> int:
     for grant_id in grant_ids:
         grant = data.grants[grant_id]
         known = _ledger.find(grant["code"])
-        if known and known[0] in pickup_records.PERMANENT or _ledger.fingerprint(grant["code"]) in waiting:
+        if known and known[0] in pickup_records.PERMANENT or _ledger.fingerprint(grant["code"]) in waiting \
+                or pickup_records.find_elsewhere(data.other_records, grant["code"]):
             raise ChangedError("有取件碼在歷史紀錄裡已經停用，沒有開放任何取件。請重新啟動服務，讓系統重新核對")
         if known and known[0] == pickup_records.DELETED:
             reopened.append(_ledger.entry(grant["code"], pickup_records.REOPENED, grant["photo_id"], data.photos[grant["photo_id"]]["sha256"]))
@@ -990,6 +1010,7 @@ def status() -> Dict[str, Any]:
     return {
         "problem": _problem,
         "unsaved": _unsaved,
+        "unconfirmed": _unsaved and _unconfirmed,
         "intake": "unknown" if "session_id" not in (data.intake or {}) else data.intake["session_id"],
         "held": len(held),
         "openable": len(openable),
@@ -1011,7 +1032,7 @@ def status() -> Dict[str, Any]:
         "unhashed": sum(1 for photo in data.photos.values() if photo["sha256"] is None),
         "history_complete": history_complete(),
         "history_ratio": round(ledger.used_ratio(), 3),
-        "history_count": len(ledger.entries),
+        "history_count": ledger.count(),
         "history_full": ledger.full(),
         "history_warning": ledger.used_ratio() >= config.PICKUP_LEDGER_WARN_RATIO,
     }
@@ -1131,7 +1152,7 @@ READ_ERRORS = (OSError, private_dir.PrivateDirError, pickup_records.NewerFormatE
 
 def load() -> Optional[Dict[str, str]]:
     """啟動與還原後載入；回傳 photo_codes.json 目前的內容，不存在、損壞或由舊版寫入時是 None。沒有授權紀錄而取件碼檔案損壞時拋出 CodesDamagedError。"""
-    global _data, _guard, _ledger, _unrecorded, _problem, _unsaved
+    global _data, _guard, _ledger, _unrecorded, _problem, _unsaved, _unconfirmed
     with _lock:
         try:
             files = read_files(config.PICKUP_ACCESS_FILE, config.PHOTO_CODES_FILE)
@@ -1140,7 +1161,7 @@ def load() -> Optional[Dict[str, str]]:
             logger.critical("✗ 取件授權資料讀不到，全部暫停取件；照片照常收件與保存。修正後請重新啟動服務：%s", _problem)
             return None
         result = pickup_recovery.resolve(files, _file_info)
-        _problem, _unsaved, _unrecorded = None, False, []
+        _problem, _unsaved, _unconfirmed, _unrecorded = None, False, False, []
         _data, _guard, _ledger = result.data, files.guard[1], result.ledger
         _data.to_record = list(result.entries)  # 寫入歷史紀錄之前任何一步失敗，都還留著
         for note in result.notes:
@@ -1162,7 +1183,8 @@ def _save_resolved(files: pickup_recovery.Files, result: pickup_recovery.Result)
     empty = not data.photos and data.upgrade is None and files.access[0] == pickup_recovery.MISSING and (result.first or guard_state == pickup_records.EMPTY)
     if result.first and not empty:
         _write_guard(data, pickup_records.MIGRATING)
-    if result.entries:
+    recording = bool(result.entries or data.other_records)
+    if recording:
         entries, data.to_record = data.to_record, []
         _record_history(data, entries)
     elif result.ledger is not files.ledger[1]:
@@ -1170,14 +1192,14 @@ def _save_resolved(files: pickup_recovery.Files, result: pickup_recovery.Result)
     if empty:
         _write_guard(data, pickup_records.EMPTY)  # 還沒有照片：不必建立授權檔
         return
-    if result.first or result.notes or result.entries or files.access[0] != pickup_recovery.OK:
+    if result.first or result.notes or recording or files.access[0] != pickup_recovery.OK:
         _write_access(data)
     _write_guard(data)
 
 
 # ── 還原備份 ─────────────────────────────────────────────────
 
-def _current_for_restore(storage_dir: Path, backup: Optional[Data]) -> Tuple[Optional[pickup_recovery.Result], Ledger]:
+def _current_for_restore(storage_dir: Path) -> Tuple[Optional[pickup_recovery.Result], Ledger]:
     """目前主機的授權與歷史紀錄；授權還沒有用過時是 None，備份裡的授權就全部暫停。
 
     讀不到時不能當成沒有：已停用的紀錄可能只在授權檔裡，還原會把它換掉。拋出 OSError，保留目前的資料。
@@ -1192,8 +1214,6 @@ def _current_for_restore(storage_dir: Path, backup: Optional[Data]) -> Tuple[Opt
         return None, files.ledger[1] or Ledger.new(complete=False)
     if not result.first:
         return result, result.ledger
-    if files.ledger[1] is None and backup and backup.to_record and backup.record_key:  # 沿用備份的金鑰，才認得出備份裡待補記的停用
-        return None, Ledger.from_key(backup.record_key)
     return None, result.ledger
 
 
@@ -1213,8 +1233,8 @@ def _verified_hashes(folder: Path, current: Optional[pickup_recovery.Result], si
     return hashes
 
 
-def prepare_restore(storage_dir: Path, restored_dir: Path, manifest: Dict[str, Any]) -> Callable[[], None]:
-    """還原時合併取件授權。這裡先做需要較久的內容比對，回傳的函式在替換資料之前（持有帳號鎖）寫入 restored_dir。
+def prepare_restore(storage_dir: Path, restored_dir: Path, manifest: Dict[str, Any]) -> Callable[[], List[str]]:
+    """還原時合併取件授權。這裡先做需要較久的內容比對，回傳的函式在替換資料之前（持有帳號鎖）寫入 restored_dir，並回傳給管理員的說明。
 
     後台與指令列還原都走這裡。結果和備份資料一起替換，不會只換到一半；受保護資料夾的紀錄在下次載入時跟上。
     """
@@ -1226,13 +1246,15 @@ def prepare_restore(storage_dir: Path, restored_dir: Path, manifest: Dict[str, A
     except pickup_records.NewerFormatError as exc:
         raise ValueError(f"備份裡的{exc}，沒有還原") from exc
     codes = _read_codes(restored_dir / config.PHOTO_CODES_FILE.name)[1]
-    current, ledger = _current_for_restore(storage_dir, backup)
-    if current is None and backup is None and not codes and not any(
-            Path(name).suffix.lower() in config.SUPPORTED_IMAGE_FORMATS for name in photos):
-        return lambda: None  # 兩邊都沒有取件資料
+    current, ledger = _current_for_restore(storage_dir)
+    images = {name for name in photos if Path(name).suffix.lower() in config.SUPPORTED_IMAGE_FORMATS}
+    if current is None and backup is None and not codes and not images:
+        return lambda: gallery_restore.merge(storage_dir, restored_dir, set(), set())  # 兩邊都沒有取件資料
     hashes = _verified_hashes(storage_dir / incoming, current, {name: size for name, (size, _) in photos.items()})
 
-    def write() -> None:
+    def write() -> List[str]:
+        same = {name for name, digest in hashes.items() if name in images and digest == photos[name][1]}
+        notices = gallery_restore.merge(storage_dir, restored_dir, images, same)
         merged = pickup_recovery.merge(current, backup, codes, photos, hashes, ledger)
         for photo_id, photo in merged.photos.items():  # 解壓縮的檔案已經核對過雜湊；之後再被換掉就看得出來
             info = _file_info(photo["file"], restored_dir / incoming)
@@ -1245,6 +1267,10 @@ def prepare_restore(storage_dir: Path, restored_dir: Path, manifest: Dict[str, A
         held = sum(1 for grant in merged.grants.values() if grant["state"] == pickup_data.HELD)
         if held:
             logger.warning("⚠ 還原後有 %d 張照片的取件先暫停，請由 admin 在後台「照片」頁確認後開放", held)
+            notices.append(f"取件：{held} 張照片無法確認授權是否仍然有效，已先暫停。請由 admin 在「照片」頁確認後開放")
+        if merged.history_gap or not ledger.complete:
+            notices.append("取件：歷史取件碼紀錄不完整。備份之後在其他主機停用或刪除過的取件碼，這台主機無從得知；開放取件之前請先核對")
+        return notices
 
     return write
 

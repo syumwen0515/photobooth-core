@@ -184,9 +184,10 @@ async def run_restore(pending, encryption_key: bytes, username: str, request: Op
         previous_access = _current_access_settings()
         previous_ngrok = (connection_settings.load_ngrok_domain(), connection_settings.load_ngrok_token())
         previous_cloudflare = connection_settings.cloudflare_settings()
+        notices: List[str] = []
         replacing = loop.run_in_executor(None, functools.partial(
             backup.restore_backup, pending.path, config.STORAGE_DIR,
-            encryption_key=encryption_key, require_encrypted=True, end_event_mode=tunnels.prepare_restore,
+            encryption_key=encryption_key, require_encrypted=True, end_event_mode=tunnels.prepare_restore, notices=notices,
         ))
         try:
             previous = await _finish_even_if_cancelled(replacing)
@@ -197,7 +198,7 @@ async def run_restore(pending, encryption_key: bytes, username: str, request: Op
         # 補齊舊備份缺少的帳號欄位：會等待帳號鎖，也可能需要計算密碼雜湊
         await _finish_even_if_cancelled(loop.run_in_executor(None, auth.init, config.ACCOUNTS_FILE))
         await _finish_even_if_cancelled(loop.run_in_executor(None, _reload_photos_after_restore))
-        result["warnings"] = _reload_state_after_restore()
+        result["warnings"] = notices + _reload_state_after_restore()
         storage_uncertain = False
         if problem := backup.journal_problem(config.STORAGE_DIR):
             result["warnings"].append(problem)

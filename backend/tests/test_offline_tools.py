@@ -203,6 +203,9 @@ def test_backup_can_be_restored_with_identical_content(used, encrypt):
     # 清除時取件碼已記入歷史：照片與取件碼都回來，但取件先暫停，等 admin 確認
     old_access, new_access = (json.loads(content.pop("pickup_access.json")) for content in (before, after))
     codes = json.loads(before.pop("photo_codes.json"))
+    # 清除之後無法確認照片目前是否允許公開，先從公開相簿隱藏；其他檔案都和備份時相同
+    assert "gallery_hidden.json" not in before and sorted(json.loads(after.pop("gallery_hidden.json"))) == sorted(
+        name.removeprefix("incoming/") for name in before if name.startswith("incoming/") and name.count("/") == 1)
     assert json.loads(after.pop("photo_codes.json")) == {} and after == before
     assert {new_access["photos"][grant["photo_id"]]["file"]: grant["code"] for grant in new_access["grants"].values()} == codes
     assert {grant["state"] for grant in old_access["grants"].values()} == {"active"}

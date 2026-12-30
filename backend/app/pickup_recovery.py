@@ -204,7 +204,9 @@ def _follow_codes(data: Data, codes: Dict[str, str], ledger: Ledger, file_info: 
 
 def _with_waiting(ledger: Ledger, data: Data) -> Ledger:
     """判斷時連同還沒補記的一起看。"""
-    return ledger.with_entries(data.to_record) if data.to_record else ledger
+    if data.to_record:
+        ledger = ledger.with_entries(data.to_record)
+    return ledger.with_others(data.other_records) if data.other_records else ledger
 
 
 def resolve(files: Files, file_info: FileInfo) -> Result:
@@ -216,7 +218,7 @@ def resolve(files: Files, file_info: FileInfo) -> Result:
     if ledger is None:
         ledger = Ledger.from_key(data.record_key) if data and data.to_record and data.record_key else Ledger.new(complete=False)
         notes.append("歷史取件碼紀錄遺失或損壞，已重新建立；不能保證記得所有用過的取件碼")
-    elif ledger.complete and (guard is None or len(ledger.entries) < guard.history):
+    elif ledger.complete and (guard is None or ledger.count() < guard.history):
         ledger = ledger.as_incomplete()  # 沒有確認紀錄時無從核對筆數，也可能是較早的副本
         notes.append("歷史取件碼紀錄比上次少或無法核對，不能保證記得所有用過的取件碼")
     if data is None and guard is not None and guard.state == pickup_records.EMPTY:
@@ -228,7 +230,7 @@ def resolve(files: Files, file_info: FileInfo) -> Result:
         return result._replace(notes=notes + result.notes)
     else:
         data = data.copy()
-        if data.upgrade and (files.ledger[1] is None or guard and len(ledger.entries) < guard.history):
+        if data.upgrade and (files.ledger[1] is None or guard and ledger.count() < guard.history):
             data.history_gap = True  # 等待確認期間的紀錄真的遺失過：之後確認了也不能說是完整的
         if data.history_gap and ledger.complete:  # 也寫在歷史紀錄本身，授權檔之後遺失時才看得出來
             ledger = ledger.as_incomplete()
@@ -283,9 +285,15 @@ def merge(current: Optional[Result], backup: Optional[Data], codes: Dict[str, st
     """
     now = current.data if current else None
     waiting = list(current.entries) if current else []
-    if backup and backup.record_key == ledger.encoded_key():
-        waiting += [entry for entry in backup.to_record if entry[1] in pickup_records.PERMANENT]
-    ledger = ledger.with_entries(waiting)  # 還沒能寫進歷史紀錄的也算數
+    others = now.other_records if now else {}
+    if backup:  # 備份裡待補記的停用：屬於別份歷史紀錄時換不成這裡的指紋，連同原本的金鑰一起留著
+        others = pickup_records.merge_others(others, backup.other_records)
+        if known := {entry[0]: list(entry[1:]) for entry in backup.to_record if entry[1] in pickup_records.PERMANENT and backup.record_key}:
+            others = pickup_records.merge_others(others, {backup.record_key: known})
+    own = ledger.encoded_key()
+    waiting += [(fingerprint, *entry) for fingerprint, entry in others.get(own, {}).items()]
+    others = {key: entries for key, entries in others.items() if key != own}
+    ledger = ledger.with_entries(waiting).with_others(others)  # 還沒能寫進歷史紀錄的也算數
     merged = Data(now.store_id if now else None, now.intake if now else None)
     merged.restrictions, merged.openings = (now.restrictions + 1, now.openings) if now else (1, 0)
     merged.hold_unrecorded = pickup_data.RESTORED  # 備份裡沒有取件碼的照片
@@ -339,7 +347,7 @@ def merge(current: Optional[Result], backup: Optional[Data], codes: Dict[str, st
         _keep_ended(merged, before, photo_id)
         merged.add(photo, grant, item.grant_id if item.grant_id not in merged.grants else None)
     merged.to_record = waiting + _codes_left_behind(now, merged, ledger, backup)
-    merged.record_key = ledger.encoded_key()
+    merged.record_key, merged.other_records = own, others
     return merged
 
 

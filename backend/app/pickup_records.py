@@ -34,6 +34,7 @@ _GRANT = "grant:"  # 歷史紀錄裡，授權識別碼的指紋和取件碼的�
 
 Policy = Optional[Dict[str, Any]]                      # {"session_id", "until"}；None 代表無法確認
 Entry = Tuple[str, str, Optional[str], Optional[str]]  # (取件碼指紋, 原因, photo_id, 照片的 SHA-256)
+Others = Dict[str, Dict[str, List[Optional[str]]]]     # 別份歷史紀錄的金鑰 → 它永久停用的指紋；指紋要用原本的金鑰才認得出來
 
 
 class DamagedError(ValueError):
@@ -101,11 +102,50 @@ def write_guard(guard: Guard) -> None:
     private_dir.replace_file(config.PICKUP_GUARD_FILE_NAME, guard.encode(), _GUARD_LABEL)
 
 
+def find_elsewhere(others: Others, text: str) -> Optional[List[Optional[str]]]:
+    for key, entries in others.items():
+        if known := entries.get(_fingerprint(base64.b64decode(key), text)):
+            return known
+    return None
+
+
+def merge_others(first: Others, second: Others) -> Others:
+    return {key: {**first.get(key, {}), **second.get(key, {})} for key in (*first, *second)}
+
+
+def count_others(others: Others) -> int:
+    return sum(map(len, others.values()))
+
+
+def check_others(value: Any) -> Others:
+    """格式不正確時拋出 ValueError。"""
+    if not isinstance(value, dict) or not all(
+            isinstance(entries, dict) and all(_valid_entry(entry) and entry[0] in PERMANENT for entry in entries.values())
+            for entries in value.values()):
+        raise ValueError("別份歷史紀錄的內容不正確")
+    for key in value:
+        _decode_key(key)
+    return value
+
+
+def _fingerprint(key: bytes, text: str) -> str:
+    return hmac.digest(key, text.encode("utf-8"), "sha256").hex()[:32]
+
+
+def _decode_key(encoded: str) -> bytes:
+    key = base64.b64decode(encoded, validate=True)
+    if len(key) != hashlib.sha256().digest_size:
+        raise ValueError("金鑰長度不正確")
+    return key
+
+
 class Ledger:
     """歷史碼紀錄。complete=False 代表曾經遺失，不能保證記得所有用過的取件碼。"""
 
-    def __init__(self, key: bytes, complete: bool, entries: Dict[str, List[Optional[str]]]) -> None:
+    def __init__(self, key: bytes, complete: bool, entries: Dict[str, List[Optional[str]]],
+                 others: Optional[Others] = None) -> None:
         self.key, self.complete, self.entries = key, complete, entries
+        self.others: Others = others or {}  # 由別台主機的備份得知、還不知道取件碼的永久停用
         self.size = 0  # 最近一次讀寫的位元組數
         self._text: Optional[str] = None  # entries 的 JSON（不含大括號）；紀錄只會增加，不必每刪一張照片就全部重新轉換
 
@@ -116,19 +156,22 @@ class Ledger:
     @classmethod
     def from_key(cls, encoded: str) -> "Ledger":
         """歷史紀錄不見或損壞時，用還沒補記的紀錄所屬的金鑰重建；換成新的金鑰就認不出那些指紋。格式錯誤時拋出 ValueError。"""
-        key = base64.b64decode(encoded, validate=True)
-        if len(key) != hashlib.sha256().digest_size:
-            raise ValueError("金鑰長度不正確")
-        return cls(key, False, {})
+        return cls(_decode_key(encoded), False, {})
 
     def encoded_key(self) -> str:
         return base64.b64encode(self.key).decode("ascii")
 
     def fingerprint(self, code: str) -> str:
-        return hmac.digest(self.key, code.encode("utf-8"), "sha256").hex()[:32]
+        return _fingerprint(self.key, code)
 
     def find(self, code: str) -> Optional[List[Optional[str]]]:
-        return self.entries.get(self.fingerprint(code))
+        known = self.entries.get(self.fingerprint(code))
+        if known and known[0] in PERMANENT or not self.others:
+            return known
+        return find_elsewhere(self.others, code) or known
+
+    def count(self) -> int:
+        return len(self.entries) + count_others(self.others)
 
     def entry(self, code: str, reason: str, photo_id: Optional[str] = None, sha256: Optional[str] = None) -> Entry:
         return self.fingerprint(code), reason, photo_id, sha256
@@ -148,14 +191,21 @@ class Ledger:
             if fingerprint not in entries or entries[fingerprint][0] not in PERMANENT:
                 changed |= fingerprint in self.entries
                 entries[fingerprint] = new[fingerprint] = [reason, photo_id, sha256]
-        ledger = Ledger(self.key, self.complete, entries)
+        ledger = Ledger(self.key, self.complete, entries, self.others)
         ledger.size = self.size  # 寫入成功才會更新
         if self._text is not None and not changed:
             ledger._text = ", ".join(filter(None, (self._text, encode_records(new)[1:-1])))
         return ledger
 
+    def with_others(self, others: Others) -> "Ledger":
+        """加入別份歷史紀錄的永久停用；金鑰和這一份相同的直接併入。"""
+        own = others.get(self.encoded_key(), {})
+        ledger = self.with_entries((fingerprint, *entry) for fingerprint, entry in own.items()) if own else self.with_entries(())
+        ledger.others = merge_others(self.others, {key: entries for key, entries in others.items() if key != self.encoded_key()})
+        return ledger
+
     def encode(self) -> bytes:
-        head = json.dumps({"format": config.PICKUP_FORMAT_VERSION, "key": self.encoded_key()})
+        head = json.dumps({"format": config.PICKUP_FORMAT_VERSION, "key": self.encoded_key(), **({"others": self.others} if self.others else {})})
         complete = "true " if self.complete else "false"  # 長度相同：剛好寫滿時，仍然能註明不完整
         if self._text is None:
             self._text = encode_records(self.entries)[1:-1]
@@ -163,11 +213,11 @@ class Ledger:
 
     def as_incomplete(self) -> "Ledger":
         """舊紀錄都留著，只註明不能保證記得所有用過的取件碼。之後不會自己變回完整。"""
-        return Ledger(self.key, False, self.entries)
+        return Ledger(self.key, False, self.entries, self.others)
 
     def as_complete(self) -> "Ledger":
         """只用在 admin 確認是第一次升級：之前沒有這份紀錄，不是遺失。"""
-        return Ledger(self.key, True, self.entries)
+        return Ledger(self.key, True, self.entries, self.others)
 
     def full(self) -> bool:
         return self.size + config.PICKUP_LEDGER_ENTRY_BYTES > config.PICKUP_LEDGER_MAX_BYTES
@@ -200,7 +250,7 @@ def read_ledger() -> Optional[Ledger]:
         if len(key) != hashlib.sha256().digest_size or type(data["complete"]) is not bool \
                 or not isinstance(entries, dict) or not all(map(_valid_entry, entries.values())):
             raise ValueError("內容不正確")
-        ledger = Ledger(key, data["complete"], entries)
+        ledger = Ledger(key, data["complete"], entries, check_others(data.get("others", {})))
         ledger.size = len(raw)
         return ledger
     except (ValueError, KeyError, TypeError, binascii.Error, RecursionError) as exc:

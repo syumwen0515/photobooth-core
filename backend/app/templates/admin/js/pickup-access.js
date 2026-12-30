@@ -23,7 +23,8 @@
         if (!status) return [];
         if (status.problem) return [[t('pickup.problem'), true]];
         const rows = [];
-        if (status.unsaved) rows.push([t('pickup.unsaved'), true]);
+        if (status.unconfirmed) rows.push([t('pickup.unconfirmed'), true]);
+        else if (status.unsaved) rows.push([t('pickup.unsaved'), true]);
         if (status.upgrade) rows.push([t('pickup.upgrade', status.upgrade.count), true, 'upgrade']);
         if (status.intake === 'unknown') rows.push([t('pickup.intake'), true, 'intake']);
         if (status.held > (status.upgrade ? status.reasons.upgrade || 0 : 0)) rows.push([t('pickup.held', status.held, _pickupReasons(status)), true, status.openable ? 'open' : null]);

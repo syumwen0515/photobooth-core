@@ -59,9 +59,11 @@ async def _confirmed(request: Request, permit: auth.Permit, change: Callable[...
     except pickup_access.ChangedError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except OSError as exc:
+        app_state.audit_note(outcome="unconfirmed" if isinstance(exc, pickup_access.NotConfirmedError) else "failed")
         # 舊的取件碼可能已經停用：其他人的畫面也要更新
         await realtime.manager.broadcast({"type": config.WS_MESSAGE_TYPE_PICKUP_CHANGED})
         raise HTTPException(status_code=500, detail=errors.public_error(exc)) from exc
+    app_state.audit_note(outcome="completed")
     await realtime.manager.broadcast({"type": config.WS_MESSAGE_TYPE_PICKUP_CHANGED})
     return result
 
@@ -107,6 +109,7 @@ async def _revoke(request: Request, permit: auth.Permit, photos: Iterable[schema
     app_state.audit_note(count=result.revoked, already=result.already, saved=result.problem is None,
                          gallery_hidden="failed" if gallery["gallery_error"] else gallery["gallery_hidden"])
     if result.problem:
+        app_state.audit_note(outcome="not-saved")  # 已經停用，還沒寫進磁碟
         raise HTTPException(status_code=500, detail="；".join(filter(None, (result.problem, gallery["gallery_error"]))))
     return {"revoked": result.revoked, "already": result.already, **gallery}
 

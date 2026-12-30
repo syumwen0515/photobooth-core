@@ -354,11 +354,13 @@ def restore_backup(
     encryption_key: Optional[bytes] = None,
     require_encrypted: bool = False,
     end_event_mode: Callable[[], None] = event_mode.drop_from_record,
+    notices: list[str] | None = None,
 ) -> Path | None:
     """驗證並還原備份；加密備份會先完整解密驗證，任何修改都會在替換 storage 前被拒絕。
 
     require_encrypted：後台還原使用。只接受加密備份，也不接受系統參數不能採用的備份（見 _check_restored_settings）。
     end_event_mode：替換資料之前結束對外通道的活動模式，不能確定時拋出 PrivateDirError；服務執行中要用 tunnels 的。
+    notices：加入還原後要告訴管理員的事（取件與公開相簿怎麼處理）。
     """
     storage_dir = storage_dir.resolve()
     archive_path = archive_path.resolve()
@@ -370,7 +372,7 @@ def restore_backup(
     if not is_encrypted_file(archive_path):
         if require_encrypted:
             raise ValueError("只接受由後台或 --encrypt 建立的加密備份（.pbbak）")
-        return _restore_archive(archive_path, storage_dir, end_event_mode)
+        return _restore_archive(archive_path, storage_dir, end_event_mode, notices=notices)
     if encryption_key is None:
         raise BackupKeyError("這是加密備份，需要提供建立備份時一起產生的金鑰檔")
     if problem := restore_location_problem(storage_dir):
@@ -383,7 +385,7 @@ def restore_backup(
     decrypted = _make_work_dir(storage_dir) / f"{secrets.token_hex(8)}.zip"
     try:
         decrypt_file(archive_path, decrypted, encryption_key)
-        return _restore_archive(decrypted, storage_dir, end_event_mode, refuse_invalid_settings=require_encrypted)
+        return _restore_archive(decrypted, storage_dir, end_event_mode, refuse_invalid_settings=require_encrypted, notices=notices)
     finally:
         _discard(decrypted)
 
@@ -832,6 +834,7 @@ def _forget_verified_settings(archive_files: Collection[str]) -> None:
 
 def _restore_archive(
     archive_path: Path, storage_dir: Path, end_event_mode: Callable[[], None], refuse_invalid_settings: bool = False,
+    notices: list[str] | None = None,
 ) -> Path | None:
     storage_dir.parent.mkdir(parents=True, exist_ok=True)
     if problem := restore_location_problem(storage_dir):
@@ -876,7 +879,9 @@ def _restore_archive(
                 if manifest.get("includes_sensitive") is False:
                     _keep_current_sensitive_files(storage_dir, temporary_dir, archive_files)
                 _merge_accounts(storage_dir / config.ACCOUNTS_FILE.name, temporary_dir / config.ACCOUNTS_FILE.name)
-                merge_pickup_access()
+                found = merge_pickup_access()
+                if notices is not None:
+                    notices += found
                 end_event_mode()
                 old_moved = _swap_with_journal(storage_dir, temporary_dir, previous_dir)
                 swapped = True
@@ -918,14 +923,14 @@ def _offline(role: str, service_stopped: bool, action: str) -> Iterator[None]:
         yield
 
 
-def _restore_from_cli(archive: Path, key_file: Optional[Path], service_stopped: bool) -> Path | None:
+def _restore_from_cli(archive: Path, key_file: Optional[Path], service_stopped: bool, notices: list[str]) -> Path | None:
     """後台還原由服務執行，不經過這裡。"""
     _refuse_reserved(STORAGE_DIR, archive, key_file)  # 要在清除上次的暫存之前
     key = load_key_file(key_file) if key_file else None
     with _offline(storage_lock.RESTORE, service_stopped, "還原"):
         if notice := recover_interrupted_restore(STORAGE_DIR):
             print(notice)
-        return restore_backup(archive, STORAGE_DIR, encryption_key=key)
+        return restore_backup(archive, STORAGE_DIR, encryption_key=key, notices=notices)
 
 
 def _create_from_cli(
@@ -1035,8 +1040,11 @@ def main() -> int:
             if key_path is not None:
                 print(f"金鑰檔: {key_path}（請與備份檔分開保存，遺失就無法還原這份備份）")
         else:
-            previous = _restore_from_cli(args.archive, args.key, args.service_stopped)
+            notices: list[str] = []
+            previous = _restore_from_cli(args.archive, args.key, args.service_stopped, notices)
             print("還原完成。")
+            for notice in notices:
+                print(f"注意：{notice}")
             if previous:
                 print(f"原 storage 已保留於: {previous}")
                 print("確認服務正常後，請自行安全移除這份舊資料。")
