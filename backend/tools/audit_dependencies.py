@@ -26,7 +26,7 @@ LOCK_FILES = ("requirements.lock.txt", "requirements-e2e.lock.txt")  # 後者包
 NPM_ADVISORIES_URL = "https://registry.npmjs.org/-/npm/v1/security/advisories/bulk"
 PYPI_URL = "https://pypi.org/pypi/{}/json"
 RUSTSEC_URL = "https://codeload.github.com/rustsec/advisory-db/tar.gz/refs/heads/main"  # rustsec.org 的資料來源
-RUST_PACKAGES = ("nh3",)
+RUST_PACKAGES = {"nh3": "ammonia"}  # Python 套件 → 元件清單裡一定要有的 Rust 套件
 RUST_PLATFORMS = ("win_amd64", "manylinux_2_17_x86_64")  # 支援的主機：Windows x64、Linux x86_64
 VENDOR_NAME = re.compile(r"^(?P<name>[a-z0-9-]+?)-(?P<version>\d+\.\d+\.\d+)(?:\.min)?\.js$")
 
@@ -195,12 +195,29 @@ def rust_components(package: str) -> Tuple[str, Set[Tuple[str, str]]]:
                 raise SystemExit(f"{item['filename']} 的雜湊不在鎖檔裡")
             with zipfile.ZipFile(io.BytesIO(content)) as wheel:
                 sboms = [name for name in wheel.namelist() if name.endswith(".cyclonedx.json")]
-                found = {(part["name"], part["version"]) for name in sboms for part in json.loads(wheel.read(name))["components"]
-                         if part.get("purl", "").startswith("pkg:cargo/")}
-            if not found:
-                raise SystemExit(f"{item['filename']} 沒有附 Rust 元件清單，無法確認")
+                parts = [part for name in sboms for part in json.loads(wheel.read(name))["components"]]
+            # 任何一個元件看不懂就停止，不可以略過後當成沒有問題
+            if unknown := [part.get("name") for part in parts if "components" in part
+                           or part.get("purl", "").split("?")[0] != f"pkg:cargo/{part['name']}@{part['version']}"]:
+                raise SystemExit(f"{item['filename']} 的元件清單有無法辨識的項目：{unknown}")
+            found = {(part["name"], part["version"]) for part in parts}
+            if RUST_PACKAGES[package] not in {name for name, _ in found}:
+                raise SystemExit(f"{item['filename']} 的元件清單沒有 {RUST_PACKAGES[package]}，無法確認")
             components |= found
     return version, components
+
+
+def _checked(advisory: dict) -> dict:
+    """公告的格式和預期不同時停止：例如 patched 變成單一字串時，逐字比對會誤判成安全。"""
+    info, versions = advisory["advisory"], advisory["versions"]
+    ranges = [versions.get("patched", []), versions.get("unaffected", [])]
+    if not (
+        all(isinstance(info[key], str) for key in ("id", "package"))
+        and all(isinstance(item, list) and all(isinstance(part, str) for part in item) for item in ranges)
+        and re.fullmatch(r"\d{4}-\d{2}-\d{2}", info.get("withdrawn", "2000-01-01"))
+    ):
+        raise ValueError(f"無法辨識 RustSec 公告的格式：{info['id']}")
+    return advisory
 
 
 def rust_advisories(crates: Iterable[str]) -> List[dict]:
@@ -213,7 +230,7 @@ def rust_advisories(crates: Iterable[str]) -> List[dict]:
             if len(parts) == 4 and parts[1] == "crates" and parts[3].startswith("RUSTSEC-") and member.isfile():
                 if parts[2] in wanted:
                     text = archive.extractfile(member).read().decode("utf-8")
-                    advisories.append(tomllib.loads(text.split("```toml", 1)[1].split("```", 1)[0]))
+                    advisories.append(_checked(tomllib.loads(text.split("```toml", 1)[1].split("```", 1)[0])))
     if not advisories:
         raise SystemExit("RustSec 的資料沒有任何相關公告，可能格式改變，無法確認")
     return [item for item in advisories if not item["advisory"].get("withdrawn")]
@@ -231,6 +248,8 @@ def matches(version: str, requirement: str) -> bool:
     for part in requirement.split(","):
         operator, wanted = re.fullmatch(r"\s*(>=|<=|>|<|=|\^)?\s*(\S+)\s*", part).groups()
         limit = _numbers(wanted)
+        if wanted.count(".") < 2 and (operator in (">", "<=", "=") or not any(limit)):
+            raise ValueError(f"省略部分版本號的範圍無法確認：{part}")  # 例如「> 4.2」不包含 4.2.5，補零比較會誤判
         if operator in (None, "^"):
             fixed = next((i for i, number in enumerate(limit) if number), 2)
             result = current >= limit and current[:fixed + 1] == limit[:fixed + 1]

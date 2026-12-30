@@ -190,6 +190,10 @@ def test_email_linkification_never_runs(monkeypatch, tmp_path):
 def test_nh3_is_only_used_for_announcements():
     """核准的用途只有系統公告；其他用法要先審查。"""
     assert package_uses.project_uses("nh3") == ["app/site_settings.py: import nh3", "app/site_settings.py: nh3.Cleaner"]
+    source = (BACKEND / "app" / "site_settings.py").read_text(encoding="utf-8")  # 同一個檔案裡也只有公告使用
+    assert source.count("nh3.") == 1 and source.count("_announcement_cleaner") == 2
+    others = [path.name for path in (BACKEND / "app").rglob("*.py") if "_announcement_cleaner" in path.read_text(encoding="utf-8")]
+    assert others == ["site_settings.py"]
 
 
 def test_bleach_is_gone():
@@ -253,6 +257,15 @@ def test_upgrade_keeps_a_package_that_something_else_needs(monkeypatch, capsys):
     calls = _environment(monkeypatch, _Distribution("bleach"), _Distribution("webencodings"), _Distribution("html5lib", ["six>=1.9", "webencodings"]))
     assert retired.main() == 0 and calls == [["bleach"]]
     assert "html5lib" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("requirement", ["bleach>=6", "Bleach[css]", "bleach; extra == 'html'"])
+def test_upgrade_is_not_done_while_something_needs_bleach(monkeypatch, capsys, requirement):
+    """bleach 還要留著時，不可以拆掉它需要的 webencodings，也不可以當成升級完成。"""
+    calls = _environment(monkeypatch, _Distribution("bleach", ["webencodings"]), _Distribution("webencodings"), _Distribution("other", [requirement]))
+    assert retired.main() == 1 and calls == []
+    output = capsys.readouterr()
+    assert "Kept bleach: still needed by other" in output.out and "Kept webencodings" in output.out and "bleach" in output.err
 
 
 def test_failed_removal_is_not_reported_as_done(monkeypatch):

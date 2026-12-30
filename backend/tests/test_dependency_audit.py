@@ -214,29 +214,34 @@ def test_conclusion_never_calls_an_exception_zero_vulnerabilities(monkeypatch, c
     ("4.2.5", ">= 4.2.7", False), ("4.2.7", ">= 4.2.7", True), ("4.10.0", ">= 4.2.7", True),
     ("4.1.11", ">= 4.1.11, < 4.2.0", True), ("4.2.5", ">= 4.1.11, < 4.2.0", False), ("4.1.10", ">= 4.1.11, < 4.2.0", False),
     ("0.3.4", "^0.3.1", True), ("0.4.0", "^0.3.1", False), ("1.9.0", "1.2", True), ("2.0.0", "^1.2", False), ("0.0.4", "^0.0.3", False),
-    ("1.0.0", "= 1.0.0", True), ("1.0.0", "> 1.0.0", False), ("1.0.0", "<= 1", True),
+    ("1.0.0", "= 1.0.0", True), ("1.0.0", "> 1.0.0", False), ("1.0.0", "<= 1.0.0", True), ("4.2.5", "< 5", True), ("4.2.5", ">= 4.3", False),
 ])
 def test_rust_version_ranges(version, requirement, expected):
     assert audit.matches(version, requirement) is expected
 
 
-@pytest.mark.parametrize("version, requirement", [("4.2.7-rc.1", ">= 4.2.7"), ("4.2.5", "~> 4.2"), ("4.2.5", "*"), ("4.2.5", "")])
+@pytest.mark.parametrize("version, requirement", [("4.2.7-rc.1", ">= 4.2.7"), ("4.2.5", "~> 4.2"), ("4.2.5", "*"), ("4.2.5", ""),
+    # 省略部分版本號：補零比較會把 4.2.5 誤判成符合「> 4.2」
+    ("4.2.5", "> 4.2"), ("4.9.0", "> 4"), ("4.2.5", "<= 4.2"), ("4.2.5", "= 4.2"), ("0.0.5", "0.0"),
+])
 def test_unreadable_rust_range_is_not_a_pass(version, requirement):
     with pytest.raises((ValueError, AttributeError)):
         audit.matches(version, requirement)
 
 
+OTHER = {"name": "other", "version": "1.0.0", "purl": "pkg:cargo/other@1.0.0"}
 ADVISORY = '```toml\n[advisory]\nid = "RUSTSEC-2099-0001"\npackage = "ammonia"\n{}\n[versions]\npatched = [">= 4.2.7"]\n```\n# 說明'
 
 
-def rust_sources(monkeypatch, crate="4.2.7", advisory=ADVISORY.format(""), sbom=True, tampered=False, platforms=audit.RUST_PLATFORMS):
+def rust_sources(monkeypatch, crate="4.2.7", advisory=ADVISORY.format(""), sbom=True, tampered=False, platforms=audit.RUST_PLATFORMS, extra=()):
     """假的 PyPI 與 RustSec；雜湊以假的安裝檔為準，內容被換過時就對不上。"""
     def packed():
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w") as wheel:
             wheel.writestr("nh3/__init__.py", "")
             if sbom:
-                parts = [{"name": "ammonia", "version": crate, "purl": f"pkg:cargo/ammonia@{crate}"}, {"name": "nh3", "version": "1", "purl": "pkg:pypi/nh3"}]
+                ammonia = {"name": "ammonia", "version": crate, "purl": f"pkg:cargo/ammonia@{crate}"}
+                parts = [OTHER] if extra == "only-other" else [ammonia, *extra]
                 wheel.writestr("nh3.dist-info/sboms/nh3.cyclonedx.json", json.dumps({"components": parts}))
         return buffer.getvalue()
 
@@ -269,10 +274,13 @@ def test_affected_rust_package_is_reported_even_when_it_seems_unused(monkeypatch
 @pytest.mark.parametrize("change", [
     {"sbom": False}, {"tampered": True}, {"platforms": audit.RUST_PLATFORMS[:1]}, {"platforms": ()},
     {"advisory": ADVISORY.format("").replace("toml", "yaml")}, {"advisory": ADVISORY.format("").replace("[versions]", "[other]")}, {"crate": "4.2.5-beta"},
+    {"extra": [{"name": "url", "version": "2.5.8"}]}, {"extra": [{**OTHER, "purl": "pkg:generic/other@1.0.0"}]}, {"extra": [{**OTHER, "components": []}]},
+    {"advisory": ADVISORY.format("").replace('[">= 4.2.7"]', '"4.2.7"')}, {"advisory": ADVISORY.format('withdrawn = "false"')},
+    {"advisory": ADVISORY.format("withdrawn = true")}, {"extra": "only-other"},
 ])
 def test_incomplete_rust_check_is_not_a_pass(monkeypatch, change):
     rust_sources(monkeypatch, **change)
-    with pytest.raises((SystemExit, ValueError, KeyError, IndexError)) as stopped:
+    with pytest.raises((SystemExit, ValueError, KeyError, IndexError, TypeError)) as stopped:
         audit.main(["--rust"])
     assert not isinstance(stopped.value, SystemExit) or stopped.value.code not in (0, None)
 

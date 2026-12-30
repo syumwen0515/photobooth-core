@@ -46,7 +46,8 @@ echo [ERROR] Package installation failed. The reason is shown above.
 echo.
 echo What to do next:
 echo   1. Check the internet connection and free disk space, then run start.bat again.
-echo   2. If the message says "No module named pip", run first_run_setup.bat
+echo   2. If it says "Still installed", uninstall the packages listed above it, then run start.bat again.
+echo   3. If the message says "No module named pip", run first_run_setup.bat
 echo      and choose N at the last step to keep photos and settings.
 echo.
 echo Photos and settings were not changed.
