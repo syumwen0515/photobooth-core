@@ -36,7 +36,7 @@ def env(tmp_path):
     )
     calls = {"restore": [], "reload": 0, "watcher": 0, "accounts_thread": []}
 
-    def fake_restore(path, storage_dir, *, encryption_key, require_encrypted, end_event_mode):
+    def fake_restore(path, storage_dir, *, encryption_key, require_encrypted, end_event_mode, notices):
         assert end_event_mode is tunnels.prepare_restore
         calls["restore"].append((Path(path).read_bytes()[:8], require_encrypted, encryption_key == key))
         return tmp_path / ".storage-pre-restore-20261208-000000-abcd1234"

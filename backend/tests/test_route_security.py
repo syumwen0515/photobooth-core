@@ -64,7 +64,7 @@ def test_required_high_risk_operations_keep_their_class():
         ("POST", "restore/{pending_id}/confirm"), ("POST", "restore/previous/{name}/delete"), ("POST", "reset"),
         ("DELETE", "incoming"), ("POST", "incoming/delete"), ("PUT", "accounts/password"), ("PUT", "ngrok/traffic-policy"), ("POST", "step-up"),
         ("POST", "tunnel/event-mode"), ("POST", "tunnel/exception-start"), ("POST", "tunnel/leftovers/dismiss"),
-        ("POST", "pickup/open"), ("POST", "pickup/upgrade"), ("POST", "pickup/intake"), ("POST", "pickup/replacement"),
+        ("POST", "pickup/open"), ("POST", "pickup/upgrade"), ("POST", "pickup/intake"), ("POST", "pickup/replacement"), ("POST", "pickup/revoke-selected"),
         ("POST", "mfa/enroll"), ("POST", "mfa/disable"), ("POST", "mfa/reset"), ("POST", "mfa/recovery-codes"),
     }
     scoped = {scope: {(method, path.removeprefix("/api/admin/")) for (method, path), rule in ROUTES.items()
@@ -79,12 +79,13 @@ def test_required_high_risk_operations_keep_their_class():
     }
     assert [path for (_, path), rule in ROUTES.items() if rule.check == FIELDS] == [config.API_ADMIN_SYSTEM_SETTINGS_ROUTE]
     depends = {(method, path.removeprefix("/api/admin/")) for (method, path), rule in ROUTES.items() if rule.check == DEPENDS}
-    assert depends == {("DELETE", "backup/{job_id}"), ("POST", "gallery-settings")}
+    assert depends == {("DELETE", "backup/{job_id}"), ("POST", "gallery-settings"), ("POST", "pickup/reissue")}
     only_admin = {("DELETE", "incoming"), ("POST", "ngrok/start"), ("POST", "cloudflare/start"), ("DELETE", "backup/{job_id}"),
                   ("POST", "backup/{job_id}/download"), ("GET", "backup/{job_id}/download"),
                   ("POST", "tunnel/event-mode"), ("DELETE", "tunnel/event-mode"), ("POST", "tunnel/policy-notice"),
                   ("POST", "tunnel/exception-start"), ("POST", "tunnel/leftovers/dismiss"),
-                  ("POST", "pickup/open"), ("POST", "pickup/upgrade"), ("POST", "pickup/intake"), ("POST", "pickup/replacement")}
+                  ("POST", "pickup/open"), ("POST", "pickup/upgrade"), ("POST", "pickup/intake"), ("POST", "pickup/replacement"),
+                  ("POST", "pickup/revoke-selected"), ("POST", "pickup/reissue")}
     assert {ROUTES[method, f"/api/admin/{path}"].access for method, path in only_admin} == {ADMIN}
 
 

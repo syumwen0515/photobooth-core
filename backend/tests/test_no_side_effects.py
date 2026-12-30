@@ -165,6 +165,10 @@ def _call(client, house, scope, key, **extra):
         "previous/old", f"previous/{backup.list_pre_restore_dirs(config.STORAGE_DIR)[0]['name']}")
     if url == f"{config.API_ADMIN_PICKUP_ROUTE}/open":  # 畫面上看到的版本
         body = {**body, "token": pickup_access.photo_state("a.jpg")["pickup_token"]}
+    if url == f"{config.API_ADMIN_PICKUP_ROUTE}/reissue":
+        body = {**body, "version": pickup_access.photo_state("a.jpg")["pickup_version"]}
+    if url == f"{config.API_ADMIN_PICKUP_ROUTE}/revoke-selected":
+        body = {**body, "photos": [{"filename": "a.jpg", "version": pickup_access.photo_state("a.jpg")["pickup_version"]}]}
     if url == f"{config.API_ADMIN_PICKUP_ROUTE}/upgrade":
         body = {**body, "token": pickup_access.status()["upgrade"]["token"]}
     table[key] = (url, body)

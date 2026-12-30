@@ -214,7 +214,9 @@ def test_service_does_not_start_during_a_restore(host, nth):
     finally:
         output, errors = restore.communicate("\n", timeout=60)
     assert restore.returncode == 0, errors
-    assert set(_content(root / "storage")) == {f"incoming/{NEW}", "photo_codes.json", "pickup_access.json", "index_text.json"}
+    assert set(_content(root / "storage")) == {
+        f"incoming/{NEW}", "photo_codes.json", "pickup_access.json", "index_text.json", "gallery_hidden.json"}
+    assert json.loads((root / "storage" / "gallery_hidden.json").read_text(encoding="utf-8")) == [NEW]  # 目前主機沒有這張，先隱藏
     with _service(env) as (_, url):
         assert restored_but_held(root / "storage") and httpx.get(f"{url}/api/photo/BACKUP").status_code == 404
         assert httpx.get(f"{url}/api/photo/HJKMNP").status_code == 404

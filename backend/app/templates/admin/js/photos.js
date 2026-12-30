@@ -41,7 +41,7 @@
             if (d.photos.length === 0) {
                 grid.replaceChildren(createIncomingMessage(_incoming.query ? 'photos.noMatch' : 'photos.noPhotos'));
             } else {
-                grid.replaceChildren(...d.photos.map(p => renderIncomingCard(p.filename, p.code, p.gallery_hidden, p.pickup, p.pickup_token)));
+                grid.replaceChildren(...d.photos.map(p => renderIncomingCard(p)));
             }
             updatePhotoSelection();
         } catch (_) {
@@ -170,10 +170,14 @@
         });
     })();
 
-    function renderIncomingCard(filename, code, galleryHidden = false, pickup = null, pickupToken = null) {
+    // photo：伺服器回傳的一張照片，包含取件碼與取件狀態（pickup、pickup_token、pickup_version、pickup_revoked）
+    function renderIncomingCard(photo) {
+        const { filename, code } = photo;
         const card = document.createElement('div');
         card.className = 'rounded-lg border overflow-hidden inc-card-bg inc-card';
         card.dataset.filename = filename;
+        card.dataset.pickupVersion = photo.pickup_version || '';
+        card.dataset.pickupRevoked = String(Boolean(photo.pickup_revoked));
 
         const thumbWrap = document.createElement('button');
         thumbWrap.type = 'button';
@@ -199,7 +203,7 @@
         codeValue.className = 'font-mono text-base font-medium tracking-[0.2em] text-wa-gray select-all';
         codeValue.textContent = code || '—';
         codeWrap.append(codeLabel, codeValue);
-        const pickupNote = renderPickupNote(filename, pickup, pickupToken);
+        const pickupNote = renderPickupNote(photo);
 
         const printBtn = document.createElement('button');
         printBtn.dataset.filename = filename;
@@ -218,10 +222,10 @@
         deleteBtn.textContent = t('photos.delete');
         const actions = document.createElement('div');
         actions.className = 'photo-actions';
-        actions.append(printBtn, galleryBtn, deleteBtn);
+        actions.append(printBtn, galleryBtn, ...renderPickupActions(photo), deleteBtn);
         body.append(codeWrap, ...(pickupNote ? [pickupNote] : []), actions);
         card.append(thumbWrap, body);
-        applyGalleryHidden(card, galleryHidden);
+        applyGalleryHidden(card, Boolean(photo.gallery_hidden));
         return card;
     }
 
@@ -278,7 +282,8 @@
     }
     window.addEventListener('afterprint', () => { document.getElementById('printArea').textContent = ''; });
 
-    function prependIncomingCard(filename, code, pickup, pickupToken) {
+    function prependIncomingCard(photo) {
+        const { filename } = photo;
         const grid  = document.getElementById('incomingGrid');
         if (_incoming.seen.has(filename) || findIncomingCard(filename)) return;
         _incoming.seen.add(filename);
@@ -293,7 +298,7 @@
         _incoming.count += 1;
         const empty = grid.querySelector('.col-span-full');
         if (empty) empty.remove();
-        grid.prepend(renderIncomingCard(filename, code, false, pickup, pickupToken));
+        grid.prepend(renderIncomingCard(photo));
         // 第一頁超過每頁數量時，把最舊的一張推到下一頁
         const cards = grid.querySelectorAll('.inc-card');
         if (cards.length > _incoming.pageSize) cards[cards.length - 1].remove();

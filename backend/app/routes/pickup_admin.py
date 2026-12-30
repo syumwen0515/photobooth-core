@@ -1,15 +1,22 @@
-"""取件授權的狀態，以及管理員的確認：開放暫停中的取件、第一次升級、重新指定收件政策、被換掉的照片。
+"""取件授權的狀態、停用與補發，以及管理員的確認：開放暫停中的取件、第一次升級、重新指定收件政策、被換掉的照片。
 
-這些確認都會讓取件變成可以使用，所以只有 admin 能做，每次都要密碼與新的驗證碼。
+- 停用一張：任何帳號，不必再次驗證；子帳號有次數限制。批次停用只有 admin，每次驗證。
+- 補發：只有 admin，一次一張。目前可以取件的 10 分鐘內免重複驗證，已停用或暫停中的每次驗證。
+- 其他確認都會讓取件變成可以使用，所以只有 admin 能做，每次都要密碼與新的驗證碼。
 """
 
 import asyncio
-from typing import Any, Callable, Dict, Optional
+import logging
+from typing import Any, Callable, Dict, Iterable, Optional
 
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Request
 
-from app import app_state, auth, config, errors, intake_gate, pickup_access, pickup_codes, realtime, schemas, step_up, storage_jobs, web
+from app import (
+    app_state, auth, config, errors, intake_gate, pickup_access, pickup_codes, pickup_revocation, realtime, schemas, site_settings,
+    step_up, storage_jobs, web,
+)
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
@@ -28,14 +35,20 @@ def _check(check: Callable[..., Any], *args: Any) -> None:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
-async def _confirmed(request: Request, permit: auth.Permit, change: Callable[..., Any], *args: Any) -> Any:
-    """提交點：登入仍有效、沒有剛開始的備份、還原或重置，才開始寫入。開始之後，請求取消或登出都會做完。"""
+async def _confirmed(request: Request, permit: auth.Permit, change: Callable[..., Any], *args: Any,
+                     first: Callable[[], None] = lambda: None, then: Callable[[Any], None] = lambda _result: None) -> Any:
+    """提交點：登入仍有效、沒有剛開始的備份、還原或重置，才開始寫入。開始之後，請求取消或登出都會做完。
+
+    first 在提交點執行，拋出例外時不寫入；then 在寫入完成後於事件迴圈執行，還原與重置仍然要等它。
+    """
     async def commit() -> Any:
         async with intake_gate.working():
             async with web.sensitive_change(permit):
                 storage_jobs.refuse_started_job(request)
+                first()
                 writing = asyncio.get_running_loop().run_in_executor(None, change, *args)
             result = await writing
+            then(result)
             # 確定執行了才停止備份：沒有執行（409）時不可白白停掉。這裡不刪除照片，備份不會讀到一半不見的檔案
             storage_jobs.stop_confirmed_backup(request)
             return result
@@ -46,10 +59,116 @@ async def _confirmed(request: Request, permit: auth.Permit, change: Callable[...
     except pickup_access.ChangedError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except OSError as exc:
+        app_state.audit_note(outcome="unconfirmed" if isinstance(exc, pickup_access.NotConfirmedError) else "failed")
+        # 舊的取件碼可能已經停用：其他人的畫面也要更新
+        await realtime.manager.broadcast({"type": config.WS_MESSAGE_TYPE_PICKUP_CHANGED})
         raise HTTPException(status_code=500, detail=errors.public_error(exc)) from exc
+    app_state.audit_note(outcome="completed")
     await realtime.manager.broadcast({"type": config.WS_MESSAGE_TYPE_PICKUP_CHANGED})
     return result
 
+
+# ── 停用與補發 ──────────────────────────────────────────────
+
+async def _revoke(request: Request, permit: auth.Permit, photos: Iterable[schemas.PickupTarget], hide_gallery: bool) -> Dict[str, Any]:
+    targets = {photo.filename: photo.version for photo in photos}
+    entry: Optional[pickup_revocation.Entry] = None
+    gallery: Dict[str, Any] = {"gallery_hidden": False, "gallery_error": None}
+
+    def reserve() -> None:
+        nonlocal entry
+        entry = pickup_revocation.reserve(permit.identity, len(pickup_access.check_revoke(targets)))
+
+    def write() -> pickup_access.Revoked:
+        revoked = 0
+        try:
+            result = pickup_access.revoke(targets)
+            revoked = result.revoked
+            return result
+        finally:
+            pickup_revocation.settle(entry, revoked)
+
+    def hide(done: pickup_access.Revoked) -> None:
+        """停用已經生效，隱藏失敗時不可當成兩件事都完成。原本就已經停用的不改變相簿：之後可能有人決定要公開。"""
+        if not hide_gallery:
+            return
+        try:
+            site_settings.hide_from_gallery(name for name in done.names if pickup_access.has_photo(name))
+            gallery["gallery_hidden"] = site_settings.load_gallery_hidden().issuperset(targets)
+            if not gallery["gallery_hidden"]:
+                gallery["gallery_error"] = "有照片先前已經停用取件，這次沒有改變它的公開相簿狀態；仍然公開的請在卡片上隱藏"
+        except (OSError, ValueError, RuntimeError) as exc:
+            logger.exception("停用取件後，無法從公開相簿隱藏")
+            gallery["gallery_error"] = f"取件已停用，但沒有從公開相簿隱藏：{errors.public_error(exc)}"
+
+    try:
+        result = await _confirmed(request, permit, write, first=reserve, then=hide)
+    except pickup_revocation.RevocationRefused as exc:
+        app_state.audit_note(reason=str(exc))
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    app_state.audit_note(count=result.revoked, already=result.already, saved=result.problem is None,
+                         gallery_hidden="failed" if gallery["gallery_error"] else gallery["gallery_hidden"])
+    if result.problem:
+        app_state.audit_note(outcome="not-saved")  # 已經停用，還沒寫進磁碟
+        raise HTTPException(status_code=500, detail="；".join(filter(None, (result.problem, gallery["gallery_error"]))))
+    return {"revoked": result.revoked, "already": result.already, **gallery}
+
+
+@router.post(f"{config.API_ADMIN_PICKUP_ROUTE}/revoke", tags=["Pickup"])
+async def revoke_pickup(
+    body: schemas.PickupRevokeRequest, request: Request, pb_session: Optional[str] = Cookie(default=None),
+) -> Dict[str, Any]:
+    """停用一張照片的取件；取件碼永久失效，照片不刪除。重複執行的結果相同。"""
+    web.require_auth(pb_session)
+    app_state.audit_note(filename=body.filename)
+    return await _revoke(request, auth.SessionPermit(pb_session), [body], body.hide_gallery)
+
+
+@router.post(f"{config.API_ADMIN_PICKUP_ROUTE}/revoke-selected", tags=["Pickup"])
+async def revoke_selected_pickups(
+    body: schemas.PickupRevokeSelectedRequest, request: Request, pb_session: Optional[str] = Cookie(default=None),
+    verification: step_up.Confirmation = Depends(step_up.every_time),
+) -> Dict[str, Any]:
+    """停用選取照片的取件，每次再次驗證。任何一張和管理員確認的不同，就一張都不停用。"""
+    web.require_super_admin(pb_session, "僅 admin 可批次停用取件")
+    targets = {photo.filename: photo.version for photo in body.photos}
+    if len(targets) != len(body.photos):  # 版本可能不同，不能只採用其中一個
+        raise HTTPException(status_code=400, detail="同一張照片重複出現，沒有停用任何取件")
+    _check(pickup_access.check_revoke, targets)
+    permit = await verification.confirm(body.password, body.code)
+    return await _revoke(request, permit, body.photos, body.hide_gallery)
+
+
+@router.post(f"{config.API_ADMIN_PICKUP_ROUTE}/reissue", tags=["Pickup"])
+async def reissue_pickup(
+    body: schemas.PickupReissueRequest, request: Request, pb_session: Optional[str] = Cookie(default=None),
+    verification: step_up.Confirmation = Depends(step_up.every_time),
+) -> Dict[str, Any]:
+    """補發一張照片的取件碼，原本的永久失效；不改變期限，也不會重新出現在公開相簿。"""
+    web.require_super_admin(pb_session, "僅 admin 可補發取件碼")
+    app_state.audit_note(filename=body.filename)
+    try:
+        plan = pickup_access.check_reissue(body.filename, body.version)
+    except pickup_access.ChangedError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if plan.done:  # 重新送出的要求：只回傳已經發出的結果，不改變任何資料，也不需要再驗證一次
+        app_state.audit_note(repeated=True)
+        try:
+            done = await asyncio.get_running_loop().run_in_executor(None, pickup_codes.reissued, body.filename, body.version)
+        except pickup_access.ChangedError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return {"filename": body.filename, **done}
+    # 目前不能取件的，補發等於重新開放：和「開放取件」一樣每次驗證，不採用 10 分鐘的範圍
+    permit = await verification.confirm(body.password, body.code) if plan.reopening else step_up.ScopePermit(pb_session, step_up.REISSUE)
+    issued = await _confirmed(request, permit, pickup_codes.reissue, body.filename, body.version, plan.reopening)
+    app_state.audit_executed()
+    if pickup_access.photo_state(body.filename) != issued:  # 等待期間其他人又停用或補發：不能把已經失效的碼交給客人
+        app_state.audit_note(superseded=True)
+        raise HTTPException(status_code=409, detail="已經補發，但取件狀態隨即又被變更。請重新整理，以照片卡片上目前的狀態為準")
+    return {"filename": body.filename, **issued}
+
+
+# ── 管理員的確認 ────────────────────────────────────────────
 
 @router.post(f"{config.API_ADMIN_PICKUP_ROUTE}/open", tags=["Pickup"])
 async def open_held_pickups(

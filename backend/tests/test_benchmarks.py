@@ -26,7 +26,8 @@ def test_small_run_measures_every_step_and_leaves_nothing(tmp_path, monkeypatch)
     assert done.returncode == 0, done.stderr
     (result,) = json.loads(output.read_text(encoding="utf-8"))["結果"]
     assert {name: values["樣本"] for name, values in result["毫秒"].items() if not name.startswith("寫入期間")} == {
-        "首次遷移的啟動": 2, "正常啟動": 2, "新照片發布": 3, "取件判斷": 5, "檔案變動後的取件核對": 3, "刪除照片": 3}
+        "首次遷移的啟動": 2, "正常啟動": 2, "新照片發布": 3, "取件判斷": 5, "檔案變動後的取件核對": 3, "刪除照片": 3,
+        "單筆補發": 3, "單筆停用": 3, "批次停用": 2}
     assert not list(temp.iterdir())
     again = subprocess.run(command, cwd=tmp_path, capture_output=True, timeout=60)
     assert again.returncode == 2  # 不覆寫既有的檔案

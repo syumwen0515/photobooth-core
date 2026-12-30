@@ -21,7 +21,7 @@ def test_wrong_pickup_link_lets_guest_retype_the_code(new_page):
     page.fill("#pk-code", "YYYYYY")
     expect(page.locator("#pk-msg")).to_have_text("")
     page.click("#pk-submit")
-    expect(page.locator("#pk-msg")).to_contain_text("找不到這張照片")
+    expect(page.locator("#pk-msg")).to_contain_text("找不到照片，可能是輸入錯誤、已過期或已停用")
 
 
 def test_pickup_page_tells_busy_from_too_many_wrong_codes(new_page):
@@ -34,6 +34,22 @@ def test_pickup_page_tells_busy_from_too_many_wrong_codes(new_page):
         page.click("#pk-submit")
         expect(page.locator("#pk-msg")).to_contain_text(text)
         page.unroute("**/api/pickup")
+
+
+def test_pickup_page_accepts_eight_character_codes(new_page):
+    """歷史紀錄不完整時發 8 碼：說明要寫到，輸入後也照樣送出。"""
+    page = new_page(viewport={"width": 390, "height": 844})
+    sent = []
+    page.route("**/api/pickup", lambda route, request: (sent.append(request.post_data_json), route.fulfill(status=404, json={"detail": ""})))
+    page.goto("/pickup", wait_until="domcontentloaded")
+    expect(page.locator(".pk-desc")).to_contain_text("6 或 8 碼")
+    page.fill("#pk-code", "ABC")
+    page.click("#pk-submit")
+    expect(page.locator("#pk-msg")).to_contain_text("6 或 8 碼")
+    page.fill("#pk-code", "abcdefgh")
+    page.click("#pk-submit")
+    expect(page.locator("#pk-msg")).to_contain_text("找不到照片")
+    assert sent == [{"code": "ABCDEFGH"}]
 
 
 def test_font_list_refresh_keeps_the_unsaved_home_font(admin_page):

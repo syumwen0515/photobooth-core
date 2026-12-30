@@ -284,10 +284,15 @@ def test_cached_thumbnail_is_checked_again_after_it_is_read(desk, monkeypatch):
     assert _color(_thumb(desk, desk.record(name)["code"]).content) == "red"
 
 
-def test_thumbnail_is_revalidated_with_its_etag(desk):
+def test_thumbnail_is_checked_and_sent_again_every_time(desk):
+    """不保存在瀏覽器，也不回 304：停用之後，帶著先前的識別也拿不到縮圖。"""
     first = _thumb(desk, desk.codes["active"])
-    again = TestClient(main.app).get(f"/api/photo/{desk.codes['active']}/thumb", headers={"If-None-Match": first.headers["etag"]})
-    assert again.status_code == 304 and not again.content
+    assert "no-store" in first.headers["cache-control"] and "etag" not in first.headers
+    again = TestClient(main.app).get(f"/api/photo/{desk.codes['active']}/thumb", headers={"If-None-Match": "*"})
+    assert again.status_code == 200 and again.content == first.content
+    pickup_access.revoke({desk.names["active"]: pickup_access.photo_state(desk.names["active"])["pickup_version"]})
+    refused = TestClient(main.app).get(f"/api/photo/{desk.codes['active']}/thumb", headers={"If-None-Match": "*"})
+    assert refused.status_code == 404 and "no-store" in refused.headers["cache-control"]
 
 
 def test_searching_for_a_code_is_not_written_to_the_access_log(desk):

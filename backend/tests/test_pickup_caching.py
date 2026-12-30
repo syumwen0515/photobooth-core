@@ -1,4 +1,4 @@
-"""取件的 HTTP 快取：取件頁、原圖與所有錯誤回應不得保存；縮圖刻意保留私人快取。"""
+"""取件的 HTTP 快取：取件頁、原圖、私人縮圖與所有錯誤回應都不得保存。"""
 import time
 from collections import defaultdict
 
@@ -116,17 +116,16 @@ def test_scan_block_response_is_not_stored(guest, monkeypatch):
     assert "no-store" in response.headers["cache-control"]
 
 
-def test_thumbnail_keeps_private_browser_cache(guest):
-    """縮圖刻意保留一天的私人快取，取捨寫在 docs/security.md。"""
+def test_thumbnail_is_not_stored(guest):
+    """停用取件之後，瀏覽器不能再拿出先前保存的縮圖：不保存，也不提供可以比對的 ETag。"""
     url = f"/api/photo/{CODE}/thumb"
     first = guest.get(url, headers={"Accept": "image/webp"})
-    assert first.status_code == 200
-    assert first.headers["cache-control"] == "private, max-age=86400"
-    assert "pragma" not in first.headers and "expires" not in first.headers
+    assert_not_stored(first, 200)
+    assert "Accept" in first.headers["vary"] and "etag" not in first.headers
 
-    again = guest.get(url, headers={"Accept": "image/webp", "If-None-Match": first.headers["etag"]})
-    assert again.status_code == 304
-    assert again.headers["cache-control"] == "private, max-age=86400"
+    again = guest.get(url, headers={"Accept": "image/webp", "If-None-Match": "*"})
+    assert_not_stored(again, 200)
+    assert again.content == first.content
 
 
 @pytest.mark.parametrize("url", ["/", "/pickup", "/robots.txt", "/api/gallery"])

@@ -73,6 +73,13 @@ def audit_note(*, actor: Optional[str] = None, **detail: Any) -> None:
     note.setdefault("detail", {}).update(detail)
 
 
+def audit_executed() -> None:
+    """操作已經生效：之後即使回覆 409（結果又被別人改變），也要留下操作紀錄。"""
+    note = audit_ctx.get()
+    if note is not None:
+        note["executed"] = True
+
+
 # ── 後台可即時調整的系統參數（環境變數優先，其次 storage/system_settings.json）──
 runtime_settings = RuntimeSettings(config.SYSTEM_SETTING_SPECS, config.SYSTEM_SETTINGS_FILE, record=settings_record)
 

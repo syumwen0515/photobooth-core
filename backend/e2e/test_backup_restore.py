@@ -57,6 +57,9 @@ def test_backup_downloads_again_then_restores(new_page, tmp_path):
     confirm_again(page)
     page.wait_for_selector("#backupReady", state="hidden")
 
+    before = page.request.get("/api/admin/incoming").json()["photos"][0]["filename"]
+    token = page.request.get("/api/auth/csrf").json()["token"]
+    assert page.request.put(f"/api/admin/incoming/{before}/gallery", data={"hidden": True}, headers={"X-CSRF-Token": token}).ok
     _upload_photo(page, "after.jpg")
     assert _photo_total(page) == 2
     page.set_input_files("#restoreFile", backup_file)
@@ -71,6 +74,10 @@ def test_backup_downloads_again_then_restores(new_page, tmp_path):
     page.wait_for_url("**/login**", wait_until="domcontentloaded", timeout=30_000)  # 還原後需要重新登入
     log_in(page)
     assert _photo_total(page) == 1
+    assert page.request.get("/api/admin/incoming").json()["photos"][0]["gallery_hidden"]  # 備份之後才隱藏的不會重新公開
+    page.goto("/admin#backup", wait_until="domcontentloaded")
+    page.reload(wait_until="domcontentloaded")
+    expect(page.locator("#restoreLastResult")).to_contain_text("公開相簿：1 張照片在備份之後才隱藏，還原後維持隱藏")
 
 
 def _status(**changes):

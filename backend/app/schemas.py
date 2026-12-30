@@ -31,7 +31,7 @@ class PasswordConfirmRequest(StepUpFields):
 
 
 class StepUpRequest(PasswordConfirmRequest):
-    scope: Literal["accounts", "connections"]
+    scope: Literal["accounts", "connections", "reissue"]
 
 
 class ChangePasswordRequest(StepUpFields):
@@ -147,6 +147,26 @@ class TemplateOrderRequest(BaseModel):
 
 class PhotosDeleteRequest(PasswordConfirmRequest):
     filenames: List[str] = Field(min_length=1, max_length=config.INCOMING_DELETE_MAX)
+
+
+class PickupTarget(BaseModel):
+    """version 是畫面上看到的取件狀態版本；和現在不同時不執行。"""
+    filename: str = Field(min_length=1, max_length=255)
+    version: str = Field(min_length=1, max_length=64)
+
+
+class PickupRevokeRequest(PickupTarget):
+    hide_gallery: bool = Field(default=True, strict=True)
+
+
+class PickupRevokeSelectedRequest(PasswordConfirmRequest):
+    photos: List[PickupTarget] = Field(min_length=1, max_length=config.PICKUP_REVOKE_MAX)
+    hide_gallery: bool = Field(default=True, strict=True)
+
+
+class PickupReissueRequest(StepUpFields, PickupTarget):
+    """目前可以取件的照片，10 分鐘內驗證過就不必附上密碼與驗證碼。"""
+    password: Optional[str] = Field(default=None, max_length=config.PASSWORD_INPUT_MAX_LENGTH)
 
 
 class PickupOpenRequest(PasswordConfirmRequest):

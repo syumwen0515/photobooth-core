@@ -20,6 +20,7 @@ from app import app_state, auth, config, hash_queue, mfa_accounts, mfa_tickets, 
 
 ACCOUNTS = "accounts"        # 新增與刪除帳號
 CONNECTIONS = "connections"  # ngrok、Cloudflare、LINE 與防護參數
+REISSUE = "reissue"          # 為目前可以取件的照片補發取件碼；不含重新開放
 
 
 class StepUpRequired(mfa_tickets.MfaError):
@@ -166,7 +167,7 @@ def _scope_dependency(scope: str) -> Callable[..., Any]:
 
 
 _SCOPE_DEPENDENCIES: Dict[str, Callable[..., Any]] = {
-    scope: _scope_dependency(scope) for scope in (ACCOUNTS, CONNECTIONS)
+    scope: _scope_dependency(scope) for scope in (ACCOUNTS, CONNECTIONS, REISSUE)
 }
 
 

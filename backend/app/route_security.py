@@ -141,6 +141,11 @@ ROUTES: Dict[Tuple[str, str], Rule] = {
     ("DELETE", f"{_ADMIN}/incoming"): Rule(ADMIN, "incoming.clear_incoming", "清空所有照片", EVERY),
     ("POST", f"{_ADMIN}/upload-incoming"): Rule(SESSION, "incoming.upload_incoming", "上傳照片"),
     ("GET", f"{_PICKUP}/status"): Rule(SESSION, "pickup_admin.get_pickup_status", "檢視取件狀態"),
+    ("POST", f"{_PICKUP}/revoke"): Rule(SESSION, "pickup_admin.revoke_pickup", "停用一張照片的取件"),
+    ("POST", f"{_PICKUP}/revoke-selected"): Rule(ADMIN, "pickup_admin.revoke_selected_pickups", "批次停用選取照片的取件", EVERY),
+    ("POST", f"{_PICKUP}/reissue"): Rule(
+        ADMIN, "pickup_admin.reissue_pickup", "補發取件碼", DEPENDS,
+        when="目前可以取件：取件補發範圍 10 分鐘；已停用或暫停中：每次"),
     ("POST", f"{_PICKUP}/open"): Rule(ADMIN, "pickup_admin.open_held_pickups", "開放暫停中的取件", EVERY),
     ("POST", f"{_PICKUP}/upgrade"): Rule(ADMIN, "pickup_admin.confirm_upgrade", "確認第一次升級的既有照片", EVERY),
     ("POST", f"{_PICKUP}/intake"): Rule(ADMIN, "pickup_admin.set_intake_policy", "重新指定收件政策", EVERY),

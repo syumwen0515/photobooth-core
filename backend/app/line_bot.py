@@ -21,7 +21,7 @@ HELP_TEXT = (
     "請直接傳送照片的取件碼，就能收到下載連結。\n"
     "取件碼是 6 或 8 個英文字母與數字，不分大小寫，沒有 0、O、1、I。"
 )
-NOT_FOUND_TEXT = "找不到對應的照片，請確認取件碼是否正確。\n（取件碼是 6 或 8 個英文字母與數字，不分大小寫）"
+NOT_FOUND_TEXT = "找不到照片，可能是輸入錯誤、已過期或已停用，請洽主辦單位。\n（取件碼是 6 或 8 個英文字母與數字，不分大小寫）"
 UNAVAILABLE_TEXT = "目前暫時無法取件，請洽現場工作人員。"
 _UNVERIFIED: Dict[str, Any] = {"state": "unverified", "name": None, "detail": None, "checked_at": None}
 

@@ -321,6 +321,10 @@ INCOMING_DELETE_MAX = 500           # 後台一次最多刪除幾張選取的照
 # 每個子帳號在這段時間內（滾動計算）合計最多刪除幾張，單張與批次一起算；admin 不受限制
 STAFF_DELETE_LIMIT = 50
 STAFF_DELETE_WINDOW_SECONDS = 10 * 60
+# 子帳號停用取件（單張），和刪除照片分開計算
+STAFF_REVOKE_LIMIT = 50
+STAFF_REVOKE_WINDOW_SECONDS = 10 * 60
+PICKUP_REVOKE_MAX = 500             # admin 一次最多停用幾張選取的照片
 THUMB_DIR = STORAGE_DIR / "thumbs"
 FONTS_DIR  = STORAGE_DIR / "fonts"
 FONTS_META_FILE = STORAGE_DIR / "fonts_meta.json"
@@ -464,7 +468,7 @@ RATE_LIMIT_REASON_HEADER = "X-Limit-Reason"
 RATE_LIMIT_REASON_WRONG_CODES = "wrong-codes"
 RATE_LIMIT_REASON_BUSY = "busy"
 RATE_LIMIT_REASON_SCAN = "blocked"
-PICKUP_NOT_FOUND_DETAIL = "找不到照片，請確認取件碼是否正確"
+PICKUP_NOT_FOUND_DETAIL = "找不到照片，可能是輸入錯誤、已過期或已停用，請洽主辦單位"  # 不說是哪一種
 PICKUP_UNAVAILABLE_DETAIL = "目前暫時無法取件，請洽現場工作人員"  # 授權資料讀不到，和取件碼無關
 # 取件碼「猜錯」鎖定：同一來源 IP（IPv6 以 /64 計）在時間內輸入錯誤達門檻，暫停該來源的所有取件查詢。
 # 只算錯誤次數：正常客人輸入正確取件碼後載入縮圖、下載原圖都不會累計。
@@ -574,12 +578,11 @@ PERF_SAMPLE_INTERVAL = 5.0      # 效能取樣間隔（秒）
 PERF_HISTORY_SIZE = 120         # 保留取樣數（約 10 分鐘）
 STATIC_CACHE_CONTROL = "public, max-age=3600"  # 字型靜態檔快取
 BG_CACHE_CONTROL = "no-cache"   # 底圖：瀏覽器可快取，使用前以 ETag 確認（未變更回 304）
-THUMB_CACHE_CONTROL = "private, max-age=86400"     # 照片縮圖：只存在該瀏覽器，一天內不必重新驗證
+THUMB_CACHE_CONTROL = "private, max-age=86400"     # 後台與公開相簿的縮圖：只存在該瀏覽器，一天內不必重新驗證；取件縮圖不使用
 TEMPLATE_CACHE_CONTROL = "private, max-age=3600"   # 模板預覽
 INCOMING_CACHE_CONTROL = "private, no-cache"       # 原始照片：私人快取，使用前以 ETag 確認
 PRIVATE_NO_STORE_PREFIXES = ("/api/admin", "/api/auth")  # 未自訂快取規則的回應一律 no-store
-# 取件頁與取件照片（含錯誤與暫停查詢的回應）：網址帶取件碼，瀏覽器與中間代理都不保存。
-# 取件縮圖自訂 THUMB_CACHE_CONTROL，不套用這項規則。
+# 取件頁、取件原圖與縮圖（含錯誤與暫停查詢的回應）：網址帶取件碼，瀏覽器與中間代理都不保存，停用後才不會從快取看到。
 PICKUP_NO_STORE_PREFIXES = ("/download", "/api/photo")
 PICKUP_NO_STORE_HEADERS = {
     "Cache-Control": "private, no-store, max-age=0",
@@ -780,6 +783,9 @@ AUDIT_ACTION_LABELS = {
     ("DELETE", f"{API_ADMIN_PREFIX}/incoming"): ("清空所有照片", "Delete all photos"),
     ("PUT", f"{API_ADMIN_PREFIX}/incoming/{{filename}}/gallery"): ("切換公開相簿顯示", "Change photo visibility in gallery"),
     ("POST", f"{API_ADMIN_PREFIX}/upload-incoming"): ("上傳照片", "Upload photo"),
+    ("POST", f"{API_ADMIN_PICKUP_ROUTE}/revoke"): ("停用一張照片的取件", "Disable pickup for one photo"),
+    ("POST", f"{API_ADMIN_PICKUP_ROUTE}/revoke-selected"): ("批次停用選取照片的取件", "Disable pickup for selected photos"),
+    ("POST", f"{API_ADMIN_PICKUP_ROUTE}/reissue"): ("補發取件碼", "Issue a new pickup code"),
     ("POST", f"{API_ADMIN_PICKUP_ROUTE}/open"): ("開放暫停中的取件", "Reopen paused pickups"),
     ("POST", f"{API_ADMIN_PICKUP_ROUTE}/upgrade"): ("確認第一次升級的既有照片", "Confirm existing photos after the first upgrade"),
     ("POST", f"{API_ADMIN_PICKUP_ROUTE}/intake"): ("重新指定收件政策", "Set the pickup policy for new photos"),
