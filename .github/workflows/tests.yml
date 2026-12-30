@@ -29,7 +29,7 @@ jobs:
         run: python -m pip install --require-hashes -r backend/requirements-dev.lock.txt
       - name: Run backend tests
         working-directory: backend
-        run: python -m pytest -q tests
+        run: python ../.github/scripts/run_backend_tests.py
 
   upgrade:
     # 全新安裝與舊環境原地升級的結果必須相同；pip install 不會移除鎖檔裡拿掉的套件
