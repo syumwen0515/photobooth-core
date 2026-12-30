@@ -31,8 +31,8 @@ RUST_PLATFORMS = ("win_amd64", "manylinux_2_17_x86_64")  # 支援的主機：Win
 VENDOR_NAME = re.compile(r"^(?P<name>[a-z0-9-]+?)-(?P<version>\d+\.\d+\.\d+)(?:\.min)?\.js$")
 
 # 確認過不影響本服務、而且還沒有修正版的漏洞。一旦有修正版就會重新變成失敗，提醒升級。
-ACCEPTED_UNTIL_FIXED: Dict[str, str] = {
-    "CVE-2026-137940": "Pillow 的 ImageMath；本服務沒有使用",
+ACCEPTED_UNTIL_FIXED: Dict[Tuple[str, str], str] = {  # （套件, 公告）；只適用這個套件
+    ("pillow", "CVE-2026-137940"): "Pillow 的 ImageMath；本服務沒有使用",
 }
 MAX_EXCEPTION_DAYS = 30
 NOTICE_DAYS, URGENT_DAYS = 7, 3  # 剩下這些天數以內，GitHub 的檢查頁會顯示提醒
@@ -132,7 +132,7 @@ def python_problems(
         for vuln in package.get("vulns", []):
             fixes = vuln.get("fix_versions") or []
             ids = {vuln["id"], *vuln.get("aliases", [])}
-            reason = next((ACCEPTED_UNTIL_FIXED[i] for i in ids if i in ACCEPTED_UNTIL_FIXED), None)
+            reason = next((ACCEPTED_UNTIL_FIXED[key] for i in ids if (key := (package["name"], i)) in ACCEPTED_UNTIL_FIXED), None)
             line = f"{package['name']} {package['version']}: {vuln['id']}（修正版：{', '.join(fixes) or '尚無'}）"
             limited = next((item for item in LIMITED_EXCEPTIONS if isinstance(item, LimitedException)
                             and (item.advisory, item.package) == (vuln["id"], package["name"])), None)

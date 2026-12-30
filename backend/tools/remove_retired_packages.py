@@ -48,7 +48,9 @@ def main() -> int:
     for name, users in kept.items():
         print(f"Kept {name}: still needed by {', '.join(sorted(set(users)))}")
     if left := [name for name in installed() if name not in kept or name in REQUIRED]:
-        print(f"[ERROR] Still installed: {', '.join(left)}. Uninstall the packages that need bleach, then try again.", file=sys.stderr)
+        hint = ("Uninstall the packages listed after 'still needed by', then try again." if REQUIRED & kept.keys()
+                else "Stop the service, check the pip message above (files in use, permissions), then try again.")
+        print(f"[ERROR] Still installed: {', '.join(left)}. {hint}", file=sys.stderr)
         return 1
     print("Done: bleach is not installed.")
     return 0

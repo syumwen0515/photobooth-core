@@ -202,6 +202,11 @@ def test_nh3_is_only_used_for_announcements():
     assert sorted(calls) == [
         ("site_settings.py", "", "_announcement_cleaner"), ("site_settings.py", "", "nh3.Cleaner"),
         ("site_settings.py", "render_announcement_markdown", "_announcement_cleaner")]
+    # 建立的結果直接給 _announcement_cleaner，而且公告函式只用它來清理
+    lines = [ast.unparse(node) for node in ast.parse((BACKEND / "app" / "site_settings.py").read_text(encoding="utf-8")).body]
+    assert "_announcement_cleaner = nh3.Cleaner(**_ANNOUNCEMENT_POLICY)" in lines
+    assert any(line.startswith("def render_announcement_markdown(")
+               and line.endswith("return _announcement_cleaner.clean(_announcement_markdown.render(content))") for line in lines)
 
 
 def test_bleach_is_gone():
@@ -276,6 +281,8 @@ def test_upgrade_is_not_done_while_something_needs_bleach(monkeypatch, capsys, r
     assert "Kept bleach: still needed by other" in output.out and "Kept webencodings" in output.out and "bleach" in output.err
 
 
-def test_failed_removal_is_not_reported_as_done(monkeypatch):
-    _environment(monkeypatch, _Distribution("bleach"), uninstall=False)
+@pytest.mark.parametrize("name", ["bleach", "webencodings"])
+def test_failed_removal_is_not_reported_as_done(monkeypatch, capsys, name):
+    _environment(monkeypatch, _Distribution(name), uninstall=False)
     assert retired.main() == 1
+    assert f"Still installed: {name}. Stop the service" in capsys.readouterr().err  # 沒有別的套件需要它，不要叫人移除其他套件

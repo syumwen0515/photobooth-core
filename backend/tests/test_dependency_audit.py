@@ -25,10 +25,16 @@ def report(vuln_id, fixes, aliases=()):
 
 
 def test_accepted_vulnerability_fails_again_once_a_fix_exists():
-    accepted = next(iter(audit.ACCEPTED_UNTIL_FIXED))
+    _, accepted = next(iter(audit.ACCEPTED_UNTIL_FIXED))
     assert audit.python_problems(report(accepted, [])) == []
     assert audit.python_problems(report("PYSEC-1", [], [accepted])) == []
     assert len(audit.python_problems(report(accepted, ["13.0.1"]))) == 1
+
+
+def test_accepted_vulnerability_only_applies_to_its_own_package():
+    other = report(next(iter(audit.ACCEPTED_UNTIL_FIXED))[1], [])
+    other["dependencies"][0]["name"] = "nh3"
+    assert len(audit.python_problems(other)) == 1
 
 
 def test_unknown_vulnerability_is_reported():
@@ -75,7 +81,7 @@ def record(now):
 def test_no_limited_exception_is_registered():
     """新增、展延或放寬例外都會讓這項測試失敗，要先由專案擁有者核准。"""
     assert audit.LIMITED_EXCEPTIONS == () and audit.MAX_EXCEPTION_DAYS == 30
-    assert set(audit.ACCEPTED_UNTIL_FIXED) == {"CVE-2026-137940"}
+    assert set(audit.ACCEPTED_UNTIL_FIXED) == {("pillow", "CVE-2026-137940")}
 
 
 def test_removed_bleach_exception_no_longer_applies():
@@ -198,7 +204,7 @@ def test_script_lookup_without_network_is_not_a_pass(monkeypatch):
 
 @pytest.mark.parametrize("report, code, conclusion", [
     ({"dependencies": [{"name": "ok", "version": "1", "vulns": []}]}, 0, "沒有發現漏洞"),
-    (report(next(iter(audit.ACCEPTED_UNTIL_FIXED)), []), 0, "發現 1 項漏洞，都符合已登記的例外；這不是零漏洞"),
+    (report(next(iter(audit.ACCEPTED_UNTIL_FIXED))[1], []), 0, "發現 1 項漏洞，都符合已登記的例外；這不是零漏洞"),
     (report("CVE-2099-1", []), 1, "共 1 項漏洞需要處理"),
 ])
 def test_conclusion_never_calls_an_exception_zero_vulnerabilities(monkeypatch, capsys, report, code, conclusion):
@@ -269,6 +275,13 @@ def test_affected_rust_package_is_reported_even_when_it_seems_unused(monkeypatch
     assert audit.main(["--rust"]) == 1
     output = capsys.readouterr().out
     assert "RUSTSEC-2099-0001" in output and "ammonia 4.2.5" in output and ">= 4.2.7" in output
+
+
+def test_rust_advisory_cannot_use_the_exception_of_another_package(monkeypatch):
+    """公告的別名剛好和 Pillow 的例外相同時，仍然要擋下。"""
+    cve = next(iter(audit.ACCEPTED_UNTIL_FIXED))[1]
+    rust_sources(monkeypatch, crate="4.2.5", advisory=ADVISORY.format(f'aliases = ["{cve}"]'))
+    assert audit.main(["--rust"]) == 1
 
 
 @pytest.mark.parametrize("change", [

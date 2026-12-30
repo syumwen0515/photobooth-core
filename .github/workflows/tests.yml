@@ -251,19 +251,30 @@ jobs:
           cmd /c "first_run_setup.bat < nul"
           if ($LASTEXITCODE -ne 0) { throw 'first_run_setup.bat failed' }
           Assert-Removed 'first_run_setup.bat'
-          Install-Old
-          # The marker is newer than the lock file here, so nothing is installed: the old packages must go anyway
-          $p = Start-Process cmd -PassThru -ArgumentList '/c', 'start.bat < nul > start.log 2>&1'
-          $ready = $false
-          for ($i = 0; $i -lt 90 -and -not $p.HasExited; $i++) {
-            Start-Sleep -Seconds 2
-            try {
-              if ((Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8766/health/ready -TimeoutSec 5).StatusCode -eq 200) { $ready = $true; break }
-            } catch {}
+          function Test-StartBat($name, $installs) {
+            $p = Start-Process cmd -PassThru -ArgumentList '/c', 'start.bat < nul > start.log 2>&1'
+            $ready = $false
+            for ($i = 0; $i -lt 90 -and -not $p.HasExited; $i++) {
+              Start-Sleep -Seconds 2
+              try {
+                if ((Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8766/health/ready -TimeoutSec 5).StatusCode -eq 200) { $ready = $true; break }
+              } catch {}
+            }
+            if (-not $p.HasExited) { taskkill /T /F /PID $p.Id | Out-Null }
+            Get-Content start.log -Tail 30
+            if (-not $ready) { throw "$name did not start the service" }
+            if ((Select-String -Path start.log -SimpleMatch 'Installing locked dependencies' -Quiet) -ne $installs) { throw "$name expected installs=$installs" }
+            Assert-Removed $name
           }
-          if (-not $p.HasExited) { taskkill /T /F /PID $p.Id | Out-Null }
-          Get-Content start.log -Tail 30
-          if (-not $ready) { throw 'start.bat did not start the service' }
-          if (Select-String -Path start.log -SimpleMatch 'Installing locked dependencies' -Quiet) { throw 'the marker was expected to be newer than the lock file' }
-          Assert-Removed 'start.bat'
+          # The locked packages are installed already, so nothing is installed: the old packages must go anyway
+          Install-Old
+          Test-StartBat 'start.bat (already installed)' $false
+          # Upgraded in place from the version that used bleach: no nh3 yet, and the old marker looks newer than the lock file
+          Install-Old
+          python\python.exe -m pip uninstall --yes nh3
+          Set-Content python\.requirements-installed 'installed'
+          (Get-Item backend\requirements.lock.txt).LastWriteTime = '2020-01-01'
+          Test-StartBat 'start.bat (upgraded in place)' $true
+          python\python.exe -c "import nh3"
+          if ($LASTEXITCODE -ne 0) { throw 'nh3 is missing after the upgrade' }
           exit 0

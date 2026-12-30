@@ -84,3 +84,15 @@ def test_old_packages_must_be_removed_before_starting(project):
     assert "舊套件" in result.stderr
     assert _start(project, CLEAN_EXIT="1")[1] == ["clean"]
     assert _start(project)[1] == ["clean", "run"]
+
+
+@pytest.mark.parametrize("old_marker", ["", "installed\n", "bleach==6.4.0\n"])
+def test_upgrade_installs_even_when_the_marker_looks_newer(project, old_marker):
+    """舊版留下的標記比新鎖檔新時，也要先安裝新套件再移除舊的，否則服務會缺少 nh3 而無法啟動。"""
+    _start(project)
+    (project / "backend" / "requirements.lock.txt").write_text("nh3==0.3.8\n")
+    marker = project / ".venv" / ".requirements-installed"
+    marker.write_text(old_marker)
+    os.utime(project / "backend" / "requirements.lock.txt", (1, 1))
+    assert _start(project)[1] == ["install", "clean", "run"]
+    assert _start(project)[1] == ["clean", "run"]

@@ -65,13 +65,13 @@ if %errorlevel% neq 0 (
 )
 python\python.exe backend\tools\remove_retired_packages.py
 if errorlevel 1 (
-    echo [ERROR] An old package could not be removed. The reason is shown above.
-    echo Stop the photobooth service if it is running, uninstall any package that still needs bleach, then run this file again.
+    echo [ERROR] An old package could not be removed. The reason and what to do are shown above.
+    echo Then run this file again.
     echo Photos and settings were not changed.
     pause
     exit /b 1
 )
-echo installed>python\.requirements-installed
+copy /y backend\requirements.lock.txt python\.requirements-installed >nul
 echo   Done.
 
 echo.

@@ -21,12 +21,13 @@ echo.
 
 set REQUIREMENTS_FILE=backend\requirements.lock.txt
 set INSTALL_MARKER=python\.requirements-installed
-powershell -NoProfile -Command "if (!(Test-Path '%INSTALL_MARKER%') -or (Get-Item '%REQUIREMENTS_FILE%').LastWriteTime -gt (Get-Item '%INSTALL_MARKER%').LastWriteTime) { exit 1 }"
+rem The marker is a copy of the lock file that was installed; file times are not reliable after an upgrade
+fc /b "%REQUIREMENTS_FILE%" "%INSTALL_MARKER%" >nul 2>&1
 if errorlevel 1 (
     echo Installing locked dependencies...>&2
     python\python.exe -m pip install --require-hashes -r "%REQUIREMENTS_FILE%" --no-warn-script-location
     if errorlevel 1 goto :install_failed
-    echo installed>"%INSTALL_MARKER%"
+    copy /y "%REQUIREMENTS_FILE%" "%INSTALL_MARKER%" >nul
 )
 
 rem Checked on every start: the marker only says that the locked packages are installed, not that old ones are gone
@@ -44,8 +45,8 @@ exit /b 0
 
 :retired_failed
 echo.
-echo [ERROR] The old package bleach could not be removed. The reason is shown above.
-echo If another package still needs bleach, uninstall that package, then run start.bat again.
+echo [ERROR] An old package could not be removed. The reason and what to do are shown above.
+echo Then run start.bat again.
 echo Photos and settings were not changed.
 pause
 exit /b 1
