@@ -1,4 +1,5 @@
 """公告的 HTML 清理：規則和審查過的相同、不會自動產生連結，而且 bleach 已經完全移除。"""
+import ast
 import importlib.util
 import re
 import sys
@@ -190,10 +191,17 @@ def test_email_linkification_never_runs(monkeypatch, tmp_path):
 def test_nh3_is_only_used_for_announcements():
     """核准的用途只有系統公告；其他用法要先審查。"""
     assert package_uses.project_uses("nh3") == ["app/site_settings.py: import nh3", "app/site_settings.py: nh3.Cleaner"]
-    source = (BACKEND / "app" / "site_settings.py").read_text(encoding="utf-8")  # 同一個檔案裡也只有公告使用
-    assert source.count("nh3.") == 1 and source.count("_announcement_cleaner") == 2
-    others = [path.name for path in (BACKEND / "app").rglob("*.py") if "_announcement_cleaner" in path.read_text(encoding="utf-8")]
-    assert others == ["site_settings.py"]
+    calls = []  # 在哪個函式呼叫了什麼；同一個檔案裡也只能有公告使用
+    for path in (BACKEND / "app").rglob("*.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for scope in [tree, *(node for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)))]:
+            names = [node for child in ast.iter_child_nodes(scope) if scope is not tree or not isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef))
+                     for node in ast.walk(child) if isinstance(node, (ast.Name, ast.Attribute))]
+            calls += [(path.name, getattr(scope, "name", ""), ast.unparse(node)) for node in names
+                      if ast.unparse(node) in {"nh3.Cleaner", "_announcement_cleaner"} or getattr(node, "attr", "") == "_announcement_cleaner"]
+    assert sorted(calls) == [
+        ("site_settings.py", "", "_announcement_cleaner"), ("site_settings.py", "", "nh3.Cleaner"),
+        ("site_settings.py", "render_announcement_markdown", "_announcement_cleaner")]
 
 
 def test_bleach_is_gone():

@@ -56,7 +56,7 @@ def _start(project, supported=True, **env):
 
 def test_first_start_installs_and_later_starts_do_not(project):
     assert _start(project)[1] == ["venv", "install", "clean", "run"]
-    assert _start(project)[1] == ["run"]
+    assert _start(project)[1] == ["clean", "run"]
 
 
 def test_old_python_is_explained(project):
@@ -78,8 +78,9 @@ def test_failed_installation_is_explained_and_retried(project):
 
 
 def test_old_packages_must_be_removed_before_starting(project):
-    """更新後舊套件移除不了時不可以當成完成，下次啟動要再試。"""
+    """移除不了時不啟動；安裝標記已經寫好、而且比鎖檔新，之後每次啟動仍然要檢查。"""
     result, calls = _start(project, CLEAN_EXIT="1")
     assert result.returncode == 1 and calls == ["venv", "install", "clean"]
     assert "舊套件" in result.stderr
-    assert _start(project)[1] == ["install", "clean", "run"]
+    assert _start(project, CLEAN_EXIT="1")[1] == ["clean"]
+    assert _start(project)[1] == ["clean", "run"]

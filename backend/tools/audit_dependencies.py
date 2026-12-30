@@ -17,7 +17,7 @@ import tarfile
 import tomllib
 import urllib.request
 import zipfile
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List, NamedTuple, Optional, Set, Tuple
 
@@ -207,16 +207,17 @@ def rust_components(package: str) -> Tuple[str, Set[Tuple[str, str]]]:
     return version, components
 
 
-def _checked(advisory: dict) -> dict:
-    """公告的格式和預期不同時停止：例如 patched 變成單一字串時，逐字比對會誤判成安全。"""
+def _checked(advisory: dict, package: str, advisory_id: str) -> dict:
+    """公告的格式或名稱和預期不同時停止：例如 patched 變成單一字串時，逐字比對會誤判成安全。"""
     info, versions = advisory["advisory"], advisory["versions"]
     ranges = [versions.get("patched", []), versions.get("unaffected", [])]
     if not (
-        all(isinstance(info[key], str) for key in ("id", "package"))
+        (info["package"], info["id"]) == (package, advisory_id)
         and all(isinstance(item, list) and all(isinstance(part, str) for part in item) for item in ranges)
         and re.fullmatch(r"\d{4}-\d{2}-\d{2}", info.get("withdrawn", "2000-01-01"))
     ):
-        raise ValueError(f"無法辨識 RustSec 公告的格式：{info['id']}")
+        raise ValueError(f"無法辨識 RustSec 公告的格式：{package}/{advisory_id}")
+    date.fromisoformat(info.get("withdrawn", "2000-01-01"))  # 不存在的日期不算撤回
     return advisory
 
 
@@ -230,7 +231,8 @@ def rust_advisories(crates: Iterable[str]) -> List[dict]:
             if len(parts) == 4 and parts[1] == "crates" and parts[3].startswith("RUSTSEC-") and member.isfile():
                 if parts[2] in wanted:
                     text = archive.extractfile(member).read().decode("utf-8")
-                    advisories.append(_checked(tomllib.loads(text.split("```toml", 1)[1].split("```", 1)[0])))
+                    content = tomllib.loads(text.split("```toml", 1)[1].split("```", 1)[0])
+                    advisories.append(_checked(content, parts[2], parts[3].removesuffix(".md")))
     if not advisories:
         raise SystemExit("RustSec 的資料沒有任何相關公告，可能格式改變，無法確認")
     return [item for item in advisories if not item["advisory"].get("withdrawn")]

@@ -1,4 +1,4 @@
-"""移除舊版用過、現在不需要的套件；更新套件（pip install）之後執行，沒有殘留時什麼都不做。
+"""移除舊版用過、現在不需要的套件；更新套件（pip install）之後與每次啟動時執行，沒有殘留時什麼都不做。
 
 pip install 只會安裝與更新，不會移除鎖檔裡已經拿掉的套件，原地升級的主機會一直留著它們。
 只移除 RETIRED 列出的，其他自行安裝的套件不動。REQUIRED 的套件還在時以狀態碼 1 結束，不當成升級完成。
@@ -48,9 +48,9 @@ def main() -> int:
     for name, users in kept.items():
         print(f"Kept {name}: still needed by {', '.join(sorted(set(users)))}")
     if left := [name for name in installed() if name not in kept or name in REQUIRED]:
-        print(f"[ERROR] Still installed: {', '.join(left)}. Uninstall the packages that need them, then try again.", file=sys.stderr)
+        print(f"[ERROR] Still installed: {', '.join(left)}. Uninstall the packages that need bleach, then try again.", file=sys.stderr)
         return 1
-    print("Other retired packages are removed." if kept else "No retired packages left.")
+    print("Done: bleach is not installed.")
     return 0
 
 

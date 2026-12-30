@@ -293,7 +293,7 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 |------|------|------|
 | 2026-12-30 | 公告的 HTML 清理改用 nh3，移除 bleach 與 webencodings。規則集中在 `site_settings._ANNOUNCEMENT_POLICY`，nh3 的**每個參數都明確寫出**；保留自己的網址檢查，不允許 `tel:`。nh3 只能用在公告，其他用法由 `tests/test_html_cleaning.py` 與 `tools/package_uses.py` 擋下 | 專案擁有者核准（RISK-22）。nh3 的預設會替連結加上 `rel`、允許所有標籤的 `lang` 與 `title`，而且可能隨版本改變；它也會把 `javascript` 夾零寬字元當成站內位置保留，所以不能只靠它檢查網址 |
 | 2026-12-30 | nh3 內含的 Rust 套件另外檢查：`tools/audit_dependencies.py --rust` 讀安裝檔附的元件清單，比對 RustSec 公告，受影響就失敗，不自行判斷「用不到所以沒關係」 | pip-audit 只看 Python 套件，看不到編譯進去的 ammonia。要放行只能由專案擁有者核准 `LIMITED_EXCEPTIONS`（套件寫 nh3、公告寫 RUSTSEC 編號）|
-| 2026-12-30 | 從鎖檔拿掉的套件要加進 `tools/remove_retired_packages.py` 的 `RETIRED`；`start.sh`、`start.bat`、`first_run_setup.bat` 安裝後會執行，手動部署時照部署指南執行 | `pip install` 不會移除鎖檔裡已經沒有的套件，原地升級的主機會一直留著停止維護的版本。只移除列出的，不動主機上其他自行安裝的套件 |
+| 2026-12-30 | 從鎖檔拿掉的套件要加進 `tools/remove_retired_packages.py` 的 `RETIRED`；`start.sh`、`start.bat`、`first_run_setup.bat` 會執行（前兩個每次啟動都檢查，不看安裝標記），手動部署時照部署指南執行 | `pip install` 不會移除鎖檔裡已經沒有的套件，原地升級的主機會一直留著停止維護的版本。只移除列出的，不動主機上其他自行安裝的套件 |
 | 2026-12-29 | 取件縮圖改為 `no-store`，由 `private_no_store` 統一加上；取代 2026-12-26「取件縮圖維持 `THUMB_CACHE_CONTROL`」。公開相簿與後台縮圖不變 | 使用者核定的 PR 2 政策。有了停用之後，瀏覽器保存的縮圖會讓停用看起來沒有生效 |
 | 2026-12-29 | 停用沒有保存成功時，API 回 `500` 與說明，不回成功；記憶體維持停用，重送同一個要求會再試著保存。補發沒有保存成功時，原本的取件碼也已經停用，不恢復 | 使用者核定：不可在無法確認保存結果時顯示成功，也不可留下沒有核准的有效取件碼 |
 | 2026-12-29 | 停用與補發都帶著畫面上看到的 `pickup_version`；補發的要求重送時回傳已經補發的碼（`Reissue.done`，由 `replaces` 與版本判斷，不另存要求編號），不必再驗證；停用的要求重送時結果相同，但不再改變公開相簿，批次中只有一部分已停用時整批拒絕 | 瀏覽器沒有收到回應而重送時，再產生一個碼會讓剛交給客人的碼失效 |

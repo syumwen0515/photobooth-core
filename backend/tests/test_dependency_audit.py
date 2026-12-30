@@ -276,7 +276,10 @@ def test_affected_rust_package_is_reported_even_when_it_seems_unused(monkeypatch
     {"advisory": ADVISORY.format("").replace("toml", "yaml")}, {"advisory": ADVISORY.format("").replace("[versions]", "[other]")}, {"crate": "4.2.5-beta"},
     {"extra": [{"name": "url", "version": "2.5.8"}]}, {"extra": [{**OTHER, "purl": "pkg:generic/other@1.0.0"}]}, {"extra": [{**OTHER, "components": []}]},
     {"advisory": ADVISORY.format("").replace('[">= 4.2.7"]', '"4.2.7"')}, {"advisory": ADVISORY.format('withdrawn = "false"')},
-    {"advisory": ADVISORY.format("withdrawn = true")}, {"extra": "only-other"},
+    {"advisory": ADVISORY.format("withdrawn = true")},
+    *({"advisory": ADVISORY.format(f'withdrawn = "{day}"')} for day in ("2026-02-30", "2026-13-01", "0000-00-00", "2027-02-29", "")),
+    *({"advisory": ADVISORY.format("").replace('package = "ammonia"', f'package = "{name}"')} for name in ("ammonia ", "", "Ammonia", "other")),
+    {"advisory": ADVISORY.format("").replace("RUSTSEC-2099-0001", "RUSTSEC-2099-0009")}, {"extra": "only-other"},
 ])
 def test_incomplete_rust_check_is_not_a_pass(monkeypatch, change):
     rust_sources(monkeypatch, **change)
@@ -285,8 +288,9 @@ def test_incomplete_rust_check_is_not_a_pass(monkeypatch, change):
     assert not isinstance(stopped.value, SystemExit) or stopped.value.code not in (0, None)
 
 
-def test_withdrawn_rust_advisory_does_not_count(monkeypatch):
-    rust_sources(monkeypatch, crate="4.2.5", advisory=ADVISORY.format('withdrawn = "2099-01-02"'))
+@pytest.mark.parametrize("day", ["2026-01-02", "2028-02-29"])
+def test_withdrawn_rust_advisory_does_not_count(monkeypatch, day):
+    rust_sources(monkeypatch, crate="4.2.5", advisory=ADVISORY.format(f'withdrawn = "{day}"'))
     assert audit.main(["--rust"]) == 0
 
 

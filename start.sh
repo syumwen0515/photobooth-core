@@ -46,10 +46,12 @@ if [[ ! -f "$INSTALL_MARKER" || "$REQUIREMENTS_FILE" -nt "$INSTALL_MARKER" ]]; t
     echo "安裝需要的套件，第一次約需幾分鐘……"
     "$VENV_DIR/bin/python" -m pip install --require-hashes -r "$REQUIREMENTS_FILE" || fail "套件安裝失敗。" \
         "請確認網路連線與磁碟空間，再重新執行 ./start.sh；會從失敗的地方繼續，不會動到照片與設定。"
-    "$VENV_DIR/bin/python" "$PROJECT_DIR/backend/tools/remove_retired_packages.py" || fail "無法移除不再使用的舊套件。" \
-        "原因顯示在上方。若有自行安裝的套件還需要它，請先移除那個套件，再重新執行 ./start.sh；不會動到照片與設定。"
     touch "$INSTALL_MARKER"
 fi
+
+# 每次啟動都檢查：安裝標記只代表鎖檔的套件裝好了，不代表舊套件已經移除
+"$VENV_DIR/bin/python" "$PROJECT_DIR/backend/tools/remove_retired_packages.py" || fail "無法移除不再使用的舊套件。" \
+    "原因顯示在上方。若有自行安裝的套件還需要 bleach，請先移除那個套件，再重新執行 ./start.sh；不會動到照片與設定。"
 
 cd "$PROJECT_DIR/backend"
 exec "$VENV_DIR/bin/python" -m uvicorn app.main:app --no-proxy-headers --workers 1 --host 0.0.0.0 --port "$PORT"
