@@ -31,6 +31,54 @@ jobs:
         working-directory: backend
         run: python -m pytest -q tests
 
+  upgrade:
+    # 全新安裝與舊環境原地升級的結果必須相同；pip install 不會移除鎖檔裡拿掉的套件
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ['3.12', '3.14']
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    env:
+      FRESH: fresh/${{ matrix.os == 'windows-latest' && 'Scripts' || 'bin' }}/python
+      UPGRADED: upgraded/${{ matrix.os == 'windows-latest' && 'Scripts' || 'bin' }}/python
+      OLD_VERSION: 0182ff36e621418b5d339d1e344be63b1d44aaa6  # 移除 bleach 之前的最後一版
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Fresh installation
+        run: |
+          python -m venv fresh
+          $FRESH -m pip install --require-hashes -r backend/requirements.lock.txt
+          $FRESH -m pip check
+          $FRESH -m pip freeze | tee fresh.txt
+          if grep -iE '^(bleach|webencodings)==' fresh.txt; then exit 1; fi
+      - name: Upgrade an old environment in place
+        run: |
+          git fetch --depth 1 origin "$OLD_VERSION"
+          git show "$OLD_VERSION:backend/requirements.lock.txt" > old.lock.txt
+          python -m venv upgraded
+          $UPGRADED -m pip install --require-hashes -r old.lock.txt
+          $UPGRADED -m pip freeze | grep '^bleach==6.4.0'
+          $UPGRADED -m pip install --require-hashes -r backend/requirements.lock.txt
+          $UPGRADED backend/tools/remove_retired_packages.py
+          $UPGRADED -m pip check
+          $UPGRADED -m pip freeze > upgraded.txt
+          diff fresh.txt upgraded.txt
+          if $UPGRADED -c 'import bleach'; then exit 1; fi
+      - name: The service code works in both environments
+        working-directory: backend
+        run: |
+          for python in "../$FRESH" "../$UPGRADED"; do
+            "$python" -X utf8 -c "from app.site_settings import render_announcement_markdown as r; assert r('**x** [t](tel:1)') == '<p><strong>x</strong> <a>t</a></p>\n'"
+          done
+
   browser:
     # 實際開啟瀏覽器操作登入、後台、自拍與取件
     runs-on: ubuntu-latest
@@ -178,4 +226,43 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or (Test-Path 'backend\storage\accounts.json')) { Get-Content cleared.log; throw 'clearing after the service stopped failed' }
           if (-not (Test-Path 'backend\.photobooth-secrets\mfa-master-key.json')) { throw 'the two-step verification key must be kept' }
           if ($listen.Count -eq 0 -or @($listen | Where-Object LocalAddress -ne '127.0.0.1').Count) { throw 'service must listen on 127.0.0.1 only' }
+          exit 0
+      - name: Both batch files remove packages that are no longer used
+        shell: powershell
+        timeout-minutes: 10
+        env:
+          PORT: '8766'
+          PB_SETUP_CLEAR_DATA: N
+          PB_INITIAL_ADMIN_PASSWORD: ci-only-password-not-secret
+        run: |
+          $ErrorActionPreference = 'Continue'
+          function Install-Old {
+            python\python.exe -m pip install bleach==6.4.0 webencodings==0.6.1 --quiet --no-warn-script-location
+            python\python.exe -c "import bleach, webencodings"
+            if ($LASTEXITCODE -ne 0) { throw 'the old packages were not installed' }
+          }
+          function Assert-Removed($name) {
+            foreach ($package in 'bleach', 'webencodings') {
+              python\python.exe -c "import importlib.util, sys; sys.exit(importlib.util.find_spec('$package') is not None)"
+              if ($LASTEXITCODE -ne 0) { throw "$name left $package behind" }
+            }
+          }
+          Install-Old
+          cmd /c "first_run_setup.bat < nul"
+          if ($LASTEXITCODE -ne 0) { throw 'first_run_setup.bat failed' }
+          Assert-Removed 'first_run_setup.bat'
+          Install-Old
+          (Get-Item 'python\.requirements-installed').LastWriteTime = '2020-01-01'
+          $p = Start-Process cmd -PassThru -ArgumentList '/c', 'start.bat < nul > start.log 2>&1'
+          $ready = $false
+          for ($i = 0; $i -lt 90 -and -not $p.HasExited; $i++) {
+            Start-Sleep -Seconds 2
+            try {
+              if ((Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8766/health/ready -TimeoutSec 5).StatusCode -eq 200) { $ready = $true; break }
+            } catch {}
+          }
+          if (-not $p.HasExited) { taskkill /T /F /PID $p.Id | Out-Null }
+          Get-Content start.log -Tail 30
+          if (-not $ready) { throw 'start.bat did not start the service' }
+          Assert-Removed 'start.bat'
           exit 0

@@ -26,6 +26,8 @@ if errorlevel 1 (
     echo Installing locked dependencies...>&2
     python\python.exe -m pip install --require-hashes -r "%REQUIREMENTS_FILE%" --no-warn-script-location
     if errorlevel 1 goto :install_failed
+    python\python.exe backend\tools\remove_retired_packages.py
+    if errorlevel 1 goto :install_failed
     echo installed>"%INSTALL_MARKER%"
 )
 

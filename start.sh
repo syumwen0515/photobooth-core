@@ -46,6 +46,8 @@ if [[ ! -f "$INSTALL_MARKER" || "$REQUIREMENTS_FILE" -nt "$INSTALL_MARKER" ]]; t
     echo "安裝需要的套件，第一次約需幾分鐘……"
     "$VENV_DIR/bin/python" -m pip install --require-hashes -r "$REQUIREMENTS_FILE" || fail "套件安裝失敗。" \
         "請確認網路連線與磁碟空間，再重新執行 ./start.sh；會從失敗的地方繼續，不會動到照片與設定。"
+    "$VENV_DIR/bin/python" "$PROJECT_DIR/backend/tools/remove_retired_packages.py" || fail "無法移除不再使用的舊套件。" \
+        "請先停止使用這個 .venv 的其他程式，再重新執行 ./start.sh；不會動到照片與設定。"
     touch "$INSTALL_MARKER"
 fi
 

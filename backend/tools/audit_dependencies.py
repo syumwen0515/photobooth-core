@@ -1,23 +1,33 @@
 """檢查鎖定的套件有沒有已公開的漏洞；有需要處理的漏洞時以狀態碼 1 結束。
 
-用法（在 backend/ 下，需先安裝 pip-audit）：python tools/audit_dependencies.py
-- Python：以 pip-audit 比對正式與測試用的鎖檔
-- 網頁：templates/vendor/ 的 JS，依檔名的版本查 npm 公告
+用法（在 backend/ 下）：
+- python tools/audit_dependencies.py（需先安裝 pip-audit）
+  Python：以 pip-audit 比對正式與測試用的鎖檔；網頁：templates/vendor/ 的 JS，依檔名的版本查 npm 公告
+- python tools/audit_dependencies.py --rust
+  nh3 裡面編譯進去的 Rust 套件：pip-audit 看不到，所以另外比對 RustSec 公告
 """
 
+import hashlib
+import io
 import json
 import re
 import subprocess
 import sys
+import tarfile
+import tomllib
 import urllib.request
+import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Callable, Dict, List, NamedTuple, Optional, Tuple
+from typing import Callable, Dict, Iterable, List, NamedTuple, Optional, Set, Tuple
 
 BACKEND = Path(__file__).resolve().parents[1]
 LOCK_FILES = ("requirements.lock.txt", "requirements-e2e.lock.txt")  # 後者包含所有測試依賴
 NPM_ADVISORIES_URL = "https://registry.npmjs.org/-/npm/v1/security/advisories/bulk"
 PYPI_URL = "https://pypi.org/pypi/{}/json"
+RUSTSEC_URL = "https://codeload.github.com/rustsec/advisory-db/tar.gz/refs/heads/main"  # rustsec.org 的資料來源
+RUST_PACKAGES = ("nh3",)
+RUST_PLATFORMS = ("win_amd64", "manylinux_2_17_x86_64")  # 支援的主機：Windows x64、Linux x86_64
 VENDOR_NAME = re.compile(r"^(?P<name>[a-z0-9-]+?)-(?P<version>\d+\.\d+\.\d+)(?:\.min)?\.js$")
 
 # 確認過不影響本服務、而且還沒有修正版的漏洞。一旦有修正版就會重新變成失敗，提醒升級。
@@ -38,25 +48,17 @@ class LimitedException(NamedTuple):
     owner: str             # 核准的人
     created: datetime      # 核准生效的時間（UTC）
     expires: datetime      # 這一刻起失效（UTC），最多在 created 之後 MAX_EXCEPTION_DAYS 天
-    uses: Tuple[str, ...]  # 核准時程式使用這個套件的地方，由 bleach_uses.py 讀語法樹取得
+    uses: Tuple[str, ...]  # 核准時程式使用這個套件的地方，由 package_uses.py 讀語法樹取得
 
 
-# 時間寫死在這裡，重新執行 CI 或重新提交都不會延長。展延要專案擁有者重新核准。
-LIMITED_EXCEPTIONS: Tuple[LimitedException, ...] = (
-    LimitedException(
-        "GHSA-g75f-g53v-794x", "bleach", "6.4.0",
-        "只影響 linkify(parse_email=True)，本專案只用 bleach.clean() 清理系統公告；只適用開發與 hardening 整合期間，不代表核准正式部署",
-        "Fredericcc",
-        datetime(2026, 12, 30, 5, 22, 59, tzinfo=timezone.utc), datetime(2027, 1, 29, 5, 22, 59, tzinfo=timezone.utc),
-        ("app/site_settings.py: bleach.clean", "app/site_settings.py: import bleach"),
-    ),
-)
+# 目前沒有例外。新增或展延都要專案擁有者核准；時間要寫死，重新執行 CI 或重新提交都不會延長。
+LIMITED_EXCEPTIONS: Tuple[LimitedException, ...] = ()
 
 
-def current_uses() -> List[str]:
+def current_uses(package: str) -> List[str]:
     sys.path.insert(0, str(Path(__file__).parent))
-    import bleach_uses
-    return bleach_uses.project_uses()
+    import package_uses
+    return package_uses.project_uses(package)
 
 
 def latest_version(package: str) -> str:
@@ -67,7 +69,7 @@ def latest_version(package: str) -> str:
 
 def refusal(
     item: LimitedException, version: str, fixes: List[str], now: datetime,
-    uses: Callable[[], List[str]], latest: Callable[[str], str],
+    uses: Callable[[str], List[str]], latest: Callable[[str], str],
 ) -> Optional[str]:
     """例外不能用的原因；None 是可以用。無法確認的一律不能用。"""
     try:
@@ -85,7 +87,7 @@ def refusal(
             return f"例外只適用 {item.package} {item.version}"
         if fixes:
             return "已經有修正版，請更新並移除例外"
-        if tuple(uses()) != item.uses:
+        if tuple(uses(item.package)) != item.uses:
             return "套件的使用方式和核准時不同，要重新評估"
         if (newest := latest(item.package)) != item.version:
             return f"PyPI 已有 {newest}，請確認是否為修正版並更新"
@@ -119,7 +121,7 @@ def describe(item: LimitedException, now: datetime) -> str:
 
 
 def python_problems(
-    report: dict, now: Optional[datetime] = None, uses: Callable[[], List[str]] = current_uses,
+    report: dict, now: Optional[datetime] = None, uses: Callable[[str], List[str]] = current_uses,
     latest: Callable[[str], str] = latest_version, accepted: Optional[Dict[str, str]] = None,
 ) -> List[str]:
     """需要處理的漏洞；符合例外的不在裡面，另外記到 accepted（漏洞 → 說明）。"""
@@ -162,6 +164,101 @@ def audit_python(lock_file: str, accepted: Optional[Dict[str, str]] = None) -> L
         raise SystemExit(f"pip-audit 沒有完成 {lock_file} 的檢查：\n{result.stderr}")
 
 
+# ── 編譯進 Python 套件的 Rust 套件 ─────────────────────────────
+
+def download(url: str) -> bytes:
+    with urllib.request.urlopen(url, timeout=60) as response:
+        return response.read()
+
+
+def locked(package: str, lock_file: str = LOCK_FILES[0]) -> Tuple[str, Set[str]]:
+    """鎖檔裡的版本與雜湊。"""
+    text = (BACKEND / lock_file).read_text(encoding="utf-8")
+    entry = re.search(rf"^{re.escape(package)}==(\S+) \\\n((?:    --hash=.*\n)+)", text, re.MULTILINE)
+    if not entry:
+        raise SystemExit(f"{lock_file} 沒有 {package}")
+    return entry[1], set(re.findall(r"sha256:([0-9a-f]{64})", entry[2]))
+
+
+def rust_components(package: str) -> Tuple[str, Set[Tuple[str, str]]]:
+    """安裝檔自己附的元件清單（SBOM）。雜湊必須在鎖檔裡，確定查的就是主機會安裝的檔案。"""
+    version, hashes = locked(package)
+    files = json.loads(download(PYPI_URL.format(f"{package}/{version}")))["urls"]
+    components: Set[Tuple[str, str]] = set()
+    for platform in RUST_PLATFORMS:
+        wheels = [item for item in files if item["filename"].endswith(".whl") and platform in item["filename"]]
+        if not wheels:
+            raise SystemExit(f"{package} {version} 沒有 {platform} 的安裝檔")
+        for item in wheels:
+            content = download(item["url"])
+            if hashlib.sha256(content).hexdigest() not in hashes:
+                raise SystemExit(f"{item['filename']} 的雜湊不在鎖檔裡")
+            with zipfile.ZipFile(io.BytesIO(content)) as wheel:
+                sboms = [name for name in wheel.namelist() if name.endswith(".cyclonedx.json")]
+                found = {(part["name"], part["version"]) for name in sboms for part in json.loads(wheel.read(name))["components"]
+                         if part.get("purl", "").startswith("pkg:cargo/")}
+            if not found:
+                raise SystemExit(f"{item['filename']} 沒有附 Rust 元件清單，無法確認")
+            components |= found
+    return version, components
+
+
+def rust_advisories(crates: Iterable[str]) -> List[dict]:
+    """RustSec 對這些套件的公告；撤回的不算。"""
+    wanted = set(crates)
+    advisories = []
+    with tarfile.open(fileobj=io.BytesIO(download(RUSTSEC_URL)), mode="r:gz") as archive:
+        for member in archive:
+            parts = member.name.split("/")  # advisory-db-main/crates/<套件>/RUSTSEC-….md
+            if len(parts) == 4 and parts[1] == "crates" and parts[3].startswith("RUSTSEC-") and member.isfile():
+                if parts[2] in wanted:
+                    text = archive.extractfile(member).read().decode("utf-8")
+                    advisories.append(tomllib.loads(text.split("```toml", 1)[1].split("```", 1)[0]))
+    if not advisories:
+        raise SystemExit("RustSec 的資料沒有任何相關公告，可能格式改變，無法確認")
+    return [item for item in advisories if not item["advisory"].get("withdrawn")]
+
+
+def _numbers(version: str) -> Tuple[int, ...]:
+    if not re.fullmatch(r"\d+(\.\d+){0,2}", version):
+        raise ValueError(f"無法比較版本 {version}")
+    return tuple(int(part) for part in (version.split(".") + ["0", "0"])[:3])
+
+
+def matches(version: str, requirement: str) -> bool:
+    """版本是否符合 RustSec 的範圍，例如「>= 4.1.11, < 4.2.0」。看不懂的寫法直接失敗，不當成安全。"""
+    current = _numbers(version)
+    for part in requirement.split(","):
+        operator, wanted = re.fullmatch(r"\s*(>=|<=|>|<|=|\^)?\s*(\S+)\s*", part).groups()
+        limit = _numbers(wanted)
+        if operator in (None, "^"):
+            fixed = next((i for i, number in enumerate(limit) if number), 2)
+            result = current >= limit and current[:fixed + 1] == limit[:fixed + 1]
+        else:
+            result = {">=": current >= limit, "<=": current <= limit, ">": current > limit, "<": current < limit, "=": current == limit}[operator]
+        if not result:
+            return False
+    return True
+
+
+def audit_rust(accepted: Optional[Dict[str, str]] = None) -> List[str]:
+    """受影響就列出來，不自行判斷「用不到所以沒關係」；要放行只能由專案擁有者核准例外。"""
+    problems = []
+    for package in RUST_PACKAGES:
+        version, components = rust_components(package)
+        advisories = rust_advisories(name for name, _ in components)
+        print(f"{package} {version}：{len(components)} 個 Rust 套件，比對 {len(advisories)} 則 RustSec 公告")
+        for name, crate_version in sorted(components):
+            for item in advisories:
+                safe = [*item["versions"].get("patched", []), *item["versions"].get("unaffected", [])]
+                if item["advisory"]["package"] != name or any(matches(crate_version, wanted) for wanted in safe):
+                    continue
+                vuln = {"id": item["advisory"]["id"], "aliases": item["advisory"].get("aliases", [])}
+                found = python_problems({"dependencies": [{"name": package, "version": version, "vulns": [vuln]}]}, accepted=accepted)
+                problems += [f"{line}；內含 {name} {crate_version}，{name} 的修正版：{', '.join(safe) or '尚無'}" for line in found]
+    return problems
+
+
 def vendored_packages() -> Dict[str, List[str]]:
     packages: Dict[str, List[str]] = {}
     for path in sorted((BACKEND / "app" / "templates" / "vendor").glob("*.js")):
@@ -185,11 +282,14 @@ def audit_vendored_js() -> List[str]:
     ]
 
 
-def main() -> int:
+def main(arguments: Iterable[str] = ()) -> int:
     accepted: Dict[str, str] = {}
-    problems = audit_vendored_js()
-    for lock_file in LOCK_FILES:
-        problems += audit_python(lock_file, accepted)
+    if "--rust" in arguments:
+        problems = audit_rust(accepted)
+    else:
+        problems = audit_vendored_js()
+        for lock_file in LOCK_FILES:
+            problems += audit_python(lock_file, accepted)
     problems = list(dict.fromkeys(problems))
     print("\n".join([*accepted.values(), *(f"需要處理：{problem}" for problem in problems)]))
     if problems:
@@ -202,4 +302,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

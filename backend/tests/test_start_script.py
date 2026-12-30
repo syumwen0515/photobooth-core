@@ -20,6 +20,7 @@ case "$*" in
   "-m pip --version") exit 0 ;;
   "-m venv "*) echo venv >> "$CALLS"; mkdir -p "$3/bin"; cp "$0" "$3/bin/python" ;;
   "-m pip install "*) echo install >> "$CALLS"; exit "${{PIP_EXIT:-0}}" ;;
+  *"/backend/tools/remove_retired_packages.py") echo clean >> "$CALLS"; exit "${{CLEAN_EXIT:-0}}" ;;
   "-m uvicorn "*) echo run >> "$CALLS" ;;
 esac
 """
@@ -54,7 +55,7 @@ def _start(project, supported=True, **env):
 
 
 def test_first_start_installs_and_later_starts_do_not(project):
-    assert _start(project)[1] == ["venv", "install", "run"]
+    assert _start(project)[1] == ["venv", "install", "clean", "run"]
     assert _start(project)[1] == ["run"]
 
 
@@ -66,11 +67,19 @@ def test_old_python_is_explained(project):
 
 def test_incomplete_environment_is_rebuilt(project):
     (project / ".venv" / "bin").mkdir(parents=True)
-    assert _start(project)[1] == ["venv", "install", "run"]
+    assert _start(project)[1] == ["venv", "install", "clean", "run"]
 
 
 def test_failed_installation_is_explained_and_retried(project):
     result, calls = _start(project, PIP_EXIT="1")
     assert result.returncode == 1 and "run" not in calls
     assert "套件安裝失敗" in result.stderr
-    assert _start(project)[1] == ["install", "run"]
+    assert _start(project)[1] == ["install", "clean", "run"]
+
+
+def test_old_packages_must_be_removed_before_starting(project):
+    """更新後舊套件移除不了時不可以當成完成，下次啟動要再試。"""
+    result, calls = _start(project, CLEAN_EXIT="1")
+    assert result.returncode == 1 and calls == ["venv", "install", "clean"]
+    assert "舊套件" in result.stderr
+    assert _start(project)[1] == ["install", "clean", "run"]

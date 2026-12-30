@@ -349,7 +349,8 @@ curl -s -o /dev/null -w '%{http_code}\n' https://photo.example.com/health/live
 - [ ] 正式主機跑過[效能量測](../backend/benchmarks/README.md)並符合門檻，結果和驗收紀錄一起保存。
 - [ ] 在正式主機停用與補發各一次：舊的取件碼、QR Code 與 LINE 都不能再領取，新的取件碼可以；重新啟動後相同。
 - [ ] 用實際的相機、FTP 與後製軟體各存回一張同檔名的照片：內容不同時那一張暫停取件，內容相同時照常。防毒軟體掃描過照片後，取件照常。
-- [ ] 已移除停止維護的 bleach 並改用核准的替代套件，`backend/tools/audit_dependencies.py` 的 `LIMITED_EXCEPTIONS` 是空的。漏洞例外只適用開發期間，還有例外時不得正式部署。
+- [ ] 在正式主機執行 `backend/tools/remove_retired_packages.py`（方式見[升級](#8-升級)的步驟 2），顯示 `No retired packages left.`，`pip show bleach` 顯示找不到；鎖檔沒有 bleach 不代表主機上已經移除。
+- [ ] GitHub 的 `known-vulnerabilities` 與 `rust-advisories` 都通過，`backend/tools/audit_dependencies.py` 的 `LIMITED_EXCEPTIONS` 是空的。漏洞例外只適用開發期間，還有例外時不得正式部署。
 - [ ] 完成第 3 節的 `X-Forwarded-For` 實測。
 - [ ] 用手機行動網路（不是伺服器本機或 SSH 通道）登入後台，打開「安全 → 存取限制」：「目前的連線 IP」應該是手機的對外 IP，而且**不能**出現「在伺服器本機或經 SSH 通道直接連線」。出現的話，代表代理沒有帶轉送標頭，外部訪客會繞過 IP 白名單，請先修正代理設定。
 - [ ] 建立一份加密備份，並在另一台測試機實際還原過一次。
@@ -510,7 +511,10 @@ sudo -u photobooth ../.venv/bin/python -m app.settings_cli mfa-check
    sudo git checkout <新版本或分支>
    sudo git pull --ff-only        # 部署的是分支時才需要；部署標籤（tag）時省略
    sudo .venv/bin/python -m pip install --require-hashes -r backend/requirements.lock.txt
+   sudo .venv/bin/python backend/tools/remove_retired_packages.py
    ```
+
+   `pip install` 不會移除新版已經不用的套件，所以最後一行不可省略；看到 `No retired packages left.` 才算完成。Windows 由 `start.bat` 或 `first_run_setup.bat` 自動執行；只用 `deploy\start-service.ps1` 啟動的主機，升級時停止服務後執行 `python\python.exe -m pip install --require-hashes -r backend\requirements.lock.txt` 與 `python\python.exe backend\tools\remove_retired_packages.py`。
 
 3. 看一下新版 `deploy/photobooth.service` 與本文件是否有變動；有的話同步到 `/etc/systemd/system/` 並 `sudo systemctl daemon-reload`。
 4. `sudo systemctl restart photobooth`，執行 `mfa-check`（見[第 2.7 節](#27-admin-首次設定兩步驟驗證)），並確認 `curl -s http://127.0.0.1:8000/health/ready` 回 200，並看 `sudo journalctl -u photobooth -n 50` 沒有錯誤；出現「無法壓縮混淆」代表步驟 2 的套件沒有更新。由後台啟動的通道（B1、C1）會自動恢復；從 2026-12-28 以前的版本更新時，第一次要由 `admin` 重新按啟動，之後才會自動恢復。更新後預設是安全模式，總覽會說明，請由 `admin` 按「知道了」。
@@ -518,7 +522,7 @@ sudo -u photobooth ../.venv/bin/python -m app.settings_cli mfa-check
 
 **第一次升級到有兩步驟驗證的版本**：帳號與密碼不變，舊帳號會自動補上需要的欄位。`admin` 下次登入時必須完成[首次設定](#27-admin-首次設定兩步驟驗證)，請預留時間並帶著手機。子帳號照常以密碼登入。storage 若仍直接放在 root 擁有的 `backend/` 裡，服務無法建立主金鑰資料夾，後台會停止登入；請先依[第 2.3 節](#23-建立可寫目錄並設定權限)改用連結，或以 `MFA_SECRETS_DIR` 指定服務帳號可寫的位置。
 
-出問題時 `git checkout` 回舊版本、重新安裝依賴並重啟；資料格式有變動時，用步驟 1 的備份還原。
+出問題時 `git checkout` 回舊版本、重新安裝依賴並重啟（退回 2026-12-30 以前的版本會裝回停止維護的 bleach，只能暫時使用）；資料格式有變動時，用步驟 1 的備份還原。
 
 ### 退回沒有取件授權的版本
 
