@@ -1,5 +1,6 @@
 """tools/check_environment.py：Windows 服務啟動前確認套件和鎖檔相同，不連網路。"""
 
+import subprocess
 import sys
 from pathlib import Path
 
@@ -76,6 +77,12 @@ def test_damaged_package_fails_even_when_it_is_listed(monkeypatch, capsys):
     assert check.main() == 0
     monkeypatch.setattr(check, "IMPORTS", ("nh3_missing_file",))
     assert check.main() == 1 and "could not finish" in capsys.readouterr().out
+
+
+def test_it_runs_as_a_file_without_the_script_folder_on_the_path():
+    """嵌入版 Python 不會把指令檔的資料夾加進搜尋路徑；-I 的行為相同。"""
+    result = subprocess.run([sys.executable, "-I", str(BACKEND / "tools" / "check_environment.py")], capture_output=True, text=True)
+    assert result.stdout.startswith("Python: ") and "Traceback" not in result.stderr
 
 
 def test_service_scripts_never_install_at_start():

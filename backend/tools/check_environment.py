@@ -12,7 +12,8 @@ from importlib import metadata
 from pathlib import Path
 from typing import Dict, Iterable, List, Set
 
-import remove_retired_packages as retired
+sys.path.insert(0, str(Path(__file__).parent))  # the embeddable Python does not add the folder of the script by itself
+import remove_retired_packages as retired  # noqa: E402
 
 LOCK_FILE = Path(__file__).resolve().parents[1] / "requirements.lock.txt"
 IMPORTS = ("nh3", "fastapi", "uvicorn", "PIL.Image")  # listed as installed is not enough: compiled files can be missing or damaged
