@@ -278,3 +278,23 @@ jobs:
           python\python.exe -c "import nh3"
           if ($LASTEXITCODE -ne 0) { throw 'nh3 is missing after the upgrade' }
           exit 0
+
+  windows-service-upgrade:
+    # deploy/upgrade-service.ps1 與 start-service.ps1：由工作排程器以 SYSTEM 執行服務，涵蓋全新安裝、舊環境、失敗與離線啟動
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      OLD_VERSION: 0182ff36e621418b5d339d1e344be63b1d44aaa6  # 改用 nh3 之前的最後一版
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download Windows embeddable Python and the old lock file
+        shell: powershell
+        run: |
+          Invoke-WebRequest -UseBasicParsing https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip -OutFile py.zip
+          Expand-Archive py.zip -DestinationPath python
+          git fetch --depth 1 origin $env:OLD_VERSION
+          cmd /c "git show %OLD_VERSION%:backend/requirements.lock.txt > old.lock.txt"
+          if (-not (Select-String -Path old.lock.txt -SimpleMatch 'bleach==6.4.0' -Quiet)) { throw 'the old lock file was not read' }
+      - name: Install, upgrade, fail and start offline
+        shell: powershell
+        run: .github\scripts\windows-service-upgrade.ps1

@@ -33,7 +33,7 @@
 | 上傳內容檢查 | 圖片只用指定格式的解碼器開檔（自拍與底圖：JPEG／PNG／WebP；後台照片：JPEG／PNG／WebP；模板：PNG），並在解碼前檢查像素數；字型核對檔頭 |
 | 前端原始碼 | 送出的頁面會移除註解並把 JS 變數與函式改成短名稱，任何啟動方式都自動生效。只能增加閱讀難度：介面文字與 API 路徑仍看得到，GitHub 專案若為公開也能直接看到原始碼 |
 | 錯誤訊息 | 後台的錯誤訊息不含伺服器路徑，完整內容只寫進系統日誌 |
-| 套件漏洞檢查 | GitHub 在每個 PR 與主要分支更新時，比對 Python 鎖檔與 `templates/vendor/` 的 JS（`backend/tools/audit_dependencies.py`）；nh3 內含的 Rust 套件由另一項檢查比對 RustSec 公告（`--rust`），受影響就失敗。每週排程只檢查預設分支。暫時放行的漏洞登記在 `LIMITED_EXCEPTIONS`，最長 30 天，到期後檢查會失敗；有例外不等於沒有漏洞 |
+| 套件漏洞檢查 | GitHub 在每個 PR 與主要分支更新時，比對 Python 鎖檔與 `templates/vendor/` 的 JS（`backend/tools/audit_dependencies.py`）；nh3 內含的 Rust 套件由另一項檢查比對 RustSec 公告（`--rust`），受影響就失敗。每週排程只檢查預設分支。暫時放行的漏洞登記在 `LIMITED_EXCEPTIONS`（Python）與 `RUST_EXCEPTIONS`（nh3 內含的 Rust 套件，目前 2 筆，只限開發與整合期間），最長 30 天，到期後檢查會失敗；有例外不等於沒有漏洞 |
 | LINE Webhook | 驗證 `X-Line-Signature`（HMAC-SHA256）|
 | 公開照片存取 | **Gallery**：公開內容僅有 480px 浮水印縮圖；Canvas 與右鍵/拖曳攔截只能降低一般另存便利，不能阻止使用者擷取瀏覽器已取得的資料。原圖需有效取件碼或管理員 session。**取件頁面**：先顯示縮圖，原圖載入後取代，可長按或按右鍵儲存；下載按鈕優先使用 Web Share API（iOS 15+ / Android 86+），不支援時以 blob URL 下載 |
 | 取件的瀏覽器快取 | `/download/{code}` 與 `/api/photo/{code}`（含 404、429 等錯誤）一律 `Cache-Control: private, no-store, max-age=0`，取件頁、原圖與取件縮圖 `/api/photo/{code}/thumb` 都不留在瀏覽器或中間代理的快取，每次送出前重新檢查取件授權。2026-12-29 以前的版本讓取件縮圖在瀏覽器保存最多一天，更新前已經保存的要等它自己過期。公開相簿與後台的縮圖是另外的端點，仍然可以快取 |

@@ -261,6 +261,7 @@ def rust_sources(monkeypatch, crate="4.2.7", advisory=ADVISORY.format(""), sbom=
     responses = {audit.RUSTSEC_URL: archive.getvalue(), "wheel": wheel + b"x" if tampered else wheel,
                  audit.PYPI_URL.format("nh3/0.3.8"): json.dumps({"urls": [{"filename": f"nh3-0.3.8-{name}.whl", "url": "wheel"} for name in platforms]}).encode()}
     monkeypatch.setattr(audit, "locked", lambda package: ("0.3.8", {hashlib.sha256(wheel).hexdigest()}))
+    monkeypatch.setattr(audit, "latest_version", lambda package: "0.3.8")
     monkeypatch.setattr(audit, "download", responses.__getitem__)
 
 
@@ -312,3 +313,157 @@ def test_locked_version_and_hashes_come_from_the_lock_file():
     assert version == metadata_version("nh3") and len(hashes) > 10
     with pytest.raises(SystemExit):
         audit.locked("bleach")
+
+
+# ── Rust 套件的限時例外 ─────────────────────────────────────
+
+APPROVED = datetime(2026, 12, 30, 21, 45, 33, tzinfo=timezone.utc)
+AMMONIA, URL = audit.RUST_EXCEPTIONS
+
+
+def test_only_the_two_approved_rust_exceptions_are_registered():
+    """專案擁有者 2026-12-30 核准的內容。新增、展延或放寬都會讓這項測試失敗，要先重新核准。"""
+    assert [(item.advisory, item.package, item.version, item.crate, item.crate_version) for item in audit.RUST_EXCEPTIONS] == [
+        ("RUSTSEC-2026-0716", "nh3", "0.3.8", "ammonia", "4.2.5"), ("RUSTSEC-2026-0592", "nh3", "0.3.8", "url", "2.5.8")]
+    for item in audit.RUST_EXCEPTIONS:
+        assert (item.owner, item.created, item.expires) == ("Fredericcc", APPROVED, APPROVED + timedelta(days=30))
+        assert item.platforms == audit.RUST_PLATFORMS and item.reason
+    assert AMMONIA.forbidden_tags == ("math", "set")
+
+
+def test_approval_still_describes_the_current_code():
+    """清理規則、允許的標籤與 nh3 的用法改變時失敗：例外的依據要重新評估，不是只改雜湊。"""
+    digest, tags = audit.current_policy()
+    assert {item.policy_sha256 for item in audit.RUST_EXCEPTIONS} == {digest}
+    assert not tags & {"math", "set"}
+    assert AMMONIA.uses == URL.uses == tuple(audit.current_uses("nh3"))
+
+
+STATE = audit.RustState("0.3.8", AMMONIA.components_sha256, "0.3.8", AMMONIA.uses, AMMONIA.policy_sha256, {"a", "p"})
+
+
+@pytest.fixture
+def rust(monkeypatch):
+    """兩則已核准的公告；回傳可以改變一項條件再執行檢查的函式。"""
+    def advisory(item):
+        return {"advisory": {"id": item.advisory, "package": item.crate}, "versions": {"patched": ["99.0.0"]}, "sha256": item.advisory_sha256}
+
+    def run(now=APPROVED, components=(("ammonia", "4.2.5"), ("url", "2.5.8")), advisories=(advisory(AMMONIA), advisory(URL)), package="nh3", exceptions=None, **state):
+        current = STATE._replace(**state)
+        monkeypatch.setattr(audit, "RUST_PACKAGES", {package: "ammonia"})
+        monkeypatch.setattr(audit, "rust_components", lambda name: (current.version, set(components), current.components_sha256))
+        monkeypatch.setattr(audit, "rust_advisories", lambda names: list(advisories))
+        monkeypatch.setattr(audit, "rust_state", lambda *args: current)
+        if exceptions is not None:
+            monkeypatch.setattr(audit, "RUST_EXCEPTIONS", exceptions)
+        accepted = {}
+        return audit.audit_rust(accepted, now), accepted
+    run.advisory = advisory
+    return run
+
+
+@pytest.mark.parametrize("now", [APPROVED, APPROVED + timedelta(days=30) - SECOND])
+def test_approved_rust_advisories_are_listed_with_the_time_left(rust, now):
+    found, accepted = rust(now)
+    text = "\n".join(accepted.values())
+    assert found == [] and len(accepted) == 2
+    for value in ("RUSTSEC-2026-0716", "RUSTSEC-2026-0592", "底層 Rust 套件：ammonia 4.2.5", "底層 Rust 套件：url 2.5.8", "剩餘期限", "Fredericcc",
+                  "2026-12-30 21:45:33 UTC", "2027-01-29 21:45:33 UTC", "上游 Rust 修正版", "可直接安裝的 nh3 修正版：尚無", "不包含正式部署"):
+        assert value in text
+
+
+@pytest.mark.parametrize("now", [APPROVED - SECOND, APPROVED + timedelta(days=30), APPROVED + timedelta(days=31), APPROVED.replace(tzinfo=None)])
+def test_rust_exceptions_are_blocked_outside_their_period(rust, now):
+    found, accepted = rust(now)
+    assert len(found) == 2 and accepted == {}
+
+
+@pytest.mark.parametrize("left, shown", [
+    (timedelta(days=7) + SECOND, None), (timedelta(days=7), "將在 7 天內到期"), (timedelta(days=3), "即將到期"), (SECOND, "即將到期")])
+def test_rust_exceptions_warn_before_they_expire(rust, left, shown):
+    _, accepted = rust(APPROVED + timedelta(days=30) - left)
+    warnings = [line for text in accepted.values() for line in text.splitlines() if line.startswith("::warning ")]
+    assert [shown in line for line in warnings] == ([True, True] if shown else [])
+
+
+@pytest.mark.parametrize("change", [
+    {"version": "0.3.7"}, {"newest": "0.3.9"}, {"components_sha256": "0" * 64}, {"policy_sha256": "0" * 64}, {"uses": ()},
+    {"uses": (*AMMONIA.uses, "app/other.py: nh3.clean")}, {"package": "other"}, {"components": (("ammonia", "4.2.6"), ("url", "2.5.7"))},
+])
+def test_any_other_condition_blocks_both_rust_advisories(rust, change):
+    found, accepted = rust(**change)
+    assert len(found) == 2 and accepted == {}
+
+
+def test_allowing_the_affected_tag_ends_the_ammonia_exception(rust):
+    found, accepted = rust(tags={"a", "set"})
+    assert len(found) == 1 and "RUSTSEC-2026-0716" in found[0] and len(accepted) == 1
+
+
+def test_another_advisory_ends_the_approved_ones_too(rust):
+    other = {"advisory": {"id": "RUSTSEC-2099-0001", "package": "url"}, "versions": {"patched": []}, "sha256": "0" * 64}
+    found, accepted = rust(advisories=(rust.advisory(AMMONIA), rust.advisory(URL), other))
+    assert len(found) == 3 and accepted == {}
+
+
+def test_changed_advisory_text_needs_a_new_review(rust):
+    found, accepted = rust(advisories=({**rust.advisory(AMMONIA), "sha256": "0" * 64}, rust.advisory(URL)))
+    assert len(found) == 2 and accepted == {}
+
+
+@pytest.mark.parametrize("change", [
+    {"expires": APPROVED + timedelta(days=30) + SECOND}, {"expires": APPROVED}, {"created": None}, {"expires": APPROVED.replace(tzinfo=None) + timedelta(days=9)},
+    {"reason": " "}, {"owner": ""}, {"owner": None}, {"uses": ()}, {"platforms": ()}, {"platforms": ("win_amd64",)}, {"policy_sha256": ""},
+    {"components_sha256": None}, {"forbidden_tags": None}, {"advisory_sha256": ""}, {"crate": "url"}, {"package": ""}, {"advisory": "RUSTSEC-2026-0592"},
+])
+def test_damaged_rust_exception_is_not_used(rust, change):
+    found, accepted = rust(exceptions=(AMMONIA._replace(**change),))
+    assert len(found) == 2 and accepted == {}
+
+
+@pytest.mark.parametrize("name", ["latest_version", "current_uses", "current_policy"])
+def test_rust_exceptions_need_every_condition_confirmed(monkeypatch, rust, name):
+    original = audit.rust_state
+    rust()
+    monkeypatch.setattr(audit, "rust_state", original)
+    monkeypatch.setattr(audit, "latest_version", lambda package: "0.3.8")
+    assert audit.audit_rust(now=APPROVED) == []
+    monkeypatch.setattr(audit, name, unavailable)
+    assert len(audit.audit_rust(now=APPROVED)) == 2
+
+
+def test_rust_exception_does_not_cover_the_python_scan():
+    vuln = {"id": "RUSTSEC-2026-0716", "fix_versions": []}
+    assert len(audit.python_problems({"dependencies": [{"name": "nh3", "version": "0.3.8", "vulns": [vuln]}]}, APPROVED)) == 1
+
+
+@pytest.mark.parametrize("before, after, same", [
+    ('"table", "tbody"', '"table", "tbody", "set"', False), ('"link_rel": None', '"link_rel": "nofollow"', False),
+    ('value.startswith("/")', 'value.startswith("")', False), ('{"html": True}', '{"html": False}', False),
+    ("_announcement_cleaner.clean(_announcement_markdown.render(content))", "_announcement_markdown.render(content)", False),
+    ('    "strip_comments": True,', '    # 只是註解\n    "strip_comments": True,', True),
+])
+def test_policy_digest_follows_the_rules_and_not_the_comments(monkeypatch, tmp_path, before, after, same):
+    source = audit.POLICY_FILE.read_text(encoding="utf-8")
+    assert before in source
+    original = audit.current_policy()[0]
+    changed = tmp_path / "site_settings.py"
+    changed.write_text(source.replace(before, after), encoding="utf-8")
+    monkeypatch.setattr(audit, "POLICY_FILE", changed)
+    assert (audit.current_policy()[0] == original) is same
+
+
+def test_policy_that_cannot_be_read_is_not_a_pass(monkeypatch, tmp_path):
+    changed = tmp_path / "site_settings.py"
+    changed.write_text(audit.POLICY_FILE.read_text(encoding="utf-8").replace("_ANNOUNCEMENT_POLICY", "_OTHER"), encoding="utf-8")
+    monkeypatch.setattr(audit, "POLICY_FILE", changed)
+    with pytest.raises(KeyError):
+        audit.current_policy()
+
+
+def test_component_digest_changes_with_the_files(monkeypatch):
+    digests = []
+    for change in ({}, {"extra": [OTHER]}, {"crate": "4.2.5"}):
+        rust_sources(monkeypatch, **change)
+        digests.append(audit.rust_components("nh3")[2])
+    assert len(set(digests)) == 3
