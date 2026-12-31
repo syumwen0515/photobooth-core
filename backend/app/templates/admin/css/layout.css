@@ -21,8 +21,8 @@
         .btn-secondary.btn-icon:hover { color: var(--text-main); }
         .photo-actions { display: grid; gap: 2px; }
         .photo-actions .photo-action { width: 100%; min-height: 32px; padding: 4px 0; border: none; font-size: 0.8125rem; }
-        .pickup-actions { display: flex; gap: 2px; }
-        .pickup-actions .photo-action { flex: 1; }
+        .pickup-actions { display: flex; flex-wrap: wrap; gap: 2px; }
+        .pickup-actions .photo-action { flex: 1 1 auto; width: auto; }
         .photo-actions .btn-secondary:hover { background: rgba(184, 197, 214, 0.18); }
         .photo-actions .btn-danger:hover { background: rgba(248, 113, 113, 0.08); }
         .admin-tools { display: flex; align-items: center; gap: 0.5rem; }

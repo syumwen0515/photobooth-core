@@ -142,24 +142,27 @@ async def _pickup_expiry_task() -> None:
     """把到期的取件寫成已過期，並定期確認主機時間。有人取件時先發現到期，就立刻執行；拒絕取件不必等這裡。"""
     loop, found = asyncio.get_running_loop(), asyncio.Event()
     pickup_access.on_expired(lambda: loop.call_soon_threadsafe(found.set))
-    while True:
-        try:
-            async with intake_gate.working():
-                expired = await loop.run_in_executor(None, pickup_access.check_expiry)
-        except pickup_access.NotSavedError as exc:  # 已經拒絕取件；_pickup_check_task 會繼續試著保存
-            logger.error("✗ 到期的取件沒有保存：%s", exc)
-            expired = 1
-        except Exception:  # noqa: BLE001 — 檢查失敗不可讓背景工作停止
-            expired = 0
-            logger.exception("✗ 取件期限檢查失敗")
-        if expired:
-            await realtime.manager.broadcast({"type": config.WS_MESSAGE_TYPE_PICKUP_CHANGED})
-        try:
-            await asyncio.wait_for(found.wait(), config.PICKUP_EXPIRY_INTERVAL_SECONDS)
-            await asyncio.sleep(0.5)  # 同一批到期的照片合在一起寫
-        except asyncio.TimeoutError:
-            pass
-        found.clear()
+    try:
+        while True:
+            try:
+                async with intake_gate.working():
+                    expired = await loop.run_in_executor(None, pickup_access.check_expiry)
+            except pickup_access.NotSavedError as exc:  # 已經拒絕取件；_pickup_check_task 會繼續試著保存
+                logger.error("✗ 到期的取件沒有保存：%s", exc)
+                expired = 1
+            except Exception:  # noqa: BLE001 — 檢查失敗不可讓背景工作停止
+                expired = 0
+                logger.exception("✗ 取件期限檢查失敗")
+            if expired:
+                await realtime.manager.broadcast({"type": config.WS_MESSAGE_TYPE_PICKUP_CHANGED})
+            try:
+                await asyncio.wait_for(found.wait(), config.PICKUP_EXPIRY_INTERVAL_SECONDS)
+                await asyncio.sleep(0.5)  # 同一批到期的照片合在一起寫
+            except asyncio.TimeoutError:
+                pass
+            found.clear()
+    finally:
+        pickup_access.on_expired(lambda: None)  # 服務停止後事件迴圈已經關閉，不能再通知
 
 
 def verify_line_in_background() -> None:

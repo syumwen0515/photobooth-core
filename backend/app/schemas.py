@@ -1,8 +1,8 @@
 """所有 API 的 request body 模型（Pydantic）。"""
 
-from typing import Annotated, Any, Dict, List, Literal, Optional
+from typing import Annotated, Any, Dict, List, Literal, Optional, Union
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field
 
 from app import config
 
@@ -167,24 +167,26 @@ class PickupRevokeSelectedRequest(PasswordConfirmRequest):
 UtcSeconds = Annotated[int, Field(strict=True, ge=0, le=100_000_000_000)]
 
 
-class PickupTerms(BaseModel):
-    """admin 明確指定的取件期限：until（UTC 秒），或 unlimited。兩者剛好一個，沒有預設值。"""
-    unlimited: Literal[True, None] = None
-    until: Optional[UtcSeconds] = None
+class PickupUntil(BaseModel):
+    """admin 明確指定的取件期限（UTC 秒）。"""
+    model_config = ConfigDict(extra="forbid")  # 同時附上期限與不限期限時，兩種都不符合
+    until: UtcSeconds
 
-    @model_validator(mode="after")
-    def exactly_one(self) -> "PickupTerms":
-        if (self.until is None) == (self.unlimited is None):
-            raise ValueError("請指定取件期限，或選擇不限期限")
-        return self
+
+class PickupUnlimited(BaseModel):
+    """admin 明確選擇不限期限。"""
+    model_config = ConfigDict(extra="forbid")
+    unlimited: Literal[True]
 
 
 class PickupTermsFields(BaseModel):
     """無法確認原本期限的照片才需要；省略時，有這種照片就不執行。"""
-    terms: Optional[PickupTerms] = None
+    terms: Union[PickupUntil, PickupUnlimited, None] = None
 
     def chosen_terms(self) -> Optional[Dict[str, Optional[int]]]:
-        return {"until": self.terms.until} if self.terms else None
+        if self.terms is None:
+            return None
+        return {"until": self.terms.until if isinstance(self.terms, PickupUntil) else None}
 
 
 class PickupStepUpFields(StepUpFields):
@@ -207,14 +209,6 @@ class PickupSessionCreateRequest(PickupSessionTimes):
     name: str = Field(min_length=1, max_length=config.PICKUP_SESSION_NAME_MAX)
     request_id: str = Field(pattern=r"^[0-9a-f]{32}$")
     intake: str = Field(min_length=1, max_length=64)
-
-    @field_validator("name")
-    @classmethod
-    def clean_name(cls, value: str) -> str:
-        value = " ".join(value.split())
-        if not value or not value.isprintable():
-            raise ValueError("場次名稱不正確")
-        return value
 
 
 class PickupSessionTarget(BaseModel):

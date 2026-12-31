@@ -271,10 +271,13 @@ async def create_pickup_session(
 ) -> Dict[str, Any]:
     """建立限時場次並開始收件；原本的場次停止收件，已經收到的照片期限不變。"""
     web.require_super_admin(pb_session, "僅 admin 可建立限時場次")
-    app_state.audit_note(session=body.name, ends_at=body.ends_at, grace_hours=body.grace_hours)
+    name = " ".join(body.name.split())
+    if not name or not name.isprintable():
+        raise HTTPException(status_code=400, detail="場次名稱不正確")
+    app_state.audit_note(session=name, ends_at=body.ends_at, grace_hours=body.grace_hours)
     await _planned(request, pb_session, verification, body, pickup_sessions.plan_create, pickup_sessions.create,
-                   body.name, body.ends_at, body.grace_hours * 3600, body.request_id, body.intake)
-    return {"name": body.name}
+                   name, body.ends_at, body.grace_hours * 3600, body.request_id, body.intake)
+    return {"name": name}
 
 
 def _note_session(session_id: str) -> None:

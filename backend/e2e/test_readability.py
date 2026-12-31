@@ -5,7 +5,7 @@ import pytest
 from conftest import log_in
 
 DECORATION = ".vert-label, .bottom-text, .hero-footer-text, .gallery-sub, .brand-tagline, .sidebar-brand-sub"
-ADMIN_PAGES = ("overview", "photos", "selfie", "stats", "look", "content", "ngrok", "cloudflare", "line",
+ADMIN_PAGES = ("overview", "sessions", "photos", "selfie", "stats", "look", "content", "ngrok", "cloudflare", "line",
                "accounts", "access", "limits", "audit", "perf", "backup", "settings", "logs", "reset")
 # 停用中的控制項不檢查；首頁文字以沒有底圖時的深色背景計算
 FIND_PROBLEMS = """decoration => {

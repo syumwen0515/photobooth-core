@@ -213,6 +213,10 @@ def _at(monkeypatch, seconds):
 
 # ── 每次驗證 ──
 
+# 依當下的資料才知道要不要驗證：畫面收到這個回應才詢問密碼，所以不能回「缺少欄位」
+ASKS_WHEN_NEEDED = {("POST", f"/api/admin/pickup/{path}") for path in ("sessions", "sessions/change", "move", "limit")}
+
+
 @pytest.mark.parametrize("key", RUNNABLE)
 def test_every_time_operation_needs_password_and_a_new_code(world, key):
     login_code = fresh_totp("admin", world.secret)
@@ -227,7 +231,11 @@ def test_every_time_operation_needs_password_and_a_new_code(world, key):
     assert _reason(_run(device, key, **_proof(world, key, code="000"))) == (403, "wrong_code")
     wrong_password = _run(device, key, **_proof(world, key, password="wrong", code="000"))
     assert _reason(wrong_password) == (403, "wrong_password")
-    assert _run(device, key).status_code in (400, 422)
+    without_proof = _run(device, key)
+    if key in ASKS_WHEN_NEEDED:
+        assert _reason(without_proof) == (403, "step_up_required")
+    else:
+        assert without_proof.status_code in (400, 422)
     _nothing_ran(device, before)
 
 

@@ -292,7 +292,7 @@ def test_admin_gets_every_page_after_the_loading_screen(new_page, admin_session)
     page, held = _open_with_held_accounts(new_page, admin_session, {"width": 1440, "height": 900}, "logs")
     held[0].continue_()
     expect(page.locator("#page-logs")).to_be_visible()
-    expect(page.locator(".nav-item:visible")).to_have_count(18)
+    expect(page.locator(".nav-item:visible")).to_have_count(19)
 
 
 def test_loading_screen_gives_way_when_permissions_cannot_be_read(new_page, admin_session):

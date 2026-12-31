@@ -1238,7 +1238,7 @@
             'sessions.revokeAsk': 'Disable pickup for the whole session "{0}"? {1} photos are affected now.',
             'sessions.revokeEffect': 'All codes, QR codes and download links stop working for good and cannot be restored or extended. Pickup is only possible again if admin reissues codes one by one. Photo files, the public gallery and public connections do not change.',
             'sessions.revoked': 'Session disabled, {0} photos',
-            'terms.button': 'Session and deadline',
+            'terms.button': 'Deadline',
             'terms.buttonTitle': 'Correct the session of this photo or set its deadline',
             'terms.askOne': 'Change the session or deadline of "{0}"?',
             'terms.askMany': 'Change the session of the {0} selected photos?',

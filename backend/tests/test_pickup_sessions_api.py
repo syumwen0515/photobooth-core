@@ -191,7 +191,7 @@ def test_state_that_becomes_stricter_during_verification_is_refused(floor, monke
 ])
 def test_invalid_session_requests(floor, change):
     before = floor.access()
-    assert _send(floor.admin, floor, "create", **change).status_code == 422 and floor.access() == before
+    assert _send(floor.admin, floor, "create", **change).status_code in (400, 422) and floor.access() == before
 
 
 def test_terms_must_be_exactly_one_choice(floor):
