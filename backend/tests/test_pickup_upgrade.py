@@ -232,7 +232,7 @@ def test_confirmation_covers_only_what_the_admin_saw(waiting):
 
 def test_admin_who_is_not_sure_can_open_one_photo_at_a_time(waiting):
     assert open_shown([name_of(0)]) == 1
-    pickup_access.set_unlimited_intake()  # 新照片先照常，舊的繼續等
+    pickup_access.set_unlimited_intake(pickup_access.intake_version())  # 新照片先照常，舊的繼續等
     assert waiting.usable("ABC234") and not waiting.usable("DEF567") and waiting.usable(waiting.take(name_of(6)))
     waiting.restart()
     assert waiting.usable("ABC234") and not waiting.usable("DEF567") and pickup_access.status()["upgrade"]["count"] == 2

@@ -9,6 +9,7 @@
 
 import json
 import logging
+import threading
 import time
 from typing import NamedTuple, Optional, Tuple
 
@@ -40,6 +41,8 @@ _base: Optional[_Base] = None  # None：這台主機沒有用過限時取件
 _saved_at: Optional[float] = None  # 上次保存時的計時器
 _saved: Optional[Tuple[int, Optional[str]]] = None  # 檔案目前的 (時間, 等待確認的異常)
 _unsaved = False
+_latest = 0.0  # 這次執行期間判斷過的最晚時間：小幅校時往回時不會跟著倒退，剛剛拒絕的不會又能取件
+_latest_lock = threading.Lock()
 
 
 def _wall() -> float:
@@ -52,6 +55,7 @@ def _timer() -> float:
 
 
 def read() -> Reading:
+    global _latest
     wall, base = _wall(), _base
     if base is None:
         return Reading(wall, wall, None)
@@ -60,7 +64,8 @@ def read() -> Reading:
         return Reading(expected, expected, BEHIND)
     if base.doubt == AHEAD or not base.fresh and wall > expected + config.PICKUP_CLOCK_TOLERANCE_SECONDS:
         return Reading(max(wall, expected), expected, AHEAD)
-    now = max(wall, base.seen)
+    with _latest_lock:
+        now = _latest = max(wall, base.seen, _latest)
     return Reading(now, now, None)
 
 
@@ -106,19 +111,19 @@ def _write(seen: float, doubt: Optional[str]) -> None:
 
 def start() -> None:
     """第一次設定期限之前呼叫：從現在的主機時間開始記錄。寫不進去時拋出 PrivateDirError。"""
-    global _base
+    global _base, _latest
     if _base is None:
         now = _wall()
         _write(now, None)
-        _base = _Base(now, _timer(), False, None)
+        _base, _latest = _Base(now, _timer(), False, None), now
 
 
 def confirm() -> None:
     """admin 確認目前的主機時間正確。寫不進去時拋出 PrivateDirError，維持原本的判斷。"""
-    global _base
+    global _base, _latest
     now = _wall()
     _write(now, None)
-    _base = _Base(now, _timer(), False, None)
+    _base, _latest = _Base(now, _timer(), False, None), now
 
 
 def used() -> bool:
@@ -128,7 +133,7 @@ def used() -> bool:
 
 def load(limited: bool, lower_bound: float) -> None:
     """服務啟動與還原後呼叫。limited：授權資料顯示用過限時取件；紀錄不見時，改用資料裡最晚的操作時間當作下限。"""
-    global _base, _saved_at, _saved, _unsaved
+    global _base, _saved_at, _saved, _unsaved, _latest
     raw = private_dir.read_file(config.PICKUP_CLOCK_FILE_NAME, _LABEL) if private_dir.exists() else None
     _unsaved, _saved_at, _saved = False, None, None
     seen, doubt = _parse(raw) if raw is not None else (None, None)
@@ -140,7 +145,7 @@ def load(limited: bool, lower_bound: float) -> None:
             return
         logger.warning("⚠ %s遺失或損壞，改用授權資料裡最晚的操作時間作為下限。請 admin 確認主機時間", _LABEL)
         seen, doubt = lower_bound, REBUILT
-    _base = _Base(seen, _timer(), True, doubt)
+    _base, _latest = _Base(seen, _timer(), True, doubt), seen
 
 
 def _parse(raw: bytes) -> Tuple[Optional[float], Optional[str]]:

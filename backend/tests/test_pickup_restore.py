@@ -127,7 +127,7 @@ def test_another_host_pauses_everything(host, fresh):
     new = host.take(name_of(9))
     assert host.usable(new) is (not fresh)  # 沒有啟動過的主機要先由 admin 確認收件政策
     if fresh:
-        pickup_access.set_unlimited_intake()
+        pickup_access.set_unlimited_intake(pickup_access.intake_version())
         assert host.usable(host.take(name_of(10)))
 
 

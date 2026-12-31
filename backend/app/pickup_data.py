@@ -249,6 +249,13 @@ class Data:
             "grants": [[list(terms), grant_ids] for terms, grant_ids in groups.items()],
         }
 
+    def restore_limits(self) -> None:
+        """上次開放沒有完成：照片仍然暫停，但開放時指定的期限不算數，下次要重新選擇。"""
+        for (_state, _reason, session_id, until), grant_ids in self.undo_terms.get("grants", []):
+            for grant_id in grant_ids:
+                if grant_id in self.grants and self.grants[grant_id]["state"] != REVOKED:
+                    self.change_grant(grant_id, session_id=session_id, until=until)
+
     def restore_terms(self) -> None:
         """上次放寬期限沒有完成：回到 terms_before() 記下的內容。之後又停用的照片不會恢復。"""
         self.intake = self.undo_terms["intake"]
@@ -414,11 +421,14 @@ class Data:
                 or self.upgrade not in (None, PENDING, CONFIRMED) \
                 or not isinstance(self.opening, list) or any(len(entry) != 4 for entry in self.to_record):
             raise ValueError("內容不正確")
-        for session in (*self.sessions.values(), *filter(None, self.undo_terms.get("sessions", {}).values())):
-            if session["until"] is not None and type(session["until"]) is not int or type(session["version"]) is not int \
+        for session_id, session in (*self.sessions.items(), *self.undo_terms.get("sessions", {}).items()):
+            if session is None:  # 建立到一半的場次，原本不存在
+                continue
+            if (session["until"] is None) is not (session_id == UNLIMITED) or type(session["until"]) not in (int, type(None)) or type(session["version"]) is not int \
                     or any(type(session.get(name, False)) is not bool for name in ("revoked", "expired")) \
                     or "name" in session and not (isinstance(session["name"], str) and isinstance(session["request"], str)
-                                                  and all(is_count(session[name]) for name in ("starts_at", "ends_at", "grace", "created_at"))):
+                                                  and all(is_count(session[name]) for name in ("starts_at", "ends_at", "grace", "created_at"))
+                                                  and session["until"] <= session["ends_at"] + session["grace"]):
                 raise ValueError("場次紀錄不正確")
         if self.undo_terms and not (valid_policy(self.undo_terms["intake"]) and all(
                 len(terms) == len(_TERMS) and terms[0] in _STATES and isinstance(grant_ids, list) for terms, grant_ids in self.undo_terms["grants"])):

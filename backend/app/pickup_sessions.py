@@ -28,6 +28,7 @@ _LATE = (pickup_data.LATE, pickup_data.SESSION_REVOKED)  # 只因為收到得太
 class Plan(NamedTuple):
     check: int             # 執行前需要的再次驗證
     done: bool = False     # 同一個要求已經完成過，不再執行
+    now: float = 0.0       # 判斷時採用的現在時間；執行時沿用同一個，不會和判斷的結果不同
 
 
 class WouldExpireError(ChangedError):
@@ -92,13 +93,12 @@ def plan_create(name: str, ends_at: int, grace: int, request: str, seen: str) ->
             return Plan(NO_CHECK, True)
     if pickup_access.intake_version(data) != seen:
         raise ChangedError("收件方式已經和畫面上不同，沒有建立場次。請重新整理後再試一次")
-    pickup_access._require_clock()
-    now = time.time()
+    now = pickup_access._require_clock()
     _check_times(int(now), ends_at, grace, now)
     if ends_at <= now:
         raise ChangedError("場次結束時間必須晚於現在，沒有建立場次")
     unknown = data.intake is None or data.intake["session_id"] not in data.sessions
-    return Plan(EVERY_TIME if unknown else NO_CHECK)
+    return Plan(EVERY_TIME if unknown else NO_CHECK, now=now)
 
 
 def create(name: str, ends_at: int, grace: int, request: str, seen: str, allowed: int) -> bool:
@@ -111,7 +111,7 @@ def create(name: str, ends_at: int, grace: int, request: str, seen: str, allowed
         _require_same_check(plan, allowed)
         data = pickup_access._data.copy()
         session_id = pickup_data.new_id()
-        data.set_session(session_id, **pickup_data.new_session(name, int(time.time()), ends_at, grace, request))
+        data.set_session(session_id, **pickup_data.new_session(name, int(plan.now), ends_at, grace, request))
         data.set_intake(session_id)
         pickup_access._save_looser(data, [], [], keep_terms=True)
         return True
@@ -130,19 +130,18 @@ def plan_change(session_id: str, seen: int, ends_at: int, grace: int, expire: bo
         raise ChangedError(_CHANGED)
     if session["revoked"]:
         raise ChangedError("這個場次已經整場停用，不能再改變期限")
-    pickup_access._require_clock()
-    now, until = time.time(), ends_at + grace
+    now, until = pickup_access._require_clock(), ends_at + grace
     _check_times(session["starts_at"], ends_at, grace, now)
     if until == session["until"] and ends_at == session["ends_at"]:
         raise ChangedError("場次時間沒有改變")
     if session["expired"] or now >= session["until"]:
         if until <= now:
             raise ChangedError("這個場次的取件期限已過，新的期限必須晚於現在")
-        return Plan(EVERY_TIME)
+        return Plan(EVERY_TIME, now=now)
     if until <= now and not expire:
         count = sum(1 for grant_id in _following(data, session_id) if data.grants[grant_id]["state"] == pickup_data.ACTIVE)
         raise WouldExpireError(f"這樣縮短之後，取件期限會早於現在，{count} 張照片會立刻過期。沒有做任何變更，請確認後再執行")
-    return Plan(WITHIN_SCOPE if until > session["until"] else NO_CHECK)
+    return Plan(WITHIN_SCOPE if until > session["until"] else NO_CHECK, now=now)
 
 
 def change(session_id: str, seen: int, ends_at: int, grace: int, expire: bool, allowed: int) -> int:
@@ -158,7 +157,7 @@ def change(session_id: str, seen: int, ends_at: int, grace: int, expire: bool, a
         _require_same_check(plan, allowed)
         data, until = pickup_access._data.copy(), ends_at + grace
         looser = until > data.sessions[session_id]["until"]
-        data.set_session(session_id, ends_at=ends_at, grace=grace, until=until, expired=not looser and until <= time.time())
+        data.set_session(session_id, ends_at=ends_at, grace=grace, until=until, expired=not looser and until <= plan.now)
         following = _following(data, session_id)
         if looser:
             opened = [grant_id for grant_id in following if data.grants[grant_id]["state"] == pickup_data.EXPIRED and data.grants[grant_id]["code"]]
@@ -197,7 +196,7 @@ def revoke(session_id: str, seen: int) -> int:
         data = pickup_access._data.copy()
         grant_ids = [grant_id for grant_id in data.grant_of.values()
                      if data.grants[grant_id]["session_id"] == session_id and data.grants[grant_id]["state"] != pickup_data.REVOKED]
-        entries: List[pickup_records.Entry] = []
+        entries: List[pickup_records.Entry] = [pickup_access._ledger.session_entry(session_id)]
         for grant_id in grant_ids:
             entries += pickup_access._end_code(data, grant_id, pickup_data.MANUAL)
         data.set_session(session_id, revoked=True)
@@ -215,18 +214,17 @@ class _Target(NamedTuple):
 def _target(data: Data, session_id: str, seen: int) -> _Target:
     if session_id == pickup_data.UNLIMITED:
         return _Target(session_id, None)
-    pickup_access._require_clock()
-    session = _session(data, session_id)
+    now, session = pickup_access._require_clock(), _session(data, session_id)
     if session["version"] != seen:
         raise ChangedError(_CHANGED)
-    if session["revoked"] or session["expired"] or time.time() >= session["until"]:
+    if session["revoked"] or session["expired"] or now >= session["until"]:
         raise ChangedError("目標場次已經停用或超過取件期限，沒有移動任何照片。請先延長場次，或選擇其他場次")
     return _Target(session_id, None)
 
 
 def _plan_terms(data: Data, targets: Dict[str, str], target: _Target) -> Tuple[Plan, List[str]]:
     """每一張照片要不要改、需要哪一種驗證。任何一張和畫面上不同就全部不執行；一次包含多種時採用最嚴格的。"""
-    now, check, chosen, repeated = time.time(), NO_CHECK, [], False
+    now, check, chosen, repeated = pickup_clock.read().now, NO_CHECK, [], False
     limit = target.until if target.session_id is None else data.sessions[target.session_id]["until"]
     for name, seen in targets.items():
         known = data.current(name)
@@ -385,7 +383,7 @@ def overview() -> Dict[str, Any]:
     return {
         "problem": pickup_access.problem(),
         "now": int(time.time()),
-        "latest_end": pickup_access.latest_end(time.time()),
+        "latest_end": pickup_access.latest_end(clock.now),
         "intake": {"id": intake if intake in data.sessions else None, "version": pickup_access.intake_version(data),
                    "unlimited": intake == pickup_data.UNLIMITED},
         "clock": {"problem": pickup_clock.doubt(), "expiring": len(_expired_by_confirming(data)[1]) if pickup_clock.doubt() else 0},

@@ -255,7 +255,7 @@ class PickupUpgradeRequest(PasswordConfirmRequest, PickupTermsFields):
 class PickupIntakeRequest(PasswordConfirmRequest):
     """限時場次由 PickupSessionCreateRequest 建立。version 是畫面上看到的收件方式。"""
     policy: Literal["unlimited"]
-    version: Optional[str] = Field(default=None, max_length=64)
+    version: str = Field(min_length=1, max_length=64)
 
 
 class PickupReplacementRequest(PasswordConfirmRequest):

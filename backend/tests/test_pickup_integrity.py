@@ -237,7 +237,7 @@ def test_losing_every_record_is_not_taken_for_a_first_upgrade(used, folder):
         assert not pickup_access.intake_open() and not pickup_access.history_complete()
     # admin 確認一次之後，沿用原本的取件碼
     assert open_shown([name_of(0)]) == 1
-    pickup_access.set_unlimited_intake()
+    pickup_access.set_unlimited_intake(pickup_access.intake_version())
     used.restart()
     assert used.usable(OLD[name_of(0)]) and used.usable(used.take(name_of(5)))
     assert not pickup_access.history_complete()

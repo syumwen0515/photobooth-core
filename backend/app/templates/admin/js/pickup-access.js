@@ -203,7 +203,7 @@
                 data => t('pickup.upgradeDone', data.opened));
         }
         if (action === 'intake') {
-            return _confirmPickup('intake', { policy: 'unlimited' }, t('pickup.intakeConfirm'), { accept: t('pickup.setIntake') },
+            return _confirmPickup('intake', { policy: 'unlimited', version: _ov.pickup.intake_version }, t('pickup.intakeConfirm'), { accept: t('pickup.setIntake') },
                 () => t('pickup.intakeDone'));
         }
         const same = action === 'same';

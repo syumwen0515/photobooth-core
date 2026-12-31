@@ -155,7 +155,7 @@ def test_photo_list_shows_the_state_and_keeps_the_code_searchable(desk):
 
 
 @pytest.mark.parametrize("path, body", [
-    ("open", {"token": "x"}), ("intake", {"policy": "unlimited"}),
+    ("open", {"token": "x"}), ("intake", {"policy": "unlimited", "version": "x"}),
     ("replacement", {"filename": name_of(4), "revision": "1-1-1", "same": True}),
 ])
 def test_staff_cannot_confirm_anything(desk, staff, path, body):  # noqa: F811
@@ -315,7 +315,7 @@ def test_confirmation_that_no_longer_applies_does_not_stop_a_backup(desk, monkey
     monkeypatch.setattr(pickup_admin, "_check", lambda *_args: None)  # 送出時還有效，之後任何時候才改變
     monkeypatch.setattr(storage_jobs, "stop_confirmed_backup", stopped.append)
     revision = desk.admin.get(f"{PICKUP}/status").json()["changed_files"][0]["revision"]
-    for path, body in (("open", {"token": "older"}), ("intake", {"policy": "unlimited"}),
+    for path, body in (("open", {"token": "older"}), ("intake", {"policy": "unlimited", "version": "x"}),
                        ("replacement", {"filename": desk.names["active"], "revision": revision, "same": True})):
         assert _confirm(desk.admin, path, **body).status_code == 409 and not stopped, path
     with monkeypatch.context() as patched:  # 最後一刻才改變：真正執行時才發現
@@ -360,12 +360,12 @@ def test_confirming_a_replaced_photo(desk, same):
 
 
 def test_setting_the_intake_policy_only_when_it_is_unknown(desk):
-    assert _confirm(desk.admin, "intake", policy="unlimited").status_code == 409
+    assert _confirm(desk.admin, "intake", policy="unlimited", version=pickup_access.intake_version()).status_code == 409
     (desk.private / config.PICKUP_GUARD_FILE_NAME).unlink()
     desk.restart()
     uploaded = _upload(desk.admin)
     assert uploaded["pickup"] == "held" and (config.INCOMING_DIR / uploaded["filename"]).is_file()
-    assert _confirm(desk.admin, "intake", policy="unlimited").status_code == 200
+    assert _confirm(desk.admin, "intake", policy="unlimited", version=pickup_access.intake_version()).status_code == 200
     assert _upload(desk.admin)["pickup"] == "active" and not desk.usable(uploaded["code"])
 
 

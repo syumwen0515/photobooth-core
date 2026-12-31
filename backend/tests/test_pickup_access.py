@@ -506,7 +506,7 @@ def test_setting_the_intake_policy_interrupted_at_every_write(used, writes):  # 
         assert pickup_access.intake_open() is done, (point, order)
         assert not any(used.usable(code) for code in used.codes)  # 已經暫停的不會跟著開放
 
-    order = _interrupted_everywhere(used, writes, pickup_access.set_unlimited_intake, check)
+    order = _interrupted_everywhere(used, writes, lambda: pickup_access.set_unlimited_intake(pickup_access.intake_version()), check)
     assert order == [ACCESS, GUARD, CODES]
 
 

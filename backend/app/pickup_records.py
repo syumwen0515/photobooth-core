@@ -31,6 +31,7 @@ _REASONS = frozenset((ENDED, DELETED, REOPENED, REFUSED))
 PERMANENT = frozenset((ENDED, REFUSED))  # 永遠不能再用的碼
 REVOKED = "revoked"  # 授權的狀態，同 pickup_data.REVOKED
 _GRANT = "grant:"  # 歷史紀錄裡，授權識別碼的指紋和取件碼的分開
+_SESSION = "session:"  # 整場停用的場次，同樣只存指紋
 
 Policy = Optional[Dict[str, Any]]                      # {"session_id", "until"}；None 代表無法確認
 Entry = Tuple[str, str, Optional[str], Optional[str]]  # (取件碼指紋, 原因, photo_id, 照片的 SHA-256)
@@ -63,8 +64,8 @@ class Guard(NamedTuple):
 
 
 def file_format(limited: Optional[bool]) -> int:
-    """用過限時取件才寫成格式 2：只認得格式 1 的版本會停止取件，不會忽略期限；沒用過的仍可退回。"""
-    return config.PICKUP_FORMAT_VERSION if limited else 1
+    """確定沒有用過限時取件才寫成格式 1，仍可退回舊版。用過或無法確認的寫成格式 2：舊版會停止取件，不會把它們當成不限期限。"""
+    return 1 if limited is False else config.PICKUP_FORMAT_VERSION
 
 
 def check_format(value: Any) -> None:
@@ -200,6 +201,13 @@ class Ledger:
     def grant_entries(self, photo_id: str, grants: Dict[str, Dict[str, Any]], sha256: Optional[str] = None) -> List[Entry]:
         """照片與授權即將移除時，記下永久停用的授權。由別台主機的備份得知的停用沒有取件碼可記，只能靠識別碼認出來。"""
         return [self.entry(_GRANT + grant_id, ENDED, photo_id, sha256) for grant_id, grant in grants.items() if grant["state"] == REVOKED]
+
+    def session_entry(self, session_id: str) -> Entry:
+        """整場停用：和場次裡的取件碼同一次寫入，之後授權檔沒有跟上或退回舊的副本時，場次仍然是停用的。"""
+        return self.entry(_SESSION + session_id, ENDED)
+
+    def session_ended(self, session_id: str) -> bool:
+        return self.find(_SESSION + session_id) is not None
 
     def grant_ended(self, grant_id: Optional[str]) -> bool:
         known = self.find(_GRANT + grant_id) if grant_id else None

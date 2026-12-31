@@ -165,6 +165,11 @@ def intake_open() -> bool:
     return "state" not in terms and pickup_data.refuse_by_time(data.sessions[terms["session_id"]]["until"], pickup_clock.read()) is None
 
 
+def arrival() -> str:
+    """現在到達的照片屬於哪一個場次；無法確認收件政策時是空字串，之後發碼時先暫停。"""
+    return (_data.intake or {}).get("session_id", "")
+
+
 def saved() -> bool:
     """目前的授權已經在磁碟上。還沒有時不可改寫 photo_codes.json：它可能是唯一還有取件碼的檔案。"""
     return _problem is None and not _unsaved
@@ -226,6 +231,7 @@ def _write_guard(data: Data, state: str = pickup_records.COMPLETE) -> None:
 def _save_new(data: Data, *, held: bool = False) -> None:
     """不影響既有授權的變更。held：新的照片先暫停；要計入停用次數，授權檔退回較早的副本時才看得出來。"""
     global _data, _unsaved
+    data.undo_terms = {}  # 上次放寬已經完成，之後不能再回到它之前
     data.restrictions += held
     if held:
         try:
@@ -296,6 +302,7 @@ def _record_history(data: Data, entries: List[Entry]) -> None:
 def _save_tighter(data: Data, entries: List[Entry], removed: Iterable[str]) -> None:
     global _data, _unsaved
     data.restrictions += 1
+    data.undo_terms = {}  # 上次放寬已經完成：確認紀錄之後退回舊的副本時，不能蓋掉這次的收緊
     _data = data
     try:
         _record_history(data, entries)
@@ -331,13 +338,14 @@ def _save_looser(data: Data, opened: List[str], reopened: List[Entry], undo: Opt
 
     undo：photo_id → 確認之前的照片紀錄；沒有完成時照片回到那個狀態，仍然等待逐張確認。
     keep_terms：改變的是期限。沒有完成時回到原本的期限與狀態，不把 opened 暫停：其中有些原本就可以取件。
+    其他開放沒有完成時維持暫停，同時指定的期限也不算數。
     """
     global _data
     before = _data
     if before.upgrade == pickup_data.CONFIRMED:
         data.upgrade = None  # 已經算數；之後的開放中斷時不要回到等待確認
     data.openings, data.opening = max(before.openings, _guard.openings if _guard else 0) + 1, [] if keep_terms else opened
-    data.undo, data.undo_terms = undo or {}, before.terms_before(data) if keep_terms else {}
+    data.undo, data.undo_terms = undo or {}, before.terms_before(data)
     if data.to_record:  # 剛開放的碼不能在之後補記成已刪除
         grants = [data.grants[grant_id] for grant_id in opened]  # 確認修正版時，已停用的照片也在裡面，沒有取件碼
         used = {_ledger.fingerprint(grant["code"]) for grant in grants if grant["code"] and grant["state"] == pickup_data.ACTIVE}
@@ -368,15 +376,19 @@ def _save_looser(data: Data, opened: List[str], reopened: List[Entry], undo: Opt
     _project_or_warn([], {name: code for (name, code), grant_id in zip(codes, opened) if data.refusal(grant_id, clock) is None})
 
 
-def _save_reissued(before: Data, ended: Data, data: Data, entries: List[Entry], filename: str, grant_id: str) -> None:
-    """ended 是只停用舊碼的資料，data 再加上新的授權。舊碼立刻失效；新碼在確認紀錄寫入之前不算數。"""
+def _save_reissued(before: Data, ended: Data, data: Data, entries: List[Entry], filename: str, grant_id: str, chosen: bool) -> None:
+    """ended 是只停用舊碼的資料，data 再加上新的授權。舊碼立刻失效；新碼在確認紀錄寫入之前不算數。
+
+    chosen：admin 另外指定了期限；沒有完成時期限也不算數，下次要重新指定。
+    """
     global _data, _unsaved
     if before.upgrade == pickup_data.CONFIRMED:
         ended.upgrade = data.upgrade = None  # 理由同 _save_looser()
     ended.restrictions = data.restrictions = before.restrictions + 1
     ended.openings = data.openings = max(before.openings, _guard.openings if _guard else 0) + 1
     ended.opening, ended.undo, data.opening, data.undo = [], {}, [grant_id], {}
-    ended.undo_terms = data.undo_terms = {}
+    ended.undo_terms = {}
+    data.undo_terms = {"intake": data.intake, "sessions": {}, "grants": [[[pickup_data.HELD, None, None, None], [grant_id]]]} if chosen else {}
     _data = ended
     not_issued = True  # 確認紀錄寫入失敗時，檔案可能已經換成新的，新碼就算數了
     try:
@@ -437,6 +449,7 @@ def _retry_history() -> None:
     """補記先前沒能寫進歷史紀錄的碼。失敗時它們仍然和授權一起保存，不影響停用。"""
     global _data
     data = _data.copy()
+    data.undo_terms = {}
     try:
         _write_ledger(data, [])
         _write_guard(data)
@@ -466,11 +479,12 @@ def _hash_file(path: Path) -> Optional[Hashed]:
 
 
 def issue(filenames: Iterable[str], new_code: Callable[[Data], str], *, existing: bool = False, with_hash: bool = False,
-          confirmed: Optional[Hashed] = None) -> Dict[str, Issued]:
+          confirmed: Optional[Hashed] = None, arrived: Optional[str] = None) -> Dict[str, Issued]:
     """為還沒有授權的照片建立識別碼、授權與取件碼，全部只寫入一次；寫入失敗時一個都不保留。
 
     existing：啟動或還原後資料夾裡原有的照片。剛重建或還原時不能確認它們的來源，先暫停。
     with_hash：順便計算內容雜湊；一次很多張時留給背景，不拖慢啟動。
+    arrived：照片到達當時的 arrival()；處理期間切換了場次時，仍然歸入到達時的場次。
     confirmed：admin 確認過的 (雜湊, 檔案資訊)。之後又被換掉的檔案和它不符，不能取件，並由背景檢查發現。
     """
     global _data
@@ -479,7 +493,7 @@ def issue(filenames: Iterable[str], new_code: Callable[[Data], str], *, existing
         if _problem is not None:
             return {name: Issued(None, False) for name in filenames}
         data, result, added = before.copy(), {}, {}
-        terms = pickup_recovery.intake_terms(data)
+        terms = pickup_recovery.intake_terms(data, arrived)
         if existing and data.hold_unrecorded:
             terms = {"session_id": None, "state": pickup_data.HELD, "reason": data.hold_unrecorded}
         now = int(time.time())
@@ -891,7 +905,7 @@ def reissue(filename: str, seen: str, new_code: Callable[[Data], str], reopening
         entries = [] if before.grants[plan.grant_id]["state"] == pickup_data.REVOKED else _end_code(ended, plan.grant_id, pickup_data.REISSUED)
         data = ended.copy()
         _save_reissued(before, ended, data, entries, filename, data.replace_grant(
-            plan.grant_id, code, int(time.time()), before.grants[plan.grant_id]["version"], terms))
+            plan.grant_id, code, int(time.time()), before.grants[plan.grant_id]["version"], terms), terms is not None)
         return _state_of(_data, filename)
 
 
@@ -901,8 +915,7 @@ def check_terms(terms: pickup_data.Terms) -> None:
     """admin 指定的期限：要在未來，最長是場次可以設定的最晚期限。None 是明確選擇不限期限。"""
     if terms["until"] is None:
         return
-    _require_clock()
-    now = time.time()
+    now = _require_clock()
     if terms["until"] <= now:
         raise ChangedError("取件期限必須晚於現在，沒有做任何變更")
     if terms["until"] > latest_end(now) + config.PICKUP_GRACE_HOURS_MAX * 3600:
@@ -916,9 +929,12 @@ def latest_end(now: float) -> int:
     return int(today.replace(year=today.year + 1, day=day).timestamp())
 
 
-def _require_clock() -> None:
-    if pickup_clock.read().problem is not None:
+def _require_clock() -> float:
+    """設定期限時採用的現在時間；和取件判斷相同，不直接看主機時間。"""
+    clock = pickup_clock.read()
+    if clock.problem is not None:
         raise ChangedError("主機時間異常，現在不能設定取件期限。請先檢查主機時間並確認")
+    return clock.now
 
 
 def _reissue_needs_terms(data: Data, grant: Dict[str, Any]) -> bool:
@@ -976,26 +992,24 @@ def _check_chosen(data: Data, grant_ids: Iterable[str], terms: Optional[pickup_d
 
 
 def check_open(filenames: Optional[List[str]], token: str, terms: Optional[pickup_data.Terms] = None) -> List[str]:
-    """這次會開放的照片；和管理員看到的不同時拒絕。只有暫停中的才會開放，已撤銷與已過期的不受影響。
+    """這次會開放的授權；和管理員看到的不同時拒絕。只有暫停中的才會開放，已撤銷與已過期的不受影響。
 
     terms 只套用在無法確認原本期限的照片；其他的維持原本的期限。
     """
     _require_available()
     data = _data
     openable = _by_source(data)[0] if filenames is None else _openable(data)
-    chosen = list(openable) if filenames is None else [name for name in dict.fromkeys(filenames) if name in openable]
-    if not chosen or _open_token(data, (openable[name] for name in chosen)) != token:
+    chosen = list(openable.values()) if filenames is None else [openable[name] for name in dict.fromkeys(filenames) if name in openable]
+    if not chosen or _open_token(data, chosen) != token:
         raise ChangedError("暫停中的照片已經和畫面上不同，沒有開放任何取件。請重新整理後再試一次")
-    _check_chosen(data, [openable[name] for name in chosen], terms)
+    _check_chosen(data, chosen, terms)
     return chosen
 
 
 def open_held(filenames: Optional[List[str]], token: str, terms: Optional[pickup_data.Terms] = None) -> int:
     with _lock:
         chosen = check_open(filenames, token, terms)
-        data = _data.copy()
-        openable = _openable(data)
-        return _open(data, [openable[name] for name in chosen], terms)
+        return _open(_data.copy(), chosen, terms)
 
 
 def check_upgrade(token: str, terms: Optional[pickup_data.Terms] = None) -> List[str]:
@@ -1071,15 +1085,15 @@ def intake_version(data: Optional[Data] = None) -> str:
     return _token([(session_id, data.sessions.get(session_id, {"version": 0})["version"])])
 
 
-def check_intake(seen: Optional[str] = None) -> None:
+def check_intake(seen: str) -> None:
     _require_available()
     if (_data.intake or {}).get("session_id") == pickup_data.UNLIMITED:
         raise ChangedError("收件方式目前就是不限期限，不需要重新指定。請重新整理頁面")
-    if seen is not None and seen != intake_version():
+    if seen != intake_version():
         raise ChangedError("收件方式已經和畫面上不同，沒有做任何變更。請重新整理後再試一次")
 
 
-def set_unlimited_intake(seen: Optional[str] = None) -> None:
+def set_unlimited_intake(seen: str) -> None:
     """admin 把收件方式改為不限期限。已經收到的照片不變：限時場次的照片維持原本的期限，暫停的不會跟著開放。"""
     with _lock:
         check_intake(seen)
@@ -1180,6 +1194,7 @@ def status() -> Dict[str, Any]:
         "unconfirmed": _unsaved and _unconfirmed,
         "intake": "unknown" if "session_id" not in (data.intake or {}) else data.intake["session_id"],
         "intake_name": data.sessions.get((data.intake or {}).get("session_id"), {}).get("name"),
+        "intake_version": intake_version(data),
         "clock": pickup_clock.doubt(),
         "clock_unsaved": pickup_clock.unsaved(),
         "needs_terms": len(_need_terms(data, openable.values())),

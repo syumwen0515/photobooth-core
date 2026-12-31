@@ -158,7 +158,7 @@ def test_switching_back_to_unlimited_only_changes_new_photos(event):
     event.clock.go(4 * HOUR)
     assert event.usable(new) and _usable(event) == [False] * 3
     with pytest.raises(pickup_access.ChangedError):
-        pickup_access.set_unlimited_intake()
+        pickup_access.set_unlimited_intake(pickup_access.intake_version())
 
 
 def test_creating_a_session_twice_with_the_same_request(event):
@@ -335,7 +335,7 @@ def _operations(event):
         "revoke": lambda: pickup_sessions.revoke(event.id, version),
         "move": lambda: pickup_sessions.move(seen(A, B), pickup_data.UNLIMITED, 1, pickup_sessions.EVERY_TIME),
         "limit": lambda: pickup_sessions.limit(A, seen(A)[A], wall + 20 * HOUR, pickup_sessions.EVERY_TIME),
-        "unlimited": lambda: pickup_access.set_unlimited_intake(),
+        "unlimited": lambda: pickup_access.set_unlimited_intake(pickup_access.intake_version()),
     }
 
 
