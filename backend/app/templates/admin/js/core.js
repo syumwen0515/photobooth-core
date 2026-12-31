@@ -3,7 +3,7 @@
 
     function t(key, ...args) {
         let s = (TRANSLATIONS[_lang] || TRANSLATIONS['zh-TW'])[key] || key;
-        args.forEach((a, i) => { s = s.replace('{' + i + '}', a); });
+        args.forEach((a, i) => { s = s.replace('{' + i + '}', () => a); });
         return s;
     }
 
@@ -123,6 +123,8 @@
 
     function settleConfirmation(accepted) {
         if (!_confirmResolver) return;
+        const invalid = accepted && document.querySelector('#confirmExtra :invalid');
+        if (invalid) { invalid.reportValidity(); return; }  // 必選的項目沒有預設值，選了才能繼續
         if (accepted && _confirmFields.length) {
             const [password, code] = _confirmFields;
             const empty = !password.value ? password : code && !code.value.trim() ? code : null;  // 密碼可以有空白
@@ -152,7 +154,7 @@
         }
         if (event.key !== 'Tab') return;
         const buttons = [
-            ...document.querySelectorAll('#confirmExtra input'),
+            ...document.querySelectorAll('#confirmExtra :is(input, select):enabled'),
             ..._confirmFields,
             document.getElementById('confirmCancelBtn'),
             document.getElementById('confirmAcceptBtn'),
@@ -408,6 +410,7 @@
         renderServiceStates();
         renderMfa();
         renderPickupStatus();
+        renderSessions();
         translateTemplateCards();
     }
 

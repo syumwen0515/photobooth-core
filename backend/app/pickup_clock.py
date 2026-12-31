@@ -10,7 +10,7 @@
 import json
 import logging
 import time
-from typing import NamedTuple, Optional
+from typing import NamedTuple, Optional, Tuple
 
 from app import config, private_dir
 from app.pickup_records import NewerFormatError
@@ -38,7 +38,7 @@ class _Base(NamedTuple):
 
 _base: Optional[_Base] = None  # None：這台主機沒有用過限時取件
 _saved_at: Optional[float] = None  # 上次保存時的計時器
-_saved_doubt: Optional[str] = None
+_saved: Optional[Tuple[int, Optional[str]]] = None  # 檔案目前的 (時間, 等待確認的異常)
 _unsaved = False
 
 
@@ -72,17 +72,22 @@ def tick(watching: bool) -> Reading:
         return reading
     if reading.problem is None:
         _base = _Base(reading.now, _timer(), False, _base.doubt)
-    doubt = AHEAD if reading.problem == AHEAD else _base.doubt
-    if doubt != _saved_doubt or watching and (_saved_at is None or _timer() - _saved_at >= config.PICKUP_CLOCK_SAVE_SECONDS):
+    if _doubt(reading) != (_saved and _saved[1]) or watching and (_saved_at is None or _timer() - _saved_at >= config.PICKUP_CLOCK_SAVE_SECONDS):
         save(reading)
     return reading
 
 
+def _doubt(reading: Reading) -> Optional[str]:
+    return AHEAD if reading.problem == AHEAD else _base.doubt if _base else None
+
+
 def save(reading: Reading) -> bool:
-    """寫入目前至少已經到了的時間。寫不進去時只記錄：判斷仍然照記憶體裡的，下次會再試。"""
+    """寫入目前至少已經到了的時間；剛寫過同樣的內容時不重複寫。寫不進去時只記錄：判斷仍然照記憶體裡的，下次會再試。"""
     global _unsaved
+    if _saved == (int(reading.certain), _doubt(reading)):
+        return True
     try:
-        _write(reading.certain, AHEAD if reading.problem == AHEAD else _base.doubt if _base else None)
+        _write(reading.certain, _doubt(reading))
     except private_dir.PrivateDirError as exc:
         if not _unsaved:
             logger.error("✗ %s無法保存：%s", _LABEL, exc)
@@ -93,10 +98,10 @@ def save(reading: Reading) -> bool:
 
 
 def _write(seen: float, doubt: Optional[str]) -> None:
-    global _saved_at, _saved_doubt
+    global _saved_at, _saved
     content = json.dumps({"format": _FORMAT, "seen_at": int(seen), "doubt": doubt}).encode("ascii")
     private_dir.replace_file(config.PICKUP_CLOCK_FILE_NAME, content, _LABEL)
-    _saved_at, _saved_doubt = _timer(), doubt
+    _saved_at, _saved = _timer(), (int(seen), doubt)
 
 
 def start() -> None:
@@ -123,23 +128,22 @@ def used() -> bool:
 
 def load(limited: bool, lower_bound: float) -> None:
     """服務啟動與還原後呼叫。limited：授權資料顯示用過限時取件；紀錄不見時，改用資料裡最晚的操作時間當作下限。"""
-    global _base, _saved_at, _saved_doubt, _unsaved
+    global _base, _saved_at, _saved, _unsaved
     raw = private_dir.read_file(config.PICKUP_CLOCK_FILE_NAME, _LABEL) if private_dir.exists() else None
-    _unsaved, _saved_at, _saved_doubt = False, None, None
+    _unsaved, _saved_at, _saved = False, None, None
     seen, doubt = _parse(raw) if raw is not None else (None, None)
+    if _base is not None and not _base.fresh:
+        return  # 還原備份時服務沒有停止：目前的判斷仍然有效，檔案由下一次 tick() 寫回
     if seen is None:
         if raw is None and not limited:
             _base = None
             return
         logger.warning("⚠ %s遺失或損壞，改用授權資料裡最晚的操作時間作為下限。請 admin 確認主機時間", _LABEL)
         seen, doubt = lower_bound, REBUILT
-    if _base is not None and not _base.fresh:  # 還原備份時服務沒有停止：計時器仍然有效
-        doubt = AHEAD if read().problem == AHEAD else doubt
-        seen = max(seen, read().certain)
     _base = _Base(seen, _timer(), True, doubt)
 
 
-def _parse(raw: bytes) -> "tuple[Optional[float], Optional[str]]":
+def _parse(raw: bytes) -> Tuple[Optional[float], Optional[str]]:
     try:
         data = json.loads(raw)
         if type(data["format"]) is int and data["format"] > _FORMAT:

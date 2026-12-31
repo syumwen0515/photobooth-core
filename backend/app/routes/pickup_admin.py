@@ -236,9 +236,13 @@ async def _planned(request: Request, token: Optional[str], verification: step_up
     """依當下的資料決定再次驗證，再執行；執行時若需要更嚴格的驗證就不執行（409）。沒有收到回應而重送的要求回傳 None。"""
     try:
         needed = await asyncio.get_running_loop().run_in_executor(None, plan, *args)
+    except pickup_sessions.WouldExpireError as exc:  # 畫面要先顯示張數，管理員確認後再送一次
+        raise HTTPException(status_code=409, detail=str(exc), headers={"X-Pickup-Reason": "would-expire"}) from exc
     except pickup_access.ChangedError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     if needed.check == pickup_sessions.EVERY_TIME:
+        if not body.password:  # 畫面不一定事先知道需要，收到之後再詢問
+            raise step_up.StepUpRequired()
         permit = await verification.confirm(body.password, body.code)
     elif needed.check == pickup_sessions.WITHIN_SCOPE:
         permit = step_up.ScopePermit(token, step_up.EXTEND)
@@ -256,7 +260,8 @@ async def list_pickup_sessions(pb_session: Optional[str] = Cookie(default=None))
     """場次、張數與目前的收件方式。receiving 只包含已經到達主機、還在處理的檔案；相機、FTP 與後製軟體裡的無從得知。"""
     web.require_auth(pb_session, touch=False)
     overview = await asyncio.get_running_loop().run_in_executor(None, pickup_sessions.overview)
-    return {**overview, "receiving": watcher.receiving()}
+    # 後台上傳的照片已經有授權，檔案監看還在等它穩定時不必再算一次
+    return {**overview, "receiving": sum(1 for name in watcher.receiving() if not pickup_access.has_photo(name))}
 
 
 @router.post(f"{config.API_ADMIN_PICKUP_ROUTE}/sessions", tags=["Pickup"])

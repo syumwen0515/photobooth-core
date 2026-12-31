@@ -46,6 +46,9 @@
         revokeBtn.textContent = affected ? t('pickup.revokeMany', affected) : t('pickup.revoke');
         revokeBtn.disabled = !affected;
         revokeBtn.classList.toggle('hidden', !_logsIsSuperAdmin);
+        const termsBtn = document.getElementById('incomingTermsPickedBtn');
+        termsBtn.disabled = !affected;
+        termsBtn.classList.toggle('hidden', !_logsIsSuperAdmin);
         const allPicked = cards.length > 0 && cards.every(card => card.classList.contains('picked'));
         document.getElementById('incomingPickPageBtn').textContent = t(allPicked ? 'photos.unpickPage' : 'photos.pickPage');
     }
@@ -101,12 +104,19 @@
         await sendRevoke('revoke-selected', { ...proof, photos }, extra, () => setPhotoSelecting(false));
     }
 
+    // 已停用的不能移動，和批次停用一樣只送出還有效的
+    function changePickedTerms() {
+        const photos = [..._picked.names].filter(([, photo]) => photo.version && !photo.revoked).map(([filename, { version }]) => ({ filename, version }));
+        if (photos.length) changePhotoTerms(photos, () => setPhotoSelecting(false));
+    }
+
     function initPhotoSelect() {
         document.getElementById('incomingSelectBtn').addEventListener('click', () => setPhotoSelecting(!_picked.active));
         document.getElementById('incomingPickDoneBtn').addEventListener('click', () => setPhotoSelecting(false));
         document.getElementById('incomingPickPageBtn').addEventListener('click', togglePagePicked);
         document.getElementById('incomingDeletePickedBtn').addEventListener('click', deletePickedPhotos);
         document.getElementById('incomingRevokePickedBtn').addEventListener('click', revokePickedPhotos);
+        document.getElementById('incomingTermsPickedBtn').addEventListener('click', changePickedTerms);
         updatePhotoSelection();
     }
 

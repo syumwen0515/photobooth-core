@@ -1,13 +1,14 @@
 """取件授權測試共用：獨立的 storage 與受保護資料夾、模擬重新啟動，以及在每一個寫入點中斷。"""
 import json
 import os
+import secrets
 import shutil
 import time
 from pathlib import Path
 
 import pytest
 
-from app import config, master_key, persistence, photo_library, pickup_access, pickup_clock, pickup_codes, pickup_data, pickup_records, private_dir
+from app import config, master_key, persistence, photo_library, pickup_access, pickup_clock, pickup_codes, pickup_data, pickup_records, pickup_sessions, private_dir
 from app import site_settings
 
 LOCATE = pickup_access.locate  # conftest 會換成替舊測試補授權的版本；這裡要直接測正式的判斷
@@ -63,7 +64,7 @@ class Shop:
         pickup_access._data = pickup_data.Data()
         pickup_access._guard, pickup_access._ledger = None, pickup_records.Ledger.new(complete=False)
         pickup_access._checked_at.clear()
-        pickup_clock._base = None
+        pickup_clock._base = pickup_clock._saved = pickup_clock._saved_at = None
         pickup_access._problem, pickup_access._unsaved, pickup_access._private_dir_lost = None, False, False
         pickup_codes.code_by_file, pickup_codes.code_to_file = {}, {}
 
@@ -163,6 +164,64 @@ def shop(tmp_path, monkeypatch):
     yield shop
     shop.forget_memory()
     site_settings.clear_cache()
+
+
+class HostTime:
+    """主機時間與不受校時影響的計時器，各自可以改變。"""
+
+    def __init__(self, monkeypatch) -> None:
+        self.wall, self.timer = float(int(time.time())), 5_000.0
+        monkeypatch.setattr(time, "time", lambda: self.wall)
+        monkeypatch.setattr(pickup_clock, "_timer", lambda: self.timer)
+
+    def go(self, seconds: float, check: bool = True) -> None:
+        """時間正常經過；check：背景檢查也執行過。"""
+        self.wall += seconds
+        self.timer += seconds
+        if check:
+            pickup_access.check_expiry()
+
+    def adjust(self, seconds: float) -> None:
+        """只有主機時間改變：校時、手動調整，或計時器沒有計入的睡眠。"""
+        self.wall += seconds
+
+    def boot(self, shop: Shop, off: float = 0, error: float = 0) -> None:
+        """關機 off 秒後重新開機，主機時間差 error 秒；計時器從頭開始。"""
+        self.wall += off + error
+        self.timer = 30.0
+        shop.restart()
+
+
+@pytest.fixture
+def host_time(shop, monkeypatch):
+    return HostTime(monkeypatch)
+
+
+HOUR = 3600
+
+
+def open_session(name="上半場", hours: float = 2, grace: int = 1, request=None) -> str:
+    """admin 依目前畫面建立限時場次，回傳場次識別碼。"""
+    pickup_sessions.create(name, int(time.time() + hours * HOUR), grace * HOUR, request or secrets.token_hex(16),
+                           pickup_access.intake_version(), pickup_sessions.EVERY_TIME)
+    return pickup_access._data.intake["session_id"]
+
+
+def session(session_id: str) -> dict:
+    return pickup_access._data.sessions[session_id]
+
+
+def change_session(session_id: str, hours: float, grace: int = 1, expire=False, allowed=pickup_sessions.EVERY_TIME) -> int:
+    """結束時間改為從現在起 hours 小時。"""
+    return pickup_sessions.change(session_id, session(session_id)["version"], int(time.time() + hours * HOUR), grace * HOUR, expire, allowed)
+
+
+def seen(*names: str) -> dict:
+    return {name: pickup_access.photo_state(name)["pickup_version"] for name in names}
+
+
+def move(session_id: str, *names: str, allowed=pickup_sessions.EVERY_TIME) -> int:
+    return pickup_sessions.move(seen(*names), session_id, session(session_id)["version"], allowed)
 
 
 class Snapshot:

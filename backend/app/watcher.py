@@ -2,7 +2,7 @@ import time
 import asyncio
 import logging
 from pathlib import Path
-from typing import Awaitable, Callable, Optional, Set
+from typing import Awaitable, Callable, FrozenSet, Optional, Set
 
 from watchdog.observers import Observer
 from watchdog.events import FileSystemEventHandler, FileCreatedEvent, FileMovedEvent
@@ -20,9 +20,9 @@ logger = logging.getLogger(__name__)
 _receiving: Set[str] = set()  # 已經出現在照片資料夾、還沒處理完的檔案；只在事件迴圈裡改變
 
 
-def receiving() -> int:
-    """已經到達主機、還在等寫入完成或發碼的張數。相機、FTP 與後製軟體裡還沒送到的無從得知。"""
-    return len(_receiving)
+def receiving() -> FrozenSet[str]:
+    """已經到達主機、還在等寫入完成或發碼的檔案。相機、FTP 與後製軟體裡還沒送到的無從得知。"""
+    return frozenset(_receiving)
 
 
 async def _wait_for_stable_file(filepath: Path) -> bool:

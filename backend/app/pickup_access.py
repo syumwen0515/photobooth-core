@@ -1149,7 +1149,7 @@ def _state_of(data: Data, filename: str) -> Dict[str, Any]:
     known = data.current(filename)
     if known is None:
         return {"code": None, "pickup": None, "pickup_token": None, "pickup_version": None, "pickup_revoked": False,
-                "pickup_until": None, "pickup_session": None, "pickup_own_limit": False, "pickup_needs_terms": False, "pickup_late": False,
+                "pickup_until": None, "pickup_session": None, "pickup_session_name": None, "pickup_own_limit": False, "pickup_needs_terms": False, "pickup_late": False,
                 "received_at": None}
     photo_id, grant_id = known
     clock = pickup_clock.read()
@@ -1160,6 +1160,7 @@ def _state_of(data: Data, filename: str) -> Dict[str, Any]:
     return {"code": grant["code"], "pickup": "changed" if changed else state, "pickup_token": version if openable else None,
             "pickup_version": version, "pickup_revoked": grant["state"] == pickup_data.REVOKED,
             "pickup_until": data.deadline(grant), "pickup_session": grant["session_id"] if grant["session_id"] in data.sessions else None,
+            "pickup_session_name": data.sessions.get(grant["session_id"], {}).get("name"),
             "pickup_own_limit": grant["until"] is not None, "pickup_needs_terms": _reissue_needs_terms(data, grant),
             "pickup_late": grant["reason"] == pickup_data.LATE and grant["state"] != pickup_data.REVOKED,
             "received_at": data.photos[photo_id].get("received_at")}

@@ -99,7 +99,8 @@ def _pickup_records(_mfa_state, monkeypatch):
                         ("_ledger", pickup_records.Ledger.new(complete=True)), ("_problem", None), ("_unsaved", False), ("_unrecorded", []),
                         ("_private_dir_lost", False)):
         monkeypatch.setattr(pickup_access, name, value)
-    monkeypatch.setattr(pickup_clock, "_base", None)
+    for name in ("_base", "_saved", "_saved_at"):
+        monkeypatch.setattr(pickup_clock, name, None)
     monkeypatch.setattr(intake_gate, "_closed", False)
     locate = pickup_access.locate
 

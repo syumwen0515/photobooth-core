@@ -1,0 +1,27 @@
+    <section id="page-sessions" class="admin-page" data-page="sessions" data-group="event">
+        <!-- ▸ 目前的收件方式：新照片會歸到哪裡、還有幾張正在處理 -->
+        <div id="sessionsIntakeCard" class="wa-card">
+            <div class="card-head"><div class="card-title-group"><span class="card-title" data-i18n="sessions.intakeTitle">目前的收件方式</span></div></div>
+            <div id="sessionsIntakeRows" class="ov-list" role="status"></div>
+        </div>
+        <!-- ▸ 建立限時場次（僅 admin 可見） -->
+        <div id="sessionsCreateCard" class="wa-card hidden">
+            <div class="card-head"><div class="card-title-group"><span class="card-title" data-i18n="sessions.createTitle">建立限時場次</span></div></div>
+            <form id="sessionsForm" class="p-5 space-y-3" autocomplete="off">
+                <label class="sessions-field">
+                    <span data-i18n="sessions.name">場次名稱</span>
+                    <input id="sessionsName" type="text" class="wa-input" maxlength="60" required>
+                </label>
+                <div id="sessionsDeadline"></div>
+                <p class="text-sm text-sub font-light" data-i18n="sessions.createHint">建立後，新收到的照片歸到這個場次。原本的照片不受影響，沒有建立場次時維持不限期限。</p>
+                <div class="card-actions flex flex-wrap items-center gap-3">
+                    <button id="sessionsCreateBtn" type="submit" class="btn-primary" data-i18n="sessions.create">建立並開始收件</button>
+                </div>
+            </form>
+        </div>
+        <!-- ▸ 場次列表 -->
+        <div id="sessionsListCard" class="wa-card">
+            <div class="card-head"><div class="card-title-group"><span class="card-title" data-i18n="sessions.listTitle">場次</span></div></div>
+            <div id="sessionsRows" class="ov-list"></div>
+        </div>
+    </section>

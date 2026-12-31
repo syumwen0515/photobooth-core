@@ -122,6 +122,7 @@
         if (['overview', 'ngrok', 'cloudflare'].includes(pageId) && _tunnelCheckedAt) loadTunnelStatus();
         if (pageId === 'overview') { refreshOverview(); loadStorageStatus(); }
         if (pageId === 'photos' || pageId === 'overview') loadPickupStatus();
+        if (pageId === 'sessions') loadSessions();
         if (pageId === 'stats') loadStats();
         if (pageId === 'cloudflare') loadCloudflareStatus();
     }
