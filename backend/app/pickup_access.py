@@ -184,9 +184,10 @@ def note_arrival(filename: str, arrived: Optional[Arrival]) -> Optional[Arrival]
 
     同一個檔案以第一次的紀錄為準；檔名相同但檔案不同時，收件方式沒有變過才算數，見 same_arrival()。
     """
-    if arrived is None or has_photo(filename):
+    known = pickup_arrivals.find(filename)
+    if has_photo(filename) or arrived is None and known is None:
         return arrived
-    info, known = _file_info(filename), pickup_arrivals.find(filename)
+    info, arrived = _file_info(filename), arrived or arrival()
     if known:
         arrived = known.arrival if known.same_file(info) else same_arrival([known.arrival, arrived])
     pickup_arrivals.note(filename, arrived, info, save=_data.limited is not False)

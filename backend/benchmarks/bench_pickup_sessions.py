@@ -141,7 +141,7 @@ def measure(args: argparse.Namespace) -> Dict[str, Any]:
             raise SystemExit(f"資料夾沒有隔離，停止量測：{path}")
     config.create_storage_dirs()
     from app import main
-    from app import line_bot, master_key, photo_library, pickup_access, pickup_clock, pickup_codes, pickup_data, pickup_records, pickup_sessions
+    from app import intake_gate, line_bot, master_key, photo_library, pickup_access, pickup_clock, pickup_codes, pickup_data, pickup_records, pickup_sessions
 
     count = args.photos[0]
     names = [photo_name(1_700_000_000_000, index) for index in range(count)]
@@ -210,11 +210,17 @@ def measure(args: argparse.Namespace) -> Dict[str, Any]:
             raise SystemExit("重新開放後不能取件，量測沒有意義")
 
     content = _picture(args.photo_mb)
+    note = getattr(pickup_access, "note_arrival", lambda _name, arrived: arrived)
     results["新照片發布"] = []
     new = [photo_name(1_800_000_000_000, index) for index in range(args.rounds)]
     for name in new:
         (config.INCOMING_DIR / name).write_bytes(content)
-        results["新照片發布"].append(timed(lambda: pickup_codes.issue_code(name)))
+        arrived = pickup_access.arrival()
+
+        def publish() -> None:  # 出現時記一次，發碼之前再記一次；比較早的版本沒有到達紀錄
+            note(name, arrived)
+            pickup_codes.issue_code(name, note(name, arrived))
+        results["新照片發布"].append(timed(publish))
     results["取件判斷"] = [timed(lambda: pickup_access.locate(code_of(index % count))) for index in range(args.lookups)]
 
     same = [pickup_codes.code_by_file[name] for name in new[:30]]
@@ -253,6 +259,13 @@ def measure(args: argparse.Namespace) -> Dict[str, Any]:
         while not pickup_access._data.due(pickup_clock.read().certain)[0]:
             time.sleep(0.02)
 
+    async def receive(name: str) -> None:
+        """相機照片的完整流程：到達紀錄、改名、授權、統計與通知；不含等待檔案寫完。"""
+        arrived = pickup_access.arrival()
+        await asyncio.get_running_loop().run_in_executor(None, note, name, arrived)
+        if not await photo_library.receive(name, intake_gate.generation(), lambda: arrived):
+            raise SystemExit("照片沒有發布，量測沒有意義")
+
     def switch() -> None:
         create(f"第 {next(ends)} 場")
 
@@ -261,7 +274,7 @@ def measure(args: argparse.Namespace) -> Dict[str, Any]:
         "整場停用": revoking,
         "大量照片同時過期": lambda: (nearly_over, pickup_access.check_expiry, lambda: change(session, int(time.time()) + 5 * HOUR)),
         "場次切換": lambda: (lambda: None, switch, lambda: None),
-        "publish": photo_library.publish, "line": line_bot._pickup_reply, "folder": config.INCOMING_DIR,
+        "publish": receive, "line": line_bot._pickup_reply, "folder": config.INCOMING_DIR,
         "setup": lambda: setattr(line_bot, "_code_lookup", pickup_access.locate),
     }))
 
@@ -363,7 +376,7 @@ async def _mixed(args: argparse.Namespace, app: Any, lock: TimedLock, content: b
                 await asyncio.sleep(pause)
 
         def arrive(_index: int) -> str:
-            name = photo_name(1_900_000_000_000, next(numbers))
+            name = f"IMG_{next(numbers):06d}.jpg"
             (use["folder"] / name).write_bytes(content)
             return name
 

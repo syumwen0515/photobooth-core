@@ -233,6 +233,16 @@ def test_arrivals_that_cannot_be_saved_do_not_stop_intake(camera, event, writes,
     assert event.usable(camera.record()[1]["code"])
 
 
+def test_publishing_again_without_an_arrival_uses_the_record(event):  # noqa: F811
+    """沒有帶著到達時間的再次發布，也不會改用現在的收件方式。"""
+    name = name_of(9)
+    event.photo(name)
+    pickup_access.note_arrival(name, pickup_access.arrival())
+    _to_unlimited(event)
+    asyncio.run(photo_library.publish(name))
+    assert event.record(name)["session_id"] == event.id
+
+
 def test_a_photo_from_before_the_first_session(shop, host_time, monkeypatch, writes):  # noqa: F811
     """到達時還沒有用過期限，處理期間建立了第一個場次：沒有紀錄，重新啟動後不套用新場次。"""
     shop.restart()
