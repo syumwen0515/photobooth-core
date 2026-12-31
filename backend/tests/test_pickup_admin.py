@@ -12,7 +12,7 @@ from PIL import Image
 from app import app_state, config, connection_settings, line_bot, log_store, main, photo_metadata, pickup_access, pickup_codes, site_settings, storage_jobs, thumbnails
 from app.routes import pickup_admin
 from mfa_helpers import fresh_totp, post
-from pickup_helpers import name_of, shop  # noqa: F401 — fixture 由 pytest 依名稱取用
+from pickup_helpers import name_of, open_shown, shop  # noqa: F401 — fixture 由 pytest 依名稱取用
 from test_line_bot import FakeLine, SECRET, webhook
 from test_mfa_login import ADMIN, STAFF, accounts, admin, staff  # noqa: F401
 
@@ -50,6 +50,12 @@ def desk(shop, admin, monkeypatch):  # noqa: F811
 def _forget_attempts():
     pickup_codes._pickup_fail_log.clear()
     pickup_codes._pickup_blocked_until.clear()
+
+
+def _open_replacement(desk, name):
+    """這台主機用過期限：確認成另一張照片之後先暫停，admin 指定期限才開放。"""
+    assert not desk.usable(desk.record(name)["code"]) and pickup_access.photo_state(name)["pickup_needs_terms"]
+    assert open_shown([name]) == 1
 
 
 def _jpeg(color="teal"):
@@ -231,6 +237,7 @@ def test_download_stops_when_the_photo_was_confirmed_as_another_guests(desk, mon
         desk.overwrite(name, _jpeg("red"))
         desk.check()
         pickup_codes.replace_changed(name, pickup_access.revision(name))
+        _open_replacement(desk, name)
 
     real_iter = photo_metadata.CleanedPhoto.iter_bytes
     monkeypatch.setattr(photo_metadata.CleanedPhoto, "iter_bytes", lambda self, *args: (swap_and_confirm(), real_iter(self, *args))[1])
@@ -276,6 +283,7 @@ def test_cached_thumbnail_is_checked_again_after_it_is_read(desk, monkeypatch):
             desk.overwrite(name, _jpeg("red"))
             desk.check()
             pickup_codes.replace_changed(name, pickup_access.revision(name))
+            _open_replacement(desk, name)
             assert _thumb(desk, desk.record(name)["code"]).status_code == 200
         return real(path)
 
@@ -354,6 +362,9 @@ def test_confirming_a_replaced_photo(desk, same):
     assert done.status_code == 200, done.text
     assert desk.usable(code) is same
     current = desk.record(name)["code"]
+    assert done.json()["pickup"] == ("active" if same else "held")
+    if not same:
+        _open_replacement(desk, name)
     assert (current == code) is same and desk.usable(current) and current not in done.text
     again = _confirm(desk.admin, "replacement", filename=name, revision=shown["revision"], same=same)
     assert again.status_code == 409

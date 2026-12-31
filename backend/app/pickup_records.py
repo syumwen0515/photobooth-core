@@ -29,7 +29,7 @@ REOPENED = "x"    # 上面那種情況已經開放：由原本的照片使用中
 REFUSED = "n"     # 舊版程式自動補發、沒有採用的碼
 _REASONS = frozenset((ENDED, DELETED, REOPENED, REFUSED))
 PERMANENT = frozenset((ENDED, REFUSED))  # 永遠不能再用的碼
-REVOKED = "revoked"  # 授權的狀態，同 pickup_data.REVOKED
+REVOKED, EXPIRED = "revoked", "expired"  # 授權與場次的狀態，同 pickup_data
 _GRANT = "grant:"  # 歷史紀錄裡，授權識別碼的指紋和取件碼的分開
 _SESSION = "session:"  # 整場停用的場次，同樣只存指紋
 
@@ -58,6 +58,7 @@ class Guard(NamedTuple):
     history: int = 0         # 歷史碼紀錄至少該有幾筆
     intake: Policy = None
     limited: Optional[bool] = False  # 同 Data.limited：授權檔遺失時，才知道照片可能有期限
+    ended: Dict[str, str] = {}  # Data.ended_sessions()
 
     def encode(self) -> bytes:
         return json.dumps({"format": file_format(self.limited), **self._asdict()}).encode("ascii")
@@ -110,9 +111,10 @@ def read_guard() -> Optional[Guard]:
         return None
     try:
         data = _parse(raw)
-        guard = Guard(*(data[name] for name in Guard._fields if name != "limited"), read_limited(data))
+        guard = Guard(*(data[name] for name in Guard._fields if name not in ("limited", "ended")), read_limited(data), data.get("ended", {}))
         if guard.state not in (MIGRATING, COMPLETE, EMPTY) or not isinstance(guard.store_id, str) or not valid_policy(guard.intake) \
-                or not all(map(is_count, (guard.restrictions, guard.openings, guard.history))):
+                or not all(map(is_count, (guard.restrictions, guard.openings, guard.history))) \
+                or not isinstance(guard.ended, dict) or not set(guard.ended.values()) <= {REVOKED, EXPIRED}:
             raise ValueError("內容不正確")
         return guard
     except (ValueError, KeyError, RecursionError) as exc:

@@ -146,14 +146,14 @@
 | POST | `/api/admin/pickup/open` | 開放暫停中的取件（僅 `admin`，每次再次驗證）。`token` 是狀態裡的 `open_token`；只開放單張時是照片列表的 `pickup_token`，並帶 `filenames`。看過之後照片換了、刪除了或已經處理過時 `409`。有照片的期限無法確認（`needs_terms` 不是 0）而沒有帶 `terms` 時 `409`，沒有預設值。回傳 `opened` |
 | POST | `/api/admin/pickup/upgrade` | 確認沒有授權紀錄的既有照片來自第一次升級（僅 `admin`，每次再次驗證）：原本的取件碼照舊使用。一定要帶 `terms` 指定既有照片的期限；選擇不限期限時，之後的照片也不限期限，指定期限時收件政策仍然不明，要再建立場次或重新指定，之前收到的照片先暫停。`token` 是狀態裡 `upgrade` 的值，照片改變過或已經確認過時 `409`。回傳 `opened` |
 | POST | `/api/admin/pickup/intake` | 把收件方式改為不限期限，或在收件政策不明時重新指定（僅 `admin`，每次再次驗證）：`{"policy": "unlimited", "version": …}`，`version` 必填，是場次列表的 `intake.version`，或取件狀態的 `intake_version`。只影響之後收到的照片；已經是不限期限或和畫面上不同時 `409` |
-| POST | `/api/admin/pickup/replacement` | 確認被換掉的照片（僅 `admin`，每次再次驗證）：`filename`、`revision`（狀態裡的值，檔案又改變時 `409`）、`same`（`true` 沿用取件碼，`false` 停用並建立新的） |
-| GET | `/api/admin/pickup/sessions` | 場次與目前的收件方式（任何帳號）：`intake`（`id`、`version`、`unlimited`）、`receiving`（已經到達主機、還在處理的張數，不包含相機、FTP 與後製軟體裡的）、`clock`（`problem`、確認後會過期的 `expiring`）、`unlimited_photos`、`now`、`latest_end`，以及 `sessions`：`id`、`name`、`starts_at`、`ends_at`、`grace`（秒）、`until`、`version`、`state`（`open`、`grace`、`expired`、`revoked`、`clock`）、`receiving`、`counts`。時間都是 UTC 秒 |
+| POST | `/api/admin/pickup/replacement` | 確認被換掉的照片（僅 `admin`，每次再次驗證）：`filename`、`revision`（狀態裡的值，檔案又改變時 `409`）、`same`（`true` 沿用取件碼，`false` 停用並建立新的）。回傳的 `pickup` 是確認後的狀態；用過期限的主機建立新的取件碼時是 `held`，要再指定期限開放 |
+| GET | `/api/admin/pickup/sessions` | 場次與目前的收件方式（任何帳號）：`intake`（`id`、`version`、`unlimited`）、`receiving`（已經到達主機、還在處理的張數，不包含相機、FTP 與後製軟體裡的）、`clock`（`problem`、確認後會過期的 `expiring`、代表目前主機時間的 `offset`）、`unlimited_photos`、`now`、`latest_end`，以及 `sessions`：`id`、`name`、`starts_at`、`ends_at`、`grace`（秒）、`until`、`version`、`state`（`open`、`grace`、`expired`、`revoked`、`clock`）、`receiving`、`counts`。時間都是 UTC 秒 |
 | POST | `/api/admin/pickup/sessions` | 建立限時場次並開始收件（僅 `admin`）：`name`、`ends_at`、`grace_hours`（0 到 720）、`request_id`（32 個十六進位字元，重送時相同，不會建立兩個）、`intake`（畫面上的 `intake.version`）。結束時間最晚一年後 |
 | POST | `/api/admin/pickup/sessions/change` | 結束、縮短或延長（僅 `admin`）：`session_id`、`version`、`ends_at`、`grace_hours`。縮短後會有照片立刻過期時 `409`，標頭 `X-Pickup-Reason: would-expire`，說明有張數；確認後把標頭 `X-Pickup-Expiring` 的值放進 `confirm_expire` 再送一次；期間照片有增減時會再回一次 `409`。回傳 `changed` |
 | POST | `/api/admin/pickup/sessions/revoke` | 整場永久停用（僅 `admin`，每次再次驗證）：`session_id`、`version`。回傳 `revoked` |
 | POST | `/api/admin/pickup/move` | 改正照片的場次（僅 `admin`）：`photos` 是 1 到 500 個 `{"filename", "version"}`，`session_id` 是場次或 `unlimited`，`version` 是場次的版本。任何一張不同就全部不移動。回傳 `moved` |
 | POST | `/api/admin/pickup/limit` | 指定一張照片自己的期限（僅 `admin`）：`filename`、`version`、`until` |
-| POST | `/api/admin/pickup/clock` | 確認主機時間正確（僅 `admin`，每次再次驗證）：`problem`、`expiring` 是場次列表裡看到的值，不同時 `409`。回傳因此過期的 `expired` |
+| POST | `/api/admin/pickup/clock` | 確認主機時間正確（僅 `admin`，每次再次驗證）：`problem`、`expiring`、`offset` 是場次列表裡看到的值，不同時（`offset` 可以差 60 秒）`409`。回傳因此過期的 `expired` |
 | POST | `/api/admin/open-incoming-folder` | 以系統檔案總管開啟 incoming 資料夾（僅限本機，遠端回傳 403）|
 
 `terms` 只能是 `{"until": UTC 秒}` 或 `{"unlimited": true}` 其中一個，沒有預設值。建立場次、`change`、`move` 與 `limit` 需要哪一種再次驗證由伺服器依當下的資料決定（見[後台權限表](admin-api.md)）：回 `403`、`reason` 是 `step_up_required` 時，有 `scope` 就先用 `/api/admin/step-up` 通過那個範圍，沒有 `scope` 就把 `password`、`code` 附在同一個要求再送一次。

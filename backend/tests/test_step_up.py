@@ -55,7 +55,7 @@ EVERY_TIME = {
     ("POST", "/api/admin/pickup/move"): (
         "/api/admin/pickup/move", {"photos": [{"filename": "a.jpg", "version": "x"}], "session_id": "unlimited"}),
     ("POST", "/api/admin/pickup/limit"): ("/api/admin/pickup/limit", {"filename": "a.jpg", "version": "x", "until": 4_000_000_000}),
-    ("POST", "/api/admin/pickup/clock"): ("/api/admin/pickup/clock", {"problem": "rebuilt", "expiring": 0}),
+    ("POST", "/api/admin/pickup/clock"): ("/api/admin/pickup/clock", {"problem": "rebuilt", "expiring": 0, "offset": 0}),
     ("POST", "/api/admin/pickup/intake"): ("/api/admin/pickup/intake", {"policy": "unlimited", "version": "x"}),
     ("POST", "/api/admin/pickup/replacement"): (
         "/api/admin/pickup/replacement", {"filename": "a.jpg", "revision": PHOTO_REVISION, "same": True}),

@@ -107,11 +107,11 @@ def test_creating_while_the_intake_is_unknown_is_verified_every_time(floor):
 def test_confirming_the_clock_is_verified_every_time(floor, staff):  # noqa: F811
     floor.time.adjust(-2 * HOUR)
     shown = _shown(floor.admin)["clock"]
-    assert shown == {"problem": "behind", "expiring": 0}
+    assert (shown["problem"], shown["expiring"]) == ("behind", 0)
     assert post(staff, f"{PICKUP}/clock", **shown, password=STAFF, code=fresh_totp("staff", staff.secret)).status_code == 403
     assert post(floor.admin, f"{PICKUP}/clock", **shown).status_code == 422
     assert post(floor.admin, f"{PICKUP}/clock", **shown, password=ADMIN).json()["reason"] == "step_up_required"
-    assert post(floor.admin, f"{PICKUP}/clock", problem="ahead", expiring=0, **_proof(floor.admin)).status_code == 409
+    assert post(floor.admin, f"{PICKUP}/clock", problem="ahead", expiring=0, offset=shown["offset"], **_proof(floor.admin)).status_code == 409
     assert post(floor.admin, f"{PICKUP}/clock", **shown, **_proof(floor.admin)).json() == {"expired": 0}
     assert _shown(floor.admin)["clock"]["problem"] is None and floor.usable(floor.codes["photo"])
 
@@ -352,3 +352,19 @@ def test_logs_and_audit_hold_no_codes_or_records(floor, caplog):
     assert not [value for value in private if value in audit + caplog.text]
 
 
+
+
+def test_photos_that_arrive_right_before_the_write_are_asked_about_again(floor, monkeypatch):
+    """檢查之後、執行之前又收到照片：回應和第一次相同，畫面才能再問一次。"""
+    body = {"session_id": floor.id, "version": session(floor.id)["version"], "ends_at": int(time.time()), "grace_hours": 0}
+    first = post(floor.admin, f"{PICKUP}/sessions/change", **body)
+    real = pickup_sessions.change
+
+    def change(*args):
+        floor.take(name_of(8))
+        return real(*args)
+
+    monkeypatch.setattr(pickup_sessions, "change", change)
+    second = post(floor.admin, f"{PICKUP}/sessions/change", **body, confirm_expire=first.headers["x-pickup-expiring"])
+    assert [(item.status_code, item.headers["x-pickup-reason"]) for item in (first, second)] == [(409, "would-expire")] * 2
+    assert second.headers["x-pickup-expiring"] != first.headers["x-pickup-expiring"]

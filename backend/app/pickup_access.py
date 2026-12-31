@@ -231,7 +231,7 @@ def _write_guard(data: Data, state: str = pickup_records.COMPLETE) -> None:
     global _guard
     # 待補記的也算：授權檔之後遺失時，看得出歷史紀錄少了
     history = _ledger.count() + len(data.to_record) + pickup_records.count_others(data.other_records)
-    guard = Guard(state, data.store_id, data.restrictions, data.openings, history, data.intake, data.limited)
+    guard = Guard(state, data.store_id, data.restrictions, data.openings, history, data.intake, data.limited, data.ended_sessions())
     if guard != _guard:
         pickup_records.write_guard(guard)
         _guard = guard
@@ -397,7 +397,7 @@ def _save_reissued(before: Data, ended: Data, data: Data, entries: List[Entry], 
     ended.openings = data.openings = max(before.openings, _guard.openings if _guard else 0) + 1
     ended.opening, ended.undo, data.opening, data.undo = [], {}, [grant_id], {}
     ended.undo_terms = {}
-    data.undo_terms = {"intake": data.intake, "sessions": {}, "grants": [[[pickup_data.HELD, None, None, None], [grant_id]]]} if chosen else {}
+    data.undo_terms = {"intake": data.intake, "sessions": {}, "grants": [[[pickup_data.HELD, None, None, None, None], [grant_id]]]} if chosen else {}
     _data = ended
     not_issued = True  # 確認紀錄寫入失敗時，檔案可能已經換成新的，新碼就算數了
     try:
@@ -1142,11 +1142,13 @@ def _hash_seen(filename: str, seen: str) -> Hashed:
 def replace_changed_photo(filename: str, seen: str, new_code: Callable[[Data], str]) -> None:
     """確認是另一張照片：結束原本的授權，以新的識別碼與取件碼重新收件。分兩次保存，中斷時照片暫時沒有取件碼。"""
     with _lock:
-        check_changed(filename, seen)
+        photo_id = check_changed(filename, seen)
+        # 換掉的檔案什麼時候送達、當時是哪一個場次都不能確認：用過期限的主機先暫停，由 admin 指定場次或期限
+        arrived = None if _data.limited is False else Arrival("", False, _data.photos[photo_id]["changed"]["at"])
         confirmed = _hash_seen(filename, seen)
         thumbnails.delete_photo_thumbs(filename)
         end([filename], REPLACED)
-        issue([filename], new_code, confirmed=confirmed)
+        issue([filename], new_code, confirmed=confirmed, arrived=arrived)
 
 
 def keep_changed_photo(filename: str, seen: str) -> None:
@@ -1182,7 +1184,7 @@ def _state_of(data: Data, filename: str) -> Dict[str, Any]:
     version = _open_token(data, [grant_id])
     return {"code": grant["code"], "pickup": "changed" if changed else state, "pickup_token": version if openable else None,
             "pickup_version": version, "pickup_revoked": grant["state"] == pickup_data.REVOKED,
-            "pickup_until": data.deadline(grant), "pickup_session": grant["session_id"] if grant["session_id"] in data.sessions else None,
+            "pickup_until": None if data.needs_terms(grant) else data.deadline(grant), "pickup_session": grant["session_id"] if grant["session_id"] in data.sessions else None,
             "pickup_session_name": data.sessions.get(grant["session_id"], {}).get("name"),
             "pickup_own_limit": grant["until"] is not None, "pickup_needs_terms": _reissue_needs_terms(data, grant),
             "pickup_late": grant["reason"] == pickup_data.LATE and grant["state"] != pickup_data.REVOKED,

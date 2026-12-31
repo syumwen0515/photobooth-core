@@ -208,7 +208,7 @@
         }
         const same = action === 'same';
         return _confirmPickup('replacement', { filename, revision, same }, t(same ? 'pickup.sameConfirm' : 'pickup.otherConfirm', filename),
-            { accept: t(same ? 'pickup.same' : 'pickup.other'), danger: !same }, () => t(same ? 'pickup.sameDone' : 'pickup.otherDone'));
+            { accept: t(same ? 'pickup.same' : 'pickup.other'), danger: !same }, data => t(same ? 'pickup.sameDone' : data.pickup === 'active' ? 'pickup.otherDone' : 'pickup.otherHeld'));
     }
 
     function initPickupAccess() {

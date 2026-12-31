@@ -119,10 +119,20 @@ def start() -> None:
         _base, _latest = _Base(now, _timer(), False, None), now
 
 
-def confirm() -> None:
-    """admin 確認目前的主機時間正確。寫不進去時拋出 PrivateDirError，維持原本的判斷。"""
-    global _base, _latest
+def offset() -> int:
+    """主機時間和計時器的差距：時間正常經過時不變，主機時間被調整時才會變。畫面帶回來，才知道確認的是不是看到的那個時間。"""
+    return int(_wall() - _timer())
+
+
+def same_wall(seen: int) -> Optional[float]:
+    """現在的主機時間；看到 seen（offset()）之後又調整過時是 None。"""
     now = _wall()
+    return now if abs(now - _timer() - seen) <= config.PICKUP_CLOCK_TOLERANCE_SECONDS else None
+
+
+def confirm(now: float) -> None:
+    """admin 確認主機時間 now（same_wall()）正確。寫不進去時拋出 PrivateDirError，維持原本的判斷。"""
+    global _base, _latest
     _write(now, None)
     _base, _latest = _Base(now, _timer(), False, None), now
 

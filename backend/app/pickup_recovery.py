@@ -148,7 +148,8 @@ def _check_freshness(data: Data, guard: Optional[Guard]) -> Optional[str]:
     if guard is None:
         data.refuse_upgrade(pickup_data.GUARD_LOST)
         data.hold_all(pickup_data.GUARD_LOST)
-        data.doubt_limits()
+        if data.hold_unrecorded != pickup_data.RESTORED:  # 剛由備份還原到沒有紀錄的主機：merge() 已經決定哪些期限可以保留
+            data.doubt_limits()
         data.hold_unrecorded = pickup_data.GUARD_LOST
         data.intake = None
         data.restrictions += 1
@@ -206,6 +207,32 @@ def _keep_earlier_limit(data: Data, intake: pickup_records.Policy) -> bool:
         data.set_session(intake["session_id"], until=intake["until"])
         return True
     return False
+
+
+def _apply_ended(data: Data, guard: Guard, ledger: Ledger, newer: bool) -> bool:
+    """確認紀錄記得已經停用或過期的場次，授權檔卻沒有：授權檔是之前的副本。
+
+    停用時裡面所有的授權都停用了，包含有自己期限的，停用之後補發的也不會在這份副本裡。停用是永久的；
+    過期之後可能又延長過，授權檔比較新（newer）時以它為準。
+    """
+    changed = False
+    for session_id, state in guard.ended.items():
+        session = data.sessions.get(session_id)
+        if session is None or session.get("revoked") or state == pickup_data.EXPIRED and (newer or session.get("expired")):
+            continue
+        changed = True
+        if state == pickup_data.EXPIRED:
+            data.set_session(session_id, expired=True)
+            continue
+        entries = [ledger.session_entry(session_id)]
+        for grant_id, grant in list(data.grants.items()):
+            if grant["session_id"] == session_id and grant["state"] != pickup_data.REVOKED:
+                if grant["code"]:
+                    entries.append(ledger.entry(grant["code"], pickup_records.ENDED, grant["photo_id"], data.photos[grant["photo_id"]]["sha256"]))
+                data.revoke(grant_id, pickup_data.HISTORY)
+        data.set_session(session_id, revoked=True)
+        data.to_record = data.to_record + entries
+    return changed
 
 
 def _apply_history(data: Data, ledger: Ledger, ended: str) -> int:
@@ -303,9 +330,9 @@ def _resolve_used(files: Files, file_info: FileInfo) -> Result:
         note = _check_freshness(data, guard)
         if note:
             notes.append(note)
-        if guard and guard.intake and guard.intake.get("revoked") and not data.session_revoked(guard.intake) and guard.intake["session_id"] in data.sessions:
-            data.set_session(guard.intake["session_id"], revoked=True)  # 歷史紀錄當時沒能寫入
+        if guard and _apply_ended(data, guard, ledger, files.access[1].openings > guard.openings):
             data.restrictions += 1
+            notes.append("授權檔比確認紀錄舊，已停用或過期的場次維持原狀")
         if data.upgrade == pickup_data.CONFIRMED and limited is None:
             data.limited = files.access[1].limited  # admin 確認時已經明確選擇，歷史紀錄還沒跟上
         if data.upgrade == pickup_data.CONFIRMED and not data.history_gap and not ledger.complete:
@@ -413,6 +440,8 @@ def merge(current: Optional[Result], backup: Optional[Data], codes: Dict[str, st
             grant["session_id"] = now.grants[held_by]["session_id"]
         # 版本只會前進，之後才分得出哪一份比較新
         grant["version"] = 1 + max([known["version"] for known in (item.grant, held_by and now.grants[held_by]) if known], default=0)
+        if any(known.get("unproven") for known in (item.grant, held_by and now.grants[held_by]) if known):
+            grant["unproven"] = True
         photo = pickup_data.new_photo(item.file, (size, None, None), sha256, received_at(item.file, None))
         if item.photo and (item.photo.get("changed") or item.photo["sha256"] not in (None, sha256)
                            or item.photo["size"] not in (None, size)):

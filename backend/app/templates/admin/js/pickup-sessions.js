@@ -235,6 +235,7 @@
         if (!created) return;
         _createRequest = null;
         document.getElementById('sessionsForm').reset();
+        updateLimits();
         _resetDeadline();
     }
 
@@ -300,13 +301,13 @@
 
     async function confirmClock() {
         if (!await loadSessions()) return;
-        const { problem, expiring } = _sessions.clock;
+        const { problem, expiring, offset } = _sessions.clock;
         if (!problem) { loadPickupStatus(); return; }
         const message = [t('clock.ask', formatPickupTime(_hostNow())), t('clock.effect')];
         if (expiring) message.push(t('clock.expiring', expiring));
         const proof = await confirmAction(message.join('\n'), { accept: t('clock.confirm'), requirePassword: true });
         if (!proof) return;
-        await _runSessionChange(async () => (await axios.post(`${PICKUP_API}/clock`, { problem, expiring, ...proof })).data, () => t('clock.done'));
+        await _runSessionChange(async () => (await axios.post(`${PICKUP_API}/clock`, { problem, expiring, offset, ...proof })).data, () => t('clock.done'));
     }
 
     // ── 照片的場次與期限 ────────────────────────────

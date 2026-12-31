@@ -29,12 +29,18 @@ async def get_pickup_status(pb_session: Optional[str] = Cookie(default=None)) ->
     return await asyncio.get_running_loop().run_in_executor(None, pickup_access.status)
 
 
+def _conflict(exc: pickup_access.ChangedError) -> HTTPException:
+    """縮短之後會有照片立刻過期時，畫面要先顯示張數，管理員確認後帶回 X-Pickup-Expiring 再送一次。"""
+    headers = {"X-Pickup-Reason": "would-expire", "X-Pickup-Expiring": exc.token} if isinstance(exc, pickup_sessions.WouldExpireError) else None
+    return HTTPException(status_code=409, detail=str(exc), headers=headers)
+
+
 def _check(check: Callable[..., Any], *args: Any) -> None:
     """不能執行時先說明，不用掉驗證碼；真正執行時會再檢查一次。"""
     try:
         check(*args)
     except pickup_access.ChangedError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise _conflict(exc) from exc
 
 
 async def _confirmed(request: Request, permit: auth.Permit, change: Callable[..., Any], *args: Any,
@@ -59,7 +65,7 @@ async def _confirmed(request: Request, permit: auth.Permit, change: Callable[...
     try:
         result = await asyncio.shield(asyncio.get_running_loop().create_task(commit()))
     except pickup_access.ChangedError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise _conflict(exc) from exc
     except OSError as exc:
         app_state.audit_note(outcome="unconfirmed" if isinstance(exc, pickup_access.NotConfirmedError) else "failed")
         # 舊的取件碼可能已經停用：其他人的畫面也要更新
@@ -152,13 +158,13 @@ async def reissue_pickup(
     try:
         plan = pickup_access.check_reissue(body.filename, body.version, body.chosen_terms())
     except pickup_access.ChangedError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise _conflict(exc) from exc
     if plan.done:  # 重新送出的要求：只回傳已經發出的結果，不改變任何資料，也不需要再驗證一次
         app_state.audit_note(repeated=True)
         try:
             done = await asyncio.get_running_loop().run_in_executor(None, pickup_codes.reissued, body.filename, body.version)
         except pickup_access.ChangedError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
+            raise _conflict(exc) from exc
         return {"filename": body.filename, **done}
     # 目前不能取件的，補發等於重新開放：和「開放取件」一樣每次驗證，不採用 10 分鐘的範圍
     permit = await verification.confirm(body.password, body.code) if plan.reopening else step_up.ScopePermit(pb_session, step_up.REISSUE)
@@ -226,7 +232,7 @@ async def confirm_replacement(
     permit = await verification.confirm(body.password, body.code)
     change = pickup_access.keep_changed_photo if body.same else pickup_codes.replace_changed
     await _confirmed(request, permit, change, body.filename, body.revision)
-    return {"filename": body.filename, "same": body.same}
+    return {"filename": body.filename, "same": body.same, "pickup": pickup_access.photo_state(body.filename)["pickup"]}
 
 
 # ── 限時場次 ────────────────────────────────────────────────
@@ -236,10 +242,8 @@ async def _planned(request: Request, token: Optional[str], verification: step_up
     """依當下的資料決定再次驗證，再執行；執行時若需要更嚴格的驗證就不執行（409）。沒有收到回應而重送的要求回傳 None。"""
     try:
         needed = await asyncio.get_running_loop().run_in_executor(None, plan, *args)
-    except pickup_sessions.WouldExpireError as exc:  # 畫面要先顯示張數，管理員確認後再送一次
-        raise HTTPException(status_code=409, detail=str(exc), headers={"X-Pickup-Reason": "would-expire", "X-Pickup-Expiring": exc.token}) from exc
     except pickup_access.ChangedError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise _conflict(exc) from exc
     if needed.check == pickup_sessions.EVERY_TIME:
         if not body.password:  # 畫面不一定事先知道需要，收到之後再詢問
             raise step_up.StepUpRequired()
@@ -354,8 +358,8 @@ async def confirm_host_clock(
     """確認目前的主機時間正確；不會恢復已過期的照片。"""
     web.require_super_admin(pb_session, "僅 admin 可確認主機時間")
     app_state.audit_note(problem=body.problem)
-    _check(pickup_sessions.check_clock, body.problem, body.expiring)
+    _check(pickup_sessions.check_clock, body.problem, body.expiring, body.offset)
     permit = await verification.confirm(body.password, body.code)
-    expired = await _confirmed(request, permit, pickup_sessions.confirm_clock, body.problem, body.expiring)
+    expired = await _confirmed(request, permit, pickup_sessions.confirm_clock, body.problem, body.expiring, body.offset)
     app_state.audit_note(count=expired)
     return {"expired": expired}

@@ -79,7 +79,7 @@ def _sessions() -> Dict[str, Any]:
     return {UNLIMITED: {"until": None, "version": 1}}
 
 
-_TERMS = ("state", "reason", "session_id", "until")  # 放寬期限會改變的授權欄位
+_TERMS = ("state", "reason", "session_id", "until", "unproven")  # 放寬期限會改變的授權欄位
 
 
 _SEAL = re.compile(rb', "sha256": "([0-9a-f]{64})"\}$')
@@ -205,16 +205,19 @@ class Data:
         self.notice_limits()
 
     def set_intake(self, session_id: str) -> None:
-        session = self.sessions[session_id]
-        # 停用也記在確認紀錄：歷史紀錄寫不進去、授權檔又退回停用之前時，仍然不會繼續收件
-        self.intake = {"session_id": session_id, "until": session["until"], **({"revoked": True} if session.get("revoked") else {})}
+        self.intake = {"session_id": session_id, "until": self.sessions[session_id]["until"]}
+
+    def ended_sessions(self) -> Dict[str, str]:
+        """已經停用或過期的場次，也記在確認紀錄：歷史紀錄寫不進去，或授權檔退回較早的副本時，仍然看得出來。"""
+        return {session_id: REVOKED if session.get("revoked") else EXPIRED for session_id, session in self.sessions.items()
+                if session.get("revoked") or session.get("expired")}
 
     def set_terms(self, grant_id: str, terms: Terms, **changes: Any) -> None:
         """指定這一筆自己的期限，或不限期限。"""
         session_id = self.grants[grant_id]["session_id"]
         if terms["until"] is None or session_id not in self.sessions:
             session_id = UNLIMITED
-        self.change_grant(grant_id, session_id=session_id, until=terms["until"], **changes)
+        self.change_grant(grant_id, session_id=session_id, until=terms["until"], unproven=False, **changes)
 
     def notice_limits(self) -> bool:
         if not self.limited and any(session["until"] is not None for session in self.sessions.values()):
@@ -222,13 +225,16 @@ class Data:
         return self.limited is True
 
     def doubt_limits(self, grant_ids: Optional[Iterable[str]] = None) -> None:
-        """不能證明是最新的資料：寫著不限期限的，後來可能改過。用過限時取件時不能照著開放。"""
+        """不能證明是最新的資料：用過限時取件時，不能照著它的期限開放，要由 admin 重新指定。
+
+        省略 grant_ids：整份授權檔不能證明是最新的，每一筆後來都可能縮短過。指定時是還原得來的，原本的期限保留，只有不限期限的不能相信。
+        """
         if self.limited is False:
             return
         for grant_id in list(self.grants) if grant_ids is None else grant_ids:
             grant = self.grants[grant_id]
-            if grant["session_id"] == UNLIMITED and grant["until"] is None and grant["state"] != REVOKED:
-                self.change_grant(grant_id, session_id=None)
+            if grant["state"] != REVOKED and (grant_ids is None or grant["session_id"] == UNLIMITED and grant["until"] is None):
+                self.change_grant(grant_id, unproven=True)
 
     def expire(self, session_ids: Iterable[str], grant_ids: Iterable[str]) -> None:
         for session_id in session_ids:
@@ -261,7 +267,7 @@ class Data:
         for grant_id, grant in changed.grants.items():
             old = self.grants[grant_id]
             if old is not grant:
-                groups.setdefault(tuple(old[name] for name in _TERMS), []).append(grant_id)
+                groups.setdefault(tuple(old.get(name) for name in _TERMS), []).append(grant_id)
         return {
             "intake": self.intake,
             "sessions": {session_id: self.sessions.get(session_id) for session_id, session in changed.sessions.items()
@@ -270,11 +276,12 @@ class Data:
         }
 
     def restore_limits(self) -> None:
-        """上次開放沒有完成：照片仍然暫停，但開放時指定的期限不算數，下次要重新選擇。"""
-        for (_state, _reason, session_id, until), grant_ids in self.undo_terms.get("grants", []):
+        """上次開放沒有完成：照片仍然暫停，但開放時指定的期限不算數，下次要重新選擇。期限後才收到的，仍然只能逐張開放。"""
+        for (_state, reason, session_id, until, unproven), grant_ids in self.undo_terms.get("grants", []):
             for grant_id in grant_ids:
                 if grant_id in self.grants and self.grants[grant_id]["state"] != REVOKED:
-                    self.change_grant(grant_id, session_id=session_id, until=until)
+                    self.change_grant(grant_id, session_id=session_id, until=until, unproven=unproven,
+                                      **({"reason": reason} if reason in (LATE, SESSION_REVOKED) else {}))
 
     def restore_terms(self) -> None:
         """上次放寬期限沒有完成：回到 terms_before() 記下的內容。之後又停用的照片不會恢復。"""
@@ -342,7 +349,7 @@ class Data:
 
     def needs_terms(self, grant: Dict[str, Any]) -> bool:
         """不知道原本有沒有期限，而且這台主機可能用過限時取件：要由 admin 指定期限，或明確選擇不限期限。"""
-        return grant["until"] is None and grant["session_id"] not in self.sessions and self.limited is not False
+        return self.limited is not False and (bool(grant.get("unproven")) or grant["until"] is None and grant["session_id"] not in self.sessions)
 
     def session_revoked(self, grant: Dict[str, Any]) -> bool:
         return bool(self.sessions.get(grant["session_id"], {}).get("revoked"))
@@ -467,5 +474,6 @@ class Data:
             if grant["state"] not in _STATES or not (grant["code"] is None or isinstance(grant["code"], str)) \
                     or not (grant["until"] is None or type(grant["until"]) is int) or type(grant["version"]) is not int \
                     or not (grant["session_id"] is None or isinstance(grant["session_id"], str)) or "reason" not in grant \
-                    or any(type(grant.get(name)) not in (int, type(None)) for name in ("replaces_version", "issued_at", "revoked_at")):
+                    or any(type(grant.get(name)) not in (int, type(None)) for name in ("replaces_version", "issued_at", "revoked_at")) \
+                    or type(grant.get("unproven")) not in (bool, type(None)):
                 raise ValueError("授權紀錄不正確")

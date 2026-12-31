@@ -10,7 +10,7 @@
             <form id="sessionsForm" class="p-5 space-y-3" autocomplete="off">
                 <label class="sessions-field">
                     <span data-i18n="sessions.name">場次名稱</span>
-                    <input id="sessionsName" type="text" class="wa-input" maxlength="60" required>
+                    <input id="sessionsName" type="text" class="wa-input" data-limit="60" data-limit-trim data-limit-save="sessionsCreateBtn" required>
                 </label>
                 <div id="sessionsDeadline"></div>
                 <p class="text-sm text-sub font-light" data-i18n="sessions.createHint">建立後，新收到的照片歸到這個場次。原本的照片不受影響，沒有建立場次時維持不限期限。</p>

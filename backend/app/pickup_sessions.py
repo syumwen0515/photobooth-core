@@ -52,9 +52,9 @@ def _require_same_check(plan: Plan, allowed: int) -> None:
 
 
 def _following(data: Data, session_id: str) -> List[str]:
-    """跟著這個場次期限的授權；有自己期限的不算。"""
+    """跟著這個場次期限的授權；有自己期限的，或期限不明的不算。"""
     return [grant_id for grant_id in data.grant_of.values()
-            if data.grants[grant_id]["session_id"] == session_id and data.grants[grant_id]["until"] is None]
+            if (grant := data.grants[grant_id])["session_id"] == session_id and grant["until"] is None and not grant.get("unproven")]
 
 
 def _files(data: Data, grant_ids: Iterable[str]) -> List[str]:
@@ -247,7 +247,8 @@ def _plan_terms(data: Data, targets: Dict[str, str], target: _Target) -> Tuple[P
         if data.photos[known[0]].get("changed"):
             raise ChangedError("選取的照片裡有檔案被換掉的，請先確認照片。沒有做任何變更")
         chosen.append(known[1])
-        if data.over(grant, now) or data.session_revoked(grant) or grant["reason"] in _LATE or grant["session_id"] not in data.sessions:
+        if data.over(grant, now) or data.session_revoked(grant) or grant["reason"] in _LATE \
+                or grant["session_id"] not in data.sessions or data.needs_terms(grant):
             check = EVERY_TIME  # 重新開放，或不知道原本的期限
             continue
         old = data.deadline(grant)
@@ -272,7 +273,7 @@ def _set_terms(data: Data, chosen: List[str], target: _Target, looser: bool) -> 
         if target.session_id is None:
             data.set_terms(grant_id, {"until": target.until}, **changes)
         else:
-            data.change_grant(grant_id, session_id=target.session_id, until=None, **changes)
+            data.change_grant(grant_id, session_id=target.session_id, until=None, unproven=False, **changes)
     if looser:
         pickup_access._save_looser(data, opened, pickup_access._reopened(data, opened), keep_terms=True)
     else:
@@ -330,20 +331,23 @@ def _expired_by_confirming(data: Data) -> Tuple[List[str], List[str]]:
     return data.due(pickup_clock.read().now)
 
 
-def check_clock(problem: str, expiring: int) -> None:
-    """problem、expiring 是畫面上看到的異常與會因此過期的張數。"""
+def check_clock(problem: str, expiring: int, offset: int) -> float:
+    """problem、expiring、offset 是畫面上看到的異常、會因此過期的張數與當時的主機時間（pickup_clock.offset()）。回傳現在的主機時間。"""
     pickup_access._require_available()
     if pickup_clock.doubt() != problem:
         raise ChangedError("主機時間的狀態已經和畫面上不同，沒有做任何變更。請重新整理後再試一次")
     count = len(_expired_by_confirming(pickup_access._data)[1])
     if count != expiring:
         raise ChangedError(f"確認之後會有 {count} 張照片過期，和畫面上不同。沒有做任何變更，請重新整理後再確認一次")
+    if (now := pickup_clock.same_wall(offset)) is None:
+        raise ChangedError("主機時間在看過之後又改變了，沒有做任何變更。請重新整理後再確認一次")
+    return now
 
 
-def confirm_clock(problem: str, expiring: int) -> int:
+def confirm_clock(problem: str, expiring: int, offset: int) -> int:
     """admin 確認目前的主機時間正確。不會恢復任何已過期的照片；回傳因此過期的張數。"""
     with pickup_access._lock:
-        check_clock(problem, expiring)
+        check_clock(problem, expiring, offset)
         data = pickup_access._data.copy()
         sessions, grants = _expired_by_confirming(data)
         if sessions or grants:  # 先記為過期，才接受比較早的時間
@@ -351,8 +355,10 @@ def confirm_clock(problem: str, expiring: int) -> int:
             _save_tighter(data, [], _files(data, grants), "到期的取件已經停止，主機時間還沒有確認")
         elif not pickup_access.retry_save():
             raise OSError("先前的變更還沒有保存到磁碟，沒有確認主機時間。請檢查磁碟空間後再試一次")
+        if (now := pickup_clock.same_wall(offset)) is None:  # 寫入期間又改變了
+            raise ChangedError("主機時間剛剛又改變了，沒有確認。請重新整理後再確認一次")
         try:
-            pickup_clock.confirm()
+            pickup_clock.confirm(now)
         except private_dir.PrivateDirError as exc:
             raise OSError(f"主機時間的紀錄無法保存，沒有確認：{exc}") from exc
         logger.warning("✓ admin 已確認主機時間；%d 張照片因此過期", len(grants))
@@ -374,7 +380,7 @@ def overview() -> Dict[str, Any]:
         grant = data.grants[grant_id]
         found = counts.setdefault(grant["session_id"], Counter())
         found["total"] += 1
-        found["unlimited"] += grant["until"] is None
+        found["unlimited"] += grant["until"] is None and not data.needs_terms(grant)
         found[data.refusal(grant_id, clock) or pickup_data.ACTIVE] += 1
         found["own_limit"] += grant["until"] is not None and grant["state"] != pickup_data.REVOKED
         found["late"] += grant["state"] == pickup_data.HELD and grant["reason"] in _LATE
@@ -392,7 +398,8 @@ def overview() -> Dict[str, Any]:
         "latest_end": pickup_access.latest_end(clock.now),
         "intake": {"id": intake if intake in data.sessions else None, "version": pickup_access.intake_version(data),
                    "unlimited": intake == pickup_data.UNLIMITED},
-        "clock": {"problem": pickup_clock.doubt(), "expiring": len(_expired_by_confirming(data)[1]) if pickup_clock.doubt() else 0},
+        "clock": {"problem": pickup_clock.doubt(), "expiring": len(_expired_by_confirming(data)[1]) if pickup_clock.doubt() else 0,
+                  "offset": pickup_clock.offset()},
         "unlimited_photos": counts.get(pickup_data.UNLIMITED, Counter())["unlimited"],
         "sessions": sorted(sessions, key=lambda session: session["starts_at"] or 0, reverse=True),
     }

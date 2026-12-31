@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from app import backup, config, pickup_access, pickup_codes, pickup_data, pickup_records, pickup_sessions
+from app import backup, config, pickup_access, pickup_clock, pickup_codes, pickup_data, pickup_records, pickup_sessions
 from pickup_helpers import (  # noqa: F401 — fixture 由 pytest 依名稱取用
     HOUR, UNLIMITED, Crash, Snapshot, change_session, host_time, move, name_of, open_session, open_shown, seen, session, shop,
     write_access, writes,
@@ -628,18 +628,14 @@ def test_lost_access_file_needs_an_explicit_deadline(event, lost, choice):
 
 
 @pytest.mark.parametrize("lost", [(GUARD,), (GUARD, LEDGER), (GUARD, LEDGER, CLOCK)], ids="+".join)
-def test_lost_guard_keeps_known_deadlines(event, lost):
-    """授權檔還在：知道期限的保留期限，只有寫著不限期限的要重新選擇；它可能是舊的副本。"""
+def test_lost_guard_needs_an_explicit_deadline(event, lost):
+    """授權檔還在，但可能是縮短期限之前的副本：全部重新選擇，不照著它的期限開放。"""
     _lose(event, *lost)
     event.restart()
-    assert not any(event.usable(code) for code in event.codes.values()) and pickup_access.status()["needs_terms"] == 1
-    assert open_shown([A], None) == 1
-    with pytest.raises(pickup_access.TermsRequiredError):
-        open_shown([OLD], None)
-    with pytest.raises(pickup_access.TermsRequiredError):
-        open_shown(terms=None)
-    assert open_shown(terms=UNLIMITED) == 3
-    event.clock.go(3 * HOUR)
+    assert not any(event.usable(code) for code in event.codes.values()) and pickup_access.status()["needs_terms"] == 4
+    _nothing_opens_without_a_choice(event, [A, B, C, OLD])
+    assert open_shown([OLD], UNLIMITED) == 1 and open_shown(terms={"until": int(event.clock.wall) + HOUR}) == 3
+    event.clock.go(2 * HOUR)
     assert _usable(event) == [False] * 3 and _usable(event, OLD) == [True]
 
 
@@ -654,7 +650,7 @@ def test_lost_clock_file_is_rebuilt_from_known_times(event):
     event.clock.adjust(2 * HOUR)
     pickup_access.check_expiry()
     assert _usable(event) == [True] * 3 and pickup_access.status()["clock"] == "rebuilt"
-    pickup_sessions.confirm_clock("rebuilt", 0)
+    pickup_sessions.confirm_clock("rebuilt", 0, pickup_clock.offset())
     event.restart()
     assert pickup_access.status()["clock"] is None
 

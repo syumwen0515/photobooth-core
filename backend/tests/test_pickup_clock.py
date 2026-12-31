@@ -18,7 +18,7 @@ def _clock():
 
 def _confirm():
     clock = pickup_sessions.overview()["clock"]
-    return pickup_sessions.confirm_clock(clock["problem"], clock["expiring"])
+    return pickup_sessions.confirm_clock(clock["problem"], clock["expiring"], clock["offset"])
 
 
 # ── 正常情況 ───────────────────────────────────────────────
@@ -200,10 +200,10 @@ def test_confirming_shows_what_expires_and_refuses_when_that_changed(event):  # 
     event.clock.go(3 * HOUR - 30)
     event.clock.adjust(-HOUR)
     event.clock.go(40)  # 確實已經過了期限，只是主機時間往回
-    assert _states(event) == ["active"] * 3 and pickup_sessions.overview()["clock"] == {"problem": "behind", "expiring": 3}
+    assert _states(event) == ["active"] * 3 and pickup_sessions.overview()["clock"] == {"problem": "behind", "expiring": 3, "offset": pickup_clock.offset()}
     for wrong in (("behind", 0), ("ahead", 3)):
         with pytest.raises(pickup_access.ChangedError):
-            pickup_sessions.confirm_clock(*wrong)
+            pickup_sessions.confirm_clock(*wrong, pickup_clock.offset())
     assert _clock() == "behind"
     assert _confirm() == 3 and _states(event) == ["expired"] * 3 and _clock() is None
     event.restart()

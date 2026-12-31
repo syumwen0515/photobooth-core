@@ -200,7 +200,7 @@ def _call(client, house, scope, key, **extra):
         body = {**body, **{"sessions": {"intake": shown["intake"]["version"], "ends_at": shown["now"] + 3600},
                            "change": {**session, "ends_at": shown["now"] + 3600}, "revoke": session,
                            "move": {"photos": [{"filename": "a.jpg", "version": version}]},
-                           "limit": {"version": version, "until": shown["now"] + 3600}, "clock": {}}[url.rsplit("/", 1)[1]]}
+                           "limit": {"version": version, "until": shown["now"] + 3600}, "clock": {"offset": shown["clock"]["offset"]}}[url.rsplit("/", 1)[1]]}
     table[key] = (url, body)
     return _run(client, key, table, **extra)
 

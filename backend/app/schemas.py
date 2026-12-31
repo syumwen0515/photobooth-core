@@ -237,9 +237,10 @@ class PickupLimitRequest(PickupStepUpFields, PickupTarget):
 
 
 class PickupClockRequest(PasswordConfirmRequest):
-    """畫面上看到的異常，以及確認之後會過期的張數。"""
+    """畫面上看到的異常、確認之後會過期的張數，以及場次列表的 clock.offset。"""
     problem: Literal["behind", "ahead", "rebuilt"]
     expiring: int = Field(strict=True, ge=0)
+    offset: int = Field(strict=True)
 
 
 class PickupOpenRequest(PasswordConfirmRequest, PickupTermsFields):
