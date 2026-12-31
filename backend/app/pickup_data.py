@@ -4,7 +4,9 @@
 所以事件迴圈隨時可以直接讀取，不必等待正在寫檔的執行緒。
 """
 
+import hashlib
 import json
+import re
 import secrets
 import time
 from typing import Any, Dict, Iterable, Iterator, List, Optional, Tuple
@@ -78,6 +80,22 @@ def _sessions() -> Dict[str, Any]:
 
 
 _TERMS = ("state", "reason", "session_id", "until")  # 放寬期限會改變的授權欄位
+
+
+_SEAL = re.compile(rb', "sha256": "([0-9a-f]{64})"\}$')
+
+
+def seal(text: str) -> str:
+    """在內容最後加上檢查碼：期限與場次只要缺了一欄或變了一個值，看起來仍然正確的內容可能就變成不限期限。"""
+    return f'{text[:-1]}, "sha256": "{hashlib.sha256(text.encode("utf-8")).hexdigest()}"}}'
+
+
+def intact(raw: bytes, data: Any) -> bool:
+    """內容和寫入時完全相同。格式 1 沒有期限，也沒有檢查碼；有檢查碼就一定要相符。"""
+    found = _SEAL.search(raw, max(0, len(raw) - 100))
+    if found is None:
+        return data["format"] == 1 and "sha256" not in data
+    return hashlib.sha256(raw[:found.start()] + b"}").hexdigest() == found[1].decode("ascii")
 
 
 def refuse_by_time(deadline: Optional[int], clock: pickup_clock.Reading) -> Optional[str]:
@@ -187,7 +205,9 @@ class Data:
         self.notice_limits()
 
     def set_intake(self, session_id: str) -> None:
-        self.intake = {"session_id": session_id, "until": self.sessions[session_id]["until"]}
+        session = self.sessions[session_id]
+        # 停用也記在確認紀錄：歷史紀錄寫不進去、授權檔又退回停用之前時，仍然不會繼續收件
+        self.intake = {"session_id": session_id, "until": session["until"], **({"revoked": True} if session.get("revoked") else {})}
 
     def set_terms(self, grant_id: str, terms: Terms, **changes: Any) -> None:
         """指定這一筆自己的期限，或不限期限。"""
@@ -378,7 +398,8 @@ class Data:
             "to_record": self.to_record, "record_key": self.record_key if self.to_record else None,
             "other_records": self.other_records, "upgrade": self.upgrade,
         })
-        return f'{head[:-1]}, "photos": {encode_records(self.photos)}, "grants": {encode_records(self.grants)}}}'
+        text = f'{head[:-1]}, "photos": {encode_records(self.photos)}, "grants": {encode_records(self.grants)}}}'
+        return text if file_format(self.limited) == 1 else seal(text)
 
     @classmethod
     def decode(cls, raw: Any) -> "Data":
@@ -421,9 +442,8 @@ class Data:
                 or self.upgrade not in (None, PENDING, CONFIRMED) \
                 or not isinstance(self.opening, list) or any(len(entry) != 4 for entry in self.to_record):
             raise ValueError("內容不正確")
-        for session_id, session in (*self.sessions.items(), *self.undo_terms.get("sessions", {}).items()):
-            if session is None:  # 建立到一半的場次，原本不存在
-                continue
+        before = {session_id: session for session_id, session in self.undo_terms.get("sessions", {}).items() if session is not None}  # None：建立到一半，原本不存在
+        for session_id, session in (*self.sessions.items(), *before.items()):
             if (session["until"] is None) is not (session_id == UNLIMITED) or type(session["until"]) not in (int, type(None)) or type(session["version"]) is not int \
                     or any(type(session.get(name, False)) is not bool for name in ("revoked", "expired")) \
                     or "name" in session and not (isinstance(session["name"], str) and isinstance(session["request"], str)
@@ -447,5 +467,5 @@ class Data:
             if grant["state"] not in _STATES or not (grant["code"] is None or isinstance(grant["code"], str)) \
                     or not (grant["until"] is None or type(grant["until"]) is int) or type(grant["version"]) is not int \
                     or not (grant["session_id"] is None or isinstance(grant["session_id"], str)) or "reason" not in grant \
-                    or type(grant.get("replaces_version")) not in (int, type(None)):
+                    or any(type(grant.get(name)) not in (int, type(None)) for name in ("replaces_version", "issued_at", "revoked_at")):
                 raise ValueError("授權紀錄不正確")

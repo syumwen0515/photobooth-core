@@ -223,7 +223,7 @@ def assign_codes(filenames: Iterable[str], *, existing: bool = False) -> None:
     pickup_access.issue([name for name in filenames if name not in code_by_file], _unused_code, existing=existing)
 
 
-def issue_code(filename: str, arrived: Optional[str] = None) -> pickup_access.Issued:
+def issue_code(filename: str, arrived: Optional[pickup_access.Arrival] = None) -> pickup_access.Issued:
     """收到一張照片（arrived 見 pickup_access.issue()）：建立取件授權並記下內容雜湊。會讀檔與寫檔，不可在事件迴圈裡直接呼叫。"""
     return pickup_access.issue([filename], _unused_code, with_hash=True, arrived=arrived)[filename]
 

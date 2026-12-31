@@ -60,13 +60,14 @@ def read() -> Reading:
     if base is None:
         return Reading(wall, wall, None)
     expected = base.seen + _timer() - base.at
+    problem = None
     if wall < expected - config.PICKUP_CLOCK_TOLERANCE_SECONDS:
-        return Reading(expected, expected, BEHIND)
-    if base.doubt == AHEAD or not base.fresh and wall > expected + config.PICKUP_CLOCK_TOLERANCE_SECONDS:
-        return Reading(max(wall, expected), expected, AHEAD)
-    with _latest_lock:
-        now = _latest = max(wall, base.seen, _latest)
-    return Reading(now, now, None)
+        problem = BEHIND
+    elif base.doubt == AHEAD or not base.fresh and wall > expected + config.PICKUP_CLOCK_TOLERANCE_SECONDS:
+        problem = AHEAD
+    with _latest_lock:  # 異常時主機時間不算數，但推算的時間仍然到了：恢復正常之後不能比它早
+        certain = _latest = max(expected if problem else wall, base.seen, _latest)
+    return Reading(max(wall, certain) if problem == AHEAD else certain, certain, problem)
 
 
 def tick(watching: bool) -> Reading:

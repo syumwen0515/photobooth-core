@@ -149,7 +149,7 @@
 | POST | `/api/admin/pickup/replacement` | 確認被換掉的照片（僅 `admin`，每次再次驗證）：`filename`、`revision`（狀態裡的值，檔案又改變時 `409`）、`same`（`true` 沿用取件碼，`false` 停用並建立新的） |
 | GET | `/api/admin/pickup/sessions` | 場次與目前的收件方式（任何帳號）：`intake`（`id`、`version`、`unlimited`）、`receiving`（已經到達主機、還在處理的張數，不包含相機、FTP 與後製軟體裡的）、`clock`（`problem`、確認後會過期的 `expiring`）、`unlimited_photos`、`now`、`latest_end`，以及 `sessions`：`id`、`name`、`starts_at`、`ends_at`、`grace`（秒）、`until`、`version`、`state`（`open`、`grace`、`expired`、`revoked`、`clock`）、`receiving`、`counts`。時間都是 UTC 秒 |
 | POST | `/api/admin/pickup/sessions` | 建立限時場次並開始收件（僅 `admin`）：`name`、`ends_at`、`grace_hours`（0 到 720）、`request_id`（32 個十六進位字元，重送時相同，不會建立兩個）、`intake`（畫面上的 `intake.version`）。結束時間最晚一年後 |
-| POST | `/api/admin/pickup/sessions/change` | 結束、縮短或延長（僅 `admin`）：`session_id`、`version`、`ends_at`、`grace_hours`。縮短後會有照片立刻過期時 `409`，標頭 `X-Pickup-Reason: would-expire`，說明有張數；確認後加上 `"confirm_expire": true` 再送一次。回傳 `changed` |
+| POST | `/api/admin/pickup/sessions/change` | 結束、縮短或延長（僅 `admin`）：`session_id`、`version`、`ends_at`、`grace_hours`。縮短後會有照片立刻過期時 `409`，標頭 `X-Pickup-Reason: would-expire`，說明有張數；確認後把標頭 `X-Pickup-Expiring` 的值放進 `confirm_expire` 再送一次；期間照片有增減時會再回一次 `409`。回傳 `changed` |
 | POST | `/api/admin/pickup/sessions/revoke` | 整場永久停用（僅 `admin`，每次再次驗證）：`session_id`、`version`。回傳 `revoked` |
 | POST | `/api/admin/pickup/move` | 改正照片的場次（僅 `admin`）：`photos` 是 1 到 500 個 `{"filename", "version"}`，`session_id` 是場次或 `unlimited`，`version` 是場次的版本。任何一張不同就全部不移動。回傳 `moved` |
 | POST | `/api/admin/pickup/limit` | 指定一張照片自己的期限（僅 `admin`）：`filename`、`version`、`until` |

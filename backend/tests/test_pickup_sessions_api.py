@@ -130,7 +130,7 @@ def test_stale_pages_get_409_and_change_nothing(floor, name):
     """N7：每個操作都要帶著畫面看到的版本。"""
     path, body = _requests(floor)[name]
     grant(floor.admin.cookies["pb_session"], step_up.EXTEND)
-    pickup_sessions.change(floor.id, session(floor.id)["version"], int(time.time()) + 3 * HOUR, HOUR, False, pickup_sessions.EVERY_TIME)
+    pickup_sessions.change(floor.id, session(floor.id)["version"], int(time.time()) + 3 * HOUR, HOUR, None, pickup_sessions.EVERY_TIME)
     for photo in (floor.shot, floor.old):
         pickup_sessions.limit(photo, _target(photo)[0]["version"], int(time.time()) + 30 * HOUR, pickup_sessions.EVERY_TIME)
     before = floor.access()

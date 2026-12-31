@@ -192,6 +192,8 @@ def _call(client, house, scope, key, **extra):
         body = {**body, "photos": [{"filename": "a.jpg", "version": pickup_access.photo_state("a.jpg")["pickup_version"]}]}
     if url == f"{config.API_ADMIN_PICKUP_ROUTE}/upgrade":
         body = {**body, "token": pickup_access.status()["upgrade"]["token"]}
+    if url == f"{config.API_ADMIN_PICKUP_ROUTE}/intake":
+        body = {**body, "version": pickup_access.intake_version()}
     if url in SESSION_ROUTES:
         shown, version = pickup_sessions.overview(), pickup_access.photo_state("a.jpg")["pickup_version"]
         session = {"session_id": shown["sessions"][0]["id"], "version": shown["sessions"][0]["version"]}

@@ -247,12 +247,15 @@
     async function _sendSessionTimes(session, times) {
         const body = { session_id: session.id, version: session.version, ...times };
         const question = t('sessions.reopenConfirm', session.name, formatPickupTime(times.ends_at + times.grace_hours * 3600));
-        try {
-            return await sendPickupChange('sessions/change', body, question);
-        } catch (err) {
-            if (err.response?.headers['x-pickup-reason'] !== 'would-expire') throw err;
-            if (!await confirmAction(errorText(err), { accept: t('sessions.expireNow'), danger: true })) return null;
-            return sendPickupChange('sessions/change', { ...body, confirm_expire: true }, question);
+        for (;;) {
+            try {
+                return await sendPickupChange('sessions/change', body, question);
+            } catch (err) {
+                const headers = err.response?.headers ?? {};
+                if (headers['x-pickup-reason'] !== 'would-expire') throw err;
+                if (!await confirmAction(errorText(err), { accept: t('sessions.expireNow'), danger: true })) return null;
+                body.confirm_expire = headers['x-pickup-expiring'];  // 確認期間又收到照片時，張數不同，會再問一次
+            }
         }
     }
 

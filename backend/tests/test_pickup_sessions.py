@@ -9,7 +9,8 @@ import pytest
 
 from app import backup, config, pickup_access, pickup_codes, pickup_data, pickup_records, pickup_sessions
 from pickup_helpers import (  # noqa: F401 — fixture 由 pytest 依名稱取用
-    HOUR, UNLIMITED, Crash, Snapshot, change_session, host_time, move, name_of, open_session, open_shown, seen, session, shop, writes,
+    HOUR, UNLIMITED, Crash, Snapshot, change_session, host_time, move, name_of, open_session, open_shown, seen, session, shop,
+    write_access, writes,
 )
 
 LEDGER, GUARD, CLOCK, ACCESS = config.PICKUP_LEDGER_FILE_NAME, config.PICKUP_GUARD_FILE_NAME, config.PICKUP_CLOCK_FILE_NAME, config.PICKUP_ACCESS_FILE.name
@@ -198,10 +199,10 @@ def test_extending_an_expired_session_restores_only_what_the_deadline_ended(even
     pickup_sessions.limit(C, seen(C)[C], int(event.clock.wall) + HOUR, pickup_sessions.NO_CHECK)
     event.clock.go(3 * HOUR)
     version, end = session(event.id)["version"], int(event.clock.wall) + 5 * HOUR
-    assert pickup_sessions.plan_change(event.id, version, end, 0, False).check == pickup_sessions.EVERY_TIME
+    assert pickup_sessions.plan_change(event.id, version, end, 0, None).check == pickup_sessions.EVERY_TIME
     with pytest.raises(pickup_access.ChangedError, match="重新驗證"):
-        pickup_sessions.change(event.id, version, end, 0, False, pickup_sessions.WITHIN_SCOPE)
-    assert pickup_sessions.change(event.id, version, end, 0, False, pickup_sessions.EVERY_TIME) == 1
+        pickup_sessions.change(event.id, version, end, 0, None, pickup_sessions.WITHIN_SCOPE)
+    assert pickup_sessions.change(event.id, version, end, 0, None, pickup_sessions.EVERY_TIME) == 1
     assert _states(event) == ["active", "revoked", "expired"] and event.usable(event.codes[A])
     assert A in event.codes_file()
     new = event.take(D)
@@ -228,12 +229,12 @@ def test_ending_a_session_keeps_the_grace_period(event):
 
 def test_a_resent_change_is_applied_only_once(event):
     version, end = session(event.id)["version"], int(event.clock.wall) + 9 * HOUR
-    pickup_sessions.change(event.id, version, end, 0, False, pickup_sessions.WITHIN_SCOPE)
+    pickup_sessions.change(event.id, version, end, 0, None, pickup_sessions.WITHIN_SCOPE)
     state = pickup_access._data
-    pickup_sessions.change(event.id, version, end, 0, False, pickup_sessions.NO_CHECK)
+    pickup_sessions.change(event.id, version, end, 0, None, pickup_sessions.NO_CHECK)
     assert pickup_access._data is state
     with pytest.raises(pickup_access.ChangedError):  # 舊畫面上的另一個變更
-        pickup_sessions.change(event.id, version, end + HOUR, 0, False, pickup_sessions.EVERY_TIME)
+        pickup_sessions.change(event.id, version, end + HOUR, 0, None, pickup_sessions.EVERY_TIME)
 
 
 # ── 整場停用（A12、P1-03）───────────────────────────────────
@@ -327,11 +328,12 @@ def _operations(event):
     """操作 → (執行, 沒有完成時是否維持原狀)。收緊的操作只要授權檔寫入就算數。"""
     wall = int(event.clock.wall)
     version = session(event.id)["version"]
+    shown = pickup_access._open_token(pickup_access._data, [pickup_access._data.current(name)[1] for name in (A, B, C)])
     return {
         "create": lambda: pickup_sessions.create("第二天", wall + 9 * HOUR, 0, "c" * 32, pickup_access.intake_version(), pickup_sessions.EVERY_TIME),
-        "extend": lambda: pickup_sessions.change(event.id, version, wall + 9 * HOUR, 0, False, pickup_sessions.EVERY_TIME),
-        "shorten": lambda: pickup_sessions.change(event.id, version, wall + HOUR // 2, 0, False, pickup_sessions.NO_CHECK),
-        "end now": lambda: pickup_sessions.change(event.id, version, wall, 0, True, pickup_sessions.NO_CHECK),
+        "extend": lambda: pickup_sessions.change(event.id, version, wall + 9 * HOUR, 0, None, pickup_sessions.EVERY_TIME),
+        "shorten": lambda: pickup_sessions.change(event.id, version, wall + HOUR // 2, 0, None, pickup_sessions.NO_CHECK),
+        "end now": lambda: pickup_sessions.change(event.id, version, wall, 0, shown, pickup_sessions.NO_CHECK),
         "revoke": lambda: pickup_sessions.revoke(event.id, version),
         "move": lambda: pickup_sessions.move(seen(A, B), pickup_data.UNLIMITED, 1, pickup_sessions.EVERY_TIME),
         "limit": lambda: pickup_sessions.limit(A, seen(A)[A], wall + 20 * HOUR, pickup_sessions.EVERY_TIME),
@@ -548,7 +550,7 @@ def test_two_changes_at_the_same_time(event, first, second, attempt):
 def test_expiry_and_extension_at_the_same_time(event, attempt):
     event.clock.go(3 * HOUR, check=False)
     version, end = session(event.id)["version"], int(event.clock.wall) + 5 * HOUR
-    _, result = _race(pickup_access.check_expiry, lambda: pickup_sessions.change(event.id, version, end, 0, False, pickup_sessions.EVERY_TIME))
+    _, result = _race(pickup_access.check_expiry, lambda: pickup_sessions.change(event.id, version, end, 0, None, pickup_sessions.EVERY_TIME))
     if isinstance(result, Exception):  # 先寫入過期：畫面已經不同，要重新確認
         assert _states(event) == ["expired"] * 3
         change_session(event.id, 5)
@@ -778,7 +780,7 @@ def test_older_copy_of_the_access_file_uses_the_earlier_deadline(event):
     {"undo_terms": {"intake": 5, "sessions": {}, "grants": []}}, {"limited": "yes"}, {"format": 0}, {"format": True},
 ])
 def test_wrong_content_counts_as_damaged(event, changes):
-    config.PICKUP_ACCESS_FILE.write_text(json.dumps(event.access() | changes), encoding="utf-8")
+    write_access(event.access() | changes)
     event.restart()
     assert _states(event) == ["held"] * 3 and pickup_records.read_guard().limited is True
 

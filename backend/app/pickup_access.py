@@ -25,11 +25,12 @@ import time
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from typing import Any, Callable, Dict, Iterable, List, NamedTuple, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 from app import auth, config, file_times, gallery_restore, persistence, pickup_clock, pickup_data, pickup_records, pickup_recovery, private_dir, thumbnails
 from app.pickup_data import Data
 from app.pickup_records import Entry, Guard, Ledger
+from app.pickup_recovery import Arrival
 
 logger = logging.getLogger(__name__)
 
@@ -165,9 +166,17 @@ def intake_open() -> bool:
     return "state" not in terms and pickup_data.refuse_by_time(data.sessions[terms["session_id"]]["until"], pickup_clock.read()) is None
 
 
-def arrival() -> str:
-    """現在到達的照片屬於哪一個場次；無法確認收件政策時是空字串，之後發碼時先暫停。"""
-    return (_data.intake or {}).get("session_id", "")
+def arrival() -> Arrival:
+    """現在到達的照片屬於哪一個場次、是不是已經超過期限；之後發碼時以這裡為準。"""
+    terms = pickup_recovery.intake_terms(_data)
+    return Arrival(terms["session_id"] or "", terms.get("reason") == pickup_data.LATE, int(pickup_clock.read().now))
+
+
+def same_arrival(arrivals: Sequence[Arrival]) -> Optional[Arrival]:
+    """同一個檔名在處理完之前又出現過：可能已經換成另一張照片。期間收件方式改變過時分不出是哪一張，當成無法確認。"""
+    if len({(arrived.session_id, arrived.late) for arrived in arrivals}) > 1:
+        return Arrival("", False, arrivals[-1].at)
+    return arrivals[-1] if arrivals else None
 
 
 def saved() -> bool:
@@ -479,12 +488,12 @@ def _hash_file(path: Path) -> Optional[Hashed]:
 
 
 def issue(filenames: Iterable[str], new_code: Callable[[Data], str], *, existing: bool = False, with_hash: bool = False,
-          confirmed: Optional[Hashed] = None, arrived: Optional[str] = None) -> Dict[str, Issued]:
+          confirmed: Optional[Hashed] = None, arrived: Optional[Arrival] = None) -> Dict[str, Issued]:
     """為還沒有授權的照片建立識別碼、授權與取件碼，全部只寫入一次；寫入失敗時一個都不保留。
 
     existing：啟動或還原後資料夾裡原有的照片。剛重建或還原時不能確認它們的來源，先暫停。
     with_hash：順便計算內容雜湊；一次很多張時留給背景，不拖慢啟動。
-    arrived：照片到達當時的 arrival()；處理期間切換了場次時，仍然歸入到達時的場次。
+    arrived：照片到達當時的 arrival()；處理期間切換或延長了場次時，仍然照到達時判斷。
     confirmed：admin 確認過的 (雜湊, 檔案資訊)。之後又被換掉的檔案和它不符，不能取件，並由背景檢查發現。
     """
     global _data
@@ -505,7 +514,7 @@ def issue(filenames: Iterable[str], new_code: Callable[[Data], str], *, existing
             if hashed := confirmed or (_hash_file(config.INCOMING_DIR / name) if with_hash and info else None):
                 digest, info = hashed
             code = new_code(data)
-            photo = pickup_data.new_photo(name, info, digest, pickup_recovery.received_at(name, info))
+            photo = pickup_data.new_photo(name, info, digest, arrived.at if arrived else pickup_recovery.received_at(name, info))
             data.add(photo, pickup_data.new_grant(pickup_data.new_id(), code, issued_at=now, **terms))
             result[name] = Issued(code, True)
             if "state" not in terms and data.refusal(data.by_code[code], pickup_clock.read()) is None:
@@ -1273,7 +1282,7 @@ def _read_access(path: Path) -> Tuple[str, Optional[Data]]:
         except (KeyError, TypeError, ValueError, AttributeError):
             return False
 
-    if persistence.read_json(path, valid) is None:
+    if persistence.read_json(path, valid, pickup_data.intact) is None:
         return (pickup_recovery.DAMAGED if path.exists() else pickup_recovery.MISSING), None
     return pickup_recovery.OK, decoded[0]
 
@@ -1371,7 +1380,7 @@ def load() -> Optional[Dict[str, str]]:
 
 def _last_change(data: Data) -> float:
     """授權資料裡由這台主機記下的最晚時間；照片檔名與修改時間可能來自相機，不採用。"""
-    times = [grant[name] for grant in data.grants.values() for name in ("issued_at", "revoked_at")]
+    times = [grant.get(name) for grant in data.grants.values() for name in ("issued_at", "revoked_at")]
     times += [session.get("created_at") for session in data.sessions.values()]
     return max((at for at in times if at), default=0)
 

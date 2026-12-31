@@ -212,8 +212,21 @@ def session(session_id: str) -> dict:
 
 
 def change_session(session_id: str, hours: float, grace: int = 1, expire=False, allowed=pickup_sessions.EVERY_TIME) -> int:
-    """結束時間改為從現在起 hours 小時。"""
-    return pickup_sessions.change(session_id, session(session_id)["version"], int(time.time() + hours * HOUR), grace * HOUR, expire, allowed)
+    """結束時間改為從現在起 hours 小時。expire：看過會立刻過期的照片並確認。"""
+    args = (session_id, session(session_id)["version"], int(time.time() + hours * HOUR), grace * HOUR)
+    try:
+        return pickup_sessions.change(*args, None, allowed)
+    except pickup_sessions.WouldExpireError as exc:
+        if not expire:
+            raise
+        return pickup_sessions.change(*args, exc.token, allowed)
+
+
+def write_access(content: dict, *, sealed: bool = True) -> None:
+    """直接改寫授權檔。sealed：連檢查碼一起更新，像是由程式寫入的；否則是磁碟上的內容自己變了。"""
+    content = {name: value for name, value in content.items() if name != "sha256" or not sealed}
+    text = json.dumps(content)
+    config.PICKUP_ACCESS_FILE.write_text(pickup_data.seal(text) if sealed else text, encoding="utf-8")
 
 
 def seen(*names: str) -> dict:

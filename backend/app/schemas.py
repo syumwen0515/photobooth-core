@@ -217,8 +217,8 @@ class PickupSessionTarget(BaseModel):
 
 
 class PickupSessionChangeRequest(PickupSessionTimes, PickupSessionTarget):
-    """confirm_expire：已經看過會立刻過期的張數。"""
-    confirm_expire: bool = Field(default=False, strict=True)
+    """confirm_expire：回應標頭 X-Pickup-Expiring 的值，代表已經看過哪些照片會立刻過期。"""
+    confirm_expire: Optional[str] = Field(default=None, max_length=64)
 
 
 class PickupSessionRevokeRequest(PasswordConfirmRequest, PickupSessionTarget):

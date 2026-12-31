@@ -48,19 +48,26 @@ class Result(NamedTuple):
     notes: List[str]
 
 
-def intake_terms(data: Data, arrived: Optional[str] = None) -> Dict[str, Any]:
-    """收到的照片要用的授權條件。arrived 是照片到達當時的場次（pickup_access.arrival()），None 代表現在。無法確認政策、場次已停用或確定超過期限時，照片照收，取件先暫停。
+class Arrival(NamedTuple):
+    """照片到達當時的情況。"""
+    session_id: str  # 無法確認時是空字串
+    late: bool       # 到達時已經確定超過期限：處理期間延長了場次，也不會自動開放
+    at: int          # 到達的時間
+
+
+def intake_terms(data: Data, arrived: Optional[Arrival] = None) -> Dict[str, Any]:
+    """收到的照片要用的授權條件。arrived 是照片到達當時的 pickup_access.arrival()，None 代表現在。無法確認政策、場次已停用或確定超過期限時，照片照收，取件先暫停。
 
     期限只看場次。主機時間異常、還不能確定有沒有過期時照常歸入場次，能不能取件由 Data.refusal() 決定。
     """
-    session_id = (data.intake or {}).get("session_id") if arrived is None else arrived
+    session_id = (data.intake or {}).get("session_id") if arrived is None else arrived.session_id
     if session_id not in data.sessions:
         reason = pickup_data.UPGRADE if data.upgrade == pickup_data.PENDING else pickup_data.INTAKE_UNKNOWN
         return {"session_id": None, "state": pickup_data.HELD, "reason": reason}
     session = data.sessions[session_id]
     if session.get("revoked"):
         return {"session_id": session_id, "state": pickup_data.HELD, "reason": pickup_data.SESSION_REVOKED}
-    if session.get("expired") or pickup_data.refuse_by_time(session["until"], pickup_clock.read()) == pickup_data.EXPIRED:
+    if arrived and arrived.late or session.get("expired") or pickup_data.refuse_by_time(session["until"], pickup_clock.read()) == pickup_data.EXPIRED:
         return {"session_id": session_id, "state": pickup_data.HELD, "reason": pickup_data.LATE}
     return {"session_id": session_id}
 
@@ -244,8 +251,8 @@ def _follow_codes(data: Data, codes: Dict[str, str], ledger: Ledger, file_info: 
             entries.append(ledger.entry(code, pickup_records.REFUSED))
             continue
         terms = intake_terms(data)
-        if data.limited is not False and terms["session_id"] == pickup_data.UNLIMITED:
-            terms["session_id"] = None  # 照片什麼時候收到、當時的收件方式都不能確認
+        if data.limited is not False and terms["session_id"] is not None:
+            terms = {"session_id": None}  # 照片什麼時候收到、當時的收件方式與單張期限都不能確認
         data.restrictions += 1  # 同一份舊的授權檔再換回來一次時，也要看得出它是舊的
         _add(data, name, code, info, **{"reason": pickup_data.DOWNGRADE, **terms, "state": pickup_data.HELD})
     return entries
@@ -296,6 +303,9 @@ def _resolve_used(files: Files, file_info: FileInfo) -> Result:
         note = _check_freshness(data, guard)
         if note:
             notes.append(note)
+        if guard and guard.intake and guard.intake.get("revoked") and not data.session_revoked(guard.intake) and guard.intake["session_id"] in data.sessions:
+            data.set_session(guard.intake["session_id"], revoked=True)  # 歷史紀錄當時沒能寫入
+            data.restrictions += 1
         if data.upgrade == pickup_data.CONFIRMED and limited is None:
             data.limited = files.access[1].limited  # admin 確認時已經明確選擇，歷史紀錄還沒跟上
         if data.upgrade == pickup_data.CONFIRMED and not data.history_gap and not ledger.complete:

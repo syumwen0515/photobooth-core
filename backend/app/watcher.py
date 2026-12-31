@@ -2,7 +2,7 @@ import time
 import asyncio
 import logging
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Dict, FrozenSet, Optional
+from typing import Any, Awaitable, Callable, Dict, FrozenSet, List, Optional
 
 from watchdog.observers import Observer
 from watchdog.events import FileSystemEventHandler, FileCreatedEvent, FileMovedEvent
@@ -17,7 +17,15 @@ from app.config import (
 
 logger = logging.getLogger(__name__)
 
-_receiving: Dict[str, Any] = {}  # 已經出現在照片資料夾、還沒處理完的檔案 → 到達當時的 on_arrival()；只在事件迴圈裡改變
+class _Receiving:
+    """一個檔名從第一次出現到全部處理完。期間又出現的可能是同一個檔案，也可能已經換成另一張照片。"""
+
+    def __init__(self) -> None:
+        self.working = 0
+        self.arrivals: List[Any] = []  # 每次出現當時的 on_arrival()
+
+
+_receiving: Dict[str, _Receiving] = {}  # 已經出現在照片資料夾、還沒處理完的檔案；只在事件迴圈裡改變
 
 
 def receiving() -> FrozenSet[str]:
@@ -25,9 +33,9 @@ def receiving() -> FrozenSet[str]:
     return frozenset(_receiving)
 
 
-def arrival(filename: str) -> Any:
-    """處理中的檔案到達當時的 on_arrival()。"""
-    return _receiving.get(filename)
+def arrivals(filename: str) -> List[Any]:
+    """處理中的檔案每次出現當時的 on_arrival()，由早到晚。"""
+    return list(_receiving[filename].arrivals) if filename in _receiving else []
 
 
 async def _wait_for_stable_file(filepath: Path) -> bool:
@@ -91,7 +99,9 @@ class PhotoHandler(FileSystemEventHandler):
         )
 
     async def _process_when_stable(self, filepath: Path, arrived: Any = None) -> None:
-        _receiving.setdefault(filepath.name, arrived)  # 同一個檔案又有事件時，以第一次為準
+        entry = _receiving.setdefault(filepath.name, _Receiving())
+        entry.working += 1
+        entry.arrivals.append(arrived)
         try:
             if not await _wait_for_stable_file(filepath):
                 logger.warning(f"照片檔案未完成寫入或已消失，略過推播: {filepath.name}")
@@ -100,7 +110,9 @@ class PhotoHandler(FileSystemEventHandler):
         except Exception as e:
             logger.error(f"新照片處理失敗: {filepath.name}: {e}")
         finally:
-            _receiving.pop(filepath.name, None)
+            entry.working -= 1
+            if not entry.working:
+                del _receiving[filepath.name]
 
 
 def start_watcher(
@@ -118,7 +130,7 @@ def start_watcher(
         on_photo: async callable (filename)，照片寫入完成後呼叫
         loop: FastAPI 的 asyncio event loop
         on_unsupported: async callable (filename)，出現看得出是照片但不能使用的檔案時呼叫
-        on_arrival: 檔案一出現就在監看的執行緒裡呼叫；處理時由 arrival() 取得它的回傳值
+        on_arrival: 檔案一出現就在監看的執行緒裡呼叫；處理時由 arrivals() 取得它的回傳值
     """
     incoming_dir = Path(incoming_dir)
     event_handler = PhotoHandler(on_photo, loop, on_unsupported, on_arrival)

@@ -19,7 +19,7 @@ from app import (
     photo_library, photo_stats, pickup_access, pickup_codes, rate_limits, realtime, scan_guard, settings_files, storage_lock, thumbnails,
     tunnels,
 )
-from app.watcher import arrival, start_watcher
+from app.watcher import arrivals, start_watcher
 
 logger = logging.getLogger(__name__)
 
@@ -249,11 +249,11 @@ perf_task: Optional["asyncio.Task[None]"] = None
 
 
 async def _handle_watched_photo(original_name: str) -> None:
-    generation, arrived = intake_gate.generation(), arrival(original_name)
+    generation = intake_gate.generation()
     # 系統自己寫入的照片（後台上傳、自拍合成）寫入前已經檢查過
     if not photo_library.is_system_name(original_name) and not await photo_library.wait_until_readable(original_name):
         return
-    received = await photo_library.receive(original_name, generation, arrived)
+    received = await photo_library.receive(original_name, generation, lambda: pickup_access.same_arrival(arrivals(original_name)))
     if received is None:
         return
     filename, announced = received

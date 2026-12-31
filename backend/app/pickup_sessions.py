@@ -32,7 +32,11 @@ class Plan(NamedTuple):
 
 
 class WouldExpireError(ChangedError):
-    """縮短之後會立刻過期：admin 要先看到張數並確認。"""
+    """縮短之後會立刻過期：admin 要先看到張數並確認。token 代表是哪些照片，確認時帶回。"""
+
+    def __init__(self, message: str, token: str) -> None:
+        super().__init__(message)
+        self.token = token
 
 
 def _session(data: Data, session_id: str) -> Dict[str, Any]:
@@ -119,8 +123,8 @@ def create(name: str, ends_at: int, grace: int, request: str, seen: str, allowed
 
 # ── 延長、縮短與結束 ────────────────────────────────────────
 
-def plan_change(session_id: str, seen: int, ends_at: int, grace: int, expire: bool) -> Plan:
-    """seen 是畫面上看到的場次版本。expire：admin 已經確認縮短之後有照片會立刻過期。"""
+def plan_change(session_id: str, seen: int, ends_at: int, grace: int, expire: Optional[str]) -> Plan:
+    """seen 是畫面上看到的場次版本。expire：admin 確認過會立刻過期的照片（WouldExpireError.token）；之後又有不同就再問一次。"""
     pickup_access._require_available()
     data = pickup_access._data
     session = _session(data, session_id)
@@ -138,13 +142,14 @@ def plan_change(session_id: str, seen: int, ends_at: int, grace: int, expire: bo
         if until <= now:
             raise ChangedError("這個場次的取件期限已過，新的期限必須晚於現在")
         return Plan(EVERY_TIME, now=now)
-    if until <= now and not expire:
-        count = sum(1 for grant_id in _following(data, session_id) if data.grants[grant_id]["state"] == pickup_data.ACTIVE)
-        raise WouldExpireError(f"這樣縮短之後，取件期限會早於現在，{count} 張照片會立刻過期。沒有做任何變更，請確認後再執行")
+    if until <= now:
+        expiring = [grant_id for grant_id in _following(data, session_id) if data.grants[grant_id]["state"] == pickup_data.ACTIVE]
+        if expire != (token := pickup_access._open_token(data, expiring)):
+            raise WouldExpireError(f"這樣縮短之後，取件期限會早於現在，{len(expiring)} 張照片會立刻過期。沒有做任何變更，請確認後再執行", token)
     return Plan(WITHIN_SCOPE if until > session["until"] else NO_CHECK, now=now)
 
 
-def change(session_id: str, seen: int, ends_at: int, grace: int, expire: bool, allowed: int) -> int:
+def change(session_id: str, seen: int, ends_at: int, grace: int, expire: Optional[str], allowed: int) -> int:
     """改變場次的結束時間與寬限期；取件期限跟著改變，有自己期限的照片不變。回傳恢復或過期的張數。
 
     延長已過期的場次時，因場次到期而過期的照片恢復取件；已停用、暫停中的不變，超過期限才收到的要另外處理。
@@ -156,7 +161,7 @@ def change(session_id: str, seen: int, ends_at: int, grace: int, expire: bool, a
             return 0
         _require_same_check(plan, allowed)
         data, until = pickup_access._data.copy(), ends_at + grace
-        looser = until > data.sessions[session_id]["until"]
+        looser = plan.check != NO_CHECK  # 包含重新開放：主機時間校正過時，新的期限可以比原本的早
         data.set_session(session_id, ends_at=ends_at, grace=grace, until=until, expired=not looser and until <= plan.now)
         following = _following(data, session_id)
         if looser:
@@ -369,6 +374,7 @@ def overview() -> Dict[str, Any]:
         grant = data.grants[grant_id]
         found = counts.setdefault(grant["session_id"], Counter())
         found["total"] += 1
+        found["unlimited"] += grant["until"] is None
         found[data.refusal(grant_id, clock) or pickup_data.ACTIVE] += 1
         found["own_limit"] += grant["until"] is not None and grant["state"] != pickup_data.REVOKED
         found["late"] += grant["state"] == pickup_data.HELD and grant["reason"] in _LATE
@@ -387,7 +393,7 @@ def overview() -> Dict[str, Any]:
         "intake": {"id": intake if intake in data.sessions else None, "version": pickup_access.intake_version(data),
                    "unlimited": intake == pickup_data.UNLIMITED},
         "clock": {"problem": pickup_clock.doubt(), "expiring": len(_expired_by_confirming(data)[1]) if pickup_clock.doubt() else 0},
-        "unlimited_photos": counts.get(pickup_data.UNLIMITED, Counter())["total"],
+        "unlimited_photos": counts.get(pickup_data.UNLIMITED, Counter())["unlimited"],
         "sessions": sorted(sessions, key=lambda session: session["starts_at"] or 0, reverse=True),
     }
 

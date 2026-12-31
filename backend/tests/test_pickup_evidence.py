@@ -9,7 +9,7 @@ from app import (
     pickup_sessions, watcher,
 )
 from pickup_helpers import (  # noqa: F401 — fixture 由 pytest 依名稱取用
-    HOUR, UNLIMITED, Crash, Snapshot, change_session, host_time, name_of, open_session, open_shown, seen, session, shop, writes,
+    HOUR, UNLIMITED, Crash, Snapshot, change_session, host_time, move, name_of, open_session, open_shown, seen, session, shop, write_access, writes,
 )
 from test_pickup_sessions import A, ACCESS, B, C, CLOCK, D, GUARD, LEDGER, OLD, _lose, _revoke, _states, _usable, event  # noqa: F401
 
@@ -115,10 +115,11 @@ def test_revocation_that_history_could_not_record_is_kept_with_the_access_file(e
 @pytest.mark.parametrize("change", [
     {"until": None}, {"until": 4_000_000_000}, {"until": True}, {"until": "9"},
 ])
-def test_a_damaged_session_deadline_never_becomes_unlimited(event, change):  # noqa: F811
+@pytest.mark.parametrize("sealed", [True, False])
+def test_a_damaged_session_deadline_never_becomes_unlimited(event, change, sealed):  # noqa: F811
     content = event.access()
     content["sessions"][event.id].update(change)
-    config.PICKUP_ACCESS_FILE.write_text(json.dumps(content), encoding="utf-8")
+    write_access(content, sealed=sealed)
     event.restart()
     event.clock.go(4 * HOUR)
     assert _usable(event) == [False] * 3 and not event.usable(event.take(D))
@@ -127,7 +128,7 @@ def test_a_damaged_session_deadline_never_becomes_unlimited(event, change):  # n
 def test_the_earlier_deadline_counts_when_two_records_disagree(event):  # noqa: F811
     content, until = event.access(), session(event.id)["until"]
     content["sessions"][event.id].update(until=until + HOUR, ends_at=until)
-    config.PICKUP_ACCESS_FILE.write_text(json.dumps(content), encoding="utf-8")
+    write_access(content)
     event.restart()
     assert session(event.id)["until"] == until and _usable(event) == [True] * 3
     state = event.state()
@@ -218,7 +219,7 @@ def test_changes_use_the_same_time_as_pickup(event, monkeypatch):  # noqa: F811
     assert _usable(event) == [False] * 3
     event.clock.adjust(-10)
     version, wanted = session(event.id)["version"], until + HOUR
-    assert pickup_sessions.plan_change(event.id, version, wanted, 0, False).check == pickup_sessions.EVERY_TIME
+    assert pickup_sessions.plan_change(event.id, version, wanted, 0, None).check == pickup_sessions.EVERY_TIME
     assert pickup_sessions.plan_limit(A, seen(A)[A], wanted).check == pickup_sessions.EVERY_TIME
     with pytest.raises(pickup_access.ChangedError, match="已經停用或超過"):
         pickup_sessions.plan_move(seen(OLD), event.id, version)
@@ -235,7 +236,7 @@ def test_shortening_uses_the_time_that_was_checked(event, monkeypatch):  # noqa:
         return found
 
     monkeypatch.setattr(pickup_sessions, "plan_change", plan)
-    assert pickup_sessions.change(event.id, version, wall + 3, 0, False, pickup_sessions.NO_CHECK) == 0
+    assert pickup_sessions.change(event.id, version, wall + 3, 0, None, pickup_sessions.NO_CHECK) == 0
     assert _states(event) == ["active"] * 3 and _usable(event) == [False] * 3
 
 
@@ -255,7 +256,7 @@ def test_photos_belong_to_the_session_when_they_arrived(event, change, monkeypat
             pickup_access.set_unlimited_intake(pickup_access.intake_version())
         else:
             _revoke(event)
-        taken.append(await photo_library.receive(name, intake_gate.generation(), watcher.arrival(name)))
+        taken.append(await photo_library.receive(name, intake_gate.generation(), lambda: pickup_access.same_arrival(watcher.arrivals(name))))
 
     async def arrive():
         handler = watcher.PhotoHandler(on_photo, asyncio.get_running_loop(), on_arrival=pickup_access.arrival)
@@ -283,7 +284,7 @@ def test_uploads_belong_to_the_session_when_they_started(event):  # noqa: F811
 @pytest.mark.parametrize("arrived", ["", "0" * 16])
 def test_photos_whose_session_is_unknown_are_paused(event, arrived):  # noqa: F811
     event.photo(D)
-    assert not event.usable(pickup_codes.issue_code(D, arrived).code)
+    assert not event.usable(pickup_codes.issue_code(D, pickup_access.Arrival(arrived, False, 0)).code)
     assert (event.record(D)["state"], event.record(D)["reason"]) == ("held", pickup_data.INTAKE_UNKNOWN)
 
 
@@ -301,3 +302,194 @@ def test_opening_while_the_deadline_passes_is_not_an_error(event, monkeypatch): 
 
     monkeypatch.setattr(pickup_access, "check_open", check)
     assert open_shown([A]) == 1 and not event.usable(event.codes[A])
+
+
+# ── 第 2 輪審查：內容缺了一部分 ───────────────────────────────
+
+def _damage(event, change) -> None:  # noqa: F811
+    content = event.access()
+    change(content, content["grants"][pickup_access._data.current(A)[1]])
+    write_access(content, sealed=False)
+    event.restart()
+
+
+@pytest.mark.parametrize("change", [
+    lambda content, grant: grant.update(until=None),
+    lambda content, grant: grant.update(until=4_000_000_000),
+    lambda content, grant: grant.pop("issued_at"),
+    lambda content, grant: grant.pop("revoked_at"),
+    lambda content, grant: content.pop("sha256"),
+], ids=["no-limit", "later-limit", "no-issued-at", "no-revoked-at", "no-seal"])
+def test_a_damaged_photo_deadline_never_becomes_unlimited(event, change):  # noqa: F811
+    """單張期限變成空的，看起來和不限期限相同：整份內容和寫入時不同就算損壞，全部暫停並重新選擇期限。"""
+    pickup_access.set_unlimited_intake(pickup_access.intake_version())
+    code = event.take(D)
+    move(pickup_data.UNLIMITED, A)
+    pickup_sessions.limit(A, seen(A)[A], int(event.clock.wall) + HOUR, pickup_sessions.EVERY_TIME)
+    _damage(event, change)
+    assert not event.usable(event.codes[A]) and not event.usable(code)
+    with pytest.raises(pickup_access.TermsRequiredError):
+        open_shown([A], None)
+    event.clock.go(2 * HOUR)
+    assert not event.usable(event.codes[A])
+
+
+@pytest.mark.parametrize("gone", [True, False])
+def test_an_unfinished_extension_without_its_way_back_is_not_kept(event, writes, gone):  # noqa: F811
+    writes.start((2, "before"))  # 授權檔已寫入，確認紀錄還沒有
+    with pytest.raises(Crash):
+        change_session(event.id, 6)
+    writes.start()
+    content = event.access()
+    assert content["undo_terms"]
+    content.pop("undo_terms") if gone else content.update(undo_terms={})
+    write_access(content, sealed=False)
+    event.restart()
+    assert _usable(event) == [False] * 3
+    event.clock.go(4 * HOUR)
+    assert _usable(event) == [False] * 3 and not event.usable(event.take(D))
+
+
+def test_a_revocation_missing_from_history_survives_an_older_access_file(event, writes):  # noqa: F811
+    """歷史紀錄寫不進去，補記之前授權檔又退回停用之前：確認紀錄仍然記得場次已經停用。"""
+    old = config.PICKUP_ACCESS_FILE.read_bytes()
+    writes.broken = {LEDGER}
+    _revoke(event)
+    writes.broken = set()
+    config.PICKUP_ACCESS_FILE.write_bytes(old)
+    event.restart()
+    assert session(event.id)["revoked"] and not event.usable(event.take(D))
+    event.restart()
+    assert session(event.id)["revoked"] and _usable(event) == [False] * 3
+
+
+def test_a_photo_known_only_by_its_code_needs_a_choice(event):  # noqa: F811
+    """授權檔退回收到照片之前：它自己的期限已經不在，不能改用目前場次比較晚的期限。"""
+    old = config.PICKUP_ACCESS_FILE.read_bytes()
+    code = event.take(D)
+    pickup_sessions.limit(D, seen(D)[D], int(event.clock.wall) + HOUR, pickup_sessions.EVERY_TIME)
+    config.PICKUP_ACCESS_FILE.write_bytes(old)
+    event.restart()
+    with pytest.raises(pickup_access.TermsRequiredError):
+        open_shown(terms=None)
+    assert open_shown([D], {"until": int(event.clock.wall) + HOUR}) == 1
+    change_session(event.id, 9)
+    event.clock.go(2 * HOUR)
+    assert not event.usable(code)
+
+
+# ── 第 2 輪審查：校時之後重新開放 ──────────────────────────────
+
+def _expire_then_correct(event) -> int:  # noqa: F811
+    """場次過期後，主機時間校正回過期之前並確認。回傳新的、比原本早的結束時間。"""
+    until = session(event.id)["until"]
+    event.clock.go(until - event.clock.wall + HOUR)
+    assert _states(event) == ["expired"] * 3
+    event.clock.adjust(-3 * HOUR)
+    pickup_sessions.confirm_clock("behind", 0)
+    assert until - HOUR > event.clock.wall
+    return until - HOUR
+
+
+def _reopen(event, ends_at: int, allowed=pickup_sessions.EVERY_TIME) -> int:  # noqa: F811
+    return pickup_sessions.change(event.id, session(event.id)["version"], ends_at, 0, None, allowed)
+
+
+def test_reopening_with_an_earlier_deadline_after_a_correction(event):  # noqa: F811
+    ends_at = _expire_then_correct(event)
+    with pytest.raises(pickup_access.ChangedError):
+        _reopen(event, ends_at, pickup_sessions.WITHIN_SCOPE)
+    assert _reopen(event, ends_at) == 3 and _states(event) == ["active"] * 3 and _usable(event) == [True] * 3
+    assert _reopen(event, ends_at + HOUR // 2, pickup_sessions.WITHIN_SCOPE) == 0  # 沒有留下之後才會恢復的照片
+
+
+def test_reopening_with_an_earlier_deadline_is_all_or_nothing(event, writes):  # noqa: F811
+    ends_at = _expire_then_correct(event)
+    for at in _crash_at_every_write(event, writes, lambda: _reopen(event, ends_at)):
+        assert _states(event) in (["active"] * 3, ["expired"] * 3), at
+        done = _states(event)[0] == "active"
+        assert session(event.id)["expired"] is not done and event.usable(event.take(D)) is done, at
+
+
+def test_time_that_passed_during_a_forward_jump_still_counts(event):  # noqa: F811
+    """主機時間跳快期間，計時器也已經跨過期限：校正之後不會又能取件。"""
+    until = session(event.id)["until"]
+    event.clock.go(until - event.clock.wall - 2)
+    event.clock.adjust(HOUR)
+    event.clock.go(3, check=False)
+    assert _usable(event) == [False] * 3
+    event.clock.adjust(-HOUR - 6)
+    assert _usable(event) == [False] * 3
+    pickup_access.check_expiry()
+    assert _states(event) == ["expired"] * 3
+
+
+# ── 第 2 輪審查：到達當時的情況 ────────────────────────────────
+
+def _watch(event, monkeypatch, *steps):  # noqa: F811
+    """依序執行 steps；每一步之後同一個檔名又出現一次。全部出現之後才處理完。回傳收件的檔名。"""
+    monkeypatch.setattr(watcher, "WATCHER_STABILITY_INTERVAL", 0.05)
+    event.photo(D)
+    taken = []
+
+    async def on_photo(name):
+        taken.append(await photo_library.receive(name, intake_gate.generation(), lambda: pickup_access.same_arrival(watcher.arrivals(name))))
+
+    async def arrive():
+        handler = watcher.PhotoHandler(on_photo, asyncio.get_running_loop(), on_arrival=pickup_access.arrival)
+        await asyncio.to_thread(handler._handle_new_file, config.INCOMING_DIR / D)
+        for step, again in steps:
+            step()
+            if again:
+                await asyncio.to_thread(handler._handle_new_file, config.INCOMING_DIR / D)
+        for _ in range(500):
+            await asyncio.sleep(0.01)
+            if len(taken) == 1 + sum(again for _, again in steps):
+                break
+
+    asyncio.run(arrive())
+    assert not watcher.receiving()
+    return taken[0][0]
+
+
+def test_a_photo_that_arrived_late_stays_late_when_the_session_is_extended(event, monkeypatch):  # noqa: F811
+    until = session(event.id)["until"]
+    event.clock.go(until - event.clock.wall + 1)
+    name = _watch(event, monkeypatch, (lambda: change_session(event.id, 5), False))
+    assert (event.record(name)["state"], event.record(name)["reason"]) == ("held", pickup_data.LATE)
+    assert _usable(event) == [True] * 3
+
+
+def test_another_photo_with_the_same_name_is_paused_when_the_session_changed(event, monkeypatch):  # noqa: F811
+    """分不出處理的是哪一張：不能把下一場的照片歸到上一場。"""
+    name = _watch(event, monkeypatch, (lambda: open_session("下半場", 9), True))
+    assert (event.record(name)["state"], event.record(name)["reason"]) == ("held", pickup_data.INTAKE_UNKNOWN)
+
+
+def test_repeated_events_for_one_photo_change_nothing(event, monkeypatch):  # noqa: F811
+    name = _watch(event, monkeypatch, (lambda: None, True))
+    assert event.record(name)["state"] == "active" and event.record(name)["session_id"] == event.id
+
+
+def test_the_page_shows_when_the_photo_arrived(event, monkeypatch):  # noqa: F811
+    arrived = int(event.clock.wall)
+    name = _watch(event, monkeypatch, (lambda: event.clock.go(30), False))
+    assert pickup_access.photo_state(name)["received_at"] == arrived
+
+
+# ── 第 2 輪審查：確認的張數 ───────────────────────────────────
+
+def test_photos_that_arrive_during_the_question_are_asked_about_again(event):  # noqa: F811
+    args = (event.id, session(event.id)["version"], int(event.clock.wall), 0)
+    with pytest.raises(pickup_sessions.WouldExpireError, match="3 張") as first:
+        pickup_sessions.change(*args, None, pickup_sessions.NO_CHECK)
+    event.take(D)
+    with pytest.raises(pickup_sessions.WouldExpireError, match="4 張") as second:
+        pickup_sessions.change(*args, first.value.token, pickup_sessions.NO_CHECK)
+    assert pickup_sessions.change(*args, second.value.token, pickup_sessions.NO_CHECK) == 4
+
+
+def test_photos_with_their_own_limit_are_not_counted_as_unlimited(event):  # noqa: F811
+    assert pickup_sessions.overview()["unlimited_photos"] == 1
+    pickup_sessions.limit(OLD, seen(OLD)[OLD], int(event.clock.wall) + HOUR, pickup_sessions.EVERY_TIME)
+    assert pickup_sessions.overview()["unlimited_photos"] == 0

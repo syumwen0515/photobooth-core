@@ -335,10 +335,10 @@ def test_unreadable_file_is_not_treated_as_lost(used, monkeypatch):
     before = config.PICKUP_ACCESS_FILE.read_bytes()
     real = persistence.read_json
 
-    def refuse(path, valid):
+    def refuse(path, valid, *intact):
         if path == config.PICKUP_ACCESS_FILE:
             raise PermissionError(13, "Permission denied", str(path))
-        return real(path, valid)
+        return real(path, valid, *intact)
 
     monkeypatch.setattr(persistence, "read_json", refuse)
     used.restart()

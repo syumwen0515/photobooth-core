@@ -129,7 +129,7 @@ def measure(args: argparse.Namespace) -> Dict[str, Any]:
         pickup_sessions.create(name, int(time.time()) + HOUR, HOUR, secrets.token_hex(16), pickup_access.intake_version(), every)
 
     def change(session: str, ends_at: int, grace: int = HOUR) -> None:
-        pickup_sessions.change(session, pickup_access._data.sessions[session]["version"], ends_at, grace, True, every)
+        pickup_sessions.change(session, pickup_access._data.sessions[session]["version"], ends_at, grace, None, every)
         if pickup_access._unsaved:
             raise SystemExit("沒有真的寫入磁碟，量測沒有意義")
 

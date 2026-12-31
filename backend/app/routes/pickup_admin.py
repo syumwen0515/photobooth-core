@@ -237,7 +237,7 @@ async def _planned(request: Request, token: Optional[str], verification: step_up
     try:
         needed = await asyncio.get_running_loop().run_in_executor(None, plan, *args)
     except pickup_sessions.WouldExpireError as exc:  # 畫面要先顯示張數，管理員確認後再送一次
-        raise HTTPException(status_code=409, detail=str(exc), headers={"X-Pickup-Reason": "would-expire"}) from exc
+        raise HTTPException(status_code=409, detail=str(exc), headers={"X-Pickup-Reason": "would-expire", "X-Pickup-Expiring": exc.token}) from exc
     except pickup_access.ChangedError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     if needed.check == pickup_sessions.EVERY_TIME:
