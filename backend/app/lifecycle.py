@@ -16,8 +16,8 @@ from uvicorn.config import Config as UvicornConfig
 
 from app import (
     app_state, auth, backup, config, connection_settings, intake_gate, line_bot, master_key, mfa_accounts, mfa_limits, mfa_tickets,
-    photo_library, photo_stats, pickup_access, pickup_codes, rate_limits, realtime, scan_guard, settings_files, storage_lock, thumbnails,
-    tunnels,
+    photo_library, photo_stats, pickup_access, pickup_arrivals, pickup_codes, rate_limits, realtime, scan_guard, settings_files,
+    storage_lock, thumbnails, tunnels,
 )
 from app.watcher import arrivals, start_watcher
 
@@ -263,11 +263,23 @@ async def _handle_watched_photo(original_name: str) -> None:
         logger.info(f"🎫 取件碼已指派: {filename}")
 
 
+def _note_arrival(filename: str, arrived: pickup_access.Arrival) -> None:
+    """相機照片一出現就留下紀錄，之後服務重新啟動也知道它已經到達。系統自己寫入的照片在發碼之前記錄。"""
+    if not photo_library.is_system_name(filename):
+        pickup_access.note_arrival(filename, arrived)
+
+
+def _forget_arrival(filename: str) -> None:
+    """相機會重複使用檔名：處理完或放棄之後，同名的下一張照片和這次無關。改名之後的檔名不會重複，紀錄留到發碼成功。"""
+    if not photo_library.is_system_name(filename):
+        pickup_arrivals.forget([filename])
+
+
 def start_incoming_watcher(loop: asyncio.AbstractEventLoop) -> None:
     global incoming_observer
     incoming_observer = start_watcher(
         config.INCOMING_DIR, _handle_watched_photo, loop, on_unsupported=photo_library.announce_unsupported,
-        on_arrival=pickup_access.arrival,
+        on_arrival=pickup_access.arrival, on_seen=_note_arrival, on_done=_forget_arrival,
     )
 
 

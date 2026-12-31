@@ -98,7 +98,7 @@ def _has_code(filename: str) -> bool:
 def _rename_to_unique(filename: str) -> str:
     with _naming:
         target = new_photo_path(filename)
-        (config.INCOMING_DIR / filename).rename(target)
+        pickup_access.rename_photo(config.INCOMING_DIR / filename, target)
     return target.name
 
 
@@ -202,19 +202,13 @@ async def _finish(work: Coroutine[Any, Any, _T]) -> _T:
     return await asyncio.shield(task)
 
 
-# 改名或寫入之後的檔名 → 到達當時的情況，發碼成功才移除：發碼失敗後由檔案監看再試時，仍然歸入原本的場次
-_arrived: Dict[str, pickup_access.Arrival] = {}
-
-
 async def _record(filename: str, source: str, template: Optional[Dict[str, Any]] = None,
                   arrived: Optional[pickup_access.Arrival] = None) -> Optional[str]:
     """建立取件授權並計入統計；arrived 見 pickup_access.issue()；在 intake_gate.working() 裡呼叫。"""
-    arrived = _arrived.get(filename, arrived)
-    if arrived:
-        _arrived[filename] = arrived
-    issued = await asyncio.get_running_loop().run_in_executor(None, pickup_codes.issue_code, filename, arrived)
-    if issued.code:
-        _arrived.pop(filename, None)
+    def issue() -> pickup_access.Issued:  # 先記下到達紀錄：發碼失敗後再試，或服務在這裡中斷，仍然歸入原本的場次
+        return pickup_codes.issue_code(filename, pickup_access.note_arrival(filename, arrived))
+
+    issued = await asyncio.get_running_loop().run_in_executor(None, issue)
     if issued.created:
         photo_stats.record_capture(filename, source, template)
     return issued.code

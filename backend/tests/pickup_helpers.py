@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from app import config, master_key, persistence, photo_library, pickup_access, pickup_clock, pickup_codes, pickup_data, pickup_records, pickup_sessions, private_dir
+from app import config, master_key, persistence, photo_library, pickup_access, pickup_arrivals, pickup_clock, pickup_codes, pickup_data, pickup_records, pickup_sessions, private_dir
 from app import site_settings
 
 LOCATE = pickup_access.locate  # conftest 會換成替舊測試補授權的版本；這裡要直接測正式的判斷
@@ -64,6 +64,7 @@ class Shop:
         pickup_access._data = pickup_data.Data()
         pickup_access._guard, pickup_access._ledger = None, pickup_records.Ledger.new(complete=False)
         pickup_access._checked_at.clear()
+        pickup_arrivals._waiting.clear()
         pickup_clock._base = pickup_clock._saved = pickup_clock._saved_at = None
         pickup_access._problem, pickup_access._unsaved, pickup_access._private_dir_lost = None, False, False
         pickup_codes.code_by_file, pickup_codes.code_to_file = {}, {}
@@ -156,6 +157,7 @@ def shop(tmp_path, monkeypatch):
     for folder in (storage, config.INCOMING_DIR, config.THUMB_DIR):
         folder.mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(pickup_access, "locate", LOCATE)
+    monkeypatch.setattr(pickup_access, "_change_time", True)  # 服務啟動時檢查一次的結果
     monkeypatch.setattr(pickup_codes, "code_by_file", {})
     monkeypatch.setattr(pickup_codes, "code_to_file", {})
     site_settings.clear_cache()

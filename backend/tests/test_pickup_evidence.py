@@ -5,7 +5,7 @@ import json
 import pytest
 
 from app import (
-    config, intake_gate, photo_library, pickup_access, pickup_clock, pickup_codes, pickup_data, pickup_records, pickup_recovery,
+    config, intake_gate, photo_library, pickup_access, pickup_arrivals, pickup_clock, pickup_codes, pickup_data, pickup_records, pickup_recovery,
     pickup_sessions, watcher,
 )
 from pickup_helpers import (  # noqa: F401 — fixture 由 pytest 依名稱取用
@@ -609,7 +609,7 @@ def test_a_renamed_camera_photo_keeps_its_session_after_a_failed_save(event, wri
         await handler._process_when_stable(renamed, pickup_access.arrival())
 
     asyncio.run(arrive())
-    assert event.record(names[0])["session_id"] == event.id and not photo_library._arrived
+    assert event.record(names[0])["session_id"] == event.id and not pickup_arrivals.waiting()
 
 
 def test_a_replaced_photo_needs_a_choice_on_hosts_with_deadlines(event):  # noqa: F811

@@ -98,6 +98,7 @@ def test_a_session_from_creation_to_revocation(desk):  # noqa: F811
     assert _guest(page, photo["code"]) == 200
 
     row.get_by_role("button", name="整場停用").click()
+    expect(message).to_contain_text("執行前才收到的也包含在內")
     expect(message).to_contain_text("永久失效")
     confirm_again(page)
     expect(row).to_contain_text("整場已停用")
@@ -107,6 +108,19 @@ def test_a_session_from_creation_to_revocation(desk):  # noqa: F811
     page.get_by_role("button", name="改為不限期限").click()
     confirm_again(page)
     expect(page.locator("#sessionsIntakeRows")).to_contain_text("新照片不限期限")
+
+
+def test_names_over_the_limit_are_kept_and_explained(desk):  # noqa: F811
+    """貼上太長的名稱時不截斷：說明超過幾個字，改短之前不能建立。"""
+    page = desk()
+    _open(page)
+    page.fill("#sessionsName", "場" * 61)
+    expect(page.locator("#sessionsNameCount")).to_contain_text("61")
+    expect(page.locator("#sessionsCreateBtn")).to_be_disabled()
+    assert page.input_value("#sessionsName") == "場" * 61
+    page.fill("#sessionsName", "場" * 60)
+    expect(page.locator("#sessionsNameCount")).to_have_text("60/60")
+    expect(page.locator("#sessionsCreateBtn")).to_be_enabled()
 
 
 def test_correcting_the_session_of_a_late_photo(desk):  # noqa: F811

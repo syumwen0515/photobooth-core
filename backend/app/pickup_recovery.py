@@ -11,6 +11,7 @@ import time
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
 from app import config, pickup_clock, pickup_data, pickup_records
+from app.pickup_arrivals import Arrival
 from app.pickup_data import Data
 from app.pickup_records import Entry, Guard, Ledger
 
@@ -46,13 +47,6 @@ class Result(NamedTuple):
     entries: List[Entry]  # 要加入歷史碼紀錄的碼
     first: bool           # 第一次建立授權紀錄：先寫「遷移中」
     notes: List[str]
-
-
-class Arrival(NamedTuple):
-    """照片到達當時的情況。"""
-    session_id: str  # 無法確認時是空字串
-    late: bool       # 到達時已經確定超過期限：處理期間延長了場次，也不會自動開放
-    at: int          # 到達的時間
 
 
 def intake_terms(data: Data, arrived: Optional[Arrival] = None) -> Dict[str, Any]:

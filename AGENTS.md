@@ -130,6 +130,7 @@ backend/app/
 ├── photo_library.py ← 照片共用流程：receive()（相機）、save_and_publish()（上傳與自拍）、publish()（取件碼 + 通知）、delete_photos()、列出檔案
 ├── photo_events.py  ← 新照片通知：同一張照片只通知後台一次
 ├── pickup_access.py ← 取件授權的目前狀態與每一種變更的寫入順序；所有取件入口都由 locate() 判斷
+├── pickup_arrivals.py  ← 照片到達之後、發碼之前的紀錄：重新啟動後仍然知道屬於哪一個場次
 ├── pickup_clock.py  ← 主機時間有沒有往回調或突然往前跳；期限只能用它的 `read()` 判斷
 ├── pickup_sessions.py ← 限時場次、移動照片與單張期限：可不可以做、需要哪一種再次驗證
 ├── file_times.py    ← 檔案最後一次有任何改變的時間（Linux 的 ctime、Windows 的 ChangeTime），以及磁碟支不支援；可直接執行來檢查
@@ -217,7 +218,7 @@ backend/app/
 - `LOG_DIR` 的 `tunnel-process-*.json` — 下面的紀錄無法更新時，記下執行中的通道程序，服務當掉後才找得到並結束它
 - 受保護資料夾的 `tunnel-state.json` — admin 核准啟動的通道、當時設定的指紋、上次的網址、活動模式、正常結束紀錄與通道程序的編號，由 `tunnels.py` 寫入；不在 `storage/` 內，備份帶不走。舊版的 `storage/tunnel_state.json` 只用來提醒，不會據此啟動
 
-**取件授權：** `storage/pickup_access.json`、`storage/photo_codes.json`（副本）與受保護資料夾的 `pickup-guard.json`、`pickup-ledger.json`、`pickup-clock.json`。各檔案以誰為準、寫入順序與中斷時的處理只寫在 `docs/configuration.md`「取件授權的檔案」
+**取件授權：** `storage/pickup_access.json`、`storage/photo_codes.json`（副本）與受保護資料夾的 `pickup-guard.json`、`pickup-ledger.json`、`pickup-clock.json`、`pickup-arrivals.json`。各檔案以誰為準、寫入順序與中斷時的處理只寫在 `docs/configuration.md`「取件授權的檔案」
 
 **活動統計：**
 - `storage/photo_stats.json` — 各日張數、取件數與版型使用次數；系統重置會清除，刪除照片不會減少已累計的張數
@@ -293,6 +294,7 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 
 | 日期 | 決策 | 原因 |
 |------|------|------|
+| 2027-01-01 | 照片到達時的場次在發碼之前寫入 `pickup-arrivals.json`；重新啟動後，檔案資訊完全相同才沿用，否則先暫停（`pickup_access._origin()`）。沒有用過期限的主機不寫，行為不變 | PR 3 的第一輪獨立審查 P1-01。啟動時原本套用當下的收件方式，限時的照片會變成不限期限，停用場次的照片會歸到新的場次。檔案時間只比對有沒有改變，不推測場次 |
 | 2026-12-31 | 照片歸入檔案**出現**當時的場次（`pickup_access.arrival()`），不是發碼當時的；整場停用另外記入歷史紀錄（`session_entry()`）；開放中斷時，同時指定的期限也還原。處理完之前同一個檔名又出現、收件方式也不同時，照片先暫停（`same_arrival()`） | PR 3 的 Codex 第 1 輪審查。處理照片要幾秒，期間切換場次會歸錯；只停用照片而沒有記下場次時，之後的照片又能取件；中斷後再選一次期限會被忽略 |
 | 2026-12-31 | 格式 2 的授權檔結尾有整份內容的檢查碼（`pickup_data.seal()`、`intact()`），不符就當成損壞重建，不逐欄推測 | PR 3 的 Codex 第 2 輪審查。單張期限變成空的、少了還原用的欄位，看起來都是正確的內容，結果卻是不限期限；逐欄檢查一定會漏 |
 | 2026-12-31 | 授權檔退回舊副本或無法核對時，每一筆期限都標示為不能相信（`unproven`），開放時重新指定；已停用與過期的場次另外記在確認紀錄（`Guard.ended`） | PR 3 的 Codex 第 3 輪審查。單張期限只在授權檔裡，退回縮短之前時，看起來仍然跟著場次；還原備份得來的期限則照決策 5 保留 |

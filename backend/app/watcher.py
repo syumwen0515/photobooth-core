@@ -67,11 +67,14 @@ class PhotoHandler(FileSystemEventHandler):
     def __init__(
         self, on_photo: Callable[[str], Awaitable[None]], loop: asyncio.AbstractEventLoop,
         on_unsupported: Optional[Callable[[str], Awaitable[None]]] = None, on_arrival: Callable[[], Any] = lambda: None,
+        on_seen: Callable[[str, Any], None] = lambda filename, arrived: None, on_done: Callable[[str], None] = lambda filename: None,
     ):
         self.on_photo = on_photo
         self.loop = loop
         self.on_unsupported = on_unsupported
         self.on_arrival = on_arrival
+        self.on_seen = on_seen
+        self.on_done = on_done
 
     def on_created(self, event: FileCreatedEvent) -> None:
         if not event.is_directory:
@@ -103,6 +106,7 @@ class PhotoHandler(FileSystemEventHandler):
         entry.working += 1
         entry.arrivals.append(arrived)
         try:
+            await asyncio.get_running_loop().run_in_executor(None, self.on_seen, filepath.name, arrived)
             if not await _wait_for_stable_file(filepath):
                 logger.warning(f"照片檔案未完成寫入或已消失，略過推播: {filepath.name}")
                 return
@@ -113,6 +117,7 @@ class PhotoHandler(FileSystemEventHandler):
             entry.working -= 1
             if not entry.working:
                 del _receiving[filepath.name]
+                self.on_done(filepath.name)
 
 
 def start_watcher(
@@ -121,6 +126,8 @@ def start_watcher(
     loop: asyncio.AbstractEventLoop,
     on_unsupported: Optional[Callable[[str], Awaitable[None]]] = None,
     on_arrival: Callable[[], Any] = lambda: None,
+    on_seen: Callable[[str, Any], None] = lambda filename, arrived: None,
+    on_done: Callable[[str], None] = lambda filename: None,
 ) -> Observer:
     """
     啟動資料夾監聽服務。
@@ -131,9 +138,11 @@ def start_watcher(
         loop: FastAPI 的 asyncio event loop
         on_unsupported: async callable (filename)，出現看得出是照片但不能使用的檔案時呼叫
         on_arrival: 檔案一出現就在監看的執行緒裡呼叫；處理時由 arrivals() 取得它的回傳值
+        on_seen: callable (filename, on_arrival 的回傳值)，等待寫入完成之前在執行緒裡呼叫
+        on_done: callable (filename)，這個檔名已經沒有在處理時呼叫，不論有沒有成功
     """
     incoming_dir = Path(incoming_dir)
-    event_handler = PhotoHandler(on_photo, loop, on_unsupported, on_arrival)
+    event_handler = PhotoHandler(on_photo, loop, on_unsupported, on_arrival, on_seen, on_done)
     observer = Observer()
     observer.schedule(event_handler, path=str(incoming_dir), recursive=False)
     observer.start()

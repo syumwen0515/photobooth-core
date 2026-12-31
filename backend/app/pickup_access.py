@@ -27,10 +27,10 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Dict, Iterable, List, NamedTuple, Optional, Sequence, Set, Tuple
 
-from app import auth, config, file_times, gallery_restore, persistence, pickup_clock, pickup_data, pickup_records, pickup_recovery, private_dir, thumbnails
+from app import auth, config, file_times, gallery_restore, persistence, pickup_arrivals, pickup_clock, pickup_data, pickup_records, pickup_recovery, private_dir, thumbnails
+from app.pickup_arrivals import Arrival
 from app.pickup_data import Data
 from app.pickup_records import Entry, Guard, Ledger
-from app.pickup_recovery import Arrival
 
 logger = logging.getLogger(__name__)
 
@@ -177,6 +177,27 @@ def same_arrival(arrivals: Sequence[Arrival]) -> Optional[Arrival]:
     if len({(arrived.session_id, arrived.late) for arrived in arrivals}) > 1:
         return Arrival("", False, arrivals[-1].at)
     return arrivals[-1] if arrivals else None
+
+
+def note_arrival(filename: str, arrived: Optional[Arrival]) -> Optional[Arrival]:
+    """記下還沒有取件碼的檔案是什麼時候到達的，回傳發碼時要用的。用過期限的主機會寫檔。
+
+    同一個檔案以第一次的紀錄為準；檔名相同但檔案不同時，收件方式沒有變過才算數，見 same_arrival()。
+    """
+    if arrived is None or has_photo(filename):
+        return arrived
+    info, known = _file_info(filename), pickup_arrivals.find(filename)
+    if known:
+        arrived = known.arrival if known.same_file(info) else same_arrival([known.arrival, arrived])
+    pickup_arrivals.note(filename, arrived, info, save=_data.limited is not False)
+    return arrived
+
+
+def rename_photo(path: Path, target: Path) -> None:
+    """程式把還沒有取件碼的照片改名：到達紀錄跟著檔案。"""
+    before = _file_info(path.name)
+    path.rename(target)
+    pickup_arrivals.renamed(path.name, before, target.name, _file_info(target.name))
 
 
 def saved() -> bool:
@@ -491,7 +512,7 @@ def issue(filenames: Iterable[str], new_code: Callable[[Data], str], *, existing
           confirmed: Optional[Hashed] = None, arrived: Optional[Arrival] = None) -> Dict[str, Issued]:
     """為還沒有授權的照片建立識別碼、授權與取件碼，全部只寫入一次；寫入失敗時一個都不保留。
 
-    existing：啟動或還原後資料夾裡原有的照片。剛重建或還原時不能確認它們的來源，先暫停。
+    existing：啟動或還原後資料夾裡原有的照片。剛重建或還原時不能確認它們的來源，先暫停；用過期限的主機見 _origin()。
     with_hash：順便計算內容雜湊；一次很多張時留給背景，不拖慢啟動。
     arrived：照片到達當時的 arrival()；處理期間切換或延長了場次時，仍然照到達時判斷。
     confirmed：admin 確認過的 (雜湊, 檔案資訊)。之後又被換掉的檔案和它不符，不能取件，並由背景檢查發現。
@@ -501,10 +522,12 @@ def issue(filenames: Iterable[str], new_code: Callable[[Data], str], *, existing
         before = _data
         if _problem is not None:
             return {name: Issued(None, False) for name in filenames}
-        data, result, added = before.copy(), {}, {}
+        data, result, added, origin, held = before.copy(), {}, {}, None, False
         terms = pickup_recovery.intake_terms(data, arrived)
         if existing and data.hold_unrecorded:
             terms = {"session_id": None, "state": pickup_data.HELD, "reason": data.hold_unrecorded}
+        elif existing and data.limited is not False and data.upgrade != pickup_data.PENDING:
+            origin = functools.partial(_origin, data)
         now = int(time.time())
         for name in dict.fromkeys(filenames):
             if known := data.current(name):
@@ -513,6 +536,9 @@ def issue(filenames: Iterable[str], new_code: Callable[[Data], str], *, existing
             info, digest = _file_info(name), None
             if hashed := confirmed or (_hash_file(config.INCOMING_DIR / name) if with_hash and info else None):
                 digest, info = hashed
+            if origin:
+                terms, arrived = origin(name, info)
+            held |= "state" in terms
             code = new_code(data)
             photo = pickup_data.new_photo(name, info, digest, arrived.at if arrived else pickup_recovery.received_at(name, info))
             data.add(photo, pickup_data.new_grant(pickup_data.new_id(), code, issued_at=now, **terms))
@@ -523,7 +549,7 @@ def issue(filenames: Iterable[str], new_code: Callable[[Data], str], *, existing
             data.hold_unrecorded = None
         if not any(item.created for item in result.values()) and data.hold_unrecorded == before.hold_unrecorded:
             return result
-        _save_new(data, held="state" in terms)
+        _save_new(data, held=held)
         try:
             if added:
                 _project([], added)
@@ -531,7 +557,17 @@ def issue(filenames: Iterable[str], new_code: Callable[[Data], str], *, existing
             _data = before
             _write_access(before)
             raise
+        pickup_arrivals.forget(result)
         return result
+
+
+def _origin(data: Data, name: str, info: pickup_data.FileInfo) -> Tuple[Dict[str, Any], Optional[Arrival]]:
+    """啟動時還沒有取件碼的照片：能確認是同一個檔案，就照到達當時判斷；否則先暫停，由 admin 指定期限，不套用現在的收件方式。"""
+    known = pickup_arrivals.find(name)
+    if known and known.same_file(info) and _change_time:
+        return pickup_recovery.intake_terms(data, known.arrival), known.arrival
+    return ({"session_id": None, "state": pickup_data.HELD, "reason": pickup_data.RESTARTED if known else pickup_data.UNSEEN},
+            known.arrival if known else None)
 
 
 def end(filenames: Iterable[str], reason: str = DELETED) -> None:
@@ -1361,6 +1397,7 @@ def load() -> Optional[Dict[str, str]]:
         result = pickup_recovery.resolve(files, _file_info)
         try:
             pickup_clock.load(result.data.limited is True, _last_change(result.data))
+            pickup_arrivals.load()
         except READ_ERRORS as exc:
             _problem, _data = str(getattr(exc, "strerror", None) or exc), Data()
             logger.critical("✗ 取件期限的時間紀錄讀不到，全部暫停取件；照片照常收件與保存。修正後請重新啟動服務：%s", _problem)

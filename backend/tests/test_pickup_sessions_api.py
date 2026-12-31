@@ -354,6 +354,28 @@ def test_logs_and_audit_hold_no_codes_or_records(floor, caplog):
 
 
 
+def test_revoking_a_session_includes_photos_that_arrive_before_the_write(floor, monkeypatch):
+    """確認之後、執行之前又收到照片：包含在內，張數如實記錄；之後到達的不會自動開放，每次停用都要重新驗證。"""
+    body, real, codes = {"session_id": floor.id, "version": session(floor.id)["version"]}, pickup_sessions.revoke, []
+
+    def revoke(*args):
+        codes.append(floor.take(name_of(8)))
+        return real(*args)
+
+    before = _shown(floor.admin)["sessions"][0]["counts"]["total"]
+    monkeypatch.setattr(pickup_sessions, "revoke", revoke)
+    grant(floor.admin.cookies["pb_session"], step_up.EXTEND)  # 其他操作的 10 分鐘再次驗證不算數
+    assert post(floor.admin, f"{PICKUP}/sessions/revoke", **body, password=ADMIN).json()["reason"] == "step_up_required" and not codes
+    response = post(floor.admin, f"{PICKUP}/sessions/revoke", **body, **_proof(floor.admin))
+    assert response.json() == {"revoked": before + 1}
+    shown = _shown(floor.admin)["sessions"][0]
+    assert (shown["id"], shown["state"], shown["counts"]["revoked"]) == (floor.id, "revoked", before + 1)
+    entry = floor.admin.get(config.API_ADMIN_AUDIT_ROUTE, params={"limit": 1}).json()["entries"][0]
+    assert entry["detail"]["count"] == before + 1
+    later = floor.take(name_of(9))
+    assert floor.record(name_of(9))["state"] == "held" and not floor.usable(codes[0]) and not floor.usable(later)
+
+
 def test_photos_that_arrive_right_before_the_write_are_asked_about_again(floor, monkeypatch):
     """檢查之後、執行之前又收到照片：回應和第一次相同，畫面才能再問一次。"""
     body = {"session_id": floor.id, "version": session(floor.id)["version"], "ends_at": int(time.time()), "grace_hours": 0}

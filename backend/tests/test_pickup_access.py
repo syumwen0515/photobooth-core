@@ -972,7 +972,7 @@ def test_every_hold_reason_has_a_text_in_both_languages():
     reasons = {value for name, value in vars(pickup_data).items() if name.isupper() and isinstance(value, str)
                and name not in ("ACTIVE", "HELD", "REVOKED", "EXPIRED", "UNLIMITED", "PENDING", "CONFIRMED", "CLOCK")}
     text = (Path(pickup_data.__file__).parent / "templates/admin/js/i18n.js").read_text(encoding="utf-8")
-    assert len(reasons) == 15 and all(text.count(f"'pickup.reason.{reason}'") == 2 for reason in reasons)
+    assert len(reasons) == 17 and all(text.count(f"'pickup.reason.{reason}'") == 2 for reason in reasons)
 
 
 def test_records_with_wrong_content_count_as_damaged(used):

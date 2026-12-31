@@ -17,7 +17,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Dict, Iterator, List
+from typing import Any, Awaitable, Callable, Dict, Iterator, List, Tuple
 
 from bench_pickup import BACKEND, BLOCK, code_of, machine, photo_name, run_isolated, summary, timed
 
@@ -26,31 +26,74 @@ SINGLE_P95_MS, SESSION_P95_MS = 150, 500  # 使用者核定的正式主機門檻
 FEW_SAMPLES = 100  # 少於這個樣本數的高百分位數只能當成初步結果
 OPTIONS = ("history", "rounds", "sessions", "heavy", "lookups", "seconds", "photo_mb")
 SINGLE = ("單筆延長", "新照片發布")
-WHOLE = ("整場延長", "整場縮短", "整場停用", "場次切換", "過期整理")
+WHOLE = ("整場延長", "整場縮短", "整場停用", "整場停用（啟動後第一次）", "場次切換", "過期整理")
+ARRIVED, SAME = "照片發布", "同場次的"  # SAME：被停用或過期的場次；其他場次的取件不加這三個字
 
 
 class TimedLock:
-    """取件授權的鎖，另外記下等了多久、拿著多久；同一個執行緒重複取得只算最外層。"""
+    """取件授權的鎖，另外記下等了多久、拿著多久；同一個執行緒重複取得只算最外層。kind 是這個執行緒正在做的事。"""
 
     def __init__(self) -> None:
-        self._lock, self._depth = threading.RLock(), threading.local()
+        self._lock, self._local = threading.RLock(), threading.local()
         self.waits: List[float] = []
         self.holds: List[float] = []
+        self.waits_of: Dict[str, List[float]] = {}
+
+    def labelled(self, kind: str, call: Callable[..., Any]) -> Callable[..., Any]:
+        def run(*arguments: Any) -> Any:
+            self._local.kind = kind
+            try:
+                return call(*arguments)
+            finally:
+                self._local.kind = None
+        return run
+
+    def clear(self) -> None:
+        self.waits, self.holds, self.waits_of = [], [], {}
 
     def __enter__(self) -> None:
-        depth = getattr(self._depth, "value", 0)
+        depth = getattr(self._local, "value", 0)
         asked = time.perf_counter()
         self._lock.acquire()
-        self._depth.value = depth + 1
+        self._local.value = depth + 1
         if not depth:
-            self._depth.since = time.perf_counter()
-            self.waits.append((self._depth.since - asked) * 1000)
+            self._local.since = time.perf_counter()
+            self.waits.append((self._local.since - asked) * 1000)
+            if kind := getattr(self._local, "kind", None):
+                self.waits_of.setdefault(kind, []).append(self.waits[-1])
 
     def __exit__(self, *_error: Any) -> None:
-        self._depth.value -= 1
-        if not self._depth.value:
-            self.holds.append((time.perf_counter() - self._depth.since) * 1000)
+        self._local.value -= 1
+        if not self._local.value:
+            self.holds.append((time.perf_counter() - self._local.since) * 1000)
         self._lock.release()
+
+
+class Steps:
+    """一次操作的時間花在哪裡。只在量測時包住正式程式的函式，不改變它做的事。"""
+
+    def __init__(self) -> None:
+        self.now: Dict[str, float] = {}
+        self.samples: Dict[str, List[float]] = {}
+
+    def watch(self, owner: Any, name: str, step: str) -> None:
+        call = getattr(owner, name)
+
+        def timed_call(*arguments: Any, **options: Any) -> Any:
+            start = time.perf_counter()
+            try:
+                return call(*arguments, **options)
+            finally:
+                self.now[step] = self.now.get(step, 0) + (time.perf_counter() - start) * 1000
+        setattr(owner, name, timed_call)
+
+    def run(self, operation: Callable[[], Any]) -> float:
+        self.now = {}
+        total = timed(operation)
+        rest = total - sum(value for step, value in self.now.items() if not step.startswith("其中"))
+        for step, value in {**self.now, "計算與複製": rest, "合計": total}.items():
+            self.samples.setdefault(step, []).append(value)
+        return total
 
 
 async def _get(app: Any, path: str, client: str) -> int:
@@ -174,27 +217,76 @@ def measure(args: argparse.Namespace) -> Dict[str, Any]:
         results["新照片發布"].append(timed(lambda: pickup_codes.issue_code(name)))
     results["取件判斷"] = [timed(lambda: pickup_access.locate(code_of(index % count))) for index in range(args.lookups)]
 
-    codes = [pickup_codes.code_by_file[name] for name in new[:30]]
+    same = [pickup_codes.code_by_file[name] for name in new[:30]]
+    create("其他場次")
+    other = [photo_name(1_850_000_000_000, index) for index in range(30)]
+    for name in other:
+        (config.INCOMING_DIR / name).write_bytes(content)
+        pickup_codes.issue_code(name)
+    codes = [pickup_codes.code_by_file[name] for name in other]
     lock = pickup_access._lock = TimedLock()  # type: ignore[assignment]
-    mixed = asyncio.run(_mixed(args, main.app, lock, content, codes, {
-        "change": lambda index: change(session, int(time.time()) + (8 if index % 2 else 5) * HOUR),
+    pickup_codes.issue_code = lock.labelled(ARRIVED, pickup_codes.issue_code)
+
+    def revoke() -> None:
+        done = pickup_sessions.revoke(session, pickup_access._data.sessions[session]["version"])
+        if done < count or pickup_access._unsaved or pickup_access.locate(same[0]):
+            raise SystemExit("整場停用沒有完成，量測沒有意義")
+
+    def undo_revoke(before: Any) -> Callable[[], None]:
+        """整場停用不能復原。混合負載期間只在記憶體裡放回停用之前的授權，下一次停用照樣寫入全部檔案。"""
+        def undo() -> None:
+            with lock:
+                data = pickup_access._data.copy()
+                for grant_id, grant in before[0].grants.items():
+                    if grant["session_id"] == session and grant["code"]:
+                        data.grants[grant_id], data.by_code[grant["code"]] = grant, grant_id
+                        pickup_codes.code_by_file[data.photos[grant["photo_id"]]["file"]] = grant["code"]
+                data.sessions[session] = {**before[0].sessions[session], "version": data.sessions[session]["version"]}
+                pickup_access._data, pickup_access._ledger = data, before[1]
+        return undo
+
+    def revoking() -> Tuple[Callable[[], None], Callable[[], None], Callable[[], None]]:
+        return lambda: None, revoke, undo_revoke((pickup_access._data, pickup_access._ledger))
+
+    def nearly_over() -> None:
+        change(session, int(time.time()) + 1, 0)
+        while not pickup_access._data.due(pickup_clock.read().certain)[0]:
+            time.sleep(0.02)
+
+    def switch() -> None:
+        create(f"第 {next(ends)} 場")
+
+    mixed = asyncio.run(_mixed(args, main.app, lock, content, codes, same, {
+        "整場延長與縮短": lambda: (lambda: None, lambda: change(session, int(time.time()) + 5 * HOUR + next(ends) % 2 * 3 * HOUR), lambda: None),
+        "整場停用": revoking,
+        "大量照片同時過期": lambda: (nearly_over, pickup_access.check_expiry, lambda: change(session, int(time.time()) + 5 * HOUR)),
+        "場次切換": lambda: (lambda: None, switch, lambda: None),
         "publish": photo_library.publish, "line": line_bot._pickup_reply, "folder": config.INCOMING_DIR,
         "setup": lambda: setattr(line_bot, "_code_lookup", pickup_access.locate),
     }))
 
     results["場次切換"] = [timed(lambda: create(f"第 {index} 場")) for index in range(args.sessions)]
 
-    # 整場停用不能復原：每次把磁碟還原到停用之前再重新載入
+    # 整場停用不能復原：每次把磁碟還原到停用之前再重新載入。啟動後第一次要重新編碼整份歷史紀錄，之後只加上新的，所以分開量
+    pickup_records.write_ledger(pickup_access._ledger)  # undo_revoke() 只放回記憶體
     saved, folders = root / "saved", (config.PICKUP_ACCESS_FILE, config.PHOTO_CODES_FILE, config.MFA_SECRETS_DIR)
     saved.mkdir()
     for path in folders:
         shutil.copytree(path, saved / path.name) if path.is_dir() else shutil.copy2(path, saved / path.name)
-    results["整場停用"] = []
-    for _ in range(args.heavy):
-        version = pickup_access._data.sessions[session]["version"]
-        results["整場停用"].append(timed(lambda: pickup_sessions.revoke(session, version)))
-        if pickup_access._unsaved or pickup_access.locate(code_of(count - 1)):
-            raise SystemExit("整場停用沒有完成，量測沒有意義")
+    spent = {False: Steps(), True: Steps()}
+    current = [spent[False]]
+    for owner, name, step in (
+            (pickup_records, "write_ledger", "歷史紀錄處理與寫入"), (pickup_access, "_write_access", "授權檔寫入"),
+            (pickup_records, "write_guard", "確認紀錄寫入"), (pickup_access, "_project_or_warn", "舊版副本更新"),
+            (os, "fsync", "其中：磁碟同步"), (pickup_data.Data, "encode", "其中：授權檔編碼"), (pickup_records.Ledger, "encode", "其中：歷史紀錄編碼")):
+        for warm, steps in spent.items():
+            _watch_when(steps, owner, name, step, lambda warm=warm: current[0] is spent[warm])
+    results["整場停用（啟動後第一次）"], results["整場停用"] = [], []
+    for warm in (False, True) * args.heavy:
+        if warm:
+            pickup_records.write_ledger(pickup_access._ledger)
+        current[0] = spent[warm]
+        results["整場停用" if warm else "整場停用（啟動後第一次）"].append(spent[warm].run(revoke))
         for path in folders:
             for source in ((saved / path.name).iterdir() if path.is_dir() else [saved / path.name]):
                 if source.is_file():
@@ -202,13 +294,35 @@ def measure(args: argparse.Namespace) -> Dict[str, Any]:
         boot()
     return {
         "照片": count, "歷史取件碼": args.history, "授權檔 MB": round(config.PICKUP_ACCESS_FILE.stat().st_size / 1e6, 2),
-        "毫秒": {name: summary(values) for name, values in results.items()}, "混合負載（毫秒）": mixed, "原始樣本": results,
+        "毫秒": {name: summary(values) for name, values in results.items()}, "混合負載（毫秒）": {title: _summaries(kinds) for title, kinds in mixed.items()},
+        "整場停用的步驟（毫秒）": {name: _summaries(spent[warm].samples) for name, warm in (("啟動後第一次", False), ("之後", True))},
+        "原始樣本": {**results, "混合負載": mixed, "整場停用的步驟": {"啟動後第一次": spent[False].samples, "之後": spent[True].samples}},
     }
 
 
-async def _mixed(args: argparse.Namespace, app: Any, lock: TimedLock, content: bytes, codes: List[str],
-                 use: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
-    """同樣的取件、縮圖、LINE 查詢與照片發布，分別在沒有整場操作與連續整場操作時執行，差別就是客人會多等的時間。"""
+def _watch_when(steps: Steps, owner: Any, name: str, step: str, active: Callable[[], bool]) -> None:
+    plain = getattr(owner, name)
+    steps.watch(owner, name, step)
+    watched = getattr(owner, name)
+
+    def choose(*arguments: Any, **options: Any) -> Any:
+        return (watched if active() else plain)(*arguments, **options)
+    setattr(owner, name, choose)
+
+
+def _summaries(samples: Dict[str, List[float]]) -> Dict[str, Dict[str, float]]:
+    return {name: summary(values) for name, values in samples.items() if values}
+
+
+Operation = Tuple[Callable[[], None], Callable[[], Any], Callable[[], None]]  # 準備、要量的操作、恢復
+
+
+async def _mixed(args: argparse.Namespace, app: Any, lock: TimedLock, content: bytes, codes: List[str], same: List[str],
+                 use: Dict[str, Any]) -> Dict[str, Dict[str, List[float]]]:
+    """同樣的取件、縮圖、LINE 查詢與照片發布，分別在沒有整場操作與連續整場操作時執行，差別就是客人會多等的時間。
+
+    codes 屬於其他場次，任何時候都要成功；same 屬於正在停用或過期的場次，成功與拒絕分開記錄：拒絕不必讀照片，混在一起會讓數字變好看。
+    """
     use["setup"]()
     loop, numbers = asyncio.get_running_loop(), itertools.count()
 
@@ -216,30 +330,36 @@ async def _mixed(args: argparse.Namespace, app: Any, lock: TimedLock, content: b
         index = next(numbers)
         return f"10.{index >> 16 & 255}.{index >> 8 & 255}.{index & 255}"
 
-    async def fetch(path: str) -> None:
-        if (status := await _get(app, path, client())) != 200:
+    async def fetch(path: str) -> str:
+        try:
+            status = await _get(app, path, client())
+        except OSError:
+            return "：傳送途中停用而中斷"
+        if status not in (200, 404):
             raise SystemExit(f"混合負載的請求失敗（{status}），量測沒有意義")
+        return "" if status == 200 else "：拒絕"
 
-    async def line(code: str) -> None:
-        reply = await loop.run_in_executor(None, use["line"], code, client(), False)
-        if code not in (reply or ""):
-            raise SystemExit("LINE 查詢沒有取得照片，量測沒有意義")
+    async def line(code: str) -> str:
+        return "" if code in (await loop.run_in_executor(None, use["line"], code, client(), False) or "") else "：拒絕"
 
-    async def publish(name: str) -> None:
+    async def publish(name: str) -> str:
         await use["publish"](name)
+        return ""
 
-    async def phase(changing: bool) -> Dict[str, List[float]]:
-        samples: Dict[str, List[float]] = {name: [] for name in ("取件原圖", "取件縮圖", "LINE 查詢", "照片發布", "事件迴圈的延遲")}
+    async def phase(title: str) -> Dict[str, List[float]]:
+        samples: Dict[str, List[float]] = {}
         done = asyncio.Event()
 
-        async def repeat(kind: str, pause: float, job: Callable[[str], Awaitable[None]], choose: Callable[[int], str]) -> None:
+        async def repeat(kind: str, pause: float, job: Callable[[str], Awaitable[str]], choose: Callable[[int], str], may_refuse: bool = False) -> None:
             for index in itertools.count():
                 if done.is_set():
                     return
                 argument = choose(index)
                 start = time.perf_counter()
-                await job(argument)
-                samples[kind].append((time.perf_counter() - start) * 1000)
+                refused = await job(argument)
+                if refused and not may_refuse:
+                    raise SystemExit(f"{title}期間，{kind}沒有成功{refused}，量測沒有意義")
+                samples.setdefault(kind + refused, []).append((time.perf_counter() - start) * 1000)
                 await asyncio.sleep(pause)
 
         def arrive(_index: int) -> str:
@@ -251,43 +371,50 @@ async def _mixed(args: argparse.Namespace, app: Any, lock: TimedLock, content: b
             while not done.is_set():
                 before = time.perf_counter()
                 await asyncio.sleep(0.005)
-                samples["事件迴圈的延遲"].append((time.perf_counter() - before - 0.005) * 1000)
+                samples.setdefault("事件迴圈的延遲", []).append((time.perf_counter() - before - 0.005) * 1000)
 
-        def code(index: int) -> str:
-            return codes[index % len(codes)]
+        def pickups(owner: str, choices: List[str], may_refuse: bool) -> List[Awaitable[None]]:
+            def code(index: int) -> str:
+                return choices[index % len(choices)]
 
-        jobs = [asyncio.create_task(job) for job in (
-            repeat("取件原圖", 0.05, fetch, lambda index: f"/api/photo/{code(index)}"),
-            repeat("取件縮圖", 0.05, fetch, lambda index: f"/api/photo/{code(index)}/thumb"),
-            repeat("LINE 查詢", 0.02, line, code), repeat("照片發布", 0.2, publish, arrive), beat())]
-        lock.waits.clear()
-        lock.holds.clear()
+            return [repeat(f"{owner}取件原圖", 0.05, fetch, lambda index: f"/api/photo/{code(index)}", may_refuse),
+                    repeat(f"{owner}取件縮圖", 0.05, fetch, lambda index: f"/api/photo/{code(index)}/thumb", may_refuse),
+                    repeat(f"{owner}LINE 查詢", 0.02, line, code, may_refuse)]
+
+        ending_session = title in ("整場停用", "大量照片同時過期")
+        jobs = [asyncio.create_task(job) for job in (  # type: ignore[arg-type]
+            *pickups("", codes, False), *(pickups(SAME, same, True) if ending_session else ()),
+            repeat(ARRIVED, 0.2, publish, arrive), beat())]
+        lock.clear()
         operations: List[float] = []
         ending = time.perf_counter() + args.seconds
         while time.perf_counter() < ending and not any(job.done() for job in jobs):
-            if changing:
+            if title in use:
+                prepare, operate, restore = use[title]()
+                await loop.run_in_executor(None, prepare)
                 start = time.perf_counter()
-                await loop.run_in_executor(None, use["change"], len(operations))
+                await loop.run_in_executor(None, operate)
                 operations.append((time.perf_counter() - start) * 1000)
+                await asyncio.sleep(0.1)
+                await loop.run_in_executor(None, restore)
             await asyncio.sleep(0.1)
         done.set()
         await asyncio.gather(*jobs)
-        samples["等待授權的鎖"], samples["拿著授權的鎖"] = list(lock.waits), list(lock.holds)
-        if operations:
-            samples["整場延長與縮短"] = operations
-        return samples
+        return {**samples, "等待授權的鎖": lock.waits, "照片發布等待授權的鎖": lock.waits_of.get(ARRIVED, []), "拿著授權的鎖": lock.holds, title: operations}
 
-    await fetch(f"/api/photo/{codes[0]}/thumb")
-    return {title: {name: summary(values) for name, values in (await phase(changing)).items() if values}
-            for title, changing in (("沒有整場操作", False), ("連續整場操作", True))}
+    for code in (codes[0], same[0]):
+        await fetch(f"/api/photo/{code}/thumb")
+    return {title: await phase(title) for title in ("沒有整場操作", "整場延長與縮短", "整場停用", "大量照片同時過期", "場次切換")}
 
 
 def verdict(result: Dict[str, Any]) -> Dict[str, bool]:
-    ms, mixed = result["毫秒"], result["混合負載（毫秒）"]["連續整場操作"]
+    """單獨執行與混合負載分開判斷。單筆門檻是單獨執行的；混合負載的照片發布只拿來對照，超過時要說明原因。"""
+    ms, mixed = result["毫秒"], result["混合負載（毫秒）"]
     return {
-        f"單筆 P95 < {SINGLE_P95_MS} ms": max(ms[name]["P95"] for name in SINGLE) < SINGLE_P95_MS,
-        f"整場操作 P95 < {SESSION_P95_MS} ms": max(ms[name]["P95"] for name in WHOLE) < SESSION_P95_MS,
-        f"混合負載時整場操作 P95 < {SESSION_P95_MS} ms": mixed["整場延長與縮短"]["P95"] < SESSION_P95_MS,
+        f"單獨執行：單筆 P95 < {SINGLE_P95_MS} ms": max(ms[name]["P95"] for name in SINGLE) < SINGLE_P95_MS,
+        f"單獨執行：整場操作 P95 < {SESSION_P95_MS} ms": max(ms[name]["P95"] for name in WHOLE) < SESSION_P95_MS,
+        **{f"混合負載「{title}」：整場操作 P95 < {SESSION_P95_MS} ms": rows[title]["P95"] < SESSION_P95_MS for title, rows in mixed.items() if title in rows},
+        **{f"混合負載「{title}」：照片發布 P95 對照 {SINGLE_P95_MS} ms": rows[ARRIVED]["P95"] < SINGLE_P95_MS for title, rows in mixed.items()},
     }
 
 
@@ -307,7 +434,7 @@ def main() -> int:
     parser.add_argument("--sessions", type=int, default=100, help="整場延長、縮短與切換各量幾次")
     parser.add_argument("--heavy", type=int, default=100, help="過期整理與整場停用各量幾次")
     parser.add_argument("--lookups", type=int, default=2000, help="取件判斷量幾次")
-    parser.add_argument("--seconds", type=int, default=60, help="混合負載的兩個階段各執行幾秒")
+    parser.add_argument("--seconds", type=int, default=60, help="混合負載的五個階段各執行幾秒")
     parser.add_argument("--photo-mb", type=float, default=8, help="每張新照片的大小")
     parser.add_argument("--json", type=Path, help="另外把完整結果（含每一個樣本）存成這個檔案；已存在時不覆寫")
     parser.add_argument("--child", action="store_true", help=argparse.SUPPRESS)
@@ -335,6 +462,8 @@ def main() -> int:
         _print("單獨執行", result["毫秒"])
         for title, rows in result["混合負載（毫秒）"].items():
             _print(f"混合負載：{title}", rows)
+        for title, rows in result["整場停用的步驟（毫秒）"].items():
+            _print(f"整場停用的時間花在哪裡：{title}", rows)
         for name, passed in result["門檻"].items():
             print(f"  {'符合' if passed else '超過'}：{name}")
     print("\n門檻的結果只代表執行量測的這台主機。暫存資料已刪除。")
