@@ -18,8 +18,8 @@ os.environ["MFA_SECRETS_DIR"] = str(_test_root / "secrets")
 os.environ["RELOAD_ADMIN_HTML"] = "true"
 
 from app import (  # noqa: E402
-    auth, config, intake_gate, master_key, mfa_limits, mfa_tickets, photo_stats, pickup_access, pickup_codes, pickup_data,
-    pickup_records,
+    auth, config, intake_gate, master_key, mfa_limits, mfa_tickets, photo_stats, pickup_access, pickup_clock, pickup_codes,
+    pickup_data, pickup_records,
 )
 
 config.create_storage_dirs()  # 正式環境由服務啟動時建立；多數測試不經過完整的啟動
@@ -91,7 +91,7 @@ def _pickup_records(_mfa_state, monkeypatch):
     """
     def remove_files():
         for path in (config.PICKUP_ACCESS_FILE, *(config.MFA_SECRETS_DIR / name for name in (
-                config.PICKUP_GUARD_FILE_NAME, config.PICKUP_LEDGER_FILE_NAME))):
+                config.PICKUP_GUARD_FILE_NAME, config.PICKUP_LEDGER_FILE_NAME, config.PICKUP_CLOCK_FILE_NAME))):
             path.unlink(missing_ok=True)
 
     remove_files()
@@ -99,6 +99,7 @@ def _pickup_records(_mfa_state, monkeypatch):
                         ("_ledger", pickup_records.Ledger.new(complete=True)), ("_problem", None), ("_unsaved", False), ("_unrecorded", []),
                         ("_private_dir_lost", False)):
         monkeypatch.setattr(pickup_access, name, value)
+    monkeypatch.setattr(pickup_clock, "_base", None)
     monkeypatch.setattr(intake_gate, "_closed", False)
     locate = pickup_access.locate
 

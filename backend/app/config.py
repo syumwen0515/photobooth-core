@@ -243,12 +243,13 @@ PHOTO_CODES_FILE = STORAGE_DIR / "photo_codes.json"
 
 # 取件授權（pickup_access.py）：誰能領哪一張照片。photo_codes.json 只是副本，格式和舊版相同
 PICKUP_ACCESS_FILE = STORAGE_DIR / "pickup_access.json"
-PICKUP_FORMAT_VERSION = 1
+PICKUP_FORMAT_VERSION = 2  # 讀得懂的最新格式。沒有用過限時取件時仍然寫 1，可以退回只認得 1 的版本
 # photo_codes.json 結尾的空白，代表由取件授權產生。只是輔助：有它就知道授權紀錄是遺失；沒有時不能推論是第一次升級。舊版讀取時會忽略
 PICKUP_CODES_MARK = "  "  # 不用換行：Windows 寫檔時會把它改成兩個字元
 # 下面兩個放在受保護資料夾（storage 以外，不進備份）：storage 的檔案遺失或換成舊的時才看得出來
 PICKUP_GUARD_FILE_NAME = "pickup-guard.json"
 PICKUP_LEDGER_FILE_NAME = "pickup-ledger.json"
+PICKUP_CLOCK_FILE_NAME = "pickup-clock.json"  # 最後確認的主機時間（pickup_clock.py）；第一次設定期限時才建立
 PICKUP_LEDGER_MAX_BYTES = 32 * 1024 * 1024  # 約 20 萬筆以上；滿了不丟棄舊紀錄，改成提醒並換用較長的取件碼
 PICKUP_LEDGER_WARN_RATIO = 0.8
 PICKUP_LEDGER_ENTRY_BYTES = 160  # 一筆最多占多少；剩下的空間比這少就算已滿
@@ -257,6 +258,12 @@ PICKUP_CHECK_BATCH_SECONDS = 20       # 一輪最多花多久計算照片內容�
 PICKUP_CHECK_PAUSE_SECONDS = 0.05     # 每算完一張停一下，不占滿磁碟
 PICKUP_RECHECK_SECONDS = 5             # 有人取件時才核對的照片，同一張最快多久再讀一次
 PICKUP_RECHECK_THREADS = 2            # 同時核對幾張；多的排隊，不占用其他工作的執行緒
+PICKUP_EXPIRY_INTERVAL_SECONDS = 5    # 多久檢查一次有沒有到期的取件；有人先發現到期時立刻檢查
+PICKUP_CLOCK_TOLERANCE_SECONDS = 60   # 主機時間和計時器推算的相差多少以內視為正常
+PICKUP_CLOCK_SAVE_SECONDS = 60        # 還有沒到期的期限時，多久保存一次目前時間
+PICKUP_SESSION_NAME_MAX = 60
+PICKUP_GRACE_HOURS_MAX = 30 * 24      # 寬限期最長 30 天；結束時間最長一年後
+PICKUP_MOVE_MAX = 500                 # 一次移動幾張照片的場次
 PICKUP_STATUS_LIST_LIMIT = 50         # 後台一次列出幾張等待確認的照片
 INTAKE_GATE_POLL_SECONDS = 0.1        # 收件與還原、重置互相等待時的檢查間隔（intake_gate.py）
 PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "").strip()
@@ -787,8 +794,14 @@ AUDIT_ACTION_LABELS = {
     ("POST", f"{API_ADMIN_PICKUP_ROUTE}/revoke-selected"): ("批次停用選取照片的取件", "Disable pickup for selected photos"),
     ("POST", f"{API_ADMIN_PICKUP_ROUTE}/reissue"): ("補發取件碼", "Issue a new pickup code"),
     ("POST", f"{API_ADMIN_PICKUP_ROUTE}/open"): ("開放暫停中的取件", "Reopen paused pickups"),
+    ("POST", f"{API_ADMIN_PICKUP_ROUTE}/sessions"): ("建立限時場次", "Create a timed session"),
+    ("POST", f"{API_ADMIN_PICKUP_ROUTE}/sessions/change"): ("改變場次期限", "Change a session's deadline"),
+    ("POST", f"{API_ADMIN_PICKUP_ROUTE}/sessions/revoke"): ("整場停用取件", "Disable pickup for a whole session"),
+    ("POST", f"{API_ADMIN_PICKUP_ROUTE}/move"): ("移動照片的場次", "Move photos to another session"),
+    ("POST", f"{API_ADMIN_PICKUP_ROUTE}/limit"): ("指定單張取件期限", "Set one photo's pickup deadline"),
+    ("POST", f"{API_ADMIN_PICKUP_ROUTE}/clock"): ("確認主機時間", "Confirm the host clock"),
     ("POST", f"{API_ADMIN_PICKUP_ROUTE}/upgrade"): ("確認第一次升級的既有照片", "Confirm existing photos after the first upgrade"),
-    ("POST", f"{API_ADMIN_PICKUP_ROUTE}/intake"): ("重新指定收件政策", "Set the pickup policy for new photos"),
+    ("POST", f"{API_ADMIN_PICKUP_ROUTE}/intake"): ("把收件方式改為不限期限", "Switch new photos to unlimited pickup"),
     ("POST", f"{API_ADMIN_PICKUP_ROUTE}/replacement"): ("確認被換掉的照片", "Confirm a replaced photo"),
     ("POST", f"{API_ADMIN_STATS_ROUTE}/reset"): ("活動統計歸零", "Reset event statistics"),
     ("POST", f"{API_ADMIN_PREFIX}/open-incoming-folder"): ("開啟照片資料夾", "Open photo folder"),

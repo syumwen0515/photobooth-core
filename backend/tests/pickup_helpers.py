@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from app import config, master_key, persistence, photo_library, pickup_access, pickup_codes, pickup_data, pickup_records, private_dir
+from app import config, master_key, persistence, photo_library, pickup_access, pickup_clock, pickup_codes, pickup_data, pickup_records, private_dir
 from app import site_settings
 
 LOCATE = pickup_access.locate  # conftest 會換成替舊測試補授權的版本；這裡要直接測正式的判斷
@@ -18,9 +18,12 @@ def name_of(index: int, label: str = "p") -> str:
     return f"{T0 + index:013d}_{label}{index}.jpg"
 
 
-def open_shown(names=None) -> int:
-    """admin 依畫面上目前看到的開放：names 是單張卡片，省略代表全部。"""
-    return pickup_access.open_held(names, pickup_access.photo_state(names[0])["pickup_token"] if names else pickup_access.status()["open_token"])
+UNLIMITED = {"until": None}  # admin 明確選擇不限期限
+
+
+def open_shown(names=None, terms=UNLIMITED) -> int:
+    """admin 依畫面上目前看到的開放：names 是單張卡片，省略代表全部。terms 只套用在畫面要求指定期限的照片。"""
+    return pickup_access.open_held(names, pickup_access.photo_state(names[0])["pickup_token"] if names else pickup_access.status()["open_token"], terms)
 
 
 class Crash(BaseException):
@@ -48,7 +51,7 @@ class Shop:
         config.PHOTO_CODES_FILE.write_text(json.dumps(codes), encoding="utf-8")
 
     def confirm_upgrade(self) -> int:
-        return pickup_access.confirm_upgrade(pickup_access.status()["upgrade"]["token"])
+        return pickup_access.confirm_upgrade(pickup_access.status()["upgrade"]["token"], UNLIMITED)
 
     def upgraded_from(self, codes: dict) -> None:
         """從舊版升級，admin 也已經確認是第一次升級。"""
@@ -60,6 +63,7 @@ class Shop:
         pickup_access._data = pickup_data.Data()
         pickup_access._guard, pickup_access._ledger = None, pickup_records.Ledger.new(complete=False)
         pickup_access._checked_at.clear()
+        pickup_clock._base = None
         pickup_access._problem, pickup_access._unsaved, pickup_access._private_dir_lost = None, False, False
         pickup_codes.code_by_file, pickup_codes.code_to_file = {}, {}
 

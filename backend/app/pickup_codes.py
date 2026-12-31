@@ -233,9 +233,9 @@ def replace_changed(filename: str, seen: str) -> None:
     pickup_access.replace_changed_photo(filename, seen, _unused_code)
 
 
-def reissue(filename: str, seen: str, reopening: bool) -> Dict[str, Any]:
+def reissue(filename: str, seen: str, reopening: bool, terms: Optional[pickup_data.Terms] = None) -> Dict[str, Any]:
     """補發新的取件碼，原本的永久失效。會讀檔與寫檔，不可在事件迴圈裡直接呼叫。"""
-    return pickup_access.reissue(filename, seen, _unused_code, reopening)
+    return pickup_access.reissue(filename, seen, _unused_code, reopening, terms)
 
 
 def reissued(filename: str, seen: str) -> Dict[str, Any]:

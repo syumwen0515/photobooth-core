@@ -2,7 +2,7 @@ import time
 import asyncio
 import logging
 from pathlib import Path
-from typing import Awaitable, Callable, Optional
+from typing import Awaitable, Callable, Optional, Set
 
 from watchdog.observers import Observer
 from watchdog.events import FileSystemEventHandler, FileCreatedEvent, FileMovedEvent
@@ -16,6 +16,13 @@ from app.config import (
 )
 
 logger = logging.getLogger(__name__)
+
+_receiving: Set[str] = set()  # 已經出現在照片資料夾、還沒處理完的檔案；只在事件迴圈裡改變
+
+
+def receiving() -> int:
+    """已經到達主機、還在等寫入完成或發碼的張數。相機、FTP 與後製軟體裡還沒送到的無從得知。"""
+    return len(_receiving)
 
 
 async def _wait_for_stable_file(filepath: Path) -> bool:
@@ -78,13 +85,16 @@ class PhotoHandler(FileSystemEventHandler):
         )
 
     async def _process_when_stable(self, filepath: Path) -> None:
-        if not await _wait_for_stable_file(filepath):
-            logger.warning(f"照片檔案未完成寫入或已消失，略過推播: {filepath.name}")
-            return
+        _receiving.add(filepath.name)
         try:
+            if not await _wait_for_stable_file(filepath):
+                logger.warning(f"照片檔案未完成寫入或已消失，略過推播: {filepath.name}")
+                return
             await self.on_photo(filepath.name)
         except Exception as e:
             logger.error(f"新照片處理失敗: {filepath.name}: {e}")
+        finally:
+            _receiving.discard(filepath.name)
 
 
 def start_watcher(
