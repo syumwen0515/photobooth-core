@@ -1,8 +1,8 @@
 """所有 API 的 request body 模型（Pydantic）。"""
 
-from typing import Any, Dict, List, Literal, Optional
+from typing import Annotated, Any, Dict, List, Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app import config
 
@@ -31,7 +31,7 @@ class PasswordConfirmRequest(StepUpFields):
 
 
 class StepUpRequest(PasswordConfirmRequest):
-    scope: Literal["accounts", "connections", "reissue"]
+    scope: Literal["accounts", "connections", "reissue", "pickup-extend"]
 
 
 class ChangePasswordRequest(StepUpFields):
@@ -164,23 +164,104 @@ class PickupRevokeSelectedRequest(PasswordConfirmRequest):
     hide_gallery: bool = Field(default=True, strict=True)
 
 
-class PickupReissueRequest(StepUpFields, PickupTarget):
-    """目前可以取件的照片，10 分鐘內驗證過就不必附上密碼與驗證碼。"""
+UtcSeconds = Annotated[int, Field(strict=True, ge=0, le=100_000_000_000)]
+
+
+class PickupTerms(BaseModel):
+    """admin 明確指定的取件期限：until（UTC 秒），或 unlimited。兩者剛好一個，沒有預設值。"""
+    unlimited: Literal[True, None] = None
+    until: Optional[UtcSeconds] = None
+
+    @model_validator(mode="after")
+    def exactly_one(self) -> "PickupTerms":
+        if (self.until is None) == (self.unlimited is None):
+            raise ValueError("請指定取件期限，或選擇不限期限")
+        return self
+
+
+class PickupTermsFields(BaseModel):
+    """無法確認原本期限的照片才需要；省略時，有這種照片就不執行。"""
+    terms: Optional[PickupTerms] = None
+
+    def chosen_terms(self) -> Optional[Dict[str, Optional[int]]]:
+        return {"until": self.terms.until} if self.terms else None
+
+
+class PickupStepUpFields(StepUpFields):
+    """不一定需要再次驗證的操作：由伺服器依當下的狀態決定，需要時才附上密碼與驗證碼。"""
     password: Optional[str] = Field(default=None, max_length=config.PASSWORD_INPUT_MAX_LENGTH)
 
 
-class PickupOpenRequest(PasswordConfirmRequest):
+class PickupReissueRequest(PickupStepUpFields, PickupTermsFields, PickupTarget):
+    """目前可以取件的照片，10 分鐘內驗證過就不必附上密碼與驗證碼。整場停用後的補發要指定 terms。"""
+
+
+class PickupSessionTimes(PickupStepUpFields):
+    """結束時間是 UTC 秒；取件期限是結束時間加上寬限期。範圍由 pickup_sessions 再檢查。"""
+    ends_at: UtcSeconds
+    grace_hours: int = Field(strict=True, ge=0, le=config.PICKUP_GRACE_HOURS_MAX)
+
+
+class PickupSessionCreateRequest(PickupSessionTimes):
+    """request_id 由畫面產生，重送時相同，不會建立兩個場次。intake 是畫面上看到的收件方式版本。"""
+    name: str = Field(min_length=1, max_length=config.PICKUP_SESSION_NAME_MAX)
+    request_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    intake: str = Field(min_length=1, max_length=64)
+
+    @field_validator("name")
+    @classmethod
+    def clean_name(cls, value: str) -> str:
+        value = " ".join(value.split())
+        if not value or not value.isprintable():
+            raise ValueError("場次名稱不正確")
+        return value
+
+
+class PickupSessionTarget(BaseModel):
+    session_id: str = Field(pattern=r"^[0-9a-f]{16}$")
+    version: int = Field(strict=True, ge=1)
+
+
+class PickupSessionChangeRequest(PickupSessionTimes, PickupSessionTarget):
+    """confirm_expire：已經看過會立刻過期的張數。"""
+    confirm_expire: bool = Field(default=False, strict=True)
+
+
+class PickupSessionRevokeRequest(PasswordConfirmRequest, PickupSessionTarget):
+    pass
+
+
+class PickupMoveRequest(PickupStepUpFields):
+    """session_id 是目標場次，或 unlimited；version 是畫面上看到的場次版本。"""
+    photos: List[PickupTarget] = Field(min_length=1, max_length=config.PICKUP_MOVE_MAX)
+    session_id: str = Field(pattern=r"^([0-9a-f]{16}|unlimited)$")
+    version: int = Field(default=1, strict=True, ge=1)
+
+
+class PickupLimitRequest(PickupStepUpFields, PickupTarget):
+    until: UtcSeconds
+
+
+class PickupClockRequest(PasswordConfirmRequest):
+    """畫面上看到的異常，以及確認之後會過期的張數。"""
+    problem: Literal["behind", "ahead", "rebuilt"]
+    expiring: int = Field(strict=True, ge=0)
+
+
+class PickupOpenRequest(PasswordConfirmRequest, PickupTermsFields):
     """token 代表管理員看到的那些照片；和現在不同時不開放。filenames 省略代表全部可以開放的。"""
     filenames: Optional[List[str]] = Field(default=None, min_length=1, max_length=config.INCOMING_DELETE_MAX)
     token: str = Field(min_length=1, max_length=64)
 
 
-class PickupUpgradeRequest(PasswordConfirmRequest):
+class PickupUpgradeRequest(PasswordConfirmRequest, PickupTermsFields):
     token: str = Field(min_length=1, max_length=64)
 
 
 class PickupIntakeRequest(PasswordConfirmRequest):
+    """限時場次由 PickupSessionCreateRequest 建立。version 是畫面上看到的收件方式。"""
     policy: Literal["unlimited"]
+    version: Optional[str] = Field(default=None, max_length=64)
 
 
 class PickupReplacementRequest(PasswordConfirmRequest):
