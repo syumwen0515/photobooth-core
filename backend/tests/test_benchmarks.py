@@ -37,3 +37,21 @@ def test_failed_run_also_cleans_up(tmp_path):
     done = subprocess.run([sys.executable, str(BACKEND / "benchmarks" / "bench_pickup.py"), "--temp", str(tmp_path), "--photos", "-1"],
                           capture_output=True, timeout=60)
     assert done.returncode != 0 and not list(tmp_path.iterdir())
+
+
+def test_session_run_measures_whole_sessions_and_mixed_requests(tmp_path):
+    temp, output = tmp_path / "temp", tmp_path / "result.json"
+    temp.mkdir()
+    done = subprocess.run(
+        [sys.executable, str(BACKEND / "benchmarks" / "bench_pickup_sessions.py"), "--temp", str(temp), "--photos", "30", "--history", "50", "--rounds", "3",
+         "--sessions", "2", "--heavy", "1", "--lookups", "5", "--seconds", "1", "--photo-mb", "0.05", "--json", str(output)],
+        cwd=tmp_path, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+    assert done.returncode == 0, done.stderr
+    (result,) = json.loads(output.read_text(encoding="utf-8"))["結果"]
+    assert {name: values["樣本"] for name, values in result["毫秒"].items()} == {
+        "移動照片到場次（每次最多 500 張）": 1, "整場延長": 2, "整場縮短": 2, "單筆延長": 3, "過期整理": 1, "過期後整場重新開放": 1,
+        "新照片發布": 3, "取件判斷": 5, "場次切換": 2, "整場停用": 1}
+    requests = {"取件原圖", "取件縮圖", "LINE 查詢", "照片發布", "事件迴圈的延遲", "等待授權的鎖", "拿著授權的鎖"}
+    assert set(result["混合負載（毫秒）"]["沒有整場操作"]) == requests
+    assert set(result["混合負載（毫秒）"]["連續整場操作"]) == requests | {"整場延長與縮短"}
+    assert not list(temp.iterdir())

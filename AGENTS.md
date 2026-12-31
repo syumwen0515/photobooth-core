@@ -130,6 +130,8 @@ backend/app/
 ├── photo_library.py ← 照片共用流程：receive()（相機）、save_and_publish()（上傳與自拍）、publish()（取件碼 + 通知）、delete_photos()、列出檔案
 ├── photo_events.py  ← 新照片通知：同一張照片只通知後台一次
 ├── pickup_access.py ← 取件授權的目前狀態與每一種變更的寫入順序；所有取件入口都由 locate() 判斷
+├── pickup_clock.py  ← 主機時間有沒有往回調或突然往前跳；期限只能用它的 `read()` 判斷
+├── pickup_sessions.py ← 限時場次、移動照片與單張期限：可不可以做、需要哪一種再次驗證
 ├── file_times.py    ← 檔案最後一次有任何改變的時間（Linux 的 ctime、Windows 的 ChangeTime），以及磁碟支不支援；可直接執行來檢查
 ├── pickup_data.py   ← 取件授權的資料模型與「現在能不能取件」的規則（不讀寫檔案）
 ├── gallery_restore.py ← 還原時合併公開相簿的隱藏名單：無法確認的照片先隱藏，關閉中的相簿維持關閉
@@ -215,7 +217,7 @@ backend/app/
 - `LOG_DIR` 的 `tunnel-process-*.json` — 下面的紀錄無法更新時，記下執行中的通道程序，服務當掉後才找得到並結束它
 - 受保護資料夾的 `tunnel-state.json` — admin 核准啟動的通道、當時設定的指紋、上次的網址、活動模式、正常結束紀錄與通道程序的編號，由 `tunnels.py` 寫入；不在 `storage/` 內，備份帶不走。舊版的 `storage/tunnel_state.json` 只用來提醒，不會據此啟動
 
-**取件授權：** `storage/pickup_access.json`、`storage/photo_codes.json`（副本）與受保護資料夾的 `pickup-guard.json`、`pickup-ledger.json`。各檔案以誰為準、寫入順序與中斷時的處理只寫在 `docs/configuration.md`「取件授權的檔案」
+**取件授權：** `storage/pickup_access.json`、`storage/photo_codes.json`（副本）與受保護資料夾的 `pickup-guard.json`、`pickup-ledger.json`、`pickup-clock.json`。各檔案以誰為準、寫入順序與中斷時的處理只寫在 `docs/configuration.md`「取件授權的檔案」
 
 **活動統計：**
 - `storage/photo_stats.json` — 各日張數、取件數與版型使用次數；系統重置會清除，刪除照片不會減少已累計的張數
@@ -291,6 +293,13 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 
 | 日期 | 決策 | 原因 |
 |------|------|------|
+| 2026-12-31 | 限時場次的資料改為格式 2，第一次使用期限時才改；舊版拒絕讀取，也不改寫（`pickup_records.file_format()`） | 使用者核定的決策 2。上一版不認得場次的版本、已過期與還原用的期限，照格式 1 讀取會在下一次寫入時丟掉 |
+| 2026-12-31 | 「主機有沒有用過期限」記在歷史紀錄、確認紀錄、授權檔與時間紀錄，任何一份說有就是有；無法證明沒有用過時，所有開放入口都要 `admin` 指定 `terms`，沒有預設值（`Data.needs_terms()`） | 使用者核定的決策 1。授權檔遺失後重建的限時照片，原本會在開放時變成不限期限 |
+| 2026-12-31 | 期限是否已到分成兩層：`locate()` 依時間立刻拒絕，背景再寫成 `expired`；寫入之前先保存時間（`pickup_access.check_expiry()`） | 使用者核定的決策 6。只靠時間比較，主機時間調回就會恢復取件；每次取件都寫磁碟又太慢 |
+| 2026-12-31 | 主機時間異常只暫停有期限的取件，不記為過期，由 `admin` 確認後恢復（`pickup_clock.py`）。Linux 用 `CLOCK_BOOTTIME`，睡眠的時間也算 | 錯誤的時間不應該永久停用客人的照片；`time.monotonic()` 在 Linux 不計睡眠，喚醒會被當成時間往前跳 |
+| 2026-12-31 | 放寬期限和開放取件一樣，兩份紀錄都寫入才算數；授權檔先留著原本的期限（`undo_terms`），中斷後還原 | 只寫一份就中斷時，不能因此多出期限。收緊則立刻生效 |
+| 2026-12-31 | 照片只依送達時間歸屬場次，不看 EXIF 與檔案修改時間；晚到的由 `admin` 改正 | 使用者核定。相機時間常常不正確，也能任意修改，不能決定授權 |
+| 2026-12-31 | 需要哪一種再次驗證由 `pickup_sessions` 依當下的資料決定，執行時變成更嚴格的就回 `409`；延長有自己的範圍 `pickup-extend` | 使用者核定：再次驗證的範圍不可和無關的操作共用。場次可能在核對之後剛好過期 |
 | 2026-12-30 | 公告的 HTML 清理改用 nh3，移除 bleach 與 webencodings。規則集中在 `site_settings._ANNOUNCEMENT_POLICY`，nh3 的**每個參數都明確寫出**；保留自己的網址檢查，不允許 `tel:`。nh3 只能用在公告，其他用法由 `tests/test_html_cleaning.py` 與 `tools/package_uses.py` 擋下 | 專案擁有者核准（RISK-22）。nh3 的預設會替連結加上 `rel`、允許所有標籤的 `lang` 與 `title`，而且可能隨版本改變；它也會把 `javascript` 夾零寬字元當成站內位置保留，所以不能只靠它檢查網址 |
 | 2026-12-30 | nh3 內含的 Rust 套件另外檢查：`tools/audit_dependencies.py --rust` 讀安裝檔附的元件清單，比對 RustSec 公告，受影響就失敗，不自行判斷「用不到所以沒關係」 | pip-audit 只看 Python 套件，看不到編譯進去的 ammonia。要放行只能由專案擁有者核准，登記在 `RUST_EXCEPTIONS` |
 | 2026-12-30 | nh3 0.3.8 內含的 ammonia 4.2.5（RUSTSEC-2026-0716）與 url 2.5.8（RUSTSEC-2026-0592）登記為限時例外 `RUST_EXCEPTIONS`，2027-01-29 21:45:33 UTC 到期。套件、Rust 版本、公告全文、安裝檔與元件清單、平台、nh3 用法、公告清理規則都要和核准時相同；PyPI 出新版 nh3，或出現其他公告時，兩筆一起失效 | 專案擁有者核准，只限開發、測試與 hardening 整合，不包含正式部署，不得自行展延。上游的 Rust 套件已有修正，但沒有可安裝的 nh3 修正版。**清理規則或公告改變而檢查失敗時，要重新評估並取得核准，不可以只更新雜湊** |
@@ -524,6 +533,7 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 - **不得**以 `photo_codes.json`、`pickup_codes.code_by_file`、檔名或取件碼決定能不能取件或是不是同一張照片，一律經 `pickup_access.locate()`；公開取件入口先 `await pickup_codes.check_photo()` 再 `resolve_pickup_code()`；**不得**讓檔案遺失、損壞或版本不一致放寬取件，或把不明的收件政策當成不限期限
 - 會改變照片紀錄或取件授權的工作**必須**從寫入照片檔案起就在同一個 `intake_gate.working()` 裡面做；**不得**在事件迴圈直接寫授權檔。開放取件、批次停用，以及已停用或暫停中的補發**不得**改為 10 分鐘內免重複，**不得**丟棄歷史取件碼
 - 停用取件**必須**走 `pickup_access.revoke()`、補發走 `pickup_codes.reissue()`，帶著畫面上的版本；**不得**讓一張照片同時有兩個有效的取件碼、把停用的取件碼改回有效，或在 `Revoked.problem` 有內容時回報成功；**不得**讓補發改變期限或公開相簿的隱藏狀態
+- **不得**用 `time.time()` 判斷取件期限，一律經 `pickup_clock.read()`；**不得**在期限不明時套用預設的期限或不限期限；放寬期限**必須**走 `_save_looser(..., keep_terms=True)`。改變照片紀錄格式時**必須**確認舊版會拒絕讀取，不會靜默改寫
 - **不得**在取件碼或照片端點跳過速率限制（`check_code_rate_limit`）
 - **不得**讓取件與版型圖片共用同一個計數，或把 `public_rate_limit` 調回單一客人的尺度 — 場地 Wi-Fi 的客人共用一個 IP；防猜碼靠 `_pickup_fail_log` 的錯誤計數
 - **不得**直接 `manager.broadcast` 新照片 — 一律經 `photo_library` 的 `receive()`、`save_and_publish()` 或 `publish()`，否則後台會重複計數；日誌不得寫出取件碼
