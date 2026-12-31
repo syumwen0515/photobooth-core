@@ -50,8 +50,12 @@ def test_session_run_measures_whole_sessions_and_mixed_requests(tmp_path):
     (result,) = json.loads(output.read_text(encoding="utf-8"))["結果"]
     assert {name: values["樣本"] for name, values in result["毫秒"].items()} == {
         "移動照片到場次（每次最多 500 張）": 1, "整場延長": 2, "整場縮短": 2, "單筆延長": 3, "過期整理": 1, "過期後整場重新開放": 1,
-        "新照片發布": 3, "取件判斷": 5, "場次切換": 2, "整場停用": 1}
-    requests = {"取件原圖", "取件縮圖", "LINE 查詢", "照片發布", "事件迴圈的延遲", "等待授權的鎖", "拿著授權的鎖"}
-    assert set(result["混合負載（毫秒）"]["沒有整場操作"]) == requests
-    assert set(result["混合負載（毫秒）"]["連續整場操作"]) == requests | {"整場延長與縮短"}
+        "新照片發布": 3, "取件判斷": 5, "場次切換": 2, "整場停用": 1, "整場停用（啟動後第一次）": 1}
+    requests = {"取件原圖", "取件縮圖", "LINE 查詢", "照片發布", "事件迴圈的延遲", "等待授權的鎖", "拿著授權的鎖", "照片發布等待授權的鎖"}
+    mixed = {title: set(rows) for title, rows in result["混合負載（毫秒）"].items()}
+    assert mixed.pop("沒有整場操作") == requests
+    assert set(mixed) == {"整場延長與縮短", "整場停用", "大量照片同時過期", "場次切換"}
+    for title, rows in mixed.items():
+        assert requests | {title} <= rows and not [name for name in rows if "拒絕" in name and "同場次的" not in name]
+    assert {"歷史紀錄處理與寫入", "授權檔寫入", "確認紀錄寫入", "舊版副本更新", "其中：磁碟同步"} < set(result["整場停用的步驟（毫秒）"]["之後"])
     assert not list(temp.iterdir())

@@ -409,7 +409,10 @@ async def _mixed(args: argparse.Namespace, app: Any, lock: TimedLock, content: b
                 await loop.run_in_executor(None, operate)
                 operations.append((time.perf_counter() - start) * 1000)
                 await asyncio.sleep(0.1)
+                start = time.perf_counter()
                 await loop.run_in_executor(None, restore)
+                if title == "整場停用":  # 只有量測才有的工作，也會占用鎖：照片發布因此比實際慢，列出來才看得出多少
+                    samples.setdefault("量測用的恢復", []).append((time.perf_counter() - start) * 1000)
             await asyncio.sleep(0.1)
         done.set()
         await asyncio.gather(*jobs)
