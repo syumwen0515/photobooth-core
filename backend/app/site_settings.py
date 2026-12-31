@@ -1,11 +1,12 @@
 """網站內容的設定讀寫：公開相簿、公告、自拍活動、首頁文字與自訂字型。"""
 
 import logging
+import re
 from pathlib import Path
 from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Set
 from urllib.parse import urlsplit
 
-import bleach
+import nh3
 from markdown_it import MarkdownIt
 
 from app import config
@@ -115,13 +116,6 @@ def forget_gallery_hidden(filenames: Iterable[str]) -> None:
 
 announcement_config_cache: Optional[Dict[str, Any]] = None
 _announcement_markdown = MarkdownIt("default", {"html": True}).enable(["table", "strikethrough"])
-_ANNOUNCEMENT_HTML_TAGS = {
-    "a", "blockquote", "br", "code", "del", "em", "h1", "h2", "h3", "h4",
-    "h5", "h6", "hr", "img", "li", "ol", "p", "pre", "s", "strong",
-    "table", "tbody", "td", "th", "thead", "tr", "ul",
-}
-
-
 def _valid_announcement(data: Any) -> bool:
     if not isinstance(data, dict):
         return False
@@ -154,34 +148,61 @@ def save_announcement_config(data: Dict[str, Any]) -> None:
     announcement_config_cache = dict(data)
 
 
-def _announcement_allowed_attribute(tag: str, name: str, value: str) -> bool:
-    if tag == "a":
-        return name in {"href", "title"}
+_URL_SCHEMES = frozenset({"http", "https", "mailto"})
+_URL_IGNORED = re.compile(r"[^\x21-\x7e]|`")  # 空白、控制字元、零寬字元與其他非 ASCII 字元，比對前先拿掉
+_URL_SCHEME = re.compile(r"([a-z][a-z0-9+.\-]*):", re.IGNORECASE)
+
+
+def _announcement_url_allowed(tag: str, value: str) -> bool:
+    """網址的額外檢查，不只依賴 nh3：連結只能是允許的種類或站內位置，圖片只能是站內路徑。"""
+    try:
+        parsed = urlsplit(value)
+    except ValueError:
+        return False
     if tag == "img":
-        if name in {"alt", "title"}:
-            return True
-        if name == "src":
-            parsed = urlsplit(value)
-            return (
-                value.startswith("/")
-                and not value.startswith("//")
-                and "\\" not in value
-                and not parsed.scheme
-                and not parsed.netloc
-            )
-    return False
+        return (
+            value.startswith("/")
+            and not value.startswith("//")
+            and "\\" not in value
+            and not parsed.scheme
+            and not parsed.netloc
+        )
+    scheme = _URL_SCHEME.match(_URL_IGNORED.sub("", value))
+    return scheme is None or scheme[1].lower() in _URL_SCHEMES
+
+
+def _announcement_attribute(tag: str, name: str, value: str) -> Optional[str]:
+    """nh3 對每個屬性呼叫；回傳 None 就移除。"""
+    return value if name not in {"href", "src"} or _announcement_url_allowed(tag, value) else None
+
+
+# 每個參數都明確寫出，不依賴 nh3 的預設值：預設會替連結加上 rel、允許所有標籤的 lang 與 title。
+# 放寬任何一項都要先審查，tests/test_html_cleaning.py 會核對。
+_ANNOUNCEMENT_POLICY: Dict[str, Any] = {
+    "tags": {
+        "a", "blockquote", "br", "code", "del", "em", "h1", "h2", "h3", "h4",
+        "h5", "h6", "hr", "img", "li", "ol", "p", "pre", "s", "strong",
+        "table", "tbody", "td", "th", "thead", "tr", "ul",
+    },
+    "clean_content_tags": {"script", "style"},  # 連同裡面的文字一起移除
+    "attributes": {"*": set(), "a": {"href", "title"}, "img": {"src", "alt", "title"}},
+    "attribute_filter": _announcement_attribute,
+    "strip_comments": True,
+    "link_rel": None,
+    "generic_attribute_prefixes": set(),
+    "tag_attribute_values": {},
+    "set_tag_attribute_values": {},
+    "url_schemes": set(_URL_SCHEMES),
+    "allowed_classes": {},
+    "filter_style_properties": set(),
+    "url_relative": "pass_through",
+    "id_prefix": None,
+}
+_announcement_cleaner = nh3.Cleaner(**_ANNOUNCEMENT_POLICY)
 
 
 def render_announcement_markdown(content: str) -> str:
-    rendered = _announcement_markdown.render(content)
-    return bleach.clean(
-        rendered,
-        tags=_ANNOUNCEMENT_HTML_TAGS,
-        attributes=_announcement_allowed_attribute,
-        protocols={"http", "https", "mailto"},
-        strip=True,
-        strip_comments=True,
-    )
+    return _announcement_cleaner.clean(_announcement_markdown.render(content))
 
 
 # ── 自拍活動設定與模板中繼資料（write-through 記憶體快取）────

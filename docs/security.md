@@ -21,7 +21,7 @@
 | API 文件頁 | 不提供（`/api/docs`、`/api/redoc`、`/api/openapi.json` 都不存在） |
 | 路徑驗證 | 所有檔案操作透過 `validate_filename_safety` + `Path.resolve().relative_to()` 雙重防護 |
 | XSS 防護 | 前端照片卡片 filename 以 HTML escape + `data-*` 屬性 + 事件委派處理；**全頁面所有事件綁定改用 `addEventListener`（已移除所有 `onclick=`、`onchange=` 等 attribute 形式 inline handler）**；CSP Level 3 `script-src 'nonce-*'` 封鎖所有 attribute handler，動態生成元素改用 `data-uid` + delegation |
-| 公告 Markdown 安全 | 公告以 CommonMark 與表格擴充語法渲染，公開 API 僅回傳經 HTML tag／attribute／protocol allowlist 清理的結果；原始 HTML 亦會通過清理，管理端寫入 API 限制 800 字並受 Session、CSRF 與 Origin 保護 |
+| 公告 Markdown 安全 | 公告以 CommonMark 與表格擴充語法渲染，公開 API 僅回傳經 HTML tag／attribute／protocol allowlist 清理的結果（nh3，規則全部明確寫在 `site_settings._ANNOUNCEMENT_POLICY`）；連結只留 `http`、`https`、`mailto` 與站內位置，圖片只留站內路徑，不允許 `tel:`，純文字的網址與電子郵件不會自動變成連結；原始 HTML 亦會通過清理，管理端寫入 API 限制 800 字並受 Session、CSRF 與 Origin 保護 |
 | 密碼輸入遮罩 | 改密碼透過頁內 Modal（`type="password"` 欄位）完成，不使用原生 `prompt()`（明碼顯示）|
 | 安全標頭 | `X-Content-Type-Options`、`X-Frame-Options: DENY`、`Referrer-Policy`、`Permissions-Policy`（僅 `/app` 設 `camera=(self)`，其他路徑為 `camera=()`）；HTTPS 環境下另加 `Strict-Transport-Security`（預設只套用目前的網域，`HSTS_INCLUDE_SUBDOMAINS=true` 才包含子網域） |
 | 防爬蟲 | `/robots.txt` 全站 `Disallow: /`；所有回應帶 `X-Robots-Tag: noindex, nofollow, noarchive, noimageindex`，每個 HTML 頁也有同內容的 `<meta name="robots">`。不影響 LINE 等聊天軟體的連結預覽。ngrok 使用者可再套用後台「擋掉搜尋引擎與 AI 爬蟲」範本，在邊緣直接擋下 |
@@ -33,7 +33,7 @@
 | 上傳內容檢查 | 圖片只用指定格式的解碼器開檔（自拍與底圖：JPEG／PNG／WebP；後台照片：JPEG／PNG／WebP；模板：PNG），並在解碼前檢查像素數；字型核對檔頭 |
 | 前端原始碼 | 送出的頁面會移除註解並把 JS 變數與函式改成短名稱，任何啟動方式都自動生效。只能增加閱讀難度：介面文字與 API 路徑仍看得到，GitHub 專案若為公開也能直接看到原始碼 |
 | 錯誤訊息 | 後台的錯誤訊息不含伺服器路徑，完整內容只寫進系統日誌 |
-| 套件漏洞檢查 | GitHub 在每個 PR 與主要分支更新時，比對 Python 鎖檔與 `templates/vendor/` 的 JS（`backend/tools/audit_dependencies.py`）；每週排程只檢查預設分支。暫時放行的漏洞登記在 `LIMITED_EXCEPTIONS`，最長 30 天，到期後檢查會失敗；有例外不等於沒有漏洞 |
+| 套件漏洞檢查 | GitHub 在每個 PR 與主要分支更新時，比對 Python 鎖檔與 `templates/vendor/` 的 JS（`backend/tools/audit_dependencies.py`）；nh3 內含的 Rust 套件由另一項檢查比對 RustSec 公告（`--rust`），受影響就失敗。每週排程只檢查預設分支。暫時放行的漏洞登記在 `LIMITED_EXCEPTIONS`（Python）與 `RUST_EXCEPTIONS`（nh3 內含的 Rust 套件，目前 2 筆，只限開發與整合期間），最長 30 天，到期後檢查會失敗；有例外不等於沒有漏洞 |
 | LINE Webhook | 驗證 `X-Line-Signature`（HMAC-SHA256）|
 | 公開照片存取 | **Gallery**：公開內容僅有 480px 浮水印縮圖；Canvas 與右鍵/拖曳攔截只能降低一般另存便利，不能阻止使用者擷取瀏覽器已取得的資料。原圖需有效取件碼或管理員 session。**取件頁面**：先顯示縮圖，原圖載入後取代，可長按或按右鍵儲存；下載按鈕優先使用 Web Share API（iOS 15+ / Android 86+），不支援時以 blob URL 下載 |
 | 取件的瀏覽器快取 | `/download/{code}` 與 `/api/photo/{code}`（含 404、429 等錯誤）一律 `Cache-Control: private, no-store, max-age=0`，取件頁、原圖與取件縮圖 `/api/photo/{code}/thumb` 都不留在瀏覽器或中間代理的快取，每次送出前重新檢查取件授權。2026-12-29 以前的版本讓取件縮圖在瀏覽器保存最多一天，更新前已經保存的要等它自己過期。公開相簿與後台的縮圖是另外的端點，仍然可以快取 |

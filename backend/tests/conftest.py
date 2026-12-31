@@ -113,3 +113,10 @@ def _pickup_records(_mfa_state, monkeypatch):
     monkeypatch.setattr(pickup_access, "locate", with_grant)
     yield
     remove_files()
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_sessionfinish(session, exitstatus):
+    """RISK-19：全部通過卻回傳 1 時，紀錄要看得出 pytest 自己的結論。"""
+    if exitstatus:
+        print(f"\npytest session: exit status {int(exitstatus)}, {session.testsfailed} failed of {session.testscollected}", flush=True)

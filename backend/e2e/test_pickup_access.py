@@ -105,10 +105,12 @@ def test_admin_confirms_the_first_upgrade_once(browser, host):
     confirm = card.get_by_role("button", name="確認是第一次升級")
     expect(confirm).to_have_count(1)
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    # 先離開後台頁面：開著的頁面在重新啟動後、重新登入前更新資料會收到 401，自己跳到登入頁，和這裡的載入互相打斷
+    page.goto("about:blank")
     _restart(host)  # 重新啟動之後仍在等待
     api_log_in(page.request, host.url)
     assert _status(page)["upgrade"]["count"] == len(codes) + 1
-    page.reload(wait_until="domcontentloaded")
+    page.goto("/admin#photos", wait_until="domcontentloaded")
     confirm.click()
     confirm_again(page)
     expect(card).to_be_hidden()

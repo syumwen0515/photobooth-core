@@ -291,12 +291,17 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 
 | 日期 | 決策 | 原因 |
 |------|------|------|
+| 2026-12-30 | 公告的 HTML 清理改用 nh3，移除 bleach 與 webencodings。規則集中在 `site_settings._ANNOUNCEMENT_POLICY`，nh3 的**每個參數都明確寫出**；保留自己的網址檢查，不允許 `tel:`。nh3 只能用在公告，其他用法由 `tests/test_html_cleaning.py` 與 `tools/package_uses.py` 擋下 | 專案擁有者核准（RISK-22）。nh3 的預設會替連結加上 `rel`、允許所有標籤的 `lang` 與 `title`，而且可能隨版本改變；它也會把 `javascript` 夾零寬字元當成站內位置保留，所以不能只靠它檢查網址 |
+| 2026-12-30 | nh3 內含的 Rust 套件另外檢查：`tools/audit_dependencies.py --rust` 讀安裝檔附的元件清單，比對 RustSec 公告，受影響就失敗，不自行判斷「用不到所以沒關係」 | pip-audit 只看 Python 套件，看不到編譯進去的 ammonia。要放行只能由專案擁有者核准，登記在 `RUST_EXCEPTIONS` |
+| 2026-12-30 | nh3 0.3.8 內含的 ammonia 4.2.5（RUSTSEC-2026-0716）與 url 2.5.8（RUSTSEC-2026-0592）登記為限時例外 `RUST_EXCEPTIONS`，2027-01-29 21:45:33 UTC 到期。套件、Rust 版本、公告全文、安裝檔與元件清單、平台、nh3 用法、公告清理規則都要和核准時相同；PyPI 出新版 nh3，或出現其他公告時，兩筆一起失效 | 專案擁有者核准，只限開發、測試與 hardening 整合，不包含正式部署，不得自行展延。上游的 Rust 套件已有修正，但沒有可安裝的 nh3 修正版。**清理規則或公告改變而檢查失敗時，要重新評估並取得核准，不可以只更新雜湊** |
+| 2026-12-30 | Windows 服務的套件由 `deploy/upgrade-service.ps1` 更新，`start-service.ps1` 只以 `tools/check_environment.py` 核對，不符合就不啟動 | 正式服務啟動時不可以依賴網路；以前沒有移除舊套件的保障。CI 的 `windows-service-upgrade` 以 SYSTEM 執行服務，涵蓋舊環境、失敗與離線啟動 |
+| 2026-12-30 | 從鎖檔拿掉的套件要加進 `tools/remove_retired_packages.py` 的 `RETIRED`；`start.sh`、`start.bat`、`first_run_setup.bat` 會執行（前兩個每次啟動都檢查），手動部署時照部署指南執行 | `pip install` 不會移除鎖檔裡已經沒有的套件，原地升級的主機會一直留著停止維護的版本。只移除列出的，不動主機上其他自行安裝的套件。安裝標記存的是裝好的鎖檔內容，不比檔案時間：保留舊時間的部署方式會跳過安裝，移除舊套件後就缺少新套件而無法啟動 |
 | 2026-12-29 | 取件縮圖改為 `no-store`，由 `private_no_store` 統一加上；取代 2026-12-26「取件縮圖維持 `THUMB_CACHE_CONTROL`」。公開相簿與後台縮圖不變 | 使用者核定的 PR 2 政策。有了停用之後，瀏覽器保存的縮圖會讓停用看起來沒有生效 |
 | 2026-12-29 | 停用沒有保存成功時，API 回 `500` 與說明，不回成功；記憶體維持停用，重送同一個要求會再試著保存。補發沒有保存成功時，原本的取件碼也已經停用，不恢復 | 使用者核定：不可在無法確認保存結果時顯示成功，也不可留下沒有核准的有效取件碼 |
 | 2026-12-29 | 停用與補發都帶著畫面上看到的 `pickup_version`；補發的要求重送時回傳已經補發的碼（`Reissue.done`，由 `replaces` 與版本判斷，不另存要求編號），不必再驗證；停用的要求重送時結果相同，但不再改變公開相簿，批次中只有一部分已停用時整批拒絕 | 瀏覽器沒有收到回應而重送時，再產生一個碼會讓剛交給客人的碼失效 |
 | 2026-12-29 | 歷史取件碼紀錄寫不進去時，停用的指紋和授權一起保存在 `to_record`，之後補記；還原時備份裡同一筆授權已停用就維持停用，不看版本大小 | PR 2 的 Codex 第 1 輪審查。只留在記憶體時，重新啟動後還原舊備份會忘記它停用過 |
-| 2026-12-30 | bleach 只能用 `bleach.clean()`，新的用法由 `tests/test_html_cleaning.py` 與 `tools/bleach_uses.py`（讀語法樹）擋下 | bleach 2026-06-05 起停止維護，不會再有安全修正；GHSA-g75f-g53v-794x 影響 `linkify(parse_email=True)`，本專案沒有使用 |
-| 2026-12-30 | `tools/audit_dependencies.py` 可登記有期限的漏洞例外 `LIMITED_EXCEPTIONS`：公告、套件、版本、使用方式都相同才算，最長 30 天，無法確認就擋下。目前只有 bleach 6.4.0 的 GHSA-g75f-g53v-794x，2027-01-29 05:22:59 UTC 到期。不得自行展延或新增 | 專案擁有者核准，只限開發與 hardening 整合期間，不代表核准正式部署。bleach 的替換是獨立的依賴維護工作，PR 77 合併後優先處理，要先完成評估並核准 |
+| 2026-12-30 | （已由改用 nh3 取代）bleach 只能用 `bleach.clean()`，新的用法由 `tests/test_html_cleaning.py` 與 `tools/bleach_uses.py`（讀語法樹）擋下 | bleach 2026-06-05 起停止維護，不會再有安全修正；GHSA-g75f-g53v-794x 影響 `linkify(parse_email=True)`，本專案沒有使用 |
+| 2026-12-30 | `tools/audit_dependencies.py` 可登記有期限的漏洞例外 `LIMITED_EXCEPTIONS`：公告、套件、版本、使用方式都相同才算，最長 30 天，無法確認就擋下。只管 Python 套件，目前是空的：bleach 6.4.0 的 GHSA-g75f-g53v-794x 已在改用 nh3 時移除。不得自行展延或新增 | 專案擁有者核准，只限開發與 hardening 整合期間，不代表核准正式部署。例外不代表核准正式部署 |
 | 2026-12-30 | 還原時公開相簿採「合併目前與備份的隱藏名單，無法確認的照片先隱藏」（`gallery_restore.py`）；沒有採用「還原後整個關閉相簿」 | PR 77 獨立審查 P1-02。以前隱藏名單以備份為準，備份之後下架的照片會重新公開。整個關閉仍會在重新開啟時一次公開所有照片，看不出哪些曾經隱藏 |
 | 2026-12-30 | 屬於別份歷史紀錄的永久停用，連同原本的金鑰存進歷史紀錄（`Ledger.others`；寫入之前在 `Data.other_records`） | PR 77 獨立審查 P1-01。指紋離開它的金鑰就認不出來，還原到已有歷史紀錄的主機時原本會遺失 |
 | 2026-12-29 | `to_record` 連同它所屬的歷史紀錄金鑰（`record_key`）一起保存；歷史紀錄遺失時用這把金鑰重建，和現有的歷史紀錄不同時暫停取件，不當成已經補記 | PR 2 的 Codex 第 3 輪審查。指紋離開產生它的金鑰就認不出來，重新產生金鑰等於忘記停用過哪些碼 |
@@ -388,7 +393,7 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 | 2026-12-24 | 送出頁面前壓縮並混淆（`page_minify.py`，套件 tdewolff-minify）：移除註解與縮排，JS 變數與函式改成短名稱。預設啟用，不看 `PRODUCTION_MODE`；`RELOAD_ADMIN_HTML=true` 時送出原始碼 | 使用者要求 F12 不要直接看到完整原始碼。伺服器在第一次讀取頁面時處理，任何啟動方式都生效，不需要建置步驟。不用字串加密或打亂流程：會變慢、更難除錯，也擋不住有心人。壓縮失敗時記 WARNING 並送出原內容，頁面不會因此打不開 |
 | 2026-12-22 | 新增瀏覽器測試 `backend/e2e/`（Playwright，CI 的 `browser` 工作），外部網站一律不回應 | 使用者選定。後端測試不會操作畫面，前端壞掉時抓不到 |
 | 2026-12-22 | 所有頁面的 Google Fonts 改由 `partials/web_font.html` 以腳本加入 | 瀏覽器測試發現：字型站沒有回應時，`/`、`/app`、`/pickup`、照片頁會停在空白 |
-| 2026-12-22 | CI 以 `tools/audit_dependencies.py` 檢查 Python 鎖檔與本地 JS 的已知漏洞；axios 由 1.16.1 升到 1.22.0 | 使用者選定。首次執行就查出 axios 1.16.1 有 21 則公告。沒有修正版且不影響本服務的漏洞列在 `ACCEPTED_UNTIL_FIXED`，出現修正版後會重新失敗 |
+| 2026-12-22 | CI 以 `tools/audit_dependencies.py` 檢查 Python 鎖檔與本地 JS 的已知漏洞；axios 由 1.16.1 升到 1.22.0 | 使用者選定。首次執行就查出 axios 1.16.1 有 21 則公告。沒有修正版且不影響本服務的漏洞列在 `ACCEPTED_UNTIL_FIXED`（只適用登記的套件），出現修正版後會重新失敗 |
 | 2026-12-22 | 終端機／journald 的輸出也經過 `Redactor`；LINE 日誌不寫使用者 ID 與取件網址 | 使用者選定。uvicorn 存取紀錄含完整取件網址，看得到 journald 的人就能開啟照片 |
 | 2026-12-22 | 圖片以 `formats=` 限定解碼器；底圖與後台照片加上像素上限；字型核對檔頭 | 使用者選定。Pillow 預設會嘗試所有格式，少用的解碼器只增加攻擊面 |
 | 2026-12-22 | `is_direct_local_request()` 也要求網址主機為 loopback 名稱；`CORS_ORIGINS` 環境變數啟動時驗證並拒絕 `*` | 使用者選定。代理漏加轉送標頭時，外部訪客會被當成本機而繞過 IP 白名單；`*` 搭配 cookie 會讓任何網站讀取後台資料 |

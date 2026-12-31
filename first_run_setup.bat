@@ -63,7 +63,15 @@ if %errorlevel% neq 0 (
     pause
     exit /b 1
 )
-echo installed>python\.requirements-installed
+python\python.exe backend\tools\remove_retired_packages.py
+if errorlevel 1 (
+    echo [ERROR] An old package could not be removed. The reason and what to do are shown above.
+    echo Then run this file again.
+    echo Photos and settings were not changed.
+    pause
+    exit /b 1
+)
+copy /y backend\requirements.lock.txt python\.requirements-installed >nul
 echo   Done.
 
 echo.

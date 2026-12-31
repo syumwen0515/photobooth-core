@@ -25,3 +25,16 @@ jobs:
       - name: Check locked packages and vendored scripts
         working-directory: backend
         run: python tools/audit_dependencies.py
+
+  rust-advisories:
+    # nh3 裡面編譯進去的 Rust 套件，pip-audit 看不到，所以分開檢查
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check the Rust packages inside nh3
+        working-directory: backend
+        run: python tools/audit_dependencies.py --rust
