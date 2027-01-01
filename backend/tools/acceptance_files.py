@@ -4,12 +4,11 @@
 Windows 開啟資料夾時不允許別人改名或刪除它，它和所有上層資料夾在這段期間都不能被調換。
 """
 
-import contextlib
 import os
-import shutil
 import stat
+import sys
 from pathlib import Path
-from typing import Any, BinaryIO, Callable, Iterator, List, Optional, Tuple
+from typing import Any, BinaryIO, Callable, List, Optional, Tuple
 
 WINDOWS = os.name == "nt"
 _FLAGS = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
@@ -41,6 +40,17 @@ def identity(info: os.stat_result) -> Identity:
 def redirects(info: os.stat_result) -> bool:
     """符號連結、Windows 的目錄連接點、掛載點，以及雲端同步的替代檔。"""
     return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & _REPARSE)
+
+
+def _mount(fd: int) -> Any:
+    """這個資料夾屬於哪一個掛載。只比 st_dev 看不出同一個磁碟裡的 bind mount，所以 Linux 讀取掛載的編號；讀不到時拋出 NotSameError。"""
+    if not sys.platform.startswith("linux"):
+        return os.fstat(fd).st_dev
+    try:
+        with open(f"/proc/self/fdinfo/{fd}", encoding="ascii") as file:
+            return next(int(line.split()[1]) for line in file if line.startswith("mnt_id:"))
+    except (OSError, ValueError, StopIteration) as error:
+        raise NotSameError("無法確認資料夾是不是掛載點") from error
 
 
 class Held:
@@ -99,6 +109,21 @@ class Held:
         where, options = self._where(name)
         return os.stat(where, follow_symlinks=False, **options)
 
+    def put(self, name: str, content: bytes) -> None:
+        """整份寫入：沒有時建立，已經有時只覆寫原本的一般檔案，不跟隨連結。"""
+        try:
+            file = self.create(name)
+        except FileExistsError:
+            file = self.open(name, write=True)
+        with file:
+            file.truncate(0)
+            file.write(content)
+
+    def make_folder(self, name: str) -> None:
+        """建立只有目前帳號能使用的新資料夾；已經存在時拋出 FileExistsError。"""
+        where, options = self._where(name)
+        os.mkdir(where, 0o700, **options)
+
     def exists(self, name: str) -> bool:
         try:
             self.info(name)
@@ -133,14 +158,25 @@ class Held:
             os.close(fd)
             raise
 
-    def rename_new(self, old: str, new: str) -> None:
-        """改名；新名稱已經存在時拋出 FileExistsError，不覆寫。"""
+    def created(self, name: str, file: BinaryIO) -> Identity:
+        """剛由 create() 建立的檔案的識別資料：取自開啟的檔案，再確認名稱仍然指向它。"""
+        found = identity(os.fstat(file.fileno()))
+        if identity(self.info(name)) != found:
+            raise NotSameError("剛建立的檔案被調換")
+        return found
+
+    def rename_new(self, old: str, new: str, same: Identity) -> None:
+        """改名；只改 same 指定的那一個檔案，新名稱已經存在時拋出 FileExistsError，不覆寫。"""
+        if identity(self.info(old)) != same:
+            raise NotSameError("要改名的檔案已經不是原本的那一個")
         (source, options), (target, _options) = self._where(old), self._where(new)
         if WINDOWS:
             os.rename(source, target)
         else:
             os.link(source, target, src_dir_fd=self.fd, dst_dir_fd=self.fd, follow_symlinks=False)
             os.unlink(source, **options)
+        if identity(self.info(new)) != same:
+            raise NotSameError("改名途中檔案被調換")
 
     def unlink(self, name: str) -> None:
         where, options = self._where(name)
@@ -171,11 +207,14 @@ class Held:
                 errors.append(type(error).__name__)
         return errors
 
+    def require_same_mount(self, child: "Held") -> None:
+        if not WINDOWS and _mount(child.fd) != _mount(self.fd):
+            raise NotSameError("裡面有掛載點，沒有進去刪除")
+
     def _remove_tree(self, name: str) -> None:
-        if not WINDOWS:
-            shutil.rmtree(name, dir_fd=self.fd)  # 有 dir_fd 時不受途中調換成連結的影響
-            return
-        with Held(self.path / name) as child:  # shutil.rmtree 在 Windows 只看路徑，所以每一層都先拿住
+        """每一層都先拿住再刪除。掛載點裡面是別處的資料，不能進去；Windows 的掛載點是重新解析點，不會走到這裡。"""
+        with Held(self.path / name, self) as child:
+            self.require_same_mount(child)
             if errors := child.empty():
                 raise NotSameError("、".join(errors))
             same = child.identity
@@ -190,9 +229,3 @@ def write_all(file: BinaryIO, content: bytes, chunk: int, before: Callable[[int]
         file.write(part)
         file.flush()
         after(len(part))
-
-
-@contextlib.contextmanager
-def held_with_parent(folder: Path) -> Iterator[Tuple[Held, Held]]:
-    with Held(folder.parent) as parent, Held(folder, parent) as child:
-        yield parent, child

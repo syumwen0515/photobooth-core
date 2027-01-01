@@ -5,6 +5,7 @@
 """
 
 import json
+import re
 from pathlib import Path
 from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
@@ -42,6 +43,8 @@ def read(path: Optional[Path] = None) -> Dict[str, Any]:
     data = json.loads((path or DEFAULT).read_text(encoding="utf-8"))
     try:
         for name, load in data["workloads"].items():
+            if not re.fullmatch(r"[a-z]{1,20}", name) or not _plain(load["title"]):  # 名稱會寫進報告
+                raise ValueError("負載的名稱只能用小寫英文字母，標題不能有像取件碼的文字")
             if load["class"] not in ("A", "B") or not isinstance(load["title"], str) or not set(load["operations"]) <= set(OPERATIONS) \
                     or type(load["revoked_pickups"]) is not bool or bool(load["operations"]) != (load["operation_seconds"] > 0):
                 raise ValueError(f"負載 {name} 的內容不正確")
@@ -49,8 +52,8 @@ def read(path: Optional[Path] = None) -> Dict[str, Any]:
                 if type(load[field]) not in (int, float) or not least <= load[field] <= 86400:
                     raise ValueError(f"負載 {name} 的 {field} 必須是 {least} 以上的數字")
         for name, guests in data["guests"].items():
-            if name[:1] not in "AB" or type(guests) is not int or not 1 <= guests <= 200:
-                raise ValueError(f"同時取件人數 {name} 不正確")
+            if not re.fullmatch(r"[AB][1-9][0-9]?", name) or type(guests) is not int or not 1 <= guests <= 200:
+                raise ValueError("同時取件人數的名稱是 A 或 B 加上數字，人數是 1 到 200")
         if min(data["timeout_seconds"], data["sample_seconds"]) <= 0 or type(data["history"]) is not int or data["history"] < 0:
             raise ValueError("逾時、取樣間隔或歷史筆數不正確")
         for pair in data["scales"]:
@@ -64,10 +67,15 @@ def read(path: Optional[Path] = None) -> Dict[str, Any]:
     return data
 
 
+def _plain(title: Any) -> bool:
+    """標題會寫進報告：不能太長，也不能有連續 6 個以上的英文字母或數字（可能是取件碼或檔名）。"""
+    return isinstance(title, str) and 1 <= len(title) <= 40 and re.search(r"[A-Za-z0-9]{6,}", title) is None
+
+
 def scenario(data: Dict[str, Any], name: str) -> Scenario:
     workload, _, step = name.partition("-")
     if workload not in data["workloads"] or step not in data["guests"]:
-        raise ValueError(f"沒有這個情境：{name}")
+        raise ValueError("負載設定裡沒有這個情境")
     load = data["workloads"][workload]
     kind = "B" if "B" in (load["class"], step[0]) else "A"
     return Scenario(name, kind, data["guests"][step], load, data["timeout_seconds"], data["sample_seconds"])

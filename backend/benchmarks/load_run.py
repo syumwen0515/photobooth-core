@@ -17,6 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Set
 
+import acceptance
 import acceptance_host
 import bench_pickup
 import load_plan
@@ -32,6 +33,9 @@ class Refused(Exception):
     """已停用或已過期的取件被拒絕：預期的結果。"""
 
 
+STOPPING = (SafetyFailure, acceptance.UnsafePathError, bench_pickup.Stopped)  # 不是一次操作的錯誤：整個量測要停止
+
+
 class Counter:
     """每一種操作的時間與結果。"""
 
@@ -45,28 +49,55 @@ class Counter:
         if result in (OK, LATE):  # 拒絕不必讀照片，混在一起會讓數字變好看
             self.samples.setdefault(kind, []).append(spent)
 
+    def wrong(self, kind: str, error: BaseException, spent: float) -> None:
+        self.kinds.add(type(error).__name__)
+        self.add(kind, ERROR, spent)
+
     async def run(self, kind: str, job: Awaitable[Any], *, cancel: bool = True) -> None:
-        """cancel=False：逾時後仍然等它做完，之後的步驟才不會和它交錯。"""
+        """cancel=False：逾時或量測結束時仍然等它做完，之後的步驟才不會和它交錯，它的錯誤與安全性失敗也不會不見。"""
         start = time.perf_counter()
         task = asyncio.ensure_future(job)
-        done, _pending = await asyncio.wait({task}, timeout=self.timeout)
+        ending: Optional[BaseException] = None
+        try:
+            done, _pending = await asyncio.wait({task}, timeout=self.timeout)
+        except asyncio.CancelledError as error:
+            done, ending = set(), error
         spent = (time.perf_counter() - start) * 1000
         result = OK if done else LATE
         if not done and cancel:
             task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            if not task.cancelled():
-                raise
-        except Refused:
+        ending = await settle(task) or ending
+        error = None if task.cancelled() else task.exception()
+        if isinstance(error, STOPPING):
+            raise error
+        if ending:
+            if error and not cancel and not isinstance(error, Refused):  # 量測結束而中斷的請求不算錯誤；等它做完的才算
+                self.wrong(kind, error, spent)
+            raise ending
+        if isinstance(error, Refused):
             result = REFUSED if done else LATE
-        except (SafetyFailure, bench_pickup.Stopped):
-            raise
-        except Exception as error:
+        elif error and done:
+            self.wrong(kind, error, spent)
+            return
+        elif error:
             self.kinds.add(type(error).__name__)
-            result = ERROR if done else LATE
         self.add(kind, result, spent)
+
+
+async def settle(task: "asyncio.Future[Any]") -> Optional[BaseException]:
+    """等它真的結束。等待期間自己被取消時記下來，由呼叫的人在處理完結果之後再拋出。"""
+    ending = None
+    while not task.done():
+        try:
+            await asyncio.wait({task})
+        except asyncio.CancelledError as error:
+            ending = error
+    return ending
+
+
+def _digest(path: Path) -> str:
+    with open(path, "rb") as file:
+        return hashlib.file_digest(file, "sha256").hexdigest()
 
 
 def measure(args: argparse.Namespace, samples: Dict[str, List[float]]) -> Dict[str, Any]:
@@ -77,6 +108,8 @@ def measure(args: argparse.Namespace, samples: Dict[str, List[float]]) -> Dict[s
     run = Load(args, samples, scale, case)
     try:
         asyncio.run(run.execute(args.load_seconds or case.load["seconds"]))
+    except acceptance.UnsafePathError:
+        raise
     except BaseException as error:
         if not isinstance(error, (SafetyFailure, bench_pickup.Stopped, Exception)):
             raise
@@ -95,6 +128,7 @@ class Load:
         self.case, self.scale, self.load = case, scale, case.load
         self.counter = Counter(samples, case.timeout)
         self.numbers = itertools.count()
+        self.owners: Dict[str, str] = {}     # 任何時候都要能取件的取件碼 → 檔名
         self.published: Dict[str, str] = {}  # 已經發布的檔名 → 內容的雜湊
         self.resources: List[Dict[str, Any]] = []
         self.ended = 0          # 奇數代表 same 目前已經停用或過期；每次改變都加一
@@ -106,8 +140,7 @@ class Load:
 
     def _prepare(self, args: argparse.Namespace) -> None:
         from app import config
-        bench_pickup.isolated_root(args, config)
-        config.create_storage_dirs()
+        bench_pickup.prepare_ground(args, config)
         from app import main
         from app import intake_gate, line_bot, master_key, photo_library, pickup_access, pickup_codes, pickup_records, pickup_sessions
         self.config, self.app, self.gate, self.library = config, main.app, intake_gate, photo_library
@@ -118,9 +151,8 @@ class Load:
         self.content = picture(args.photo_mb)
         mine = names[-self.scale.session:]  # 最後到達的屬於目前場次
         for index, name in enumerate(names):
-            bench_pickup.require_space(len(self.content) if name in mine[:SAME_PHOTOS] else 0)
-            (config.INCOMING_DIR / name).write_bytes(self._unique(index) if name in mine[:SAME_PHOTOS] else b"x")
-        config.PHOTO_CODES_FILE.write_text(json.dumps({name: code_of(index) for index, name in enumerate(names)}), encoding="utf-8")
+            bench_pickup.put_photo(name, self._unique(index) if name in mine[:SAME_PHOTOS] else b"x")
+        bench_pickup.put_codes(config, json.dumps({name: code_of(index) for index, name in enumerate(names)}))
         pickup_access.before_private_dir()
         master_key.prepare()
         pickup_codes.load_photo_codes()
@@ -141,16 +173,18 @@ class Load:
         self.pool: Dict[str, int] = {}
         for index in range(GUEST_PHOTOS):
             name = photo_name(1_850_000_000_000, index)
-            bench_pickup.require_space(len(self.content))
-            (config.INCOMING_DIR / name).write_bytes(self._unique(1000 + index))
-            self.pool[pickup_codes.issue_code(name).code] = self._served(name)
+            bench_pickup.put_photo(name, self._unique(1000 + index))
+            code = pickup_codes.issue_code(name).code
+            self.pool[code], self.owners[code] = self._served(name), name
         if len({*self.pool.values(), *self.same.values()}) != len(self.pool) + len(self.same):
             raise SystemExit("測試照片的大小沒有各不相同，量測沒有意義")
         self.solo = [photo_name(1_860_000_000_000, index) for index in range(GUEST_PHOTOS)]
         for name in self.solo:
-            (config.INCOMING_DIR / name).write_bytes(b"x")
-            pickup_codes.issue_code(name)
-        self.before = {entry.name for entry in os.scandir(config.INCOMING_DIR)}
+            bench_pickup.put_photo(name, b"x")
+            self.owners[pickup_codes.issue_code(name).code] = name
+        self.before = {entry.name: _digest(Path(entry.path)) for entry in os.scandir(config.INCOMING_DIR)}
+        if self.watch:  # 之後每一次授權變更都整份重寫：新舊並存，另外有一份副本
+            self.watch.standing = load_plan.record_bytes(self.scale, 0) // 2
         self.lock = pickup_access._lock = TimedLock()  # type: ignore[assignment]
         line_bot._code_lookup = pickup_access.locate
         self.reported = {name: list(codes) for name, codes in (("客人", self.pool), ("場次", self.same))}
@@ -224,9 +258,12 @@ class Load:
     def _transfer(self, name: str, content: bytes) -> None:
         """相機 FTP：一段一段寫進 incoming。"""
         parts = [content[start:start + FTP_CHUNK] for start in range(0, len(content), FTP_CHUNK)]
-        with open(self.config.INCOMING_DIR / name, "xb") as file:
+        ground = bench_pickup.ground
+        assert ground
+        with bench_pickup.claim_space(len(content)), ground.incoming.create(name) as file:
             for part in parts:
-                bench_pickup.require_space(len(part))
+                if self.watch and self.watch.low:
+                    raise bench_pickup.Stopped
                 file.write(part)
                 time.sleep(self.load["ftp_seconds"] / len(parts))
 
@@ -271,7 +308,9 @@ class Load:
                         task.result()
         finally:
             if running:  # 結束時已經在傳送的照片要做完，才能核對有沒有遺失
-                await asyncio.gather(*running)
+                finished = [error for error in await asyncio.gather(*running, return_exceptions=True) if isinstance(error, Exception)]
+                if finished:
+                    raise next((error for error in finished if isinstance(error, SafetyFailure)), finished[0])
 
     # ── 後台操作 ────────────────────────────────────────────
 
@@ -329,7 +368,14 @@ class Load:
         loop = asyncio.get_running_loop()
 
         async def work(call: Callable[..., Any], *arguments: Any) -> Any:
-            return await loop.run_in_executor(self.outside, call, *arguments)
+            """執行緒裡的工作不能取消：量測結束時等它做完，核對時才不會還有人在改資料。"""
+            bench_pickup.require_space()
+            job = loop.run_in_executor(self.outside, call, *arguments)
+            ending = await settle(job)
+            found = job.result()
+            if ending:
+                raise ending
+            return found
         for turn in itertools.count():
             began = time.monotonic()
             kind = self.load["operations"][turn % len(self.load["operations"])]
@@ -386,27 +432,44 @@ class Load:
             await loop.run_in_executor(None, resources.__exit__)
             self.counter.samples["等待授權的鎖"] = self.lock.waits
             self.counter.samples["拿著授權的鎖"] = self.lock.holds
-        unsafe = [error for error in finished if isinstance(error, SafetyFailure)]
-        for error in unsafe or finished:
-            if isinstance(error, Exception) and not isinstance(error, bench_pickup.Stopped):
+        errors = [error for error in finished if isinstance(error, Exception)]
+        for kinds in (acceptance.UnsafePathError, SafetyFailure):
+            for error in errors:
+                if isinstance(error, kinds):
+                    raise error
+        await loop.run_in_executor(None, self._verify)  # 有其他錯誤時也要核對：遺失或放寬比錯誤更重要
+        for error in errors:
+            if not isinstance(error, bench_pickup.Stopped):
                 raise error
-        await loop.run_in_executor(None, self._verify)
         if (self.watch and self.watch.low) or any(isinstance(error, bench_pickup.Stopped) for error in finished):
             raise bench_pickup.Stopped
 
     def _verify(self) -> None:
-        """一張都不能少，內容也沒有改變；重新從磁碟載入後，客人的照片仍然可以取件。"""
-        incoming = self.config.INCOMING_DIR
-        names = {entry.name for entry in os.scandir(incoming)}
-        if not self.before <= names or not self.published.keys() <= names:
-            raise SafetyFailure("X1")
-        for name, digest in self.published.items():
-            if hashlib.sha256((incoming / name).read_bytes()).hexdigest() != digest:
+        """一張都不能少，內容也沒有改變；重新讀取磁碟上的授權檔，客人的取件碼仍然對應到自己的照片，而且可以取件。"""
+        from app import pickup_clock, pickup_data
+        incoming, photos = self.config.INCOMING_DIR, {**self.before, **self.published}
+        for name, digest in photos.items():
+            try:
+                same = _digest(incoming / name) == digest
+            except FileNotFoundError:
+                same = False
+            if not same:
                 raise SafetyFailure("X1")
-        from app import pickup_data
-        stored = pickup_data.Data.decode(json.loads(self.config.PICKUP_ACCESS_FILE.read_bytes()))
-        if not self.access._unsaved and not (self.published.keys() | self.before) <= stored.by_file.keys():
+        if self.access._unsaved:
+            raise RuntimeError("授權還有沒寫入磁碟的變更，不能核對")
+        raw = self.config.PICKUP_ACCESS_FILE.read_bytes()
+        parsed = json.loads(raw)
+        if not pickup_data.intact(raw, parsed):
+            raise RuntimeError("授權檔和寫入時不同")
+        stored = pickup_data.Data.decode(parsed)
+        if not photos.keys() <= stored.by_file.keys():
             raise SafetyFailure("X1")
+        for code, name in self.owners.items():
+            grant_id = stored.by_code.get(code)
+            if grant_id and stored.photos[stored.grants[grant_id]["photo_id"]]["file"] != name:
+                raise SafetyFailure("X2")
+            if grant_id is None or stored.refusal(grant_id, pickup_clock.read()) is not None:
+                raise RuntimeError("客人的取件碼在磁碟上已經不能使用")
 
     def result(self) -> Dict[str, Any]:
         for kind in sorted(self.counter.kinds):
@@ -415,7 +478,6 @@ class Load:
 
 
 def budget(scale: load_plan.Scale, case: load_plan.Scenario, photo_mb: float, seconds: Optional[float]) -> Any:
-    import acceptance
     spent = seconds or case.load["seconds"]
     files, photos, records = load_plan.space(scale, load_plan.photos_in(case.load, spent) + GUEST_PHOTOS + SAME_PHOTOS, int(photo_mb * BLOCK))
     samples = int(spent * case.guests / max(case.load["think_seconds"], 0.1) * 60 + spent / case.load["line_seconds"] * 20 + spent * 300 + 100_000)

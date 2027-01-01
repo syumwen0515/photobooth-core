@@ -171,8 +171,16 @@ def test_replacement_does_not_allow_the_old_code_unless_the_result_is_listed(cas
     assert "X2" in found(after)
     assert found(after, result="修正版") == set()
     assert found(after, result="另一張照片")
-    after["photos"][mark]["grant"]["code"] = "1" * 24
-    assert found(after) and found(after, result="修正版") and found(after, result="另一張照片") == set()
+    grant = after["photos"][mark]["grant"]
+    grant["code"] = "1" * 24
+    until = {"until": _when(grant["until"])}
+    assert found(after, result="另一張照片", **until)  # 服務會換成新的照片識別碼；只換取件碼不是這個流程
+    grant["photo"], grant["id"] = "2" * 24, "3" * 24
+    assert found(after) and found(after, result="修正版") and found(after, result="另一張照片")  # 沒有寫期限時，應該還在等管理員指定
+    assert found(after, result="另一張照片", **until) == set()
+    assert found(after, result="另一張照片", until=None)
+    grant |= {"state": "held", "usable": False, "until": None, "unknown_limit": True, "session": None}
+    assert found(after, result="另一張照片") == set()
 
 
 @pytest.mark.parametrize("name", [config.PICKUP_LEDGER_FILE_NAME, config.PICKUP_GUARD_FILE_NAME])
@@ -192,13 +200,110 @@ def test_lost_permanent_records_are_a_safety_failure_even_in_another_ledger(case
     other = pickup_records.Ledger.new(complete=True)
     before = case.look()
     pickup_records.write_ledger(other)  # 換成另一份，原本的停用不見了
-    assert _rules(case.compare(before)) == {"X4"}
+    assert _rules(case.compare(before)) == {"X4", pickup_state.UNKNOWN}  # 筆數比確認紀錄少，也不能確認
     permanent = {mark: entry for mark, entry in ledger.entries.items() if entry[0] in pickup_records.PERMANENT}
     pickup_records.write_ledger(other.with_others({ledger.encoded_key(): permanent}))  # 另一台主機仍然記得
     assert case.compare(before) == []
     before = case.look()
     pickup_records.write_ledger(other)
-    assert _rules(case.compare(before)) == {"X4"}
+    assert "X4" in _rules(case.compare(before))
+
+
+def test_permanent_records_waiting_in_the_access_file_also_count(case):
+    """寫不進歷史紀錄時，停用和授權一起保存：之後不見了一樣是 X4。"""
+    from app import pickup_records
+    pickup_access.revoke(seen(A))
+    before = case.look()
+    ledger = pickup_records.read_ledger()
+    fingerprint, entry = next((mark, entry) for mark, entry in ledger.entries.items() if entry[0] in pickup_records.PERMANENT)
+
+    def rewrite(**waiting):
+        data = pickup_access._data.copy()
+        data.to_record, data.other_records = waiting.get("own", []), waiting.get("others", {})
+        pickup_access._data.record_key = data.record_key = ledger.encoded_key()
+        pickup_access._write_access(data)
+    pickup_records.write_ledger(pickup_records.Ledger(ledger.key, True, {}, {}, ledger.limited))
+    rewrite(own=[(fingerprint, *entry)])
+    moved = case.look()
+    assert set(before["ended"]["entries"]) & set(moved["ended"]["entries"])
+    rewrite()
+    assert "X4" in _rules(case.compare(moved))
+    rewrite(others={"b" * 43 + "=": {"c" * 32: [pickup_records.ENDED, None, None]}})
+    other = case.look()
+    rewrite()
+    assert "X4" in _rules(case.compare(other))
+
+
+@pytest.mark.parametrize("field, value", [("store_id", "another"), ("restrictions", 10 ** 6), ("openings", 10 ** 6), ("history", 10 ** 6), ("state", "migrating")])
+def test_records_that_do_not_belong_together_are_undecided(case, field, value):
+    from app import pickup_records
+    before = case.look()
+    guard = pickup_records.read_guard()
+    pickup_records.write_guard(guard._replace(**{field: pickup_records.MIGRATING if field == "state" else value}))
+    assert _rules(case.compare(before)) == {pickup_state.UNKNOWN}
+
+
+@pytest.mark.parametrize("name, change", [(config.PICKUP_GUARD_FILE_NAME, {"state": "?"}), (config.PICKUP_GUARD_FILE_NAME, {"restrictions": -1}), (config.PICKUP_GUARD_FILE_NAME, {"ended": {"a": "?"}}),
+                                          (config.PICKUP_LEDGER_FILE_NAME, {"complete": 1}), (config.PICKUP_LEDGER_FILE_NAME, {"others": []})])
+def test_records_are_read_with_the_same_conditions_as_the_service(case, name, change):
+    before = case.look()
+    path = config.MFA_SECRETS_DIR / name
+    path.write_text(json.dumps({**json.loads(path.read_text()), **change}))
+    assert pickup_state.UNKNOWN in _rules(case.compare(before))
+
+
+@pytest.mark.parametrize("change", ["延長", "縮短", "移動場次", "開放", "停用", "補發", "刪除"])
+def test_an_expected_change_that_was_already_there_did_not_happen(case, change):
+    until = session(case.id)["until"]
+    if change == "停用":
+        pickup_access.revoke(seen(A))
+    before = case.look()
+    item = {"change": change, "file": A} | ({"until": _when(until)} if change in ("延長", "縮短", "開放", "補發") else {"to": "上半場"} if change == "移動場次" else {})
+    assert case.compare(before, item)
+
+
+@pytest.mark.parametrize("change", ["延長", "縮短", "停用"])
+def test_a_whole_session_change_is_checked_on_the_session_itself(case, change):
+    empty = open_session("沒有照片的場次", hours=8)
+    before = case.look()
+    until = session(empty)["until"]
+    item = {"change": change, "session": "沒有照片的場次", **({} if change == "停用" else {"until": _when(until)})}
+    assert any("沒有發生" in problem.detail for problem in case.compare(before, item))
+    if change == "停用":
+        pickup_sessions.revoke(empty, pickup_access._data.sessions[empty]["version"])
+    else:
+        change_session(empty, 10 if change == "延長" else 6)
+        item["until"] = _when(session(empty)["until"])
+    assert case.compare(before, item) == []
+
+
+def test_codes_that_move_between_old_photos_are_x2_even_when_a_change_is_listed(case):
+    before, after = case.look(), case.look()
+    a, b = (case.key.mark("file", name) for name in (A, B))
+    grant, other = after["photos"][a]["grant"], after["photos"][b]["grant"]
+    grant |= {"replaces": grant["id"], "id": "3" * 24, "code": other["code"]}
+    other["code"] = "4" * 24
+    path = case.shop.root / "expect.json"
+    path.write_text(json.dumps({"changes": [{"change": "補發", "file": name, "until": _when(session(case.id)["until"])} for name in (A, B)]}), encoding="utf-8")
+    assert "X2" in _rules(pickup_state.compare(before, after, pickup_state.Expected(path, case.key, before, after)))
+
+
+def test_reissue_has_to_follow_the_original_grant(case):
+    before, after = case.look(), case.look()
+    grant = after["photos"][case.key.mark("file", A)]["grant"]
+    grant |= {"id": "3" * 24, "code": "4" * 24}
+    path = case.shop.root / "expect.json"
+    path.write_text(json.dumps({"changes": [{"change": "補發", "file": A, "until": _when(session(case.id)["until"])}]}), encoding="utf-8")
+    assert case and pickup_state.compare(before, after, pickup_state.Expected(path, case.key, before, after))
+    grant["replaces"] = before["photos"][case.key.mark("file", A)]["grant"]["id"]
+    assert pickup_state.compare(before, after, pickup_state.Expected(path, case.key, before, after)) == []
+
+
+def test_expected_new_photo_has_to_exist_as_a_file(case):
+    before = case.look()
+    case.shop.take(NEW)
+    (config.INCOMING_DIR / NEW).unlink()
+    assert any("沒有出現" in problem.detail for problem in case.compare(before, {"change": "新增", "file": NEW, "state": "暫停"}))
 
 
 @pytest.mark.parametrize("item, expected", [
@@ -292,6 +397,14 @@ def test_other_conditions_have_to_be_confirmed(command):
     unconfirmed = command("compare", conditions=None)
     assert unconfirmed.returncode == 4 and "服務自己回來" in unconfirmed.stdout
     assert command("compare", conditions="no").returncode == 1
+
+
+def test_run_number_is_part_of_the_reported_case(command):
+    assert command("start", "--run", "ABC234").returncode == 2
+    command("start", "--run", "2", case_id="L13")
+    assert command("compare", "--run", "2", case_id="L13").returncode == 0
+    report = json.loads(next(command.report.glob("*.json")).read_text(encoding="utf-8"))
+    assert report["標頭"]["測試案例編號"] == "L13-2" and report["項目結果"][0]["編號"] == "L13"
 
 
 def test_private_case_folder_is_checked_every_time(command, tmp_path):

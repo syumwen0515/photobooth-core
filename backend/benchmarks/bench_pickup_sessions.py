@@ -24,7 +24,7 @@ from typing import Any, Awaitable, Callable, Dict, Iterator, List, Tuple
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # 嵌入版 Python 不會自己加入這個資料夾
 import bench_pickup  # noqa: E402
-from bench_pickup import BACKEND, BLOCK, SafetyFailure, acceptance, code_of, collect, machine, photo_name, require_space, run_kept, summary, timed  # noqa: E402
+from bench_pickup import BACKEND, BLOCK, SafetyFailure, acceptance, code_of, collect, machine, photo_name, put_codes, put_photo, require_space, run_kept, summary, timed  # noqa: E402
 
 HOUR = 3600
 SINGLE_P95_MS, SESSION_P95_MS = 150, 500  # 使用者核定的正式主機門檻（20,000 張）
@@ -141,8 +141,7 @@ def measure(args: argparse.Namespace, results: Dict[str, List[float]]) -> Dict[s
     logging.disable(logging.ERROR)
     from app import config
 
-    root = bench_pickup.isolated_root(args, config)
-    config.create_storage_dirs()
+    root = bench_pickup.prepare_ground(args, config)
     from app import main
     from app import intake_gate, line_bot, master_key, photo_library, pickup_access, pickup_clock, pickup_codes, pickup_data, pickup_records, pickup_sessions
 
@@ -150,9 +149,8 @@ def measure(args: argparse.Namespace, results: Dict[str, List[float]]) -> Dict[s
     count = args.session_photos or total  # 目前場次的張數；其他是以前累積的，維持不限期限
     names = [photo_name(1_700_000_000_000, index) for index in range(total)]
     for name in names:
-        require_space()
-        (config.INCOMING_DIR / name).write_bytes(b"x")
-    config.PHOTO_CODES_FILE.write_text(json.dumps({name: code_of(index) for index, name in enumerate(names)}), encoding="utf-8")
+        put_photo(name, b"x")
+    put_codes(config, json.dumps({name: code_of(index) for index, name in enumerate(names)}))
 
     def boot() -> None:
         pickup_access._data = pickup_data.Data()
@@ -220,8 +218,7 @@ def measure(args: argparse.Namespace, results: Dict[str, List[float]]) -> Dict[s
     results["新照片發布"] = []
     new = [photo_name(1_800_000_000_000, index) for index in range(args.rounds)]
     for name in new:
-        require_space(len(content))
-        (config.INCOMING_DIR / name).write_bytes(content)
+        put_photo(name, content)
         arrived = pickup_access.arrival()
 
         def publish() -> None:  # 出現時記一次，發碼之前再記一次；比較早的版本沒有到達紀錄
@@ -234,8 +231,7 @@ def measure(args: argparse.Namespace, results: Dict[str, List[float]]) -> Dict[s
     create("其他場次")
     other = [photo_name(1_850_000_000_000, index) for index in range(30)]
     for name in other:
-        require_space(len(content))
-        (config.INCOMING_DIR / name).write_bytes(content)
+        put_photo(name, content)
         pickup_codes.issue_code(name)
     codes = [pickup_codes.code_by_file[name] for name in other]
     lock = pickup_access._lock = TimedLock()  # type: ignore[assignment]
@@ -284,7 +280,7 @@ def measure(args: argparse.Namespace, results: Dict[str, List[float]]) -> Dict[s
         "整場停用": revoking,
         "大量照片同時過期": lambda: (nearly_over, pickup_access.check_expiry, lambda: change(session, int(time.time()) + 5 * HOUR)),
         "場次切換": lambda: (lambda: None, switch, lambda: None),
-        "publish": receive, "line": line_bot._pickup_reply, "folder": config.INCOMING_DIR,
+        "publish": receive, "line": line_bot._pickup_reply,
         "setup": lambda: setattr(line_bot, "_code_lookup", pickup_access.locate),
     }))
 
@@ -311,6 +307,7 @@ def measure(args: argparse.Namespace, results: Dict[str, List[float]]) -> Dict[s
         require_space()
         current[0] = spent[warm]
         results["整場停用" if warm else "整場停用（啟動後第一次）"].append(spent[warm].run(revoke))
+        require_space()
         for path in folders:
             for source in ((saved / path.name).iterdir() if path.is_dir() else [saved / path.name]):
                 if source.is_file():
@@ -388,8 +385,7 @@ async def _mixed(args: argparse.Namespace, app: Any, lock: TimedLock, content: b
 
         def arrive(_index: int) -> str:
             name = f"IMG_{next(numbers):06d}.jpg"
-            require_space(len(content))
-            (use["folder"] / name).write_bytes(content)
+            put_photo(name, content)
             return name
 
         async def beat() -> None:
@@ -519,7 +515,7 @@ def main() -> int:
             _print(f"整場停用的時間花在哪裡：{title}", rows)
         for name, passed in result["門檻"].items():
             print(f"  {'符合' if passed else '超過'}：{name}")
-    print("\n門檻的結果只代表執行量測的這台主機。" + ("" if failed else "暫存資料已刪除。"))
+    print("\n門檻的結果只代表執行量測的這台主機。" + ("" if failed or not acceptance.cleaned() else "暫存資料已刪除。"))
     if args.json:
         acceptance.save_raw(args.json, report, args.formal_storage)
     return acceptance.FAILED if failed else acceptance.NO_SPACE if stopped else 0
@@ -551,7 +547,7 @@ def _accept(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
     bench_pickup.check_space(args, [budget])
     if args.dry_run:
         return 0
-    load = {"每張新照片 MB": args.photo_mb}
+    load = {"每張新照片 MB": args.photo_mb, "測試磁碟": bench_pickup.test_disk(args, args.temp)}
     if case:
         load |= {"情境": case.name, "類型": case.title(), "同時取件人數": case.guests, "執行秒數": args.load_seconds or case.load["seconds"], "逾時秒數": case.timeout,
                  **{_LOAD_NAMES[name]: case.load[name] for name in _LOAD_NAMES}, "連續整場操作": "、".join(case.load["operations"]) or "沒有",

@@ -4,13 +4,15 @@ import json
 import math
 import sys
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence
+from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Set
 
 RULES: Dict[str, Any] = json.loads(Path(__file__).with_suffix(".json").read_text(encoding="utf-8"))
 FAIL, NOT_RUN, FEW, PASS, MEASURED, LIMIT, UNDECIDED, WAITING = RULES["statuses"]
 SAFETY: Dict[str, str] = RULES["safety"]
 PERFORMANCE: Dict[str, Dict[str, Any]] = {rule["id"]: rule for rule in RULES["performance"]}
 EXTERNAL_CASES = ("L11", "L12", "L13")
+COMPARED = "狀態比對"  # pickup_state.py 的結果
+SAME_DISK = "和正式 storage 同一個磁碟區"
 CASES: Dict[str, Dict[str, Any]] = {case["id"]: case for case in RULES["cases"]}
 
 
@@ -89,12 +91,12 @@ def judge_case(case_id: str, executed: Optional[bool], controlled: Optional[bool
 
 # ── 結果彙整與文件 ──────────────────────────────────────────
 
-def _applies(code: str, level: str, origin: str) -> bool:
+def _applies(code: str, level: str, origin: str, situation: str = "") -> bool:
     import acceptance
     if origin == acceptance.ORIGINS[acceptance.EXTERNAL]:  # 量測的裝置不是主機，但受測的是正式主機：只有外部取件的項目可以這樣量
         return code in EXTERNAL_CASES
     if origin == acceptance.ORIGINS[acceptance.FORMAL_HOST]:
-        return code not in EXTERNAL_CASES  # 在主機自己上面量，走的不是客人的網路
+        return code not in EXTERNAL_CASES or code == "L13" and situation == COMPARED  # 在主機自己上面量，走的不是客人的網路
     return origin == acceptance.ORIGINS[acceptance.TEST_MACHINE] and "測" in level
 
 
@@ -109,6 +111,8 @@ def _same_batch(header: Dict[str, Any], code: str) -> Optional[str]:
             return "使用了另一份負載設定"
         if header["負載參數"]["每張新照片 MB"] != load_plan.read()["photo_mb"]:
             return "照片大小不同"
+        if header["資料來源"] == acceptance.ORIGINS[acceptance.FORMAL_HOST] and header["負載參數"].get("測試磁碟") != SAME_DISK:
+            return "沒有確認是正式 storage 的磁碟"
     return None
 
 
@@ -127,8 +131,8 @@ def collect(folder: Optional[Path]) -> Dict[str, List[Dict[str, str]]]:
                     print(f"⚠ 只供參考，沒有列入：{path.name} 的 {row['編號']}（{different}）", file=sys.stderr)
                     continue
                 level = CASES[row["編號"]]["level"] if row["編號"] in CASES else "正"
-                if _applies(row["編號"], level, origin):
-                    found.setdefault(row["編號"], []).append(row)
+                if _applies(row["編號"], level, origin, row["情境"]):
+                    found.setdefault(row["編號"], []).append({**row, "案例": report["標頭"]["測試案例編號"]})
         except (OSError, ValueError, KeyError, TypeError):
             print(f"⚠ 看不懂的報告，沒有列入：{path.name}", file=sys.stderr)
     return found
@@ -147,6 +151,17 @@ def _result(rows: List[Dict[str, str]], needed: Sequence[str] = (), default: str
     return worst
 
 
+def _recovered(rows: List[Dict[str, str]]) -> str:
+    """L13 要兩份報告：外部裝置量到的恢復，以及主機上的狀態比對。案例編號（含第幾次執行）相同的才是同一次中斷。"""
+    worst = _result(rows)
+    if worst not in (PASS, MEASURED):
+        return worst
+    runs: Dict[str, Set[bool]] = {}
+    for row in rows:
+        runs.setdefault(row["案例"], set()).add(row["情境"] == COMPARED)
+    return PASS if all(parts == {True, False} for parts in runs.values()) else f"{UNDECIDED}：外部恢復與狀態比對沒有成對"
+
+
 def markdown(reports: Optional[Path] = None) -> str:
     """docs/acceptance.md 裡由程式產生的表格。"""
     import load_plan
@@ -163,5 +178,5 @@ def markdown(reports: Optional[Path] = None) -> str:
             passes = case["passes"] + (f"。限制：{case['known_limit']}。{case['accepted']}" if "known_limit" in case else "") \
                 + (f"。需要：{case['needs']}" if "needs" in case else "")
             default = WAITING if code in ("decision", "approval") else NOT_RUN
-            lines.append(f"| {case['id']} | {case['title']} | {passes} | {case['level']} | {_result(found.get(case['id'], []), default=default)} |")
+            lines.append(f"| {case['id']} | {case['title']} | {passes} | {case['level']} | {_recovered(found[case['id']]) if case['id'] == 'L13' and found.get('L13') else _result(found.get(case['id'], []), default=default)} |")
     return "\n".join(lines) + "\n"

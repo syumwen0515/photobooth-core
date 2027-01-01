@@ -7,6 +7,7 @@
 
 import argparse
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
@@ -17,13 +18,14 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Sequence
 
 sys.dont_write_bytecode = True
 BACKEND = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND / "tools"))
 import acceptance  # noqa: E402  也會把 benchmarks 加入 sys.path：嵌入版 Python 不會自己加
 import acceptance_rules as rules  # noqa: E402
+from acceptance_files import Held  # noqa: E402
 
 SETTINGS = {"PB_TEST_STORAGE_DIR": "storage", "MFA_SECRETS_DIR": "private", "LOG_DIR": "logs", "BACKUP_WORK_DIR": "backup_work"}
 WRITE_P95_MS, STARTUP_MS = 150, 2000  # 使用者核定的正式主機門檻（20,000 張）
@@ -33,6 +35,7 @@ OPTIONS = ("history", "rounds", "lookups", "starts", "photo_mb")
 
 
 watch: Optional[acceptance.DiskWatch] = None  # 量測程序執行期間注意剩餘空間
+ground: Optional[acceptance.Ground] = None  # 量測程序的工作資料夾；每一次操作之前確認沒有被調換
 
 
 class Stopped(Exception):
@@ -53,9 +56,25 @@ def summary(values: List[float]) -> Dict[str, float]:
 
 
 def require_space(size: int = 0) -> None:
-    """準備資料與寫入照片之前都要確認：一開始就不足，或再寫 size 位元組就會不足時停止。"""
-    if watch and (watch.low or size and not watch.room(size)):
+    """準備資料、寫入照片與每一次操作之前都要確認：資料夾還是原本的，而且再寫 size 位元組之後空間仍然足夠。"""
+    if ground:
+        ground.check()
+    if watch and not watch.room(size):
         raise Stopped
+
+
+@contextlib.contextmanager
+def claim_space(size: int) -> Iterator[None]:
+    """一段一段寫入時，先預留整個檔案；同時傳送的每一張都算在內。"""
+    if ground:
+        ground.check()
+    if watch and not watch.claim(size):
+        raise Stopped
+    try:
+        yield
+    finally:
+        if watch:
+            watch.release(size)
 
 
 def isolated_root(args: argparse.Namespace, config: Any = None) -> Path:
@@ -70,11 +89,38 @@ def isolated_root(args: argparse.Namespace, config: Any = None) -> Path:
     acceptance.require_separate(root, args.formal_storage, product=False)
     folders = [Path(found[name]) == root / part for name, part in SETTINGS.items()]
     if config is not None:
-        used = (config.STORAGE_DIR, config.INCOMING_DIR, config.PHOTO_CODES_FILE, config.PICKUP_ACCESS_FILE, config.MFA_SECRETS_DIR, config.LOG_DIR, config.BACKUP_WORK_DIR)
-        folders += [Path(os.path.realpath(path)).is_relative_to(root) for path in used]
+        acceptance.require_inside(root, {
+            "storage": config.STORAGE_DIR, "storage/incoming": config.INCOMING_DIR, f"storage/{config.PHOTO_CODES_FILE.name}": config.PHOTO_CODES_FILE,
+            f"storage/{config.PICKUP_ACCESS_FILE.name}": config.PICKUP_ACCESS_FILE, "private": config.MFA_SECRETS_DIR, "logs": config.LOG_DIR,
+            "backup_work": config.BACKUP_WORK_DIR})
     if not all(folders):
         raise acceptance.UnsafePathError("資料夾沒有隔離，沒有開始量測")
     return root
+
+
+def prepare_ground(args: argparse.Namespace, config: Any) -> Path:
+    """確認隔離、建立服務的資料夾並拿住它們；之後的寫入都經過 put_photo() 與 put_codes()，或先由 require_space() 確認。"""
+    global ground
+    root = isolated_root(args, config)
+    config.create_storage_dirs()
+    ground = acceptance.Ground(root, config.STORAGE_DIR, config.INCOMING_DIR, [config.MFA_SECRETS_DIR, config.LOG_DIR, config.BACKUP_WORK_DIR])
+    isolated_root(args, config)  # 拿住之後再確認一次
+    ground.check()
+    return root
+
+
+def put_photo(name: str, content: bytes) -> None:
+    """放一張新照片；已經有相同名稱時拋出 FileExistsError。"""
+    require_space(len(content))
+    assert ground
+    with ground.incoming.create(name) as file:
+        file.write(content)
+
+
+def put_codes(config: Any, text: str) -> None:
+    assert ground
+    ground.check()
+    ground.storage.put(config.PHOTO_CODES_FILE.name, text.encode())
 
 
 def timed(call: Callable[[], Any]) -> float:
@@ -111,16 +157,14 @@ def measure(args: argparse.Namespace, results: Dict[str, List[float]]) -> Dict[s
     logging.disable(logging.WARNING)  # 每次模擬升級都會提醒一次
     from app import config
 
-    isolated_root(args, config)
-    config.create_storage_dirs()
+    prepare_ground(args, config)
     from app import app_state  # noqa: F401  其他模組要先照這個順序載入
     from app import master_key, photo_library, pickup_access, pickup_codes, pickup_data, pickup_records
 
     count, content = args.photos[0], os.urandom(int(args.photo_mb * BLOCK))
     names = [photo_name(1_700_000_000_000, index) for index in range(count)]
     for name in names:
-        require_space()
-        (config.INCOMING_DIR / name).write_bytes(b"x")
+        put_photo(name, b"x")
     old_codes = json.dumps({name: code_of(index) for index, name in enumerate(names)})
 
     def boot() -> None:
@@ -136,8 +180,9 @@ def measure(args: argparse.Namespace, results: Dict[str, List[float]]) -> Dict[s
     def first_boot() -> float:
         for path in (config.PICKUP_ACCESS_FILE, *(config.MFA_SECRETS_DIR / name for name in (
                 config.PICKUP_GUARD_FILE_NAME, config.PICKUP_LEDGER_FILE_NAME))):
+            require_space()
             path.unlink(missing_ok=True)
-        config.PHOTO_CODES_FILE.write_text(old_codes, encoding="utf-8")
+        put_codes(config, old_codes)
         return timed(boot)
 
     for _ in range(args.starts):
@@ -165,8 +210,7 @@ def measure(args: argparse.Namespace, results: Dict[str, List[float]]) -> Dict[s
     new = [photo_name(1_800_000_000_000, index) for index in range(args.rounds)]
     publish = results.setdefault("新照片發布", [])
     for name in new:
-        require_space(len(content))
-        (config.INCOMING_DIR / name).write_bytes(content)
+        put_photo(name, content)
         publish.append(timed(lambda: pickup_codes.issue_code(name)))
 
     codes = [pickup_codes.code_by_file[name] for name in new]
@@ -219,8 +263,7 @@ async def loop_delay(config: Any, pickup_codes: Any, content: bytes) -> List[flo
     beating = asyncio.create_task(beat())
     for index in range(20):
         name = photo_name(1_900_000_000_000, index)
-        require_space(len(content))
-        (config.INCOMING_DIR / name).write_bytes(content)
+        put_photo(name, content)
         await loop.run_in_executor(None, pickup_codes.issue_code, name)
     stopped = True
     await beating
@@ -266,7 +309,7 @@ def check_baseline(source: Path) -> Path:
 
 def child(args: argparse.Namespace, run: Callable[[argparse.Namespace, Dict[str, List[float]]], Dict[str, Any]]) -> int:
     """量測程序：不論正常完成、空間不足、違反安全性或發生錯誤，都把已經量到的樣本寫進 result.json。"""
-    global watch
+    global watch, ground
     root, results = isolated_root(args), {}  # type: Path, Dict[str, List[float]]
     with acceptance.DiskWatch(root, args.reserve_bytes) as watch:
         try:
@@ -286,7 +329,15 @@ def child(args: argparse.Namespace, run: Callable[[argparse.Namespace, Dict[str,
             import traceback
             traceback.print_exc()
             result = {"錯誤": [f"非預期的錯誤（{type(error).__name__}）"]}
-    (root / "result.json").write_text(json.dumps({"原始樣本": results, **result}, ensure_ascii=False), encoding="utf-8")
+        finally:
+            if ground:
+                ground.close()
+                ground = None
+    with Held(root) as held:
+        if acceptance.require_own_work(root, "bench", fresh=False) != root or not held.at_path():
+            raise acceptance.UnsafePathError("工作資料夾被調換，沒有寫入結果")
+        with held.create("result.json") as file:
+            file.write(json.dumps({"原始樣本": results, **result}, ensure_ascii=False).encode())
     return 0
 
 
@@ -302,9 +353,11 @@ def run_isolated(args: argparse.Namespace, count: int, script: str = __file__, n
         options += [f"--formal-storage={path}" for path in args.formal_storage]
         reserve = acceptance.reserve_bytes(shutil.disk_usage(space.folder).total, args.reserve_gb)
         try:
-            subprocess.run([sys.executable, "-X", "utf8", str(Path(script).resolve()), "--child", f"--photos={count}", f"--reserve-bytes={reserve}", *options, *extra],
-                           env=environment | {"PYTHONUTF8": "1"}, check=True)
-            result = json.loads((space.folder / "result.json").read_text(encoding="utf-8"))
+            with Held(space.folder) as held:  # 量測期間一直拿住，結果也從同一個資料夾讀取
+                subprocess.run([sys.executable, "-X", "utf8", str(Path(script).resolve()), "--child", f"--photos={count}", f"--reserve-bytes={reserve}", *options, *extra],
+                               env=environment | {"PYTHONUTF8": "1"}, check=True)
+                with held.open("result.json") as file:
+                    result = json.loads(file.read())
         except (subprocess.SubprocessError, OSError, ValueError) as error:
             if isinstance(error, subprocess.CalledProcessError) and error.returncode == acceptance.UNSAFE:
                 raise acceptance.UnsafePathError("量測程序確認資料夾時停止，沒有量測") from error
@@ -338,9 +391,23 @@ def check_space(args: argparse.Namespace, budgets: List[acceptance.Budget]) -> D
     acceptance.require_separate(base, args.formal_storage)
     rows = largest._replace(seconds=sum(budget.seconds for budget in budgets), report_bytes=sum(budget.report_bytes for budget in budgets)).describe(base, args.reserve_gb)
     acceptance.show_budget(rows)
+    test_disk(args, base)
     if not rows["空間足夠"]:
         raise acceptance.LowSpaceError("磁碟空間不足，沒有開始量測。請減少張數或照片大小，或換用較大的磁碟")
     return rows
+
+
+def test_disk(args: argparse.Namespace, base: Path) -> str:
+    """測試資料夾和正式 storage 是不是同一個磁碟區。另一顆磁碟的數字不能代表正式主機，所以 formal-host 不同時不量測。"""
+    storages = args.formal_storage or [acceptance.product_folders()["storage"]]
+    try:
+        same = all(os.stat(storage).st_dev == os.stat(base).st_dev for storage in storages)
+    except OSError:
+        same = False
+    if args.origin == acceptance.FORMAL_HOST and not same:
+        raise acceptance.AcceptanceError("--temp 和正式 storage 不在同一個磁碟區，或無法確認：量到的不是正式 storage 的磁碟，不能用 --origin formal-host。"
+                                         "程式資料夾沒有 storage 時，用 --formal-storage 指定")
+    return rules.SAME_DISK if same else "另一個磁碟區，或無法確認"
 
 
 def add_common_options(parser: argparse.ArgumentParser) -> None:
@@ -417,7 +484,7 @@ def main() -> int:
     if args.dry_run:
         return 0
     title = "；".join(scale.title() for scale in scales)
-    made = acceptance.Report("bench_pickup", args, title, {"每張新照片 MB": args.photo_mb, "啟動次數": args.starts}) if args.report else None
+    made = acceptance.Report("bench_pickup", args, title, {"每張新照片 MB": args.photo_mb, "啟動次數": args.starts, "測試磁碟": test_disk(args, args.temp)}) if args.report else None
     report: Dict[str, Any] = {"環境": machine(args), "結果": []}
     for name, value in report["環境"].items():
         print(f"{name}：{value}")
@@ -441,7 +508,7 @@ def main() -> int:
             stopped = True
             print("⚠ 剩餘空間低於安全保留，不再量測其他張數", file=sys.stderr)
             break
-    print("\n門檻的結果只代表執行量測的這台主機。" + ("" if failed else "暫存資料已刪除。"))
+    print("\n門檻的結果只代表執行量測的這台主機。" + ("" if failed or not acceptance.cleaned() else "暫存資料已刪除。"))
     if args.json:
         acceptance.save_raw(args.json, report, args.formal_storage)
     if made:

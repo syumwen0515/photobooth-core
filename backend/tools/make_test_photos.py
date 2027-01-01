@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import acceptance  # noqa: E402
 import acceptance_files  # noqa: E402
 import acceptance_rules as rules  # noqa: E402
-from acceptance_files import Held, NotSameError, identity, write_all  # noqa: E402
+from acceptance_files import Held, NotSameError, write_all  # noqa: E402
 
 MAX_COUNT, MAX_MB = 20_000, 50.0
 MANIFEST = "manifest.json"
@@ -44,16 +44,23 @@ MODES = {
 def draw(number: int, label: str, megabytes: float) -> bytes:
     """大約指定大小、印有大字編號的 JPEG。"""
     from PIL import Image, ImageDraw, ImageFont
-    side = max(320, int((megabytes * 1024 * 1024 / 1.3) ** 0.5))
+    side = max(320, int((megabytes * 1024 * 1024 * 2.6) ** 0.5))  # 大部分是真正的影像：提供下載時會移除補上的註解，補太多就量不到這個大小
     picture = Image.effect_noise((side, side * 2 // 3 + 1), 48).convert("RGB")
     band = Image.new("RGB", (side, side // 4), [(200, 40, 40), (40, 110, 200), (30, 140, 70), (150, 60, 170)][number % 4])
     ImageDraw.Draw(band).text((side // 20, side // 24), label, fill="white", font=ImageFont.load_default(side // 7))
     picture.paste(band, (0, side // 5))
     buffer = BytesIO()
     picture.save(buffer, "JPEG", quality=94)
-    content = buffer.getvalue()
-    missing = int(megabytes * 1024 * 1024) - len(content)
-    return content + b"\0" * missing if missing > 0 else content  # 補到指定大小；JPEG 結尾之後的內容會被忽略
+    return pad(buffer.getvalue(), int(megabytes * 1024 * 1024))
+
+
+def pad(content: bytes, size: int) -> bytes:
+    """用註解區段補到指定大小，放在影像資料之前：傳到一半的檔案一定缺少影像，不會剛好是一張完整的照片。"""
+    filling = bytearray()
+    while (missing := size - len(content) - len(filling)) >= 4:
+        length = min(missing, 65_537)
+        filling += b"\xff\xfe" + (length - 2).to_bytes(2, "big") + b" " * (length - 4)
+    return content[:2] + bytes(filling) + content[2:]
 
 
 def budget(count: int, megabytes: float) -> acceptance.Budget:
@@ -151,15 +158,17 @@ class Sender:
             if folder.exists(target):
                 raise FileExistsError
             with folder.create(part) as file:
-                mine = identity(folder.info(part))
+                mine = folder.created(part, file)
                 if mode in ("stop", "restart"):
                     self._fill(file, content[:len(content) // 2], seconds / 2)
                 else:
                     self._fill(file, content, 0 if mode == "normal" else seconds)
             if mode == "temp-rename":
-                folder.rename_new(part, target)
+                folder.rename_new(part, target, mine)
         except FileExistsError as error:
             raise acceptance.AcceptanceError("incoming 已經有相同的檔名，沒有覆寫。要測試同名請用 same-name 或 overwrite") from error
+        except NotSameError as error:
+            raise acceptance.UnsafePathError(f"{error}，已停止傳送") from error
         if mode == "restart":
             # POSIX：開著原本的檔案，識別資料才不會在這 5 秒被新的檔案重複使用。Windows 不會重複使用，而且開著會讓系統不能改名
             with contextlib.nullcontext() if acceptance_files.WINDOWS else folder.open(target, same=mine):

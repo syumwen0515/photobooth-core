@@ -4,7 +4,6 @@
 """
 
 import logging
-import os
 import sys
 import time
 import types
@@ -23,8 +22,10 @@ import acceptance  # noqa: E402
 
 try:
     _root = acceptance.require_own_work(config.STORAGE_DIR.parent, "bench", fresh=False)
-    if not Path(os.path.realpath(config.MFA_SECRETS_DIR)).is_relative_to(_root):
-        raise acceptance.UnsafePathError("資料夾沒有隔離")
+    _used = {"storage": config.STORAGE_DIR, "storage/incoming": config.INCOMING_DIR, f"storage/{config.PHOTO_CODES_FILE.name}": config.PHOTO_CODES_FILE,
+             "private": config.MFA_SECRETS_DIR, "logs": config.LOG_DIR, "backup_work": config.BACKUP_WORK_DIR}
+    acceptance.require_inside(_root, _used)
+    _ground = acceptance.Ground(_root, config.STORAGE_DIR, config.INCOMING_DIR, [config.MFA_SECRETS_DIR, config.LOG_DIR, config.BACKUP_WORK_DIR])
 except acceptance.AcceptanceError as _error:
     print(_error, file=sys.stderr)
     sys.exit(acceptance.UNSAFE)
@@ -33,6 +34,12 @@ from app import request_security  # noqa: E402, F401  其他模組要先照這�
 from app import master_key, photo_library, pickup_codes  # noqa: E402
 
 for _line in sys.stdin:
+    try:
+        _ground.check()
+        acceptance.require_inside(_root, _used)
+    except acceptance.AcceptanceError as _error:
+        print(_error, file=sys.stderr)
+        sys.exit(acceptance.UNSAFE)
     pickup_codes.code_by_file.clear()
     pickup_codes.code_to_file.clear()
     start = time.perf_counter()

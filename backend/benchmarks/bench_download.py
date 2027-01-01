@@ -202,8 +202,8 @@ def results(route: str, steps: List[Dict[str, Any]], outage: Optional[Dict[str, 
                      "說明": f"同時下載時合計最高 {max(step['合計 MB/秒'] for step in steps)} MB/秒；兩端網路較慢的一邊決定，是主機上傳頻寬的下限"})
     if outage:
         recovered = bool(outage["每次中斷秒數"]) and not outage["結束時仍然中斷"]
-        rows.append({"編號": "L13", "情境": ROUTES[route], "判定": rules.FAIL if outage["結束時仍然中斷"] else rules.UNDECIDED,
-                     "說明": "恢復後原本的取件網址可以使用；授權有沒有改變，另外用 pickup_state.py 比對" if recovered
+        rows.append({"編號": "L13", "情境": ROUTES[route], "判定": rules.FAIL if outage["結束時仍然中斷"] else rules.MEASURED if recovered else rules.UNDECIDED,
+                     "說明": "恢復後原本的取件網址可以使用；同一個案例編號的狀態比對也通過，L13 才算通過" if recovered
                      else "結束時仍然中斷" if outage["結束時仍然中斷"] else "觀察期間沒有中斷，還沒有驗證到恢復"})
     return rows
 
@@ -221,6 +221,10 @@ def main() -> int:
     acceptance.add_report_options(parser, "L11", origins=list(acceptance.ORIGINS))
     acceptance.add_safety_options(parser)
     args = parser.parse_args()
+    if args.watch is not None and args.refused_expected:
+        parser.error("--watch 看的是原本可以使用的網址有沒有恢復，不能和 --refused-expected 一起使用")
+    if args.watch is not None and args.case == "L11":
+        args.case = "L13"
     if args.route != "local" and not args.approved_test_tunnel:
         parser.error("外部路徑只能使用核准的測試通道與測試照片；確認後加上 --approved-test-tunnel")
     if (args.origin == acceptance.EXTERNAL) == (args.route == "local") and args.origin in (acceptance.EXTERNAL, acceptance.FORMAL_HOST):
@@ -258,7 +262,9 @@ def main() -> int:
         for path in report.save(args.report, content, SCHEMA, lines, known=[link.code for link in links], formal=args.formal_storage):
             print(f"報告：{path}")
     bad = any(step[kind]["次數"][name] for step in steps for kind in ("縮圖", "原圖") for name in (ERROR, LATE))
-    return acceptance.FAILED if bad or opened or outage and outage["結束時仍然中斷"] else 0
+    if bad or opened or outage and outage["結束時仍然中斷"]:
+        return acceptance.FAILED
+    return acceptance.CANNOT_DECIDE if outage and not outage["每次中斷秒數"] else 0
 
 
 if __name__ == "__main__":

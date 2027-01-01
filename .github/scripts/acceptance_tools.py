@@ -87,7 +87,12 @@ def main() -> int:
         expected = next((verdict for state, verdict in worst.items() if state in found), None)
         if verdicts.get(f"E{number}") != expected:
             failures.append(f"check_host: E{number} is {verdicts.get(f'E{number}')}, its checks say {expected}")
-    for item in (("E5", "檔案鎖"), ("E5", "整份替換")):
+    required = {"E1": ("Windows 版本", "處理器", "記憶體"), "E2": ("Python 版本",), "E3": ("套件與鎖檔",), "E4": ("storage 位置",),
+                "E5": ("檔案改變時間", "檔案鎖", "整份替換", "磁碟延遲"), "E6": ("目前帳號",), "E7": ("受保護資料夾",), "E8": ("時區", "自動校時", "目前的主機時間")}
+    for item in ((case, name) for case, names in required.items() for name in names):
+        if item not in states:
+            failures.append(f"check_host did not report {item[0]} {item[1]}")
+    for item in (("E2", "Python 版本"), *([("E3", "套件與鎖檔")] if os.name == "nt" else []), ("E5", "檔案改變時間"), ("E5", "檔案鎖"), ("E5", "整份替換")):
         if states.get(item) != "符合":
             failures.append(f"check_host: {item[1]} is {states.get(item)}")
     run(UNSAFE, "tools/check_host.py", "--probe", formal)
@@ -151,6 +156,9 @@ def main() -> int:
     run(USAGE, "benchmarks/bench_download.py", "--links", links, "--route", "ngrok")
     links.write_text(links.read_text().replace("GONEAA", "GOODAA"))
     run(FAILED, "benchmarks/bench_download.py", "--links", links, "--route", "local", "--people", 1, "--rounds", 2, "--refused-expected", "--report", report)
+    watch = ("--links", links, "--route", "ngrok", "--approved-test-tunnel", "--watch", 1)
+    run(UNDECIDED, "benchmarks/bench_download.py", *watch, "--report", report)  # 沒有觀察到中斷，不是通過
+    run(USAGE, "benchmarks/bench_download.py", *watch, "--refused-expected")
     server.shutdown()
 
     run(OK, "tools/acceptance.py", "matrix", "--reports", report)
@@ -158,8 +166,8 @@ def main() -> int:
         print(f"::group::{path.name}\n{path.read_text(encoding='utf-8')}\n::endgroup::")
     if any("ci-fake-token" in path.read_text(encoding="utf-8") for path in report.iterdir()):
         failures.append("a report holds a credential")
-    if len(list(report.glob("*.txt"))) != 10:
-        failures.append(f"expected 10 reports, found {len(list(report.glob('*.txt')))}")
+    if len(list(report.glob("*.txt"))) != 11:
+        failures.append(f"expected 11 reports, found {len(list(report.glob('*.txt')))}")
     print("\n".join(f"::error::{failure}" for failure in failures) or "All acceptance tools work with this Python.")
     return bool(failures)
 

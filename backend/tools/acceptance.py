@@ -11,6 +11,7 @@
 """
 
 import argparse
+import contextlib
 import getpass
 import hashlib
 import json
@@ -21,12 +22,12 @@ import re
 import secrets
 import shutil
 import socket
+import stat
 import sys
-import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, NamedTuple, Optional, Sequence, Set, Tuple, Union
+from typing import Any, Callable, Dict, Iterable, Iterator, List, NamedTuple, Optional, Sequence, Set, Tuple, Union
 
 VERSION = "1.0"
 TOOLS = Path(__file__).resolve().parent
@@ -183,10 +184,28 @@ def _refuse_overlap(target: Path, others: Dict[str, Path]) -> None:
 
 # ── 標記與工作資料夾 ────────────────────────────────────────
 
-def write_mark(folder: Path, kind: str, tool: str) -> None:
-    content = {"format": 1, "kind": kind, "tool": tool, "created": time.strftime("%Y-%m-%d %H:%M:%S %z"), "identity": list(_identity(folder))}
-    with open(folder / MARK, "x", encoding="utf-8") as file:
-        json.dump(content, file, ensure_ascii=False)
+def write_mark(folder: Union[Path, Held], kind: str, tool: str) -> None:
+    if not isinstance(folder, Held):
+        with Held(folder) as held:
+            return write_mark(held, kind, tool)
+    content = {"format": 1, "kind": kind, "tool": tool, "created": time.strftime("%Y-%m-%d %H:%M:%S %z"), "identity": list(folder.identity)}
+    with folder.create(MARK) as file:
+        file.write(json.dumps(content, ensure_ascii=False).encode())
+
+
+@contextlib.contextmanager
+def held_folder(path: Union[str, Path], what: str, check: Callable[[Path], None]) -> Iterator[Held]:
+    """拿住資料夾之後才檢查位置：之後在裡面建立的內容，一定放在檢查過的這一個。"""
+    folder = real_folder(path, what)
+    try:
+        held = Held(folder)
+    except OSError as error:
+        raise UnsafePathError(f"無法使用{what}（{type(error).__name__}）") from error
+    with held:
+        check(folder)
+        if real_folder(folder, what) != folder or not held.at_path():
+            raise UnsafePathError(f"{what}在檢查途中被調換，沒有繼續")
+        yield held
 
 
 def read_mark(folder: Path, kind: str) -> Optional[Dict[str, Any]]:
@@ -222,6 +241,58 @@ def require_own_work(folder: Path, tool: str, *, fresh: bool) -> Path:
     return folder
 
 
+def require_inside(root: Path, folders: Dict[str, Path]) -> None:
+    """服務的程式實際使用的每一個位置（相對名稱 → 路徑），都必須剛好是工作資料夾裡的那一個，途中沒有連結。還沒有建立的不算問題。"""
+    for name, path in folders.items():
+        wanted = root.joinpath(*name.split("/"))
+        if os.path.normcase(path) != os.path.normcase(wanted) or os.path.normcase(os.path.realpath(path)) != os.path.normcase(wanted):
+            raise UnsafePathError("服務使用的資料夾沒有隔離，沒有開始量測")
+        for part in (wanted, *wanted.parents):
+            if part == root:
+                break
+            if os.path.lexists(part) and is_redirect(part):
+                raise UnsafePathError("工作資料夾裡有連結，沒有開始量測")
+
+
+class Ground:
+    """量測期間的工作資料夾：記住每一個資料夾，寫入之前確認都沒有被調換。
+
+    Windows 拿住期間不能改名或調換。POSIX 沒有這種限制，所以工具自己的寫入都經過拿住的資料夾；服務的程式用一般路徑寫入，
+    只能在每一次操作之前確認。工作資料夾只有目前帳號能進入，其他帳號不能調換裡面的內容。
+    """
+
+    def __init__(self, root: Path, storage: Path, incoming: Path, others: Iterable[Path]) -> None:
+        self.held: List[Held] = []
+        try:
+            for path in (root.parent, root, storage, incoming):
+                self.held.append(Held(path))
+        except OSError as error:
+            self.close()
+            raise UnsafePathError(f"無法使用工作資料夾（{type(error).__name__}）") from error
+        _base, self.root, self.storage, self.incoming = self.held
+        if os.name != "nt" and (info := os.fstat(self.root.fd)) and (info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) & 0o077):
+            self.close()
+            raise UnsafePathError("其他帳號可以改變工作資料夾，沒有開始量測")
+        self._others: Dict[Path, Optional[Tuple[int, int]]] = dict.fromkeys(others)
+
+    def check(self) -> None:
+        if not all(held.at_path() for held in self.held):
+            raise UnsafePathError("工作資料夾被調換，已經停止")
+        for path, known in self._others.items():  # 服務自己建立的資料夾：第一次出現時記下
+            try:
+                info = os.lstat(path)
+            except FileNotFoundError:
+                continue
+            found = acceptance_files.identity(info)
+            if acceptance_files.redirects(info) or found != (known or found):
+                raise UnsafePathError("工作資料夾裡的資料夾被調換，已經停止")
+            self._others[path] = found
+
+    def close(self) -> None:
+        for held in self.held:
+            held.close()
+
+
 def remove_work(folder: Path, formal: Iterable[Union[str, Path]] = ()) -> List[str]:
     """刪除一個測試工作資料夾；不是這些工具建立的就拋出 UnsafePathError。回傳沒有刪掉的錯誤種類。
 
@@ -231,6 +302,7 @@ def remove_work(folder: Path, formal: Iterable[Union[str, Path]] = ()) -> List[s
     try:
         with Held(folder.parent) as base:
             with Held(folder, base) as work:
+                base.require_same_mount(work)
                 if not folder.name.startswith(WORK_PREFIX) or _mark_in(work, "work") is None or _mark_in(base, "base") is None:
                     raise UnsafePathError("這不是驗收工具建立的工作資料夾，沒有刪除")
                 require_separate(folder, formal)
@@ -246,19 +318,29 @@ def remove_work(folder: Path, formal: Iterable[Union[str, Path]] = ()) -> List[s
     return []
 
 
+_left_behind: List[str] = []  # 這次沒有刪除乾淨的工作資料夾：結束代碼不能是 0
+
+
+def cleaned() -> bool:
+    return not _left_behind
+
+
 class Workspace:
     """--temp 底下自己建立的子資料夾。正常結束時刪除；失敗或中斷時保留，由 clean 指令或人工處理。"""
 
     def __init__(self, base: Union[str, Path], tool: str, formal: Iterable[Union[str, Path]] = ()) -> None:
         self.formal = list(formal)
-        self.base = real_folder(base, "測試資料夾")
-        require_separate(self.base, self.formal)
-        if read_mark(self.base, "base") is None:
-            if any(os.scandir(self.base)):
-                raise UnsafePathError("測試資料夾不是空的，也沒有測試標記。請另外建立一個空的資料夾")
-            write_mark(self.base, "base", tool)
-        self.folder = Path(tempfile.mkdtemp(prefix=f"{WORK_PREFIX}{tool}-", dir=self.base)).resolve()
-        write_mark(self.folder, "work", tool)
+        with held_folder(base, "測試資料夾", lambda folder: require_separate(folder, self.formal)) as held:
+            self.base, self._identity = held.path, held.identity
+            if _mark_in(held, "base") is None:
+                if held.names():
+                    raise UnsafePathError("測試資料夾不是空的，也沒有測試標記。請另外建立一個空的資料夾")
+                write_mark(held, "base", tool)
+            name = f"{WORK_PREFIX}{tool}-{secrets.token_hex(6)}"
+            held.make_folder(name)
+            self.folder = self.base / name
+            with Held(self.folder, held) as work:
+                write_mark(work, "work", tool)
 
     def close(self, *, keep: bool) -> None:
         if keep:
@@ -267,12 +349,23 @@ class Workspace:
             return
         try:
             errors = remove_work(self.folder, self.formal)
+            if not errors:
+                self._remove_base_mark()
         except UnsafePathError as error:
             errors = [str(error)]
+        except OSError as error:
+            errors = [type(error).__name__]
         if errors:
-            print(f"⚠ 工作資料夾沒有刪除乾淨（{'、'.join(sorted(set(errors)))}），請手動刪除：{self.folder}", file=sys.stderr)
-        elif [entry.name for entry in os.scandir(self.base)] == [MARK]:
-            (self.base / MARK).unlink()
+            _left_behind.append(self.folder.name)
+            print(f"⚠ 工作資料夾沒有刪除乾淨（{'、'.join(sorted(set(errors)))}），請確認後手動刪除：{self.folder}", file=sys.stderr)
+
+    def _remove_base_mark(self) -> None:
+        """最後一個工作資料夾刪除之後，才移除測試資料夾的標記；只處理建立時的那一個資料夾。"""
+        with Held(self.base) as held:
+            if held.identity != self._identity:
+                raise UnsafePathError("測試資料夾已經不是原本的那一個，沒有移除標記")
+            if held.names() == [MARK] and _mark_in(held, "base") is not None:
+                held.unlink(MARK)
 
     def __enter__(self) -> "Workspace":
         return self
@@ -319,23 +412,46 @@ class DiskWatch:
 
     def __init__(self, folder: Path, reserve: int, interval: float = 0.5) -> None:
         self.folder, self.reserve, self.interval = folder, reserve, interval
-        self.low, self._done = False, threading.Event()
+        self.standing = 0  # 隨時可能發生的寫入（授權檔整份替換與副本），一直算在內
+        self._claimed, self._lock = 0, threading.Lock()
+        self._low, self._done = threading.Event(), threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True)
 
+    @property
+    def low(self) -> bool:
+        """一旦不足就不會恢復。"""
+        return self._low.is_set()
+
     def check(self) -> bool:
-        try:
-            self.low = self.low or shutil.disk_usage(self.folder).free < self.reserve
-        except OSError:
-            self.low = True  # 讀不到容量時當成不足
-        return self.low
+        with self._lock:
+            return not self._room(None)
 
     def room(self, size: int) -> bool:
-        """再寫入 size 位元組之後仍然高於保留量；否則 low 變成 True。"""
+        """再寫入 size 位元組，加上其他還沒寫完的之後仍然高於保留量；否則 low 變成 True。"""
+        with self._lock:
+            return self._room(size)
+
+    def _room(self, size: Optional[int]) -> bool:
+        """size 是 None 時只看現在的剩餘空間，不是要寫入。"""
+        planned = 0 if size is None else self._claimed + size + self.standing
         try:
-            self.low = self.low or shutil.disk_usage(self.folder).free - size < self.reserve
-        except OSError:
-            self.low = True
+            if shutil.disk_usage(self.folder).free - planned < self.reserve:
+                self._low.set()
+        except OSError:  # 讀不到容量時當成不足
+            self._low.set()
         return not self.low
+
+    def claim(self, size: int) -> bool:
+        """先預留整個檔案的大小再開始寫：同時寫入的每一個都算在內。寫完才用 release() 放開，所以期間會多算一些，不會少算。"""
+        with self._lock:
+            if self._room(size):
+                self._claimed += size
+                return True
+            return False
+
+    def release(self, size: int) -> None:
+        with self._lock:
+            self._claimed -= size
 
     def need(self, size: int) -> None:
         if not self.room(size):
@@ -452,11 +568,14 @@ def admit(value: Any, schema: Any, where: str = "報告") -> None:
         raise ReportError(f"{where}含有不允許的內容，沒有產生報告")
 
 
+_AGAIN = re.compile(r"[1-9][0-9]{0,3}", re.ASCII)
+
+
 def is_case(value: Any) -> bool:
-    """登記過的編號（E0 是全部環境項目，P 是全部效能項目），可以再加上第幾次執行（英文字母與數字）。不接受其他文字：編號也會成為報告的檔名。"""
+    """登記過的編號（E0 是全部環境項目，P 是全部效能項目），可以再加上第幾次執行（1 到 9999）。不接受其他文字：編號也會成為報告的檔名，英文字母與數字可能剛好是取件碼。"""
     import acceptance_rules as rules
     code, separator, again = value.partition("-") if isinstance(value, str) else ("", "", "")
-    return (code in rules.CASES or code in rules.PERFORMANCE or code in ("E0", "P")) and (not separator or re.fullmatch(r"[A-Za-z0-9]{1,20}", again) is not None)
+    return (code in rules.CASES or code in rules.PERFORMANCE or code in ("E0", "P")) and (not separator or _AGAIN.fullmatch(again) is not None)
 
 
 HEADER = {
@@ -532,14 +651,13 @@ class Report:
         known = set(known)
         if kind := next(filter(None, (leak_in(line, known) for line in lines)), None) or _identity_in(machine, known):
             raise ReportError(f"報告含有{kind}，沒有產生報告")
-        target = report_folder(folder, formal)
         name = f"{self.header['工具']}-{self.header['測試案例編號']}-{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(2)}"
         written = []
-        for suffix, body in ((".json", machine), (".txt", text)):
-            path = target / (name + suffix)
-            with open(path, "x", encoding="utf-8") as file:
-                file.write(body)
-            written.append(path)
+        with _held_report(folder, formal) as target:
+            for suffix, body in ((".json", machine), (".txt", text)):
+                with target.create(name + suffix) as file:
+                    file.write(body.encode())
+                written.append(target.path / (name + suffix))
         return written
 
 
@@ -569,9 +687,18 @@ def save_raw(path: Path, content: Dict[str, Any], formal: Iterable[Union[str, Pa
     if not _admit_any(content) or _identity_in(body := json.dumps(content, ensure_ascii=False, indent=2), ()):
         raise ReportError("完整結果含有不允許的內容，沒有寫入")
     target = raw_target(path, formal)
-    with open(target, "x", encoding="utf-8") as file:
-        file.write(body)
+    with _held_report(target.parent, formal) as folder:
+        try:
+            with folder.create(target.name) as file:
+                file.write(body.encode())
+        except FileExistsError as error:
+            raise AcceptanceError("完整結果的檔案已存在，不覆寫") from error
     return target
+
+
+def _held_report(folder: Union[str, Path], formal: Iterable[Union[str, Path]]) -> Any:
+    formal = list(formal)
+    return held_folder(folder, "報告資料夾", lambda found: require_separate(found, formal))
 
 
 def report_folder(folder: Union[str, Path], formal: Iterable[Union[str, Path]] = ()) -> Path:
@@ -604,6 +731,12 @@ def _case(text: str) -> str:
     return text
 
 
+def run_number(text: str) -> str:
+    if not _AGAIN.fullmatch(text):
+        raise argparse.ArgumentTypeError("第幾次執行是 1 到 9999 的數字")
+    return text
+
+
 def run_name(text: str) -> str:
     if not re.fullmatch(r"[A-Za-z0-9]{1,20}", text):
         raise argparse.ArgumentTypeError("只能用英文字母與數字")
@@ -624,7 +757,8 @@ def run(main: Callable[[], int]) -> int:
             stream.reconfigure(encoding="utf-8", errors="replace")
     drop_credentials()
     try:
-        return main()
+        code = main()
+        return code if code or cleaned() else FAILED
     except AcceptanceError as error:
         print(f"✗ {error}", file=sys.stderr)
         return error.exit_code
