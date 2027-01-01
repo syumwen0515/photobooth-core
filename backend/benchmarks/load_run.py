@@ -343,7 +343,7 @@ class Load:
     def _until_due(self) -> None:
         """期限改成馬上就到；等到真的超過。"""
         from app import pickup_clock
-        self.sessions.change(self.session, self.access._data.sessions[self.session]["version"], int(time.time()) + 1, 0, None, self.every)
+        bench_pickup.end_soon(lambda ends: self.sessions.change(self.session, self.access._data.sessions[self.session]["version"], ends, 0, None, self.every))
         while not self.access._data.due(pickup_clock.read().certain)[0]:
             time.sleep(0.02)
 

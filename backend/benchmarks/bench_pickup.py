@@ -63,6 +63,18 @@ def require_space(size: int = 0) -> None:
         raise Stopped
 
 
+def end_soon(change: Callable[[int], Any]) -> None:
+    """把期限改成馬上就到。等授權鎖的時候可能已經超過那一秒，服務會拒絕而且不做任何變更，所以再給久一點重試。"""
+    from app.pickup_sessions import WouldExpireError
+    for seconds in (1, 2, 4, 8, 16):
+        try:
+            change(int(time.time()) + seconds)
+            return
+        except WouldExpireError:
+            if seconds == 16:
+                raise
+
+
 @contextlib.contextmanager
 def claim_space(size: int) -> Iterator[None]:
     """一段一段寫入時，先預留整個檔案；同時傳送的每一張都算在內。"""

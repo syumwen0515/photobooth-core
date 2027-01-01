@@ -1362,3 +1362,30 @@ def test_codes_cannot_be_written_without_enough_space(host, monkeypatch):
     finally:
         ground.close()
     assert not (root / "storage" / "photo_codes.json").exists()
+
+
+def test_a_deadline_passed_while_waiting_for_the_lock_is_set_again(monkeypatch):
+    """期限改成馬上就到時，等授權鎖的期間可能已經超過；量測不能因此中斷，其他拒絕的原因仍然要停止。"""
+    from app.pickup_access import ChangedError
+    from app.pickup_sessions import WouldExpireError
+    monkeypatch.setattr(bench_pickup.time, "time", lambda: 1000.9)
+    asked = []
+
+    def change(ends):
+        asked.append(ends)
+        if len(asked) < 3:
+            raise WouldExpireError("", "")
+    bench_pickup.end_soon(change)
+    assert asked == [1001, 1002, 1004]
+
+    def refuse(error):
+        asked.append(error)
+        raise error
+    asked.clear()
+    with pytest.raises(WouldExpireError):
+        bench_pickup.end_soon(lambda _ends: refuse(WouldExpireError("", "")))
+    assert len(asked) == 5
+    asked.clear()
+    with pytest.raises(ChangedError):
+        bench_pickup.end_soon(lambda _ends: refuse(ChangedError("")))
+    assert len(asked) == 1

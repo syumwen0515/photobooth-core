@@ -203,7 +203,7 @@ def measure(args: argparse.Namespace, results: Dict[str, List[float]]) -> Dict[s
     # 過期整理：整場的期限剛過，背景工作把所有照片記為過期；之後重新開放，準備下一次
     results["過期整理"], results["過期後整場重新開放"] = [], []
     for _ in range(args.heavy):
-        change(session, int(time.time()) + 1, 0)
+        bench_pickup.end_soon(lambda ends: change(session, ends, 0))
         while not pickup_access._data.due(pickup_clock.read().certain)[0]:
             time.sleep(0.05)
         expired: List[int] = []
@@ -262,7 +262,7 @@ def measure(args: argparse.Namespace, results: Dict[str, List[float]]) -> Dict[s
         return lambda: None, revoke, undo_revoke((pickup_access._data, pickup_access._ledger))
 
     def nearly_over() -> None:
-        change(session, int(time.time()) + 1, 0)
+        bench_pickup.end_soon(lambda ends: change(session, ends, 0))
         while not pickup_access._data.due(pickup_clock.read().certain)[0]:
             time.sleep(0.02)
 
