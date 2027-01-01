@@ -318,15 +318,18 @@ def test_locked_version_and_hashes_come_from_the_lock_file():
 # ── Rust 套件的限時例外 ─────────────────────────────────────
 
 APPROVED = datetime(2026, 12, 30, 21, 45, 33, tzinfo=timezone.utc)
-AMMONIA, URL = audit.RUST_EXCEPTIONS
+AMMONIA, URL, STYLE = audit.RUST_EXCEPTIONS
+STYLE_APPROVED, EXPIRES = datetime(2027, 1, 1, 17, 21, 50, tzinfo=timezone.utc), APPROVED + timedelta(days=30)
 
 
-def test_only_the_two_approved_rust_exceptions_are_registered():
-    """專案擁有者 2026-12-30 核准的內容。新增、展延或放寬都會讓這項測試失敗，要先重新核准。"""
+def test_only_the_approved_rust_exceptions_are_registered():
+    """專案擁有者 2026-12-30 核准前兩項，2027-01-01 核准第三項。新增、展延或放寬都會讓這項測試失敗，要先重新核准。"""
     assert [(item.advisory, item.package, item.version, item.crate, item.crate_version) for item in audit.RUST_EXCEPTIONS] == [
-        ("RUSTSEC-2026-0716", "nh3", "0.3.8", "ammonia", "4.2.5"), ("RUSTSEC-2026-0592", "nh3", "0.3.8", "url", "2.5.8")]
+        ("RUSTSEC-2026-0716", "nh3", "0.3.8", "ammonia", "4.2.5"), ("RUSTSEC-2026-0592", "nh3", "0.3.8", "url", "2.5.8"),
+        ("RUSTSEC-2026-0756", "nh3", "0.3.8", "ammonia", "4.2.5")]
+    assert [item.created for item in audit.RUST_EXCEPTIONS] == [APPROVED, APPROVED, STYLE_APPROVED]
     for item in audit.RUST_EXCEPTIONS:
-        assert (item.owner, item.created, item.expires) == ("Fredericcc", APPROVED, APPROVED + timedelta(days=30))
+        assert (item.owner, item.expires) == ("Fredericcc", datetime(2027, 1, 29, 21, 45, 33, tzinfo=timezone.utc))
         assert item.platforms == audit.RUST_PLATFORMS and item.reason
     assert AMMONIA.forbidden_tags == ("math", "set")
 
@@ -336,7 +339,7 @@ def test_approval_still_describes_the_current_code():
     digest, tags = audit.current_policy()
     assert {item.policy_sha256 for item in audit.RUST_EXCEPTIONS} == {digest}
     assert not tags & {"math", "set"}
-    assert AMMONIA.uses == URL.uses == tuple(audit.current_uses("nh3"))
+    assert AMMONIA.uses == URL.uses == STYLE.uses == tuple(audit.current_uses("nh3"))
 
 
 STATE = audit.RustState("0.3.8", AMMONIA.components_sha256, "0.3.8", AMMONIA.uses, AMMONIA.policy_sha256, {"a", "p"})
@@ -432,6 +435,57 @@ def test_rust_exceptions_need_every_condition_confirmed(monkeypatch, rust, name)
     assert len(audit.audit_rust(now=APPROVED)) == 2
 
 
+# 第三項（RUSTSEC-2026-0756）：三則公告同時存在，和目前 CI 的實際情況相同
+
+@pytest.fixture
+def all_three(rust):
+    def run(now=STYLE_APPROVED, **change):
+        change.setdefault("advisories", tuple(map(rust.advisory, (AMMONIA, URL, STYLE))))
+        return rust(now, **change)
+    run.advisory = rust.advisory
+    return run
+
+
+@pytest.mark.parametrize("now", [STYLE_APPROVED, EXPIRES - SECOND])
+def test_the_style_exception_is_listed_with_its_own_approval_time(all_three, now):
+    found, accepted = all_three(now)
+    text = next(text for text in accepted.values() if STYLE.advisory in text)
+    assert found == [] and len(accepted) == 3
+    for value in ("2027-01-01 17:21:50 UTC", "2027-01-29 21:45:33 UTC", "底層 Rust 套件：ammonia 4.2.5", "Fredericcc", "不包含正式部署"):
+        assert value in text
+
+
+def test_the_style_exception_ends_at_the_approved_taipei_time(all_three):
+    taipei = timezone(timedelta(hours=8))
+    assert all_three(datetime(2027, 1, 30, 5, 45, 32, tzinfo=taipei))[0] == []
+    for now in (datetime(2027, 1, 30, 5, 45, 33, tzinfo=taipei), EXPIRES + timedelta(days=1)):
+        found, accepted = all_three(now)
+        assert len(found) == 3 and accepted == {}
+
+
+def test_the_style_exception_does_not_start_before_its_approval(all_three):
+    found, accepted = all_three(STYLE_APPROVED - SECOND)
+    assert len(found) == 1 and STYLE.advisory in found[0] and len(accepted) == 2  # 先核准的兩項不受影響
+
+
+@pytest.mark.parametrize("change", [
+    {"version": "0.3.7"}, {"newest": "0.3.9"}, {"components_sha256": "0" * 64}, {"policy_sha256": "0" * 64}, {"uses": (*STYLE.uses, "app/other.py: nh3.clean")},
+    {"package": "other"}, {"components": (("ammonia", "4.2.7"), ("url", "2.5.7"))},
+])
+def test_any_other_condition_blocks_all_three(all_three, change):
+    found, accepted = all_three(**change)
+    assert len(found) == 3 and accepted == {}
+
+
+def test_a_changed_style_advisory_or_a_new_one_blocks_everything(all_three):
+    known = tuple(map(all_three.advisory, (AMMONIA, URL)))
+    style = all_three.advisory(STYLE)
+    other = {"advisory": {"id": "RUSTSEC-2099-0001", "package": "ammonia"}, "versions": {"patched": []}, "sha256": "0" * 64}
+    for advisories, count in (((*known, {**style, "sha256": "0" * 64}), 3), ((*known, style, other), 4)):
+        found, accepted = all_three(advisories=advisories)
+        assert len(found) == count and accepted == {}
+
+
 def test_rust_exception_does_not_cover_the_python_scan():
     vuln = {"id": "RUSTSEC-2026-0716", "fix_versions": []}
     assert len(audit.python_problems({"dependencies": [{"name": "nh3", "version": "0.3.8", "vulns": [vuln]}]}, APPROVED)) == 1
@@ -439,6 +493,7 @@ def test_rust_exception_does_not_cover_the_python_scan():
 
 @pytest.mark.parametrize("before, after, same", [
     ('"table", "tbody"', '"table", "tbody", "set"', False), ('"link_rel": None', '"link_rel": "nofollow"', False),
+    ('"filter_style_properties": set()', '"filter_style_properties": {"color"}', False),
     ('value.startswith("/")', 'value.startswith("")', False), ('{"html": True}', '{"html": False}', False),
     ("_announcement_cleaner.clean(_announcement_markdown.render(content))", "_announcement_markdown.render(content)", False),
     ('    "strip_comments": True,', '    # 只是註解\n    "strip_comments": True,', True),
