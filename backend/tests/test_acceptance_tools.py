@@ -926,6 +926,7 @@ def test_report_folder_swapped_after_the_check_gets_no_report(host, monkeypatch)
 def test_work_that_cannot_be_removed_is_not_a_success(host, monkeypatch, capsys):
     _isolated(host, monkeypatch)
     monkeypatch.setattr(acceptance, "_left_behind", [])
+    monkeypatch.setattr(acceptance, "drop_credentials", lambda: None)  # 測試程序自己的環境變數要留給之後的測試
     monkeypatch.setattr(acceptance, "remove_work", lambda *_arguments: ["PermissionError"])
 
     def main():
