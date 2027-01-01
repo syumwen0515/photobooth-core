@@ -14,7 +14,7 @@ import pytest
 
 from app import (
     account_lock, app_state, auth, cloudflared_manager, config, line_bot, mfa_accounts, mfa_limits,
-    mfa_tickets, pickup_access, pickup_codes, restore_flow, route_security, step_up, tunnels,
+    mfa_tickets, pickup_access, pickup_codes, pickup_sessions, restore_flow, route_security, step_up, tunnels,
 )
 from app.routes import reset
 from mfa_helpers import enable, finish_admin_setup, fresh_totp, grant, post
@@ -44,9 +44,19 @@ EVERY_TIME = {
     ("DELETE", "/api/admin/backup/{job_id}"): ("/api/admin/backup/job", {}),
     ("DELETE", "/api/admin/incoming"): ("/api/admin/incoming", {}),
     ("POST", "/api/admin/incoming/delete"): ("/api/admin/incoming/delete", {"filenames": ["a.jpg"]}),
-    ("POST", "/api/admin/pickup/upgrade"): ("/api/admin/pickup/upgrade", {"token": "x"}),
-    ("POST", "/api/admin/pickup/open"): ("/api/admin/pickup/open", {"filenames": ["a.jpg"], "token": "x"}),
-    ("POST", "/api/admin/pickup/intake"): ("/api/admin/pickup/intake", {"policy": "unlimited"}),
+    ("POST", "/api/admin/pickup/upgrade"): ("/api/admin/pickup/upgrade", {"token": "x", "terms": {"unlimited": True}}),
+    ("POST", "/api/admin/pickup/open"): ("/api/admin/pickup/open", {"filenames": ["a.jpg"], "token": "x", "terms": {"unlimited": True}}),
+    # 場次與期限在這裡測的是需要每次驗證的那一種情況；其他情況在 test_pickup_sessions_api.py
+    ("POST", "/api/admin/pickup/sessions"): ("/api/admin/pickup/sessions", {
+        "name": "活動", "ends_at": 4_000_000_000, "grace_hours": 24, "request_id": "0" * 32, "intake": "x"}),
+    ("POST", "/api/admin/pickup/sessions/change"): (
+        "/api/admin/pickup/sessions/change", {"session_id": "0" * 16, "version": 1, "ends_at": 4_000_000_000, "grace_hours": 0}),
+    ("POST", "/api/admin/pickup/sessions/revoke"): ("/api/admin/pickup/sessions/revoke", {"session_id": "0" * 16, "version": 1}),
+    ("POST", "/api/admin/pickup/move"): (
+        "/api/admin/pickup/move", {"photos": [{"filename": "a.jpg", "version": "x"}], "session_id": "unlimited"}),
+    ("POST", "/api/admin/pickup/limit"): ("/api/admin/pickup/limit", {"filename": "a.jpg", "version": "x", "until": 4_000_000_000}),
+    ("POST", "/api/admin/pickup/clock"): ("/api/admin/pickup/clock", {"problem": "rebuilt", "expiring": 0, "offset": 0}),
+    ("POST", "/api/admin/pickup/intake"): ("/api/admin/pickup/intake", {"policy": "unlimited", "version": "x"}),
     ("POST", "/api/admin/pickup/replacement"): (
         "/api/admin/pickup/replacement", {"filename": "a.jpg", "revision": PHOTO_REVISION, "same": True}),
     ("POST", "/api/admin/pickup/revoke-selected"): (
@@ -100,7 +110,7 @@ def test_every_classified_operation_is_tested_here():
     fields = {key for key, rule in rules.items() if rule.check == route_security.FIELDS}
     depends = {key for key, rule in rules.items() if rule.check == route_security.DEPENDS}
     assert {key for key, rule in rules.items() if rule.check == route_security.EVERY} == set(EVERY_TIME) - fields - depends
-    assert depends <= set(EVERY_TIME)  # 表裡是需要驗證的那一種情況；其他情況在 test_high_impact_policies.py 與 test_pickup_revocation.py
+    assert depends <= set(EVERY_TIME)  # 表裡是需要驗證的那一種情況；其他情況在 test_high_impact_policies.py、test_pickup_revocation.py 與 test_pickup_sessions_api.py
     for scope, operations in SCOPED.items():
         assert {key for key, rule in rules.items()
                 if rule.check == route_security.SCOPED and rule.scope == scope} == set(operations) - fields
@@ -141,7 +151,13 @@ def world(admin, writes, monkeypatch):  # noqa: F811
     monkeypatch.setattr(pickup_codes, "reissue", lambda name, *_args: writes.append("reissue") or pickup_access.photo_state(name))
     monkeypatch.setattr(pickup_access, "open_held", lambda *_args: writes.append("open pickups") or 1)
     monkeypatch.setattr(pickup_access, "confirm_upgrade", lambda *_args: writes.append("confirm upgrade") or 1)
-    monkeypatch.setattr(pickup_access, "set_unlimited_intake", lambda: writes.append("intake"))
+    monkeypatch.setattr(pickup_access, "set_unlimited_intake", lambda *_args: writes.append("intake"))
+    for name in ("create", "change", "move", "limit"):
+        monkeypatch.setattr(pickup_sessions, f"plan_{name}", lambda *_args: pickup_sessions.Plan(pickup_sessions.EVERY_TIME))
+        monkeypatch.setattr(pickup_sessions, name, lambda *_args, _name=name: writes.append(f"session {_name}") or 1)
+    for check, name in (("plan_revoke", "revoke"), ("check_clock", "confirm_clock")):
+        monkeypatch.setattr(pickup_sessions, check, lambda *_args: None)
+        monkeypatch.setattr(pickup_sessions, name, lambda *_args, _name=name: writes.append(f"session {_name}") or 1)
     monkeypatch.setattr(pickup_access, "keep_changed_photo", lambda *_args: writes.append("keep photo"))
     monkeypatch.setattr(cloudflared_manager, "install_binary", lambda path, commit: commit(lambda: writes.append("install")) or path)
     monkeypatch.setattr(cloudflared_manager, "binary_version", lambda path: "1")
@@ -197,6 +213,10 @@ def _at(monkeypatch, seconds):
 
 # ── 每次驗證 ──
 
+# 依當下的資料才知道要不要驗證：畫面收到這個回應才詢問密碼，所以不能回「缺少欄位」
+ASKS_WHEN_NEEDED = {("POST", f"/api/admin/pickup/{path}") for path in ("sessions", "sessions/change", "move", "limit")}
+
+
 @pytest.mark.parametrize("key", RUNNABLE)
 def test_every_time_operation_needs_password_and_a_new_code(world, key):
     login_code = fresh_totp("admin", world.secret)
@@ -211,7 +231,11 @@ def test_every_time_operation_needs_password_and_a_new_code(world, key):
     assert _reason(_run(device, key, **_proof(world, key, code="000"))) == (403, "wrong_code")
     wrong_password = _run(device, key, **_proof(world, key, password="wrong", code="000"))
     assert _reason(wrong_password) == (403, "wrong_password")
-    assert _run(device, key).status_code in (400, 422)
+    without_proof = _run(device, key)
+    if key in ASKS_WHEN_NEEDED:
+        assert _reason(without_proof) == (403, "step_up_required")
+    else:
+        assert without_proof.status_code in (400, 422)
     _nothing_ran(device, before)
 
 

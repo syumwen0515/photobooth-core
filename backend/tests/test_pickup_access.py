@@ -335,10 +335,10 @@ def test_unreadable_file_is_not_treated_as_lost(used, monkeypatch):
     before = config.PICKUP_ACCESS_FILE.read_bytes()
     real = persistence.read_json
 
-    def refuse(path, valid):
+    def refuse(path, valid, *intact):
         if path == config.PICKUP_ACCESS_FILE:
             raise PermissionError(13, "Permission denied", str(path))
-        return real(path, valid)
+        return real(path, valid, *intact)
 
     monkeypatch.setattr(persistence, "read_json", refuse)
     used.restart()
@@ -506,7 +506,7 @@ def test_setting_the_intake_policy_interrupted_at_every_write(used, writes):  # 
         assert pickup_access.intake_open() is done, (point, order)
         assert not any(used.usable(code) for code in used.codes)  # 已經暫停的不會跟著開放
 
-    order = _interrupted_everywhere(used, writes, pickup_access.set_unlimited_intake, check)
+    order = _interrupted_everywhere(used, writes, lambda: pickup_access.set_unlimited_intake(pickup_access.intake_version()), check)
     assert order == [ACCESS, GUARD, CODES]
 
 
@@ -970,9 +970,9 @@ def test_wrong_and_paused_codes_look_the_same_to_locate(paused):
 
 def test_every_hold_reason_has_a_text_in_both_languages():
     reasons = {value for name, value in vars(pickup_data).items() if name.isupper() and isinstance(value, str)
-               and name not in ("ACTIVE", "HELD", "REVOKED", "EXPIRED", "UNLIMITED", "PENDING", "CONFIRMED")}
+               and name not in ("ACTIVE", "HELD", "REVOKED", "EXPIRED", "UNLIMITED", "PENDING", "CONFIRMED", "CLOCK")}
     text = (Path(pickup_data.__file__).parent / "templates/admin/js/i18n.js").read_text(encoding="utf-8")
-    assert len(reasons) == 14 and all(text.count(f"'pickup.reason.{reason}'") == 2 for reason in reasons)
+    assert len(reasons) == 17 and all(text.count(f"'pickup.reason.{reason}'") == 2 for reason in reasons)
 
 
 def test_records_with_wrong_content_count_as_damaged(used):

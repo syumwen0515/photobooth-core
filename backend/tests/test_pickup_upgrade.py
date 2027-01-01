@@ -232,7 +232,7 @@ def test_confirmation_covers_only_what_the_admin_saw(waiting):
 
 def test_admin_who_is_not_sure_can_open_one_photo_at_a_time(waiting):
     assert open_shown([name_of(0)]) == 1
-    pickup_access.set_unlimited_intake()  # 新照片先照常，舊的繼續等
+    pickup_access.set_unlimited_intake(pickup_access.intake_version())  # 新照片先照常，舊的繼續等
     assert waiting.usable("ABC234") and not waiting.usable("DEF567") and waiting.usable(waiting.take(name_of(6)))
     waiting.restart()
     assert waiting.usable("ABC234") and not waiting.usable("DEF567") and pickup_access.status()["upgrade"]["count"] == 2
@@ -328,7 +328,8 @@ def test_only_admin_with_password_and_a_new_code_can_confirm(waiting, admin, sta
     """登入、兩步驟驗證與查看狀態都不受取件暫停影響；確認要 admin、密碼與新的驗證碼。"""
     shown = admin.get(f"{PICKUP}/status").json()["upgrade"]
     assert shown["count"] == 3 and staff.get(f"{PICKUP}/status").json()["upgrade"] == shown
-    url, body = f"{PICKUP}/upgrade", {"token": shown["token"]}
+    unlimited = {"terms": {"unlimited": True}}
+    url, body = f"{PICKUP}/upgrade", {"token": shown["token"], **unlimited}
     assert post(staff, url, **body, password=STAFF).status_code == 403
     assert post(admin, url, **body).status_code == 422
     assert post(admin, url, **body, password=ADMIN).json()["reason"] == "step_up_required"
@@ -337,7 +338,7 @@ def test_only_admin_with_password_and_a_new_code_can_confirm(waiting, admin, sta
     assert _is_waiting(waiting)
     (config.INCOMING_DIR / name_of(0)).unlink()  # 等待期間刪掉的照片不會跟著開放
     pickup_codes.forget_codes([name_of(0)])
-    body = {"token": pickup_access.status()["upgrade"]["token"]}
+    body = {"token": pickup_access.status()["upgrade"]["token"], **unlimited}
     guest = TestClient(main.app, headers={"ngrok-skip-browser-warning": "1"})
     assert guest.get("/download/DEF567").status_code == 404
     done = post(admin, url, **body, password=ADMIN, code=fresh_totp("admin", admin.secret))

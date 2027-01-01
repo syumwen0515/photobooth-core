@@ -112,7 +112,10 @@ def test_admin_confirms_the_first_upgrade_once(browser, host):
     assert _status(page)["upgrade"]["count"] == len(codes) + 1
     page.goto("/admin#photos", wait_until="domcontentloaded")
     confirm.click()
-    confirm_again(page)
+    confirm_again(page)  # 沒有選擇期限時不能送出
+    assert _status(page)["upgrade"]["count"] == len(codes) + 1
+    page.locator('#confirmExtra input[value="unlimited"]').check()
+    page.click("#confirmAcceptBtn")
     expect(card).to_be_hidden()
     assert _status(page)["upgrade"] is None and _status(page)["held"] == 0
     for photo in (old, new):

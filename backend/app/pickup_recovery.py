@@ -10,7 +10,8 @@ import re
 import time
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
-from app import config, pickup_data, pickup_records
+from app import config, pickup_clock, pickup_data, pickup_records
+from app.pickup_arrivals import Arrival
 from app.pickup_data import Data
 from app.pickup_records import Entry, Guard, Ledger
 
@@ -37,6 +38,7 @@ class Files(NamedTuple):
     private_dir_lost: bool = False
     codes_marked: bool = False  # photo_codes.json 結尾有新版的記號。只是輔助：有就證明用過，沒有不代表沒用過
     has_photos: bool = False    # 照片資料夾裡有照片
+    clock_used: bool = False    # 有取件期限的時間紀錄：用過限時取件
 
 
 class Result(NamedTuple):
@@ -47,15 +49,31 @@ class Result(NamedTuple):
     notes: List[str]
 
 
-def intake_terms(data: Data, now: Optional[float] = None) -> Dict[str, Any]:
-    """現在收到的照片要用的授權條件。無法確認政策或已超過期限時，照片照收，取件先暫停。"""
-    policy = data.intake
-    if policy is None or policy["session_id"] not in data.sessions:
+def intake_terms(data: Data, arrived: Optional[Arrival] = None) -> Dict[str, Any]:
+    """收到的照片要用的授權條件。arrived 是照片到達當時的 pickup_access.arrival()，None 代表現在。無法確認政策、場次已停用或確定超過期限時，照片照收，取件先暫停。
+
+    期限只看場次。主機時間異常、還不能確定有沒有過期時照常歸入場次，能不能取件由 Data.refusal() 決定。
+    """
+    session_id = (data.intake or {}).get("session_id") if arrived is None else arrived.session_id
+    if session_id not in data.sessions:
         reason = pickup_data.UPGRADE if data.upgrade == pickup_data.PENDING else pickup_data.INTAKE_UNKNOWN
         return {"session_id": None, "state": pickup_data.HELD, "reason": reason}
-    if policy["until"] is not None and (time.time() if now is None else now) >= policy["until"]:
-        return {"session_id": policy["session_id"], "state": pickup_data.HELD, "reason": pickup_data.LATE}
-    return {"session_id": policy["session_id"]}
+    session = data.sessions[session_id]
+    if session.get("revoked"):
+        return {"session_id": session_id, "state": pickup_data.HELD, "reason": pickup_data.SESSION_REVOKED}
+    if arrived and arrived.late or session.get("expired") or pickup_data.refuse_by_time(session["until"], pickup_clock.read()) == pickup_data.EXPIRED:
+        return {"session_id": session_id, "state": pickup_data.HELD, "reason": pickup_data.LATE}
+    return {"session_id": session_id}
+
+
+def _limited(files: Files) -> Optional[bool]:
+    """這份資料有沒有用過限時取件（Data.limited）。任何一份紀錄說有就算有；受保護資料夾的紀錄都不在時，沒有證據不代表沒有。"""
+    known = [record.limited for _, record in (files.access, files.guard, files.ledger) if record is not None]
+    if files.clock_used or True in known:
+        return True
+    if None in known or files.guard[1] is None and files.ledger[1] is None:
+        return None
+    return False
 
 
 def received_at(name: str, info: pickup_data.FileInfo) -> Optional[int]:
@@ -74,7 +92,7 @@ def _source(files: Files) -> str:
     """缺少紀錄只能說明「沒有證據」，不能證明是第一次升級；所以只有完全沒有資料的主機不必確認。"""
     guard_state, guard = files.guard
     access_state, data = files.access
-    if files.codes_marked:
+    if files.codes_marked or files.clock_used:
         return USED
     if guard is not None and guard.state == pickup_records.MIGRATING:  # 上次建立到一半
         return UNPROVEN if data is None or data.store_id != guard.store_id else USED
@@ -91,10 +109,10 @@ def _start(files: Files, file_info: FileInfo, source: str) -> Result:
         return Result(Data(None, dict(pickup_data.UNLIMITED_POLICY)), Ledger.new(complete=True), [], True, [])
     guard = files.guard[1]
     data = Data(guard.store_id if guard else None, None)
-    data.upgrade = pickup_data.PENDING  # 之後收到的照片也一起等確認，見 intake_terms()
+    data.upgrade, data.limited = pickup_data.PENDING, None  # 之後收到的照片也一起等確認，見 intake_terms()
     for name, code in files.codes[1].items():
         _add(data, name, code, file_info(name), session_id=None, state=pickup_data.HELD, reason=pickup_data.UPGRADE)
-    return Result(data, files.ledger[1] or Ledger.new(complete=False), [], True,
+    return Result(data, (files.ledger[1] or Ledger.new(complete=False)).with_limited(None), [], True,
                   [f"找到 {len(data.photos)} 個既有的取件碼，但沒有授權紀錄：取件碼都保留，先暫停取件"])
 
 
@@ -124,6 +142,8 @@ def _check_freshness(data: Data, guard: Optional[Guard]) -> Optional[str]:
     if guard is None:
         data.refuse_upgrade(pickup_data.GUARD_LOST)
         data.hold_all(pickup_data.GUARD_LOST)
+        if data.hold_unrecorded != pickup_data.RESTORED:  # 剛由備份還原到沒有紀錄的主機：merge() 已經決定哪些期限可以保留
+            data.doubt_limits()
         data.hold_unrecorded = pickup_data.GUARD_LOST
         data.intake = None
         data.restrictions += 1
@@ -131,10 +151,17 @@ def _check_freshness(data: Data, guard: Optional[Guard]) -> Optional[str]:
     if data.store_id != guard.store_id or data.restrictions < guard.restrictions or data.openings < guard.openings:
         data.refuse_upgrade(pickup_data.STALE)
         data.hold_all(pickup_data.STALE)
+        data.doubt_limits()
         data.hold_unrecorded = pickup_data.STALE  # 副本裡沒有的照片，之後可能被暫停過
+        _keep_earlier_limit(data, guard.intake)
         data.intake = None if data.store_id != guard.store_id else guard.intake
         data.store_id, data.restrictions = guard.store_id, max(data.restrictions, guard.restrictions) + 1
         return "取件授權資料是舊的副本，或屬於另一份資料，已暫停既有照片的取件"
+    if data.openings > guard.openings and data.undo_terms and not data.opening and data.upgrade != pickup_data.CONFIRMED:  # 延長、移動或建立場次沒有完成：全部回到原本的期限，原本有效的照常取件
+        data.restore_terms()
+        data.opening, data.undo, data.undo_terms = [], {}, {}
+        data.restrictions += 1
+        return "上次變更取件期限沒有完成，已回到變更之前的期限"
     if data.openings > guard.openings:
         interrupted = pickup_data.UNCONFIRMED
         if data.upgrade == pickup_data.CONFIRMED:  # 確認第一次升級沒有完成：回到等待確認
@@ -147,20 +174,68 @@ def _check_freshness(data: Data, guard: Optional[Guard]) -> Optional[str]:
                 data.photos[photo_id] = data.undo[photo_id]
             else:
                 data.hold(grant_id, interrupted)
-        data.opening, data.undo = [], {}
+        data.restore_limits()
+        data.opening, data.undo, data.undo_terms = [], {}, {}
         data.restrictions += 1
-        data.intake = data.intake if data.intake == guard.intake else None
+        data.intake = data.intake if _same_intake(data.intake, guard.intake) else None
         return "上次開放取件沒有完成，已維持暫停"
-    if data.intake != guard.intake:
+    if not _same_intake(data.intake, guard.intake):
         data.intake = None
         data.restrictions += 1
         return "收件政策的兩份紀錄不一致，新照片的取件先暫停"
+    if _keep_earlier_limit(data, guard.intake):
+        data.restrictions += 1
+        return "場次期限的兩份紀錄不一致，已採用較早的期限"
     return None
+
+
+def _same_intake(first: pickup_records.Policy, second: pickup_records.Policy) -> bool:
+    """縮短或到期寫到一半時，確認紀錄裡的期限副本會落後，場次還是同一個：以授權檔的場次為準。"""
+    return (first and first["session_id"]) == (second and second["session_id"])
+
+
+def _keep_earlier_limit(data: Data, intake: pickup_records.Policy) -> bool:
+    """舊副本裡的場次可能是縮短之前的，內容也可能損壞：確認紀錄記得的期限比較早時採用它。"""
+    session = data.sessions.get(intake["session_id"]) if intake else None
+    if session and intake["until"] is not None and session["until"] is not None and intake["until"] < session["until"]:
+        data.set_session(intake["session_id"], until=intake["until"])
+        return True
+    return False
+
+
+def _apply_ended(data: Data, guard: Guard, ledger: Ledger, newer: bool) -> bool:
+    """確認紀錄記得已經停用或過期的場次，授權檔卻沒有：授權檔是之前的副本。
+
+    停用時裡面所有的授權都停用了，包含有自己期限的，停用之後補發的也不會在這份副本裡。停用是永久的；
+    過期之後可能又延長過，授權檔比較新（newer）時以它為準。
+    """
+    changed = False
+    for session_id, state in guard.ended.items():
+        session = data.sessions.get(session_id)
+        if session is None or session.get("revoked") or state == pickup_data.EXPIRED and (newer or session.get("expired")):
+            continue
+        changed = True
+        if state == pickup_data.EXPIRED:
+            data.set_session(session_id, expired=True)
+            continue
+        entries = [ledger.session_entry(session_id)]
+        for grant_id, grant in list(data.grants.items()):
+            if grant["session_id"] == session_id and grant["state"] != pickup_data.REVOKED:
+                if grant["code"]:
+                    entries.append(ledger.entry(grant["code"], pickup_records.ENDED, grant["photo_id"], data.photos[grant["photo_id"]]["sha256"]))
+                data.revoke(grant_id, pickup_data.HISTORY)
+        data.set_session(session_id, revoked=True)
+        data.to_record = data.to_record + entries
+    return changed
 
 
 def _apply_history(data: Data, ledger: Ledger, ended: str) -> int:
     """歷史碼紀錄比授權檔先寫入：已經記入的，授權檔還沒跟上時也算數。ended 是停用的原因。"""
     changed = 0
+    for session_id in list(data.sessions):
+        if session_id != pickup_data.UNLIMITED and not data.session_revoked({"session_id": session_id}) and ledger.session_ended(session_id):
+            data.set_session(session_id, revoked=True)
+            changed += 1
     for grant_id, grant in list(data.grants.items()):
         if grant["state"] != pickup_data.REVOKED and ledger.grant_ended(grant_id):
             data.revoke(grant_id, ended)
@@ -197,6 +272,8 @@ def _follow_codes(data: Data, codes: Dict[str, str], ledger: Ledger, file_info: 
             entries.append(ledger.entry(code, pickup_records.REFUSED))
             continue
         terms = intake_terms(data)
+        if data.limited is not False and terms["session_id"] is not None:
+            terms = {"session_id": None}  # 照片什麼時候收到、當時的收件方式與單張期限都不能確認
         data.restrictions += 1  # 同一份舊的授權檔再換回來一次時，也要看得出它是舊的
         _add(data, name, code, info, **{"reason": pickup_data.DOWNGRADE, **terms, "state": pickup_data.HELD})
     return entries
@@ -212,7 +289,14 @@ def _with_waiting(ledger: Ledger, data: Data) -> Ledger:
 def resolve(files: Files, file_info: FileInfo) -> Result:
     if (source := _source(files)) != USED:
         return _start(files, file_info, source)
-    guard = files.guard[1]
+    result = _resolve_used(files, file_info)
+    if result.ledger.limited is not result.data.limited:  # 授權檔之後遺失時，靠它知道照片可能有期限
+        result = result._replace(ledger=result.ledger.with_limited(result.data.limited))
+    return result
+
+
+def _resolve_used(files: Files, file_info: FileInfo) -> Result:
+    guard, limited = files.guard[1], _limited(files)
     notes = []
     ledger, data = files.ledger[1], files.access[1]
     if ledger is None:
@@ -223,13 +307,16 @@ def resolve(files: Files, file_info: FileInfo) -> Result:
         notes.append("歷史取件碼紀錄比上次少或無法核對，不能保證記得所有用過的取件碼")
     if data is None and guard is not None and guard.state == pickup_records.EMPTY:
         data = Data(guard.store_id, guard.intake)  # 照片已由管理員清空
+        data.limited = limited
         data.restrictions, data.openings = guard.restrictions, guard.openings
         data.hold_unrecorded = pickup_data.DATA_LOST if files.codes[0] == DAMAGED else None
     elif data is None:
         result = _rebuild(files, ledger, file_info)
+        result.data.limited = limited
         return result._replace(notes=notes + result.notes)
     else:
         data = data.copy()
+        data.limited = limited
         if data.upgrade and (files.ledger[1] is None or guard and ledger.count() < guard.history):
             data.history_gap = True  # 等待確認期間的紀錄真的遺失過：之後確認了也不能說是完整的
         if data.history_gap and ledger.complete:  # 也寫在歷史紀錄本身，授權檔之後遺失時才看得出來
@@ -237,11 +324,16 @@ def resolve(files: Files, file_info: FileInfo) -> Result:
         note = _check_freshness(data, guard)
         if note:
             notes.append(note)
+        if guard and _apply_ended(data, guard, ledger, files.access[1].openings > guard.openings):
+            data.restrictions += 1
+            notes.append("授權檔比確認紀錄舊，已停用或過期的場次維持原狀")
+        if data.upgrade == pickup_data.CONFIRMED and limited is None:
+            data.limited = files.access[1].limited  # admin 確認時已經明確選擇，歷史紀錄還沒跟上
         if data.upgrade == pickup_data.CONFIRMED and not data.history_gap and not ledger.complete:
             ledger = ledger.as_complete()  # 確認之後沒來得及寫入
         if changed := _apply_history(data, _with_waiting(ledger, data), pickup_data.HISTORY if note else pickup_data.INTERRUPTED):
             data.restrictions += 1
-            notes.append(f"{changed} 筆取件授權依歷史碼紀錄停用或暫停")
+            notes.append(f"{changed} 筆場次或取件授權依歷史碼紀錄停用或暫停")
     if guard is not None:
         data.openings = max(data.openings, guard.openings)
     known = _with_waiting(ledger, data)
@@ -299,8 +391,12 @@ def merge(current: Optional[Result], backup: Optional[Data], codes: Dict[str, st
     merged.hold_unrecorded = pickup_data.RESTORED  # 備份裡沒有取件碼的照片
     if now:
         merged.sessions = dict(now.sessions)
+    # 備份裡沒有授權檔時（舊版製作，或遺失），無從得知照片當時有沒有期限
+    known = [now.limited if now else ledger.limited, backup.limited if backup else None if codes or files else False]
+    merged.limited = True if True in known else None if None in known else False
     # 另一台主機刪除過的取件碼不在這裡的歷史紀錄；舊格式的備份看不出來自哪一台
     merged.history_gap = now is None or now.history_gap or backup is None or backup.history_gap or backup.store_id != now.store_id
+    restored: List[str] = []  # 不能證明和目前主機是同一筆的
     before = [data.ended_grants() for data in (now, backup) if data]  # 補發之前的授權也留著，才知道哪些已經停用
     for item in _backup_photos(backup, codes):
         if item.file not in files:  # 備份裡沒有這張照片的檔案
@@ -338,6 +434,8 @@ def merge(current: Optional[Result], backup: Optional[Data], codes: Dict[str, st
             grant["session_id"] = now.grants[held_by]["session_id"]
         # 版本只會前進，之後才分得出哪一份比較新
         grant["version"] = 1 + max([known["version"] for known in (item.grant, held_by and now.grants[held_by]) if known], default=0)
+        if any(known.get("unproven") for known in (item.grant, held_by and now.grants[held_by]) if known):
+            grant["unproven"] = True
         photo = pickup_data.new_photo(item.file, (size, None, None), sha256, received_at(item.file, None))
         if item.photo and (item.photo.get("changed") or item.photo["sha256"] not in (None, sha256)
                            or item.photo["size"] not in (None, size)):
@@ -345,7 +443,8 @@ def merge(current: Optional[Result], backup: Optional[Data], codes: Dict[str, st
             photo.update(size=item.photo["size"], sha256=item.photo["sha256"],
                          changed={"at": (item.photo.get("changed") or {}).get("at") or int(time.time()), **pickup_data.file_fields((size, None, None)), "sha256": sha256})
         _keep_ended(merged, before, photo_id)
-        merged.add(photo, grant, item.grant_id if item.grant_id not in merged.grants else None)
+        restored.append(merged.add(photo, grant, item.grant_id if item.grant_id not in merged.grants else None))
+    merged.doubt_limits(restored)
     merged.to_record = waiting + _codes_left_behind(now, merged, ledger, backup)
     merged.record_key, merged.other_records = own, others
     return merged

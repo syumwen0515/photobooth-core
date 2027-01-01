@@ -147,8 +147,22 @@ ROUTES: Dict[Tuple[str, str], Rule] = {
         ADMIN, "pickup_admin.reissue_pickup", "補發取件碼", DEPENDS,
         when="目前可以取件：取件補發範圍 10 分鐘；已停用或暫停中：每次"),
     ("POST", f"{_PICKUP}/open"): Rule(ADMIN, "pickup_admin.open_held_pickups", "開放暫停中的取件", EVERY),
+    ("GET", f"{_PICKUP}/sessions"): Rule(SESSION, "pickup_admin.list_pickup_sessions", "檢視限時場次"),
+    ("POST", f"{_PICKUP}/sessions"): Rule(
+        ADMIN, "pickup_admin.create_pickup_session", "建立限時場次", DEPENDS, when="收件方式不明：每次；其他情況：不需要"),
+    ("POST", f"{_PICKUP}/sessions/change"): Rule(
+        ADMIN, "pickup_admin.change_pickup_session", "結束、縮短或延長場次", DEPENDS,
+        when="延長已過期的場次：每次；延長還沒過期的：取件延長範圍 10 分鐘；結束與縮短：不需要"),
+    ("POST", f"{_PICKUP}/sessions/revoke"): Rule(ADMIN, "pickup_admin.revoke_pickup_session", "整場停用取件", EVERY),
+    ("POST", f"{_PICKUP}/move"): Rule(
+        ADMIN, "pickup_admin.move_photos_to_session", "移動照片的場次", DEPENDS,
+        when="任何一張的期限變寬、重新開放或原本的期限不明：每次；全部收緊：不需要"),
+    ("POST", f"{_PICKUP}/limit"): Rule(
+        ADMIN, "pickup_admin.set_photo_limit", "指定單張取件期限", DEPENDS,
+        when="已過期、超過期限才收到或原本的期限不明：每次；延長還沒過期的：取件延長範圍 10 分鐘；縮短：不需要"),
+    ("POST", f"{_PICKUP}/clock"): Rule(ADMIN, "pickup_admin.confirm_host_clock", "確認主機時間", EVERY),
     ("POST", f"{_PICKUP}/upgrade"): Rule(ADMIN, "pickup_admin.confirm_upgrade", "確認第一次升級的既有照片", EVERY),
-    ("POST", f"{_PICKUP}/intake"): Rule(ADMIN, "pickup_admin.set_intake_policy", "重新指定收件政策", EVERY),
+    ("POST", f"{_PICKUP}/intake"): Rule(ADMIN, "pickup_admin.set_intake_policy", "把收件方式改為不限期限", EVERY),
     ("POST", f"{_PICKUP}/replacement"): Rule(ADMIN, "pickup_admin.confirm_replacement", "確認被換掉的照片", EVERY),
     ("POST", f"{_ADMIN}/open-incoming-folder"): Rule(SESSION, "incoming.open_incoming_folder", "在主機上開啟照片資料夾"),
     ("GET", f"{_ADMIN}/gallery-settings"): Rule(SESSION, "gallery.get_gallery_settings", "檢視公開相簿設定"),

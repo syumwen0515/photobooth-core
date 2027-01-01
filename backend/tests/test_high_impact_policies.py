@@ -504,6 +504,8 @@ def test_routes_marked_every_time_only_write_with_a_confirmed_permit():
         module, name = rule.handler.split(".")
         routes = import_module(f"app.routes.{module}")
         source = inspect.getsource(getattr(routes, name))
+        if "await _planned(request, pb_session, verification," in source:  # 取件場次共用的驗證與提交
+            source += inspect.getsource(routes._planned)
         awaited = [ast.unparse(node.value) for node in ast.walk(ast.parse(source)) if isinstance(node, ast.Await)]
         assert any(call.startswith("verification.confirm") for call in awaited), key
         if rule.check == route_security.EVERY:

@@ -81,6 +81,7 @@
         initPhotoViewer();
         initPhotoSelect();
         initPickupAccess();
+        initPickupSessions();
         initPhotoDrop();
         document.getElementById('clearIncomingBtn').addEventListener('click', clearIncoming);
         initMfa();

@@ -68,8 +68,15 @@
 | POST | `/api/admin/pickup/revoke-selected` | 批次停用選取照片的取件 | 僅 `admin` | 是 | 每次 | — | 是 |
 | POST | `/api/admin/pickup/reissue` | 補發取件碼 | 僅 `admin` | 是 | 依情況（目前可以取件：取件補發範圍 10 分鐘；已停用或暫停中：每次） | — | 是 |
 | POST | `/api/admin/pickup/open` | 開放暫停中的取件 | 僅 `admin` | 是 | 每次 | — | 是 |
+| GET | `/api/admin/pickup/sessions` | 檢視限時場次 | 任何帳號 | 是 | — | — | 否 |
+| POST | `/api/admin/pickup/sessions` | 建立限時場次 | 僅 `admin` | 是 | 依情況（收件方式不明：每次；其他情況：不需要） | — | 是 |
+| POST | `/api/admin/pickup/sessions/change` | 結束、縮短或延長場次 | 僅 `admin` | 是 | 依情況（延長已過期的場次：每次；延長還沒過期的：取件延長範圍 10 分鐘；結束與縮短：不需要） | — | 是 |
+| POST | `/api/admin/pickup/sessions/revoke` | 整場停用取件 | 僅 `admin` | 是 | 每次 | — | 是 |
+| POST | `/api/admin/pickup/move` | 移動照片的場次 | 僅 `admin` | 是 | 依情況（任何一張的期限變寬、重新開放或原本的期限不明：每次；全部收緊：不需要） | — | 是 |
+| POST | `/api/admin/pickup/limit` | 指定單張取件期限 | 僅 `admin` | 是 | 依情況（已過期、超過期限才收到或原本的期限不明：每次；延長還沒過期的：取件延長範圍 10 分鐘；縮短：不需要） | — | 是 |
+| POST | `/api/admin/pickup/clock` | 確認主機時間 | 僅 `admin` | 是 | 每次 | — | 是 |
 | POST | `/api/admin/pickup/upgrade` | 確認第一次升級的既有照片 | 僅 `admin` | 是 | 每次 | — | 是 |
-| POST | `/api/admin/pickup/intake` | 重新指定收件政策 | 僅 `admin` | 是 | 每次 | — | 是 |
+| POST | `/api/admin/pickup/intake` | 把收件方式改為不限期限 | 僅 `admin` | 是 | 每次 | — | 是 |
 | POST | `/api/admin/pickup/replacement` | 確認被換掉的照片 | 僅 `admin` | 是 | 每次 | — | 是 |
 | POST | `/api/admin/open-incoming-folder` | 在主機上開啟照片資料夾 | 任何帳號 | 是 | — | — | 是 |
 | GET | `/api/admin/gallery-settings` | 檢視公開相簿設定 | 任何帳號 | 是 | — | — | 否 |

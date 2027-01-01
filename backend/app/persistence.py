@@ -16,8 +16,8 @@ _damaged: Dict[Path, bool] = {}  # 內容損壞的設定檔 → 原檔是否已�
 _damaged_lock = threading.Lock()
 
 
-def read_json(path: Path, valid: Callable[[Any], bool]) -> Optional[Any]:
-    """讀取設定檔；檔案不存在或內容損壞時回傳 None，由呼叫端使用預設值。
+def read_json(path: Path, valid: Callable[[Any], bool], intact: Callable[[bytes, Any], bool] = lambda raw, data: True) -> Optional[Any]:
+    """讀取設定檔；檔案不存在或內容損壞時回傳 None，由呼叫端使用預設值。intact 另外核對原始內容。
 
     損壞的檔案先留在原地，後台總覽會提醒；之後儲存同一份設定時，atomic_write_* 會先把原檔移到
     damaged/ 再寫入。讀取失敗（權限、磁碟錯誤）不是損壞，拋出 OSError。
@@ -29,7 +29,7 @@ def read_json(path: Path, valid: Callable[[Any], bool]) -> Optional[Any]:
         return None
     try:
         data = json.loads(raw.decode("utf-8"))
-        if not valid(data):
+        if not valid(data) or not intact(raw, data):
             raise ValueError("內容格式不正確")
     except (ValueError, RecursionError) as exc:
         with _damaged_lock:

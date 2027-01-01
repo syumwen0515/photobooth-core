@@ -2,6 +2,8 @@
 
 - 停用一張：任何帳號，不必再次驗證；子帳號有次數限制。批次停用只有 admin，每次驗證。
 - 補發：只有 admin，一次一張。目前可以取件的 10 分鐘內免重複驗證，已停用或暫停中的每次驗證。
+- 限時場次：任何帳號都能查看，只有 admin 能改變。收緊期限不必再次驗證；延長還沒過期的，10 分鐘內免重複；
+  延長已過期的、移到較寬的期限與整場停用，每次驗證。需要哪一種由 pickup_sessions 依當下的資料決定。
 - 其他確認都會讓取件變成可以使用，所以只有 admin 能做，每次都要密碼與新的驗證碼。
 """
 
@@ -12,8 +14,8 @@ from typing import Any, Callable, Dict, Iterable, Optional
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Request
 
 from app import (
-    app_state, auth, config, errors, intake_gate, pickup_access, pickup_codes, pickup_revocation, realtime, schemas, site_settings,
-    step_up, storage_jobs, web,
+    app_state, auth, config, errors, intake_gate, pickup_access, pickup_codes, pickup_revocation, pickup_sessions, realtime, schemas, site_settings,
+    step_up, storage_jobs, watcher, web,
 )
 
 logger = logging.getLogger(__name__)
@@ -27,12 +29,18 @@ async def get_pickup_status(pb_session: Optional[str] = Cookie(default=None)) ->
     return await asyncio.get_running_loop().run_in_executor(None, pickup_access.status)
 
 
+def _conflict(exc: pickup_access.ChangedError) -> HTTPException:
+    """縮短之後會有照片立刻過期時，畫面要先顯示張數，管理員確認後帶回 X-Pickup-Expiring 再送一次。"""
+    headers = {"X-Pickup-Reason": "would-expire", "X-Pickup-Expiring": exc.token} if isinstance(exc, pickup_sessions.WouldExpireError) else None
+    return HTTPException(status_code=409, detail=str(exc), headers=headers)
+
+
 def _check(check: Callable[..., Any], *args: Any) -> None:
     """不能執行時先說明，不用掉驗證碼；真正執行時會再檢查一次。"""
     try:
         check(*args)
     except pickup_access.ChangedError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise _conflict(exc) from exc
 
 
 async def _confirmed(request: Request, permit: auth.Permit, change: Callable[..., Any], *args: Any,
@@ -57,7 +65,7 @@ async def _confirmed(request: Request, permit: auth.Permit, change: Callable[...
     try:
         result = await asyncio.shield(asyncio.get_running_loop().create_task(commit()))
     except pickup_access.ChangedError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise _conflict(exc) from exc
     except OSError as exc:
         app_state.audit_note(outcome="unconfirmed" if isinstance(exc, pickup_access.NotConfirmedError) else "failed")
         # 舊的取件碼可能已經停用：其他人的畫面也要更新
@@ -144,23 +152,23 @@ async def reissue_pickup(
     body: schemas.PickupReissueRequest, request: Request, pb_session: Optional[str] = Cookie(default=None),
     verification: step_up.Confirmation = Depends(step_up.every_time),
 ) -> Dict[str, Any]:
-    """補發一張照片的取件碼，原本的永久失效；不改變期限，也不會重新出現在公開相簿。"""
+    """補發一張照片的取件碼，原本的永久失效；不改變期限（整場停用後的補發要另外指定），也不會重新出現在公開相簿。"""
     web.require_super_admin(pb_session, "僅 admin 可補發取件碼")
     app_state.audit_note(filename=body.filename)
     try:
-        plan = pickup_access.check_reissue(body.filename, body.version)
+        plan = pickup_access.check_reissue(body.filename, body.version, body.chosen_terms())
     except pickup_access.ChangedError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise _conflict(exc) from exc
     if plan.done:  # 重新送出的要求：只回傳已經發出的結果，不改變任何資料，也不需要再驗證一次
         app_state.audit_note(repeated=True)
         try:
             done = await asyncio.get_running_loop().run_in_executor(None, pickup_codes.reissued, body.filename, body.version)
         except pickup_access.ChangedError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
+            raise _conflict(exc) from exc
         return {"filename": body.filename, **done}
     # 目前不能取件的，補發等於重新開放：和「開放取件」一樣每次驗證，不採用 10 分鐘的範圍
     permit = await verification.confirm(body.password, body.code) if plan.reopening else step_up.ScopePermit(pb_session, step_up.REISSUE)
-    issued = await _confirmed(request, permit, pickup_codes.reissue, body.filename, body.version, plan.reopening)
+    issued = await _confirmed(request, permit, pickup_codes.reissue, body.filename, body.version, plan.reopening, body.chosen_terms())
     app_state.audit_executed()
     if pickup_access.photo_state(body.filename) != issued:  # 等待期間其他人又停用或補發：不能把已經失效的碼交給客人
         app_state.audit_note(superseded=True)
@@ -177,9 +185,9 @@ async def open_held_pickups(
 ) -> Dict[str, Any]:
     """開放暫停中的取件；已撤銷、已過期與等待確認的照片不受影響。"""
     web.require_super_admin(pb_session, "僅 admin 可開放暫停中的取件")
-    _check(pickup_access.check_open, body.filenames, body.token)
+    _check(pickup_access.check_open, body.filenames, body.token, body.chosen_terms())
     permit = await verification.confirm(body.password, body.code)
-    opened = await _confirmed(request, permit, pickup_access.open_held, body.filenames, body.token)
+    opened = await _confirmed(request, permit, pickup_access.open_held, body.filenames, body.token, body.chosen_terms())
     app_state.audit_note(count=opened)
     return {"opened": opened}
 
@@ -189,11 +197,11 @@ async def confirm_upgrade(
     body: schemas.PickupUpgradeRequest, request: Request, pb_session: Optional[str] = Cookie(default=None),
     verification: step_up.Confirmation = Depends(step_up.every_time),
 ) -> Dict[str, Any]:
-    """沒有授權紀錄的既有照片：確認是第一次升級，原本的取件碼照舊使用。"""
+    """沒有授權紀錄的既有照片：確認來源並選擇期限，原本的取件碼照舊使用。"""
     web.require_super_admin(pb_session, "僅 admin 可確認第一次升級")
-    _check(pickup_access.check_upgrade, body.token)
+    _check(pickup_access.check_upgrade, body.token, body.chosen_terms())
     permit = await verification.confirm(body.password, body.code)
-    opened = await _confirmed(request, permit, pickup_access.confirm_upgrade, body.token)
+    opened = await _confirmed(request, permit, pickup_access.confirm_upgrade, body.token, body.chosen_terms())
     app_state.audit_note(count=opened)
     return {"opened": opened}
 
@@ -203,12 +211,12 @@ async def set_intake_policy(
     body: schemas.PickupIntakeRequest, request: Request, pb_session: Optional[str] = Cookie(default=None),
     verification: step_up.Confirmation = Depends(step_up.every_time),
 ) -> Dict[str, Any]:
-    """無法確認收件政策時重新指定；只影響之後收到的照片。"""
+    """把收件方式改為不限期限；只影響之後收到的照片。"""
     web.require_super_admin(pb_session, "僅 admin 可重新指定收件政策")
     app_state.audit_note(policy=body.policy)
-    _check(pickup_access.check_intake)
+    _check(pickup_access.check_intake, body.version)
     permit = await verification.confirm(body.password, body.code)
-    await _confirmed(request, permit, pickup_access.set_unlimited_intake)
+    await _confirmed(request, permit, pickup_access.set_unlimited_intake, body.version)
     return {"policy": body.policy}
 
 
@@ -224,4 +232,134 @@ async def confirm_replacement(
     permit = await verification.confirm(body.password, body.code)
     change = pickup_access.keep_changed_photo if body.same else pickup_codes.replace_changed
     await _confirmed(request, permit, change, body.filename, body.revision)
-    return {"filename": body.filename, "same": body.same}
+    return {"filename": body.filename, "same": body.same, "pickup": pickup_access.photo_state(body.filename)["pickup"]}
+
+
+# ── 限時場次 ────────────────────────────────────────────────
+
+async def _planned(request: Request, token: Optional[str], verification: step_up.Confirmation, body: schemas.PickupStepUpFields,
+                   plan: Callable[..., pickup_sessions.Plan], change: Callable[..., Any], *args: Any) -> Any:
+    """依當下的資料決定再次驗證，再執行；執行時若需要更嚴格的驗證就不執行（409）。沒有收到回應而重送的要求回傳 None。"""
+    try:
+        needed = await asyncio.get_running_loop().run_in_executor(None, plan, *args)
+    except pickup_access.ChangedError as exc:
+        raise _conflict(exc) from exc
+    if needed.check == pickup_sessions.EVERY_TIME:
+        if not body.password:  # 畫面不一定事先知道需要，收到之後再詢問
+            raise step_up.StepUpRequired()
+        permit = await verification.confirm(body.password, body.code)
+    elif needed.check == pickup_sessions.WITHIN_SCOPE:
+        permit = step_up.ScopePermit(token, step_up.EXTEND)
+    else:
+        permit = auth.SessionPermit(token)
+    result = await _confirmed(request, permit, change, *args, needed.check)
+    app_state.audit_executed()
+    if needed.done:
+        app_state.audit_note(repeated=True)
+    return result
+
+
+@router.get(f"{config.API_ADMIN_PICKUP_ROUTE}/sessions", tags=["Pickup"])
+async def list_pickup_sessions(pb_session: Optional[str] = Cookie(default=None)) -> Dict[str, Any]:
+    """場次、張數與目前的收件方式。receiving 只包含已經到達主機、還在處理的檔案；相機、FTP 與後製軟體裡的無從得知。"""
+    web.require_auth(pb_session, touch=False)
+    overview = await asyncio.get_running_loop().run_in_executor(None, pickup_sessions.overview)
+    # 後台上傳的照片已經有授權，檔案監看還在等它穩定時不必再算一次
+    return {**overview, "receiving": sum(1 for name in watcher.receiving() if not pickup_access.has_photo(name))}
+
+
+@router.post(f"{config.API_ADMIN_PICKUP_ROUTE}/sessions", tags=["Pickup"])
+async def create_pickup_session(
+    body: schemas.PickupSessionCreateRequest, request: Request, pb_session: Optional[str] = Cookie(default=None),
+    verification: step_up.Confirmation = Depends(step_up.every_time),
+) -> Dict[str, Any]:
+    """建立限時場次並開始收件；原本的場次停止收件，已經收到的照片期限不變。"""
+    web.require_super_admin(pb_session, "僅 admin 可建立限時場次")
+    name = " ".join(body.name.split())
+    if not name or not name.isprintable():
+        raise HTTPException(status_code=400, detail="場次名稱不正確")
+    app_state.audit_note(session=name, ends_at=body.ends_at, grace_hours=body.grace_hours)
+    await _planned(request, pb_session, verification, body, pickup_sessions.plan_create, pickup_sessions.create,
+                   name, body.ends_at, body.grace_hours * 3600, body.request_id, body.intake)
+    return {"name": name}
+
+
+def _note_session(session_id: str) -> None:
+    session = pickup_sessions.describe(session_id)
+    if session:
+        app_state.audit_note(session=session["name"], before=session["until"])
+
+
+@router.post(f"{config.API_ADMIN_PICKUP_ROUTE}/sessions/change", tags=["Pickup"])
+async def change_pickup_session(
+    body: schemas.PickupSessionChangeRequest, request: Request, pb_session: Optional[str] = Cookie(default=None),
+    verification: step_up.Confirmation = Depends(step_up.every_time),
+) -> Dict[str, Any]:
+    """結束、縮短或延長一個場次。延長已過期的場次會讓照片恢復取件。"""
+    web.require_super_admin(pb_session, "僅 admin 可改變場次期限")
+    _note_session(body.session_id)
+    app_state.audit_note(ends_at=body.ends_at, grace_hours=body.grace_hours)
+    changed = await _planned(request, pb_session, verification, body, pickup_sessions.plan_change, pickup_sessions.change,
+                             body.session_id, body.version, body.ends_at, body.grace_hours * 3600, body.confirm_expire)
+    app_state.audit_note(count=changed)
+    return {"changed": changed}
+
+
+@router.post(f"{config.API_ADMIN_PICKUP_ROUTE}/sessions/revoke", tags=["Pickup"])
+async def revoke_pickup_session(
+    body: schemas.PickupSessionRevokeRequest, request: Request, pb_session: Optional[str] = Cookie(default=None),
+    verification: step_up.Confirmation = Depends(step_up.every_time),
+) -> Dict[str, Any]:
+    """整場永久停用取件，不能復原也不能延長。照片、公開相簿與對外通道不變。"""
+    web.require_super_admin(pb_session, "僅 admin 可停用整場取件")
+    _note_session(body.session_id)
+    _check(pickup_sessions.plan_revoke, body.session_id, body.version)
+    permit = await verification.confirm(body.password, body.code)
+    revoked = await _confirmed(request, permit, pickup_sessions.revoke, body.session_id, body.version)
+    app_state.audit_note(count=revoked)
+    return {"revoked": revoked}
+
+
+@router.post(f"{config.API_ADMIN_PICKUP_ROUTE}/move", tags=["Pickup"])
+async def move_photos_to_session(
+    body: schemas.PickupMoveRequest, request: Request, pb_session: Optional[str] = Cookie(default=None),
+    verification: step_up.Confirmation = Depends(step_up.every_time),
+) -> Dict[str, Any]:
+    """修正照片的場次歸屬，跟隨新場次的期限。任何一張和畫面上不同，就一張都不移動。"""
+    web.require_super_admin(pb_session, "僅 admin 可移動照片的場次")
+    targets = {photo.filename: photo.version for photo in body.photos}
+    if len(targets) != len(body.photos):
+        raise HTTPException(status_code=400, detail="同一張照片重複出現，沒有移動任何照片")
+    app_state.audit_note(policy=body.session_id) if body.session_id == "unlimited" else _note_session(body.session_id)
+    moved = await _planned(request, pb_session, verification, body, pickup_sessions.plan_move, pickup_sessions.move,
+                           targets, body.session_id, body.version)
+    app_state.audit_note(count=moved)
+    return {"moved": moved}
+
+
+@router.post(f"{config.API_ADMIN_PICKUP_ROUTE}/limit", tags=["Pickup"])
+async def set_photo_limit(
+    body: schemas.PickupLimitRequest, request: Request, pb_session: Optional[str] = Cookie(default=None),
+    verification: step_up.Confirmation = Depends(step_up.every_time),
+) -> Dict[str, Any]:
+    """指定一張照片自己的取件期限；場次與其他照片不變。"""
+    web.require_super_admin(pb_session, "僅 admin 可改變取件期限")
+    app_state.audit_note(filename=body.filename, before=pickup_access.photo_state(body.filename)["pickup_until"], until=body.until)
+    await _planned(request, pb_session, verification, body, pickup_sessions.plan_limit, pickup_sessions.limit,
+                   body.filename, body.version, body.until)
+    return {"filename": body.filename, "until": body.until}
+
+
+@router.post(f"{config.API_ADMIN_PICKUP_ROUTE}/clock", tags=["Pickup"])
+async def confirm_host_clock(
+    body: schemas.PickupClockRequest, request: Request, pb_session: Optional[str] = Cookie(default=None),
+    verification: step_up.Confirmation = Depends(step_up.every_time),
+) -> Dict[str, Any]:
+    """確認目前的主機時間正確；不會恢復已過期的照片。"""
+    web.require_super_admin(pb_session, "僅 admin 可確認主機時間")
+    app_state.audit_note(problem=body.problem)
+    _check(pickup_sessions.check_clock, body.problem, body.expiring, body.offset)
+    permit = await verification.confirm(body.password, body.code)
+    expired = await _confirmed(request, permit, pickup_sessions.confirm_clock, body.problem, body.expiring, body.offset)
+    app_state.audit_note(count=expired)
+    return {"expired": expired}

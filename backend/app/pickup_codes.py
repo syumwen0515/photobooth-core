@@ -223,9 +223,9 @@ def assign_codes(filenames: Iterable[str], *, existing: bool = False) -> None:
     pickup_access.issue([name for name in filenames if name not in code_by_file], _unused_code, existing=existing)
 
 
-def issue_code(filename: str) -> pickup_access.Issued:
-    """收到一張照片：建立取件授權並記下內容雜湊。會讀檔與寫檔，不可在事件迴圈裡直接呼叫。"""
-    return pickup_access.issue([filename], _unused_code, with_hash=True)[filename]
+def issue_code(filename: str, arrived: Optional[pickup_access.Arrival] = None) -> pickup_access.Issued:
+    """收到一張照片（arrived 見 pickup_access.issue()）：建立取件授權並記下內容雜湊。會讀檔與寫檔，不可在事件迴圈裡直接呼叫。"""
+    return pickup_access.issue([filename], _unused_code, with_hash=True, arrived=arrived)[filename]
 
 
 def replace_changed(filename: str, seen: str) -> None:
@@ -233,9 +233,9 @@ def replace_changed(filename: str, seen: str) -> None:
     pickup_access.replace_changed_photo(filename, seen, _unused_code)
 
 
-def reissue(filename: str, seen: str, reopening: bool) -> Dict[str, Any]:
+def reissue(filename: str, seen: str, reopening: bool, terms: Optional[pickup_data.Terms] = None) -> Dict[str, Any]:
     """補發新的取件碼，原本的永久失效。會讀檔與寫檔，不可在事件迴圈裡直接呼叫。"""
-    return pickup_access.reissue(filename, seen, _unused_code, reopening)
+    return pickup_access.reissue(filename, seen, _unused_code, reopening, terms)
 
 
 def reissued(filename: str, seen: str) -> Dict[str, Any]:

@@ -1,13 +1,14 @@
 """取件授權測試共用：獨立的 storage 與受保護資料夾、模擬重新啟動，以及在每一個寫入點中斷。"""
 import json
 import os
+import secrets
 import shutil
 import time
 from pathlib import Path
 
 import pytest
 
-from app import config, master_key, persistence, photo_library, pickup_access, pickup_codes, pickup_data, pickup_records, private_dir
+from app import config, master_key, persistence, photo_library, pickup_access, pickup_arrivals, pickup_clock, pickup_codes, pickup_data, pickup_records, pickup_sessions, private_dir
 from app import site_settings
 
 LOCATE = pickup_access.locate  # conftest 會換成替舊測試補授權的版本；這裡要直接測正式的判斷
@@ -18,9 +19,12 @@ def name_of(index: int, label: str = "p") -> str:
     return f"{T0 + index:013d}_{label}{index}.jpg"
 
 
-def open_shown(names=None) -> int:
-    """admin 依畫面上目前看到的開放：names 是單張卡片，省略代表全部。"""
-    return pickup_access.open_held(names, pickup_access.photo_state(names[0])["pickup_token"] if names else pickup_access.status()["open_token"])
+UNLIMITED = {"until": None}  # admin 明確選擇不限期限
+
+
+def open_shown(names=None, terms=UNLIMITED) -> int:
+    """admin 依畫面上目前看到的開放：names 是單張卡片，省略代表全部。terms 只套用在畫面要求指定期限的照片。"""
+    return pickup_access.open_held(names, pickup_access.photo_state(names[0])["pickup_token"] if names else pickup_access.status()["open_token"], terms)
 
 
 class Crash(BaseException):
@@ -48,7 +52,7 @@ class Shop:
         config.PHOTO_CODES_FILE.write_text(json.dumps(codes), encoding="utf-8")
 
     def confirm_upgrade(self) -> int:
-        return pickup_access.confirm_upgrade(pickup_access.status()["upgrade"]["token"])
+        return pickup_access.confirm_upgrade(pickup_access.status()["upgrade"]["token"], UNLIMITED)
 
     def upgraded_from(self, codes: dict) -> None:
         """從舊版升級，admin 也已經確認是第一次升級。"""
@@ -60,6 +64,8 @@ class Shop:
         pickup_access._data = pickup_data.Data()
         pickup_access._guard, pickup_access._ledger = None, pickup_records.Ledger.new(complete=False)
         pickup_access._checked_at.clear()
+        pickup_arrivals._waiting.clear()
+        pickup_clock._base = pickup_clock._saved = pickup_clock._saved_at = None
         pickup_access._problem, pickup_access._unsaved, pickup_access._private_dir_lost = None, False, False
         pickup_codes.code_by_file, pickup_codes.code_to_file = {}, {}
 
@@ -151,6 +157,7 @@ def shop(tmp_path, monkeypatch):
     for folder in (storage, config.INCOMING_DIR, config.THUMB_DIR):
         folder.mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(pickup_access, "locate", LOCATE)
+    monkeypatch.setattr(pickup_access, "_change_time", True)  # 服務啟動時檢查一次的結果
     monkeypatch.setattr(pickup_codes, "code_by_file", {})
     monkeypatch.setattr(pickup_codes, "code_to_file", {})
     site_settings.clear_cache()
@@ -159,6 +166,77 @@ def shop(tmp_path, monkeypatch):
     yield shop
     shop.forget_memory()
     site_settings.clear_cache()
+
+
+class HostTime:
+    """主機時間與不受校時影響的計時器，各自可以改變。"""
+
+    def __init__(self, monkeypatch) -> None:
+        self.wall, self.timer = float(int(time.time())), 5_000.0
+        monkeypatch.setattr(time, "time", lambda: self.wall)
+        monkeypatch.setattr(pickup_clock, "_timer", lambda: self.timer)
+
+    def go(self, seconds: float, check: bool = True) -> None:
+        """時間正常經過；check：背景檢查也執行過。"""
+        self.wall += seconds
+        self.timer += seconds
+        if check:
+            pickup_access.check_expiry()
+
+    def adjust(self, seconds: float) -> None:
+        """只有主機時間改變：校時、手動調整，或計時器沒有計入的睡眠。"""
+        self.wall += seconds
+
+    def boot(self, shop: Shop, off: float = 0, error: float = 0) -> None:
+        """關機 off 秒後重新開機，主機時間差 error 秒；計時器從頭開始。"""
+        self.wall += off + error
+        self.timer = 30.0
+        shop.restart()
+
+
+@pytest.fixture
+def host_time(shop, monkeypatch):
+    return HostTime(monkeypatch)
+
+
+HOUR = 3600
+
+
+def open_session(name="上半場", hours: float = 2, grace: int = 1, request=None) -> str:
+    """admin 依目前畫面建立限時場次，回傳場次識別碼。"""
+    pickup_sessions.create(name, int(time.time() + hours * HOUR), grace * HOUR, request or secrets.token_hex(16),
+                           pickup_access.intake_version(), pickup_sessions.EVERY_TIME)
+    return pickup_access._data.intake["session_id"]
+
+
+def session(session_id: str) -> dict:
+    return pickup_access._data.sessions[session_id]
+
+
+def change_session(session_id: str, hours: float, grace: int = 1, expire=False, allowed=pickup_sessions.EVERY_TIME) -> int:
+    """結束時間改為從現在起 hours 小時。expire：看過會立刻過期的照片並確認。"""
+    args = (session_id, session(session_id)["version"], int(time.time() + hours * HOUR), grace * HOUR)
+    try:
+        return pickup_sessions.change(*args, None, allowed)
+    except pickup_sessions.WouldExpireError as exc:
+        if not expire:
+            raise
+        return pickup_sessions.change(*args, exc.token, allowed)
+
+
+def write_access(content: dict, *, sealed: bool = True) -> None:
+    """直接改寫授權檔。sealed：連檢查碼一起更新，像是由程式寫入的；否則是磁碟上的內容自己變了。"""
+    content = {name: value for name, value in content.items() if name != "sha256" or not sealed}
+    text = json.dumps(content)
+    config.PICKUP_ACCESS_FILE.write_text(pickup_data.seal(text) if sealed else text, encoding="utf-8")
+
+
+def seen(*names: str) -> dict:
+    return {name: pickup_access.photo_state(name)["pickup_version"] for name in names}
+
+
+def move(session_id: str, *names: str, allowed=pickup_sessions.EVERY_TIME) -> int:
+    return pickup_sessions.move(seen(*names), session_id, session(session_id)["version"], allowed)
 
 
 class Snapshot:

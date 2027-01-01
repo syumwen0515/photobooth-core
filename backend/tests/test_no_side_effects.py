@@ -6,13 +6,15 @@
 """
 import hashlib
 import os
+import time
 from pathlib import Path
 
 import pytest
 
 from app import (
     app_state, auth, backup, cloudflared_manager, config, connection_settings, event_mode, file_times, line_bot, mfa_tickets,
-    ngrok_manager, photo_deletion, photo_stats, pickup_access, pickup_codes, restore_flow, site_settings, step_up, template_store, tunnels,
+    ngrok_manager, photo_deletion, photo_stats, pickup_access, pickup_clock, pickup_codes,
+    pickup_sessions, restore_flow, site_settings, step_up, template_store, tunnels,
 )
 from app.backup_jobs import BackupJobManager
 from app.restore_jobs import STATE_VERIFIED, PendingRestore, RestoreManager
@@ -28,6 +30,9 @@ STAFF_ALLOWED = {("POST", "/api/admin/incoming/delete"), ("POST", "/api/admin/st
     key for key in MFA_CHANGES if key[1] != "/api/admin/mfa/reset"}  # 子帳號本來就能對自己做
 # 成功時不改變檔案：交出金鑰或授權，另外比對回應與授權紀錄
 CASES = [(None, key) for key in RUNNABLE] + SCOPED_CASES
+
+
+SESSION_ROUTES = {f"{config.API_ADMIN_PICKUP_ROUTE}/{name}" for name in ("sessions", "sessions/change", "sessions/revoke", "move", "limit", "clock")}
 
 
 def _tree(folder: Path) -> dict:
@@ -129,6 +134,22 @@ def house(admin, tmp_path, monkeypatch, request):  # noqa: F811
             (config.MFA_SECRETS_DIR / record).unlink(missing_ok=True)
         config.PHOTO_CODES_FILE.write_text('{"a.jpg": "ABC234"}', encoding="utf-8")
         pickup_codes.load_photo_codes()
+    elif route in SESSION_ROUTES:
+        now = int(time.time())
+        pickup_sessions.create("舊活動", now + 60, 0, "1" * 32, pickup_access.intake_version(), pickup_sessions.NO_CHECK)
+        data = pickup_access._data.copy()
+        session_id = data.intake["session_id"]
+        grants = [data.current("a.jpg")[1]]
+        data.change_grant(grants[0], session_id=session_id)
+        data.expire([session_id], grants)  # 已過期：延長、移動與單筆期限都是重新開放
+        pickup_access._save_tighter(data, [], [])
+        if route.endswith("/sessions"):  # 收件方式不明時，建立場次要再次驗證
+            data = data.copy()
+            data.intake = None
+            pickup_access._save_tighter(data, [], [])
+        if route.endswith("/clock"):
+            monkeypatch.setattr(pickup_clock, "_base", pickup_clock._base._replace(doubt=pickup_clock.REBUILT))
+            pickup_clock.save(pickup_clock.read())
     elif route.startswith(config.API_ADMIN_PICKUP_ROUTE):  # 要先有暫停中的照片與不明的收件政策
         (config.MFA_SECRETS_DIR / config.PICKUP_GUARD_FILE_NAME).unlink()
         pickup_codes.load_photo_codes()
@@ -166,11 +187,20 @@ def _call(client, house, scope, key, **extra):
     if url == f"{config.API_ADMIN_PICKUP_ROUTE}/open":  # 畫面上看到的版本
         body = {**body, "token": pickup_access.photo_state("a.jpg")["pickup_token"]}
     if url == f"{config.API_ADMIN_PICKUP_ROUTE}/reissue":
-        body = {**body, "version": pickup_access.photo_state("a.jpg")["pickup_version"]}
+        body = {**body, "version": pickup_access.photo_state("a.jpg")["pickup_version"], "terms": {"unlimited": True}}  # 紀錄遺失，期限不明
     if url == f"{config.API_ADMIN_PICKUP_ROUTE}/revoke-selected":
         body = {**body, "photos": [{"filename": "a.jpg", "version": pickup_access.photo_state("a.jpg")["pickup_version"]}]}
     if url == f"{config.API_ADMIN_PICKUP_ROUTE}/upgrade":
         body = {**body, "token": pickup_access.status()["upgrade"]["token"]}
+    if url == f"{config.API_ADMIN_PICKUP_ROUTE}/intake":
+        body = {**body, "version": pickup_access.intake_version()}
+    if url in SESSION_ROUTES:
+        shown, version = pickup_sessions.overview(), pickup_access.photo_state("a.jpg")["pickup_version"]
+        session = {"session_id": shown["sessions"][0]["id"], "version": shown["sessions"][0]["version"]}
+        body = {**body, **{"sessions": {"intake": shown["intake"]["version"], "ends_at": shown["now"] + 3600},
+                           "change": {**session, "ends_at": shown["now"] + 3600}, "revoke": session,
+                           "move": {"photos": [{"filename": "a.jpg", "version": version}]},
+                           "limit": {"version": version, "until": shown["now"] + 3600}, "clock": {"offset": shown["clock"]["offset"]}}[url.rsplit("/", 1)[1]]}
     table[key] = (url, body)
     return _run(client, key, table, **extra)
 

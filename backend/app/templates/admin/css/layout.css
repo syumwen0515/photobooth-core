@@ -21,8 +21,8 @@
         .btn-secondary.btn-icon:hover { color: var(--text-main); }
         .photo-actions { display: grid; gap: 2px; }
         .photo-actions .photo-action { width: 100%; min-height: 32px; padding: 4px 0; border: none; font-size: 0.8125rem; }
-        .pickup-actions { display: flex; gap: 2px; }
-        .pickup-actions .photo-action { flex: 1; }
+        .pickup-actions { display: flex; flex-wrap: wrap; gap: 2px; }
+        .pickup-actions .photo-action { flex: 1 1 auto; width: auto; }
         .photo-actions .btn-secondary:hover { background: rgba(184, 197, 214, 0.18); }
         .photo-actions .btn-danger:hover { background: rgba(248, 113, 113, 0.08); }
         .admin-tools { display: flex; align-items: center; gap: 0.5rem; }
@@ -166,6 +166,21 @@
         .pickup-row { flex-wrap: wrap; }
         .pickup-row .ov-row-text { flex: 1 1 18rem; min-width: 0; overflow-wrap: anywhere; }
         .pickup-buttons { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+        .sessions-field { display: flex; flex-direction: column; gap: 0.35rem; min-width: 0; font-size: 0.8125rem; font-weight: 300; color: var(--text-sub); }
+        .sessions-field.hidden { display: none; }
+        .sessions-field > .wa-input, .sessions-field > .wa-select { width: 100%; min-width: 0; }
+        .sessions-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: 0.75rem; }
+        .confirm-extra .sessions-field { align-items: stretch; gap: 0.35rem; margin-bottom: 0.6rem; }
+        .confirm-extra .sessions-field.hidden { display: none; }
+        .sessions-name { font-size: 0.9375rem; }
+        .sessions-lines, #sessionsIntakeRows .ov-row-text { white-space: pre-line; line-height: 1.7; }
+        .sessions-lines { color: var(--text-sub); }
+        .sessions-state { display: inline-block; padding: 1px 8px; border: 1px solid var(--border); border-radius: 999px; font-size: 0.8125rem; color: var(--text-sub); }
+        .sessions-state-open { border-color: #16a34a; }
+        .sessions-state-clock, .sessions-state-revoked { border-color: var(--danger-text); color: var(--danger-text); }
+        .inc-terms { display: flex; flex-wrap: wrap; gap: 0 0.6rem; min-width: 0; font-size: 0.8125rem; font-weight: 300; line-height: 1.6; color: var(--text-sub); overflow-wrap: anywhere; }
+        .inc-terms > span { min-width: 0; }
+        .inc-terms-late { color: var(--danger-text); }
         .inc-pickup-active { font-size: 0.8125rem; font-weight: 300; color: var(--text-sub); }
         .inc-pickup-note { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 0 0.5rem; font-size: 0.8125rem; font-weight: 300; color: var(--danger-text); }
 

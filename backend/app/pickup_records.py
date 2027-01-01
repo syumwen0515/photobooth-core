@@ -29,8 +29,9 @@ REOPENED = "x"    # 上面那種情況已經開放：由原本的照片使用中
 REFUSED = "n"     # 舊版程式自動補發、沒有採用的碼
 _REASONS = frozenset((ENDED, DELETED, REOPENED, REFUSED))
 PERMANENT = frozenset((ENDED, REFUSED))  # 永遠不能再用的碼
-REVOKED = "revoked"  # 授權的狀態，同 pickup_data.REVOKED
+REVOKED, EXPIRED = "revoked", "expired"  # 授權與場次的狀態，同 pickup_data
 _GRANT = "grant:"  # 歷史紀錄裡，授權識別碼的指紋和取件碼的分開
+_SESSION = "session:"  # 整場停用的場次，同樣只存指紋
 
 Policy = Optional[Dict[str, Any]]                      # {"session_id", "until"}；None 代表無法確認
 Entry = Tuple[str, str, Optional[str], Optional[str]]  # (取件碼指紋, 原因, photo_id, 照片的 SHA-256)
@@ -56,9 +57,31 @@ class Guard(NamedTuple):
     openings: int = 0        # 已完成的開放次數；storage 的次數比較大代表開放沒有完成
     history: int = 0         # 歷史碼紀錄至少該有幾筆
     intake: Policy = None
+    limited: Optional[bool] = False  # 同 Data.limited：授權檔遺失時，才知道照片可能有期限
+    ended: Dict[str, str] = {}  # Data.ended_sessions()
 
     def encode(self) -> bytes:
-        return json.dumps({"format": config.PICKUP_FORMAT_VERSION, **self._asdict()}).encode("ascii")
+        return json.dumps({"format": file_format(self.limited), **self._asdict()}).encode("ascii")
+
+
+def file_format(limited: Optional[bool]) -> int:
+    """確定沒有用過限時取件才寫成格式 1，仍可退回舊版。用過或無法確認的寫成格式 2：舊版會停止取件，不會把它們當成不限期限。"""
+    return 1 if limited is False else config.PICKUP_FORMAT_VERSION
+
+
+def check_format(value: Any) -> None:
+    if type(value) is int and value > config.PICKUP_FORMAT_VERSION:
+        raise NewerFormatError("取件授權資料由較新的版本建立，這個版本不能使用")
+    if type(value) is not int or value < 1:
+        raise ValueError("格式不正確")
+
+
+def read_limited(data: Dict[str, Any]) -> Optional[bool]:
+    """格式 1 沒有這個欄位時，是不能設定期限的版本寫的。"""
+    value = data.get("limited", data["format"] > 1)
+    if value not in (True, False, None) or type(value) not in (bool, type(None)):
+        raise ValueError("內容不正確")
+    return value
 
 
 def valid_policy(value: Any) -> bool:
@@ -76,10 +99,9 @@ def is_count(value: Any) -> bool:
 
 def _parse(raw: bytes) -> Dict[str, Any]:
     data = json.loads(raw)
-    if isinstance(data, dict) and type(data.get("format")) is int and data["format"] > config.PICKUP_FORMAT_VERSION:
-        raise NewerFormatError("取件授權資料由較新的版本建立，這個版本不能使用")
-    if not isinstance(data, dict) or data.get("format") != config.PICKUP_FORMAT_VERSION:
+    if not isinstance(data, dict):
         raise ValueError("格式不正確")
+    check_format(data.get("format"))
     return data
 
 
@@ -89,9 +111,10 @@ def read_guard() -> Optional[Guard]:
         return None
     try:
         data = _parse(raw)
-        guard = Guard(*(data[name] for name in Guard._fields))
+        guard = Guard(*(data[name] for name in Guard._fields if name not in ("limited", "ended")), read_limited(data), data.get("ended", {}))
         if guard.state not in (MIGRATING, COMPLETE, EMPTY) or not isinstance(guard.store_id, str) or not valid_policy(guard.intake) \
-                or not all(map(is_count, (guard.restrictions, guard.openings, guard.history))):
+                or not all(map(is_count, (guard.restrictions, guard.openings, guard.history))) \
+                or not isinstance(guard.ended, dict) or not set(guard.ended.values()) <= {REVOKED, EXPIRED}:
             raise ValueError("內容不正確")
         return guard
     except (ValueError, KeyError, RecursionError) as exc:
@@ -143,8 +166,9 @@ class Ledger:
     """歷史碼紀錄。complete=False 代表曾經遺失，不能保證記得所有用過的取件碼。"""
 
     def __init__(self, key: bytes, complete: bool, entries: Dict[str, List[Optional[str]]],
-                 others: Optional[Others] = None) -> None:
+                 others: Optional[Others] = None, limited: Optional[bool] = False) -> None:
         self.key, self.complete, self.entries = key, complete, entries
+        self.limited = limited  # 同 Data.limited
         self.others: Others = others or {}  # 由別台主機的備份得知、還不知道取件碼的永久停用
         self.size = 0  # 最近一次讀寫的位元組數
         self._text: Optional[str] = None  # entries 的 JSON（不含大括號）；紀錄只會增加，不必每刪一張照片就全部重新轉換
@@ -180,6 +204,13 @@ class Ledger:
         """照片與授權即將移除時，記下永久停用的授權。由別台主機的備份得知的停用沒有取件碼可記，只能靠識別碼認出來。"""
         return [self.entry(_GRANT + grant_id, ENDED, photo_id, sha256) for grant_id, grant in grants.items() if grant["state"] == REVOKED]
 
+    def session_entry(self, session_id: str) -> Entry:
+        """整場停用：和場次裡的取件碼同一次寫入，之後授權檔沒有跟上或退回舊的副本時，場次仍然是停用的。"""
+        return self.entry(_SESSION + session_id, ENDED)
+
+    def session_ended(self, session_id: str) -> bool:
+        return self.find(_SESSION + session_id) is not None
+
     def grant_ended(self, grant_id: Optional[str]) -> bool:
         known = self.find(_GRANT + grant_id) if grant_id else None
         return known is not None and known[0] in PERMANENT
@@ -191,7 +222,7 @@ class Ledger:
             if fingerprint not in entries or entries[fingerprint][0] not in PERMANENT:
                 changed |= fingerprint in self.entries
                 entries[fingerprint] = new[fingerprint] = [reason, photo_id, sha256]
-        ledger = Ledger(self.key, self.complete, entries, self.others)
+        ledger = Ledger(self.key, self.complete, entries, self.others, self.limited)
         ledger.size = self.size  # 寫入成功才會更新
         if self._text is not None and not changed:
             ledger._text = ", ".join(filter(None, (self._text, encode_records(new)[1:-1])))
@@ -205,7 +236,8 @@ class Ledger:
         return ledger
 
     def encode(self) -> bytes:
-        head = json.dumps({"format": config.PICKUP_FORMAT_VERSION, "key": self.encoded_key(), **({"others": self.others} if self.others else {})})
+        head = json.dumps({"format": file_format(self.limited), "key": self.encoded_key(), "limited": self.limited,
+                           **({"others": self.others} if self.others else {})})
         complete = "true " if self.complete else "false"  # 長度相同：剛好寫滿時，仍然能註明不完整
         if self._text is None:
             self._text = encode_records(self.entries)[1:-1]
@@ -213,11 +245,14 @@ class Ledger:
 
     def as_incomplete(self) -> "Ledger":
         """舊紀錄都留著，只註明不能保證記得所有用過的取件碼。之後不會自己變回完整。"""
-        return Ledger(self.key, False, self.entries, self.others)
+        return Ledger(self.key, False, self.entries, self.others, self.limited)
 
     def as_complete(self) -> "Ledger":
         """只用在 admin 確認是第一次升級：之前沒有這份紀錄，不是遺失。"""
-        return Ledger(self.key, True, self.entries, self.others)
+        return Ledger(self.key, True, self.entries, self.others, self.limited)
+
+    def with_limited(self, limited: Optional[bool]) -> "Ledger":
+        return Ledger(self.key, self.complete, self.entries, self.others, limited)
 
     def full(self) -> bool:
         return self.size + config.PICKUP_LEDGER_ENTRY_BYTES > config.PICKUP_LEDGER_MAX_BYTES
@@ -250,7 +285,7 @@ def read_ledger() -> Optional[Ledger]:
         if len(key) != hashlib.sha256().digest_size or type(data["complete"]) is not bool \
                 or not isinstance(entries, dict) or not all(map(_valid_entry, entries.values())):
             raise ValueError("內容不正確")
-        ledger = Ledger(key, data["complete"], entries, check_others(data.get("others", {})))
+        ledger = Ledger(key, data["complete"], entries, check_others(data.get("others", {})), read_limited(data))
         ledger.size = len(raw)
         return ledger
     except (ValueError, KeyError, TypeError, binascii.Error, RecursionError) as exc:

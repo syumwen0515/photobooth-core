@@ -59,7 +59,7 @@
         let kept = null;
         try { kept = (await axios.get(`${RESTORE_API}/previous`)).data.entries; } catch (_) {}
         const extra = kept?.length === 0 ? null : _keptCopiesNotice(kept);
-        const proof = await confirmAction(t('confirm.reset', _incoming.total), { accept: t('reset.btn'), danger: true, requirePassword: true, extra });
+        const proof = await confirmAction([t('confirm.reset', _incoming.total), ...(_ov.pickup?.intake_name ? [t('reset.session', _ov.pickup.intake_name)] : [])].join('\n'), { accept: t('reset.btn'), danger: true, requirePassword: true, extra });
         if (!proof) return;
         const deleteKept = extra?.querySelector('#resetDeleteKept')?.checked ? kept.map(entry => entry.name) : [];
         const btn = document.getElementById('resetBtn');

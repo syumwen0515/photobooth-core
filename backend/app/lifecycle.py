@@ -16,10 +16,10 @@ from uvicorn.config import Config as UvicornConfig
 
 from app import (
     app_state, auth, backup, config, connection_settings, intake_gate, line_bot, master_key, mfa_accounts, mfa_limits, mfa_tickets,
-    photo_library, photo_stats, pickup_access, pickup_codes, rate_limits, realtime, scan_guard, settings_files, storage_lock, thumbnails,
-    tunnels,
+    photo_library, photo_stats, pickup_access, pickup_arrivals, pickup_codes, rate_limits, realtime, scan_guard, settings_files,
+    storage_lock, thumbnails, tunnels,
 )
-from app.watcher import start_watcher
+from app.watcher import arrivals, start_watcher
 
 logger = logging.getLogger(__name__)
 
@@ -138,6 +138,33 @@ async def _pickup_check_task() -> None:
             logger.exception("✗ 照片內容檢查失敗")
 
 
+async def _pickup_expiry_task() -> None:
+    """把到期的取件寫成已過期，並定期確認主機時間。有人取件時先發現到期，就立刻執行；拒絕取件不必等這裡。"""
+    loop, found = asyncio.get_running_loop(), asyncio.Event()
+    pickup_access.on_expired(lambda: loop.call_soon_threadsafe(found.set))
+    try:
+        while True:
+            try:
+                async with intake_gate.working():
+                    expired = await loop.run_in_executor(None, pickup_access.check_expiry)
+            except pickup_access.NotSavedError as exc:  # 已經拒絕取件；_pickup_check_task 會繼續試著保存
+                logger.error("✗ 到期的取件沒有保存：%s", exc)
+                expired = 1
+            except Exception:  # noqa: BLE001 — 檢查失敗不可讓背景工作停止
+                expired = 0
+                logger.exception("✗ 取件期限檢查失敗")
+            if expired:
+                await realtime.manager.broadcast({"type": config.WS_MESSAGE_TYPE_PICKUP_CHANGED})
+            try:
+                await asyncio.wait_for(found.wait(), config.PICKUP_EXPIRY_INTERVAL_SECONDS)
+                await asyncio.sleep(0.5)  # 同一批到期的照片合在一起寫
+            except asyncio.TimeoutError:
+                pass
+            found.clear()
+    finally:
+        pickup_access.on_expired(lambda: None)  # 服務停止後事件迴圈已經關閉，不能再通知
+
+
 def verify_line_in_background() -> None:
     """服務啟動與還原後確認 LINE 憑證是否有效；不等結果，連不到 LINE 也不影響服務。"""
     if line_bot.is_configured():
@@ -226,7 +253,7 @@ async def _handle_watched_photo(original_name: str) -> None:
     # 系統自己寫入的照片（後台上傳、自拍合成）寫入前已經檢查過
     if not photo_library.is_system_name(original_name) and not await photo_library.wait_until_readable(original_name):
         return
-    received = await photo_library.receive(original_name, generation)
+    received = await photo_library.receive(original_name, generation, lambda: pickup_access.same_arrival(arrivals(original_name)))
     if received is None:
         return
     filename, announced = received
@@ -236,10 +263,23 @@ async def _handle_watched_photo(original_name: str) -> None:
         logger.info(f"🎫 取件碼已指派: {filename}")
 
 
+def _note_arrival(filename: str, arrived: pickup_access.Arrival) -> None:
+    """相機照片一出現就留下紀錄，之後服務重新啟動也知道它已經到達。系統自己寫入的照片在發碼之前記錄。"""
+    if not photo_library.is_system_name(filename):
+        pickup_access.note_arrival(filename, arrived)
+
+
+def _forget_arrival(filename: str) -> None:
+    """相機會重複使用檔名：處理完或放棄之後，同名的下一張照片和這次無關。改名之後的檔名不會重複，紀錄留到發碼成功。"""
+    if not photo_library.is_system_name(filename):
+        pickup_arrivals.forget([filename])
+
+
 def start_incoming_watcher(loop: asyncio.AbstractEventLoop) -> None:
     global incoming_observer
     incoming_observer = start_watcher(
         config.INCOMING_DIR, _handle_watched_photo, loop, on_unsupported=photo_library.announce_unsupported,
+        on_arrival=pickup_access.arrival, on_seen=_note_arrival, on_done=_forget_arrival,
     )
 
 
@@ -304,7 +344,7 @@ async def _running():
         cleanup_task, perf_task,
         loop.create_task(_backup_housekeeping_task()), loop.create_task(_system_settings_watch_task()),
         loop.create_task(_tunnel_watch_task()), loop.create_task(_session_watch_task()),
-        loop.create_task(_pickup_check_task()),
+        loop.create_task(_pickup_check_task()), loop.create_task(_pickup_expiry_task()),
     ]
     logger.info("✓ 拍貼機服務啟動完成")
     yield

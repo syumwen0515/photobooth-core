@@ -17,7 +17,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Sequence
 
 BACKEND = Path(__file__).resolve().parents[1]
 SETTINGS = {"PB_TEST_STORAGE_DIR": "storage", "MFA_SECRETS_DIR": "private", "LOG_DIR": "logs", "BACKUP_WORK_DIR": "backup_work"}
@@ -29,6 +29,7 @@ SYSTEM_VARIABLES = {
 WRITE_P95_MS, STARTUP_MS = 150, 2000  # 使用者核定的正式主機門檻（20,000 張）
 CODE_LETTERS = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
 BLOCK = 1024 * 1024
+OPTIONS = ("history", "rounds", "lookups", "starts", "photo_mb")
 
 
 def summary(values: List[float]) -> Dict[str, float]:
@@ -95,7 +96,7 @@ def measure(args: argparse.Namespace) -> Dict[str, Any]:
         return timed(boot)
 
     results = {"首次遷移的啟動": [first_boot() for _ in range(args.starts)]}
-    pickup_access.confirm_upgrade(pickup_access.status()["upgrade"]["token"])  # 遷移後既有照片先暫停，等 admin 確認
+    pickup_access.confirm_upgrade(pickup_access.status()["upgrade"]["token"], {"until": None})  # 遷移後既有照片先暫停，等 admin 確認
     if len(pickup_codes.code_by_file) != count or not all(pickup_access.locate(code_of(index)) for index in (0, count - 1)):
         raise SystemExit("首次遷移的結果不正確，量測沒有意義")
     ledger = pickup_access._ledger  # 歷史取件碼填到指定筆數，模擬長期使用
@@ -170,14 +171,14 @@ async def loop_delay(config: Any, pickup_codes: Any, content: bytes) -> List[flo
     return delays
 
 
-def run_isolated(args: argparse.Namespace, count: int) -> Dict[str, Any]:
+def run_isolated(args: argparse.Namespace, count: int, script: str = __file__, names: Sequence[str] = OPTIONS) -> Dict[str, Any]:
     """每一種張數用一個新的程序與新的暫存資料夾；程序結束後才刪除，Windows 上不會有開啟中的檔案。"""
     folder = Path(tempfile.mkdtemp(prefix="photobooth-bench-", dir=args.temp)).resolve()
     try:
         environment = {name: value for name, value in os.environ.items() if name.upper() in SYSTEM_VARIABLES}
         environment |= {name: str(folder / part) for name, part in SETTINGS.items()}
-        options = [f"--{name.replace('_', '-')}={getattr(args, name)}" for name in ("history", "rounds", "lookups", "starts", "photo_mb")]
-        subprocess.run([sys.executable, str(Path(__file__).resolve()), "--child", f"--photos={count}", *options],
+        options = [f"--{name.replace('_', '-')}={getattr(args, name)}" for name in names]
+        subprocess.run([sys.executable, str(Path(script).resolve()), "--child", f"--photos={count}", *options],
                        env=environment | {"PYTHONUTF8": "1"}, check=True)
         return json.loads((folder / "result.json").read_text(encoding="utf-8"))
     finally:

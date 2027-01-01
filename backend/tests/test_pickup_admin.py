@@ -12,7 +12,7 @@ from PIL import Image
 from app import app_state, config, connection_settings, line_bot, log_store, main, photo_metadata, pickup_access, pickup_codes, site_settings, storage_jobs, thumbnails
 from app.routes import pickup_admin
 from mfa_helpers import fresh_totp, post
-from pickup_helpers import name_of, shop  # noqa: F401 — fixture 由 pytest 依名稱取用
+from pickup_helpers import name_of, open_shown, shop  # noqa: F401 — fixture 由 pytest 依名稱取用
 from test_line_bot import FakeLine, SECRET, webhook
 from test_mfa_login import ADMIN, STAFF, accounts, admin, staff  # noqa: F401
 
@@ -50,6 +50,12 @@ def desk(shop, admin, monkeypatch):  # noqa: F811
 def _forget_attempts():
     pickup_codes._pickup_fail_log.clear()
     pickup_codes._pickup_blocked_until.clear()
+
+
+def _open_replacement(desk, name):
+    """這台主機用過期限：確認成另一張照片之後先暫停，admin 指定期限才開放。"""
+    assert not desk.usable(desk.record(name)["code"]) and pickup_access.photo_state(name)["pickup_needs_terms"]
+    assert open_shown([name]) == 1
 
 
 def _jpeg(color="teal"):
@@ -155,7 +161,7 @@ def test_photo_list_shows_the_state_and_keeps_the_code_searchable(desk):
 
 
 @pytest.mark.parametrize("path, body", [
-    ("open", {"token": "x"}), ("intake", {"policy": "unlimited"}),
+    ("open", {"token": "x"}), ("intake", {"policy": "unlimited", "version": "x"}),
     ("replacement", {"filename": name_of(4), "revision": "1-1-1", "same": True}),
 ])
 def test_staff_cannot_confirm_anything(desk, staff, path, body):  # noqa: F811
@@ -231,6 +237,7 @@ def test_download_stops_when_the_photo_was_confirmed_as_another_guests(desk, mon
         desk.overwrite(name, _jpeg("red"))
         desk.check()
         pickup_codes.replace_changed(name, pickup_access.revision(name))
+        _open_replacement(desk, name)
 
     real_iter = photo_metadata.CleanedPhoto.iter_bytes
     monkeypatch.setattr(photo_metadata.CleanedPhoto, "iter_bytes", lambda self, *args: (swap_and_confirm(), real_iter(self, *args))[1])
@@ -276,6 +283,7 @@ def test_cached_thumbnail_is_checked_again_after_it_is_read(desk, monkeypatch):
             desk.overwrite(name, _jpeg("red"))
             desk.check()
             pickup_codes.replace_changed(name, pickup_access.revision(name))
+            _open_replacement(desk, name)
             assert _thumb(desk, desk.record(name)["code"]).status_code == 200
         return real(path)
 
@@ -315,7 +323,7 @@ def test_confirmation_that_no_longer_applies_does_not_stop_a_backup(desk, monkey
     monkeypatch.setattr(pickup_admin, "_check", lambda *_args: None)  # 送出時還有效，之後任何時候才改變
     monkeypatch.setattr(storage_jobs, "stop_confirmed_backup", stopped.append)
     revision = desk.admin.get(f"{PICKUP}/status").json()["changed_files"][0]["revision"]
-    for path, body in (("open", {"token": "older"}), ("intake", {"policy": "unlimited"}),
+    for path, body in (("open", {"token": "older"}), ("intake", {"policy": "unlimited", "version": "x"}),
                        ("replacement", {"filename": desk.names["active"], "revision": revision, "same": True})):
         assert _confirm(desk.admin, path, **body).status_code == 409 and not stopped, path
     with monkeypatch.context() as patched:  # 最後一刻才改變：真正執行時才發現
@@ -354,18 +362,21 @@ def test_confirming_a_replaced_photo(desk, same):
     assert done.status_code == 200, done.text
     assert desk.usable(code) is same
     current = desk.record(name)["code"]
+    assert done.json()["pickup"] == ("active" if same else "held")
+    if not same:
+        _open_replacement(desk, name)
     assert (current == code) is same and desk.usable(current) and current not in done.text
     again = _confirm(desk.admin, "replacement", filename=name, revision=shown["revision"], same=same)
     assert again.status_code == 409
 
 
 def test_setting_the_intake_policy_only_when_it_is_unknown(desk):
-    assert _confirm(desk.admin, "intake", policy="unlimited").status_code == 409
+    assert _confirm(desk.admin, "intake", policy="unlimited", version=pickup_access.intake_version()).status_code == 409
     (desk.private / config.PICKUP_GUARD_FILE_NAME).unlink()
     desk.restart()
     uploaded = _upload(desk.admin)
     assert uploaded["pickup"] == "held" and (config.INCOMING_DIR / uploaded["filename"]).is_file()
-    assert _confirm(desk.admin, "intake", policy="unlimited").status_code == 200
+    assert _confirm(desk.admin, "intake", policy="unlimited", version=pickup_access.intake_version()).status_code == 200
     assert _upload(desk.admin)["pickup"] == "active" and not desk.usable(uploaded["code"])
 
 

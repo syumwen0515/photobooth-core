@@ -170,7 +170,7 @@
         });
     })();
 
-    // photo：伺服器回傳的一張照片，包含取件碼與取件狀態（pickup、pickup_token、pickup_version、pickup_revoked）
+    // photo：伺服器回傳的一張照片，包含取件碼與取件狀態、場次與期限（pickup_*、received_at）
     function renderIncomingCard(photo) {
         const { filename, code } = photo;
         const card = document.createElement('div');
@@ -223,7 +223,7 @@
         const actions = document.createElement('div');
         actions.className = 'photo-actions';
         actions.append(printBtn, galleryBtn, ...renderPickupActions(photo), deleteBtn);
-        body.append(codeWrap, ...(pickupNote ? [pickupNote] : []), actions);
+        body.append(codeWrap, ...(pickupNote ? [pickupNote] : []), ...renderPhotoTerms(photo), actions);
         card.append(thumbWrap, body);
         applyGalleryHidden(card, Boolean(photo.gallery_hidden));
         return card;

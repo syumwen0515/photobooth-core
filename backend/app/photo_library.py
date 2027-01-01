@@ -98,7 +98,7 @@ def _has_code(filename: str) -> bool:
 def _rename_to_unique(filename: str) -> str:
     with _naming:
         target = new_photo_path(filename)
-        (config.INCOMING_DIR / filename).rename(target)
+        pickup_access.rename_photo(config.INCOMING_DIR / filename, target)
     return target.name
 
 
@@ -202,9 +202,13 @@ async def _finish(work: Coroutine[Any, Any, _T]) -> _T:
     return await asyncio.shield(task)
 
 
-async def _record(filename: str, source: str, template: Optional[Dict[str, Any]] = None) -> Optional[str]:
-    """建立取件授權並計入統計；在 intake_gate.working() 裡呼叫。"""
-    issued = await asyncio.get_running_loop().run_in_executor(None, pickup_codes.issue_code, filename)
+async def _record(filename: str, source: str, template: Optional[Dict[str, Any]] = None,
+                  arrived: Optional[pickup_access.Arrival] = None) -> Optional[str]:
+    """建立取件授權並計入統計；arrived 見 pickup_access.issue()；在 intake_gate.working() 裡呼叫。"""
+    def issue() -> pickup_access.Issued:  # 先記下到達紀錄：發碼失敗後再試，或服務在這裡中斷，仍然歸入原本的場次
+        return pickup_codes.issue_code(filename, pickup_access.note_arrival(filename, arrived))
+
+    issued = await asyncio.get_running_loop().run_in_executor(None, issue)
     if issued.created:
         photo_stats.record_capture(filename, source, template)
     return issued.code
@@ -234,18 +238,20 @@ async def save_and_publish(save: Callable[[], str], source: str, template: Optio
     """
     async def work() -> Tuple[str, Optional[str]]:
         async with intake_gate.working():
+            arrived = pickup_access.arrival()
             filename = await asyncio.get_running_loop().run_in_executor(None, save)
-            code = await _record(filename, source, template)
+            code = await _record(filename, source, template, arrived)
         await _announce(filename, code)
         return filename, code
 
     return await _finish(work())
 
 
-async def receive(original_name: str, generation: int) -> Optional[Tuple[str, bool]]:
+async def receive(original_name: str, generation: int, arrived: Callable[[], Optional[pickup_access.Arrival]] = lambda: None) -> Optional[Tuple[str, bool]]:
     """相機放入的照片：改名與建立取件授權是同一件工作。回傳 (檔名, 這次是否真的通知)；檔案已不在時是 None。
 
-    generation 是發現照片當時的 intake_gate.generation()。
+    generation 是發現照片當時的 intake_gate.generation()；arrived 回傳到達當時的 pickup_access.arrival()：
+    改名之後才讀取，處理期間同名的檔案又出現過時才看得出來。
     """
     async def work() -> Optional[Tuple[str, bool]]:
         async with intake_gate.working():  # 還原或重置期間照片留在資料夾，結束後再處理
@@ -254,7 +260,7 @@ async def receive(original_name: str, generation: int) -> Optional[Tuple[str, bo
             filename = await take_in(original_name)
             if filename is None or not (config.INCOMING_DIR / filename).exists():
                 return None
-            code = await _record(filename, "camera")
+            code = await _record(filename, "camera", arrived=arrived())
         return filename, await _announce(filename, code)
 
     return await _finish(work())

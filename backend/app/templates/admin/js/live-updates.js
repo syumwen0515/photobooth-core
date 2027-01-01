@@ -30,6 +30,7 @@
             } else if (data.type === 'pickup_changed') {
                 loadPickupStatus();
                 loadIncoming();
+                if (currentPage() === 'sessions') loadSessions();
             } else if (data.type === 'unsupported_incoming') {
                 showToast(t('unsupported.arrived', data.filename), 'error', null);
                 loadIncoming();

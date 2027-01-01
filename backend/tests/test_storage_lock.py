@@ -67,7 +67,7 @@ from app import master_key, pickup_access, pickup_codes
 pickup_access.before_private_dir()
 master_key.prepare()
 pickup_codes.load_photo_codes()
-pickup_access.confirm_upgrade(pickup_access.status()["upgrade"]["token"])
+pickup_access.confirm_upgrade(pickup_access.status()["upgrade"]["token"], {"until": None})
 """
 
 
@@ -791,7 +791,7 @@ def test_web_restore_on_a_real_server_keeps_the_lock_and_the_accounts(host, monk
         waiting = admin.get(f"{config.API_ADMIN_PICKUP_ROUTE}/status").json()["upgrade"]
         assert waiting["count"] == 1
         _post(admin, f"{config.API_ADMIN_PICKUP_ROUTE}/upgrade",
-              json={"token": waiting["token"], "password": ADMIN, "code": fresh_totp("admin", secret)})
+              json={"token": waiting["token"], "terms": {"unlimited": True}, "password": ADMIN, "code": fresh_totp("admin", secret)})
         assert admin.get("/api/photo/HJKMNP").status_code == 200
         pending = _post(admin, config.API_ADMIN_RESTORE_UPLOAD_ROUTE, content=(root / "b.pbbak").read_bytes())["pending"]
         restore = f"{config.API_ADMIN_RESTORE_ROUTE}/{pending['id']}"

@@ -215,7 +215,7 @@ def test_cards_and_dialogs_fit_and_are_translated(desk, language, width):
     page.wait_for_timeout(500)  # 進場動畫結束後再量
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     buttons = card.locator(".photo-actions button:visible")
-    expect(buttons).to_have_count(5)
+    expect(buttons).to_have_count(6)
     for box in buttons.evaluate_all("items => items.map(b => ({text: b.textContent, over: b.scrollWidth - b.clientWidth, height: b.getBoundingClientRect().height}))"):
         assert box["over"] <= 1 and box["height"] >= (43.9 if width < 760 else 31.9), box
     card.locator('[data-pickup="revoke"]').click()
