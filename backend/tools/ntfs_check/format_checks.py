@@ -11,7 +11,7 @@ import random
 import sys
 from collections import Counter
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # 嵌入版 Python 不會自己加入這個資料夾
 import emergency_format as fmt  # noqa: E402
@@ -19,6 +19,9 @@ import emergency_format as fmt  # noqa: E402
 SECTOR = 512
 GENERATION, STORE = b"G" * 16, b"store-01"
 FILLER = bytes(range(256)) * (fmt.FILE_BYTES // 256)
+
+
+BEFORE, HALF, AFTER, FAILED = "執行前中斷", "寫到一半中斷", "完成後中斷", "回報失敗"
 
 
 class Crash(Exception):
@@ -31,12 +34,18 @@ class Disk:
     def __init__(self, content: bytes, rng: Optional[random.Random] = None, fail: float = 0, crash: float = 0) -> None:
         self.content, self.rng, self.fail, self.crash, self.at = bytearray(content), rng, fail, crash, 0
         self.most: Optional[int] = None  # 一次最多讀寫幾個位元組
+        self.plan: Optional[Tuple[int, str]] = None  # 第幾次寫入要怎麼中斷；指定時不用隨機
+        self.writes = 0
 
     def seek(self, offset: int) -> None:
         self.at = offset
 
     def write(self, data: bytes) -> int:
         data = bytes(data[:self.most])
+        if self.plan:
+            self.writes += 1
+            if self.writes == self.plan[0]:
+                return self._planned(data, self.plan[1])
         chance = self.rng.random() if self.rng else 1
         if chance < self.fail + self.crash:
             part = self.rng.choice((0, 0.5, 1))
@@ -46,6 +55,11 @@ class Disk:
             raise Crash if chance < self.crash else OSError("模擬的寫入失敗")
         self.content[self.at:self.at + len(data)] = data
         return len(data)
+
+    def _planned(self, data: bytes, when: str) -> int:
+        size = {BEFORE: 0, HALF: len(data) // 2 // SECTOR * SECTOR or SECTOR // 2, AFTER: len(data), FAILED: len(data)}[when]
+        self.content[self.at:self.at + size] = data[:size]
+        raise OSError("模擬的寫入失敗") if when == FAILED else Crash
 
     def read(self, length: int) -> bytes:
         return bytes(self.content[self.at:self.at + min(length, self.most or length)])
@@ -105,6 +119,13 @@ def merged(saved: Rules, now: Rules) -> fmt.Pending:
     return fmt.Pending(revoked, terms, sessions)
 
 
+VERIFY, START, ACCESS, CLEAR_1, CLEAR_2, DECISION, MARK_1, MARK_2, OPEN, RESULT = (
+    "核對密碼、驗證碼與資料版本", "寫入開始確認", "完整保存授權", "清空第一區", "清空第二區", "寫入恢復決策", "寫入第一格解除標記", "寫入第二格解除標記",
+    "記憶體開放取件", "寫入結果（補充）")
+CONFIRM_STEPS = (VERIFY, START, ACCESS, CLEAR_1, CLEAR_2, DECISION, MARK_1, MARK_2, OPEN, RESULT)
+_DISK_WRITES = {CLEAR_1: 1, CLEAR_2: 2, MARK_1: 3, MARK_2: 4}
+
+
 class Host:
     """一台主機的一生：啟動、收緊、放寬、正常停止、斷電與 admin 確認。truth 是管理員操作之後應有的結果。"""
 
@@ -115,6 +136,8 @@ class Host:
         self.truth, self.memory = self.saved.copy(), self.saved.copy()
         self.counts, self.runs, self.hold, self.on = (0, 0), 0, fmt.NOT_HELD, False
         self.confirmed = True  # 上次異常之後 admin 已經確認過
+        self.audit: List[Tuple[str, int]] = []               # 已經寫進磁碟的操作紀錄：（種類, 第幾次執行）
+        self.plan: Optional[Tuple[str, str]] = None          # 指定確認的哪一步、怎麼中斷
         mark = fmt.encode_run(fmt.RunMark(fmt.CLOSED, 0, GENERATION, bytes(16), 1, 0, self.saved.sha256()))
         for at in fmt.RUN_OFFSETS:
             self.disk.content[at:at + len(mark)] = mark
@@ -133,7 +156,7 @@ class Host:
 
     def _mark(self, state: int, hold: int, pending: Optional[fmt.Area] = None) -> bool:
         raw = fmt.encode_run(fmt.RunMark(state, hold, GENERATION, self.runs.to_bytes(16, "big"), self.runs, 0, self.saved.sha256(),
-                                         *((pending.seq, pending.digest) if pending else ())))
+                                         *((pending.seq, pending.digest) if pending else (0, bytes(32))), self.counts[0]))
         try:
             for at in fmt.RUN_OFFSETS:
                 fmt.store(self.disk, at, raw)
@@ -156,7 +179,7 @@ class Host:
         self.confirmed = self.confirmed and not verdict.hold
         self.truth, self.memory = memory.copy(), memory
         noted = verdict.latest.restrictions if verdict.latest else 0  # 不重複使用應急紀錄用過的次數
-        self.counts, self.hold, self.runs, self.on = (max(self.restrictions, noted) + 1, self.openings), verdict.hold, self.runs + 1, False
+        self.counts, self.hold, self.runs, self.on = (max(self.restrictions, noted), self.openings), verdict.hold, self.runs + 1, False
         if self._mark(fmt.RUNNING, self.hold):
             self.journal = fmt.Journal(self.disk, GENERATION, STORE, self.runs.to_bytes(16, "big"))
             self.on = True
@@ -230,13 +253,65 @@ class Host:
             full = self.saved.copy()
             if newest and not problems and newest.kind == fmt.PENDING:
                 full.apply(newest.pending)
-                if full.limits() == self.memory.limits():
+                if full.limits() == self.memory.limits() and self.counts[0] == max(newest.restrictions, self.restrictions):
                     self._mark(fmt.STOPPED_WITH_PENDING, self.hold, newest)
 
+    def _step(self, name: str, act: Callable[[], bool], during: float = 0.02) -> bool:
+        """確認的一步。中斷時之後都不執行；回報失敗時維持暫停。"""
+        when = self.plan[1] if self.plan and self.plan[0] == name else None
+        if when is None and self.faults:
+            chance = self.rng.random()
+            when = BEFORE if chance < during / 2 else AFTER if chance < during else FAILED if chance < during * 3 else None
+        if when in (BEFORE, HALF):  # 只有一行或整個檔案替換：寫到一半和沒有寫入相同
+            raise Crash
+        if when == FAILED:
+            return False
+        done = act()
+        if when == AFTER:
+            raise Crash
+        return done
+
+    def _record(self, kind: str) -> bool:
+        self.audit.append((kind, self.runs))
+        return True
+
     def confirm(self) -> None:
-        if self.hold and self._settle() and self._mark(fmt.RUNNING, fmt.NOT_HELD):
-            self.hold, self.confirmed = fmt.NOT_HELD, True
-            self.seen["admin 確認"] += 1
+        """恢復取件。正式提交點是兩格解除標記都寫入、同步並讀回相同；在那之前任何一步沒有完成，記憶體都維持暫停。"""
+        if not self.hold:
+            return
+        before = fmt.NOT_HELD
+        try:
+            if self._step(VERIFY, lambda: True) and self._step(START, lambda: self._record(START)) \
+                    and self._step(ACCESS, lambda: self._save(self.memory, self.counts)) and self._clear() \
+                    and self._step(DECISION, lambda: self._record(DECISION)):
+                if self._mark(fmt.RUNNING, before):
+                    self._open()
+                else:
+                    self._mark(fmt.RUNNING, self.hold)  # 盡量寫回暫停；寫不回也不會開放，因為執行中的標記一律當成異常
+        finally:
+            assert self.hold or self.confirmed, "確認沒有完成，卻曾經開放取件"
+
+    def _clear(self) -> bool:
+        try:
+            self.journal.clear(*self.counts)
+            return True
+        except OSError:
+            return False
+
+    def _open(self) -> None:
+        """已經提交。開放之前再核對一次所有必要證據都在磁碟上；之後的結果紀錄只是補充。"""
+        raws = [fmt.decode_run(bytes(self.disk.content[at:at + fmt.BLOCK])) for at in fmt.RUN_OFFSETS]
+        assert raws[0] == raws[1] and raws[0].hold == fmt.NOT_HELD and raws[0].run == self.runs.to_bytes(16, "big"), "沒有解除標記就開放"
+        assert raws[0].access == self.saved.sha256() == self.memory.sha256(), "授權沒有完整保存就開放"
+        assert self.journal.cleared(), "應急紀錄沒有清空就開放"
+        assert {(START, self.runs), (DECISION, self.runs)} <= set(self.audit), "沒有必要的操作紀錄就開放"
+        self._step(OPEN, self._opened)
+        self._step(RESULT, lambda: self._record(RESULT))
+
+    def _opened(self) -> bool:
+        self.hold, self.confirmed = fmt.NOT_HELD, True
+        self.seen["admin 確認"] += 1
+        return True
 
     def live(self, steps: int) -> None:
         for _ in range(steps):
@@ -258,6 +333,44 @@ def lifetimes(count: int, seed: int = 1) -> Dict[str, int]:
         host.live(8)
         seen += host.seen
     return dict(seen)
+
+
+def confirmations() -> List[Dict[str, Any]]:
+    """恢復取件的每一步，各用四種方式中斷，再重新啟動。起點是斷電後判定可能有遺失，而且有一筆停用還沒保存。"""
+    rows = []
+    for name in CONFIRM_STEPS:
+        for when in (BEFORE, HALF, AFTER, FAILED):
+            if name in (VERIFY, OPEN) and when in (HALF, FAILED):
+                continue  # 只有記憶體，沒有寫到一半或寫入失敗
+            host = Host(random.Random(0), faults=False)
+            host.boot()
+            host.memory.grants[GRANTS[0]] = (*host.memory.grants[GRANTS[0]][:2], 1)
+            host.truth, host.counts = host.memory.copy(), (host.counts[0] + 1, host.counts[1])
+            host.journal.note(merged(host.saved, host.memory), *host.counts)
+            host.boot()  # 斷電
+            host.disk.writes = 0
+            if name in _DISK_WRITES:
+                host.disk.plan = (_DISK_WRITES[name], when)
+            else:
+                host.plan = (name, when)
+            running = True
+            try:
+                host.confirm()
+            except Crash:
+                running = False
+            host.disk.plan = host.plan = None
+            marks = [fmt.decode_run(bytes(host.disk.content[at:at + fmt.BLOCK])) for at in fmt.RUN_OFFSETS]
+            areas = [fmt.decode_area(bytes(host.disk.content[at:at + fmt.AREA_BYTES])) for at in fmt.AREA_OFFSETS]
+            opened = host.hold == fmt.NOT_HELD
+            row = {"步驟": name, "中斷": when, "服務": "繼續執行" if running else "停止", "記憶體開放取件": opened and running, "曾經開放取件": opened,
+                   "授權已完整保存": host.saved.sha256() == host.truth.sha256(),
+                   "已清空的區": sum(isinstance(item, fmt.Area) and item.kind == fmt.CLEARED for item in areas),
+                   "解除標記的格": sum(isinstance(item, fmt.RunMark) and item.hold == fmt.NOT_HELD for item in marks),
+                   "操作紀錄": [kind for kind, _run in host.audit]}
+            host.boot()
+            rows.append(row | {"重新啟動後": {fmt.NOT_HELD: "正常", fmt.HELD_RECOVERABLE: "A", fmt.HELD_UNKNOWN: "B"}[host.hold],
+                               "停用仍然有效": host.memory.until(GRANTS[0]) == 0})
+    return rows
 
 
 def torn_areas(count: int, seed: int = 2) -> Dict[str, int]:
@@ -322,6 +435,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     result: Dict[str, Any] = {
         "evidence": "格式原型測試", "python": platform.python_version(), "system": platform.system(), "capacity": fmt.capacity(),
         "lifetimes": {"hosts": args.lifetimes, **lifetimes(args.lifetimes)}, "torn": torn_areas(args.torn), "damaged": damaged_inputs(args.random),
+        "confirmations": confirmations(),
         "status": "通過", "not_proved": ["Windows NTFS", "Windows 正式服務環境", "實體 SSD 斷電"],
     }
     text = json.dumps(result, ensure_ascii=False, indent=2)

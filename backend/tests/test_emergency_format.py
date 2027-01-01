@@ -55,7 +55,7 @@ def test_every_truncation_and_every_changed_bit_is_reported():
 
 @pytest.mark.parametrize("at, value, expected", [
     (0, b"XXXXXXXX", fmt.NOT_OURS),
-    (8, b"\x03\x00", fmt.NEWER_VERSION), (8, b"\x01\x00", fmt.NEWER_VERSION),
+    (8, b"\x04\x00", fmt.NEWER_VERSION), (8, b"\x02\x00", fmt.NEWER_VERSION), (8, b"\x01\x00", fmt.NEWER_VERSION),
     (10, b"\x60\x00", fmt.BAD_LENGTH),            # 標頭長度
     (12, b"\x09\x00", fmt.UNSUPPORTED),           # 種類
     (14, b"\x01\x00", fmt.UNSUPPORTED),           # 旗標
@@ -174,7 +174,7 @@ def test_missing_files_and_wrong_sizes_are_held(content):
 
 def stopped(newest, **more):
     read = fmt.decode_area(fmt.encode_area(newest))
-    return (closed(state=fmt.STOPPED_WITH_PENDING, pending_seq=read.seq, pending_digest=read.digest)._replace(**more),) * 2
+    return (closed(state=fmt.STOPPED_WITH_PENDING, pending_seq=read.seq, pending_digest=read.digest, restrictions=read.restrictions)._replace(**more),) * 2
 
 
 def test_a_controlled_stop_with_pending_changes_is_recoverable():
@@ -189,6 +189,142 @@ def test_a_controlled_stop_with_pending_changes_is_recoverable():
 
 CLEAR_4 = area(fmt.CLEARED, 4, restrictions=4)
 PENDING_4 = area(seq=4)
+RUNNING = (closed(state=fmt.RUNNING),) * 2
+
+
+# ── 完整恢復（A）的證據：全部成立才是 A，其他一律是 B ──
+
+NEWEST = after(CLEAR_4)
+GOOD = stopped(NEWEST)
+
+
+def stopped_file(marks=GOOD, first=CLEAR_4, second=NEWEST, restrictions=4, **access):
+    found = fmt.judge(file_with(first, second, marks), fmt.Access(**{"store": STORE, "restrictions": restrictions, "openings": 0, "sha256": SHA,
+                                                                    "sessions": SESSIONS} | access), GENERATION)
+    assert found.hold != fmt.NOT_HELD  # A 與 B 都維持暫停
+    return found
+
+
+def test_all_evidence_together_is_recoverable():
+    found = stopped_file()
+    assert (found.hold, found.cause, found.problems, found.pending) == (fmt.HELD_RECOVERABLE, fmt.RECOVERABLE, (), FULL)
+    saved = stopped_file(restrictions=5)  # 授權檔已經包含最後一次收緊：不用再套用，仍然是完整的
+    assert saved.hold == fmt.HELD_RECOVERABLE and saved.pending.empty()
+
+
+@pytest.mark.parametrize("changes, expected, applied", [
+    ({"sha256": b"b" * 32}, fmt.ACCESS_CHANGED, True),
+    ({"sha256": b"b" * 32, "restrictions": 5}, fmt.ACCESS_CHANGED, False),
+    ({"marks": stopped(NEWEST, access=b"b" * 32)}, fmt.ACCESS_CHANGED, True),
+    ({"marks": stopped(NEWEST, generation=b"H" * 16)}, fmt.OTHER_GENERATION, True),
+    ({"first": area(fmt.CLEARED, 4, restrictions=4, generation=b"H" * 16)}, fmt.OTHER_GENERATION, False),
+    ({"marks": stopped(NEWEST, pending_seq=4)}, fmt.PENDING_CHANGED, True),
+    ({"marks": stopped(NEWEST, pending_digest=b"z" * 32)}, fmt.PENDING_CHANGED, True),
+    ({"second": after(CLEAR_4, kind=fmt.CLEARED)}, fmt.PENDING_CHANGED, False),
+    ({"marks": (GOOD[0], GOOD[0]._replace(seq=2))}, fmt.MARKS_DIFFER, True),
+    ({"marks": (GOOD[0], GOOD[0]._replace(run=b"S" * 16))}, fmt.MARKS_DIFFER, True),
+    ({"marks": (GOOD[0], GOOD[0]._replace(state=fmt.RUNNING))}, fmt.MARKS_DIFFER, True),
+    ({"marks": (GOOD[0], b"\0" * 4096)}, fmt.NOT_OURS, True),
+    ({"marks": stopped(NEWEST, restrictions=6)}, fmt.NOT_COMPLETE, True),
+    ({"restrictions": 6}, fmt.NOT_COMPLETE, False),
+    ({"first": b"\0" * 4096}, fmt.NOT_OURS, True),
+    ({"store": b"other---"}, fmt.WRONG_STORE, False),
+    ({"openings": 1}, fmt.LATER_OPENING, False),
+    ({"sessions": ()}, fmt.BAD_SESSION, False),
+])
+def test_any_missing_evidence_is_not_recoverable(changes, expected, applied):
+    found = stopped_file(**changes)
+    assert found.hold == fmt.HELD_UNKNOWN and found.cause == fmt.INCONSISTENT and expected in reasons(found)
+    assert found.pending == (FULL if applied else fmt.Pending())  # 能證明屬於這份授權的收緊仍然套用
+
+
+def test_a_running_mark_has_no_evidence_but_is_not_an_inconsistency():
+    found = stopped_file(marks=RUNNING)
+    assert (found.hold, found.cause, found.problems) == (fmt.HELD_UNKNOWN, fmt.INTERRUPTED, ())
+
+
+def test_stopping_again_never_turns_unknown_into_recoverable():
+    found = stopped_file(marks=stopped(NEWEST, hold=fmt.HELD_UNKNOWN))
+    assert (found.hold, found.cause, found.pending) == (fmt.HELD_UNKNOWN, fmt.EARLIER, FULL)
+    cleared = judged(file_with(*emptied(), (closed(hold=fmt.HELD_UNKNOWN),) * 2))
+    assert (cleared.hold, cleared.cause) == (fmt.HELD_UNKNOWN, fmt.EARLIER)
+
+
+def test_a_normal_close_reports_why_it_is_not_clean():
+    changed = judged(file_with(*emptied(), (closed(access=b"b" * 32),) * 2))
+    assert reasons(changed) == {fmt.ACCESS_CHANGED}
+    assert reasons(judged(file_with(CLEAR_4, NEWEST), 4)) == {fmt.NOT_CLEARED}
+
+
+# ── 恢復取件的提交點 ──
+
+def test_nothing_opens_before_the_commit_point():
+    rows = checks.confirmations()
+    order = {name: number for number, name in enumerate(checks.CONFIRM_STEPS)}
+    assert {row["步驟"] for row in rows} == set(order) and len(rows) == 36
+    for row in rows:
+        committed = order[row["步驟"]] > order[checks.OPEN] or (row["步驟"], row["中斷"]) == (checks.OPEN, checks.AFTER)
+        assert row["曾經開放取件"] == committed, row
+        if committed:
+            assert row["授權已完整保存"] and (row["已清空的區"], row["解除標記的格"]) == (2, 2)
+            assert row["操作紀錄"][:2] == [checks.START, checks.DECISION]
+        assert row["重新啟動後"] == "B" and row["停用仍然有效"], row  # 執行中斷電一律要重新確認
+
+
+def test_only_the_result_record_may_fail_after_opening():
+    opened = [row for row in checks.confirmations() if row["記憶體開放取件"]]
+    assert [(row["步驟"], row["中斷"]) for row in opened] == [(checks.RESULT, checks.FAILED)]
+
+
+@pytest.mark.parametrize("skipped", [checks.START, checks.DECISION])
+def test_the_model_notices_a_missing_record(monkeypatch, skipped):
+    real = checks.Host._record
+    monkeypatch.setattr(checks.Host, "_record", lambda self, kind: True if kind == skipped else real(self, kind))
+    with pytest.raises(AssertionError, match="操作紀錄"):
+        checks.confirmations()
+
+
+def test_the_model_notices_opening_without_clearing(monkeypatch):
+    monkeypatch.setattr(checks.Host, "_clear", lambda _self: True)
+    with pytest.raises(AssertionError, match="沒有清空"):
+        checks.confirmations()
+
+
+# ── 操作版本 ──
+
+def test_a_failed_write_leaves_a_gap_that_the_link_still_proves():
+    disk = Disk(fmt.new_file(GENERATION, STORE, RUN, FILLER))
+    journal = fmt.Journal(disk, GENERATION, STORE, RUN)
+    disk.plan = (1, checks.FAILED)
+    with pytest.raises(OSError):
+        journal.note(ONE, 1, 0)
+    journal.note(FULL, 2, 0)
+    areas = [fmt.decode_area(bytes(disk.content[at:at + fmt.AREA_BYTES])) for at in fmt.AREA_OFFSETS]
+    assert sorted(item.seq for item in areas) == [2, 4]  # 3 已經用掉
+    newest, problems = fmt.latest_area(tuple(areas), GENERATION)
+    assert (newest.seq, newest.other_seq, newest.pending, problems) == (4, 2, FULL, ())
+
+
+def test_consecutive_numbers_without_the_link_are_not_accepted():
+    newest, problems = fmt.latest_area(tuple(fmt.decode_area(fmt.encode_area(item)) for item in (PENDING_4, area(seq=5, other_seq=3))), GENERATION)
+    assert newest is None and [problem.reason for problem in problems] == [fmt.BROKEN_LINK]
+
+
+@pytest.mark.parametrize("when, next_seq, kept", [(checks.HALF, 3, 2), (checks.AFTER, 4, 3)])
+def test_the_version_after_a_restart_comes_from_valid_areas(when, next_seq, kept):
+    """寫到一半的版本沒有有效內容，可以再用；實際寫完整的，即使沒有回報成功，也不會再用。"""
+    disk = Disk(fmt.new_file(GENERATION, STORE, RUN, FILLER))
+    disk.plan = (1, when)
+    with pytest.raises(checks.Crash):
+        big = fmt.Pending({number.to_bytes(8, "big"): fmt.Revoked() for number in range(1, 900)})
+        fmt.Journal(disk, GENERATION, STORE, RUN).note(big, 1, 0)
+    disk.plan = None
+    journal = fmt.Journal(disk, GENERATION, STORE, b"2" * 16)
+    assert journal.seq == kept
+    journal.note(ONE, 2, 0)
+    assert journal.seq == next_seq
+    newest, _problems = fmt.latest_area(tuple(journal.areas), GENERATION)
+    assert newest.pending == ONE and newest.other_seq == kept
 
 
 @pytest.mark.parametrize("swap", [False, True], ids=["A 區在前", "B 區在前"])
@@ -220,12 +356,12 @@ def test_two_areas(first, second, restrictions, expected, problem, swap):
 
 def test_a_later_opening_is_never_overwritten():
     """放寬之前一定會清空兩區；仍然看到放寬之前的待處理，就是不一致。"""
-    found = judged(file_with(CLEAR_4, after(CLEAR_4)), restrictions=4, openings=1)
+    found = judged(file_with(CLEAR_4, after(CLEAR_4), RUNNING), restrictions=4, openings=1)
     assert found.hold == fmt.HELD_UNKNOWN and found.pending.empty() and reasons(found) == {fmt.LATER_OPENING}
 
 
 def test_another_store_and_unknown_sessions_are_not_applied():
-    content = file_with(CLEAR_4, after(CLEAR_4))
+    content = file_with(CLEAR_4, after(CLEAR_4), RUNNING)
     assert reasons(judged(content, 4, store=b"other---")) == {fmt.WRONG_STORE}
     for sessions in ((), SESSIONS[1:]):
         found = judged(content, 4, sessions=sessions)

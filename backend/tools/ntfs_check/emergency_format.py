@@ -12,7 +12,7 @@ FILE_BYTES = 64 * 1024
 RUN_OFFSETS = (0, BLOCK)
 AREA_BYTES = (FILE_BYTES - 2 * BLOCK) // 2
 AREA_OFFSETS = (2 * BLOCK, 2 * BLOCK + AREA_BYTES)
-VERSION = 2  # 1 是第二輪審查時的原型，沒有前一區的連結與清空紀錄
+VERSION = 3  # 1：沒有兩區的連結與清空紀錄；2：執行標記沒有停止時的停用次數，證明不了應急紀錄完整
 DIGEST = hashlib.sha256().digest_size
 NO_LINK = bytes(16)
 
@@ -32,7 +32,7 @@ REASONS = (1, 2)            # 人工停用、補發時停用舊碼
 FOLLOW_SESSION = -1
 UNLIMITED = bytes(8)        # 「不限期限」場次的保留代號
 
-# 識別字, 版本, 標頭長度, 狀態, 暫停, 世代, 執行代號, 順序, 寫入時間, 授權檔 SHA-256, 待處理的操作版本, 待處理的 SHA-256, 保留
+# 識別字, 版本, 標頭長度, 狀態, 暫停, 世代, 執行代號, 順序, 寫入時間, 授權檔 SHA-256, 待處理的操作版本, 待處理的 SHA-256, 停止時的停用次數
 _RUN = struct.Struct("<8s4H16s16sQq32sQ32sQ")
 _RUN_MAGIC = b"PBRUNST2"
 RUNNING, CLOSED, STOPPED_WITH_PENDING = 1, 2, 3
@@ -46,6 +46,12 @@ TRUNCATED, WRONG_SIZE, NOT_OURS, NEWER_VERSION, UNSUPPORTED, BAD_LENGTH, BAD_DIG
     "重複的代號", "欄位內容不正確", "場次對應不正確")
 OTHER_GENERATION, CONFLICT, BROKEN_LINK, WRONG_STORE, OLDER_ACCESS, LATER_OPENING = (
     "世代不同", "相同操作版本但內容不同", "兩區的先後關係不一致", "屬於另一份授權資料", "授權檔比應急紀錄舊", "應急紀錄之後已經放寬過")
+MARKS_DIFFER, ACCESS_CHANGED, PENDING_CHANGED, NOT_CLEARED, NOT_COMPLETE = (
+    "兩格執行標記不一致", "授權檔和停止時的不同", "待處理紀錄和停止時的不同", "標記是正常關閉，應急紀錄卻沒有清空", "停止時還有操作沒有留下紀錄")
+
+# 為什麼暫停：給 admin 確認畫面的第一項說明
+CLEAN, RECOVERABLE, INTERRUPTED, INCONSISTENT, EARLIER = (
+    "正常關閉", "服務自己停止，待處理的操作都有留下", "沒有正常停止", "紀錄不一致或讀不出來", "先前的異常還沒有確認")
 
 
 class Problem(NamedTuple):
@@ -108,6 +114,7 @@ class RunMark(NamedTuple):
     access: bytes = bytes(32)
     pending_seq: int = 0
     pending_digest: bytes = bytes(32)
+    restrictions: int = 0    # 停止時記憶體裡的停用次數：最後一次收緊有沒有留下，要靠它核對
 
 
 # ── 寫入 ──
@@ -136,7 +143,7 @@ def encode_area(area: Area) -> bytes:
 def encode_run(mark: RunMark) -> bytes:
     return _seal(_RUN.pack(
         _RUN_MAGIC, VERSION, _RUN.size, mark.state, mark.hold, mark.generation, mark.run, mark.seq, mark.at,
-        mark.access, mark.pending_seq, mark.pending_digest, 0))
+        mark.access, mark.pending_seq, mark.pending_digest, mark.restrictions))
 
 
 # ── 讀取：先檢查格式，再檢查內容的意思 ──
@@ -207,10 +214,10 @@ def decode_run(raw: bytes) -> Union[RunMark, Problem]:
         return values
     if hashlib.sha256(raw[:_RUN.size]).digest() != raw[_RUN.size:_RUN.size + DIGEST]:
         return Problem(BAD_DIGEST)
-    _, _, _, state, hold, generation, run, seq, at, access, pending_seq, pending_digest, spare = values
-    if state not in _STATES or hold not in _HOLDS or spare:
+    _, _, _, state, hold, generation, run, seq, at, access, pending_seq, pending_digest, restrictions = values
+    if state not in _STATES or hold not in _HOLDS:
         return Problem(UNSUPPORTED)
-    return RunMark(state, hold, generation, run, seq, at, access, pending_seq, pending_digest)
+    return RunMark(state, hold, generation, run, seq, at, access, pending_seq, pending_digest, restrictions)
 
 
 def check_sessions(pending: Pending, known: Iterable[bytes]) -> Optional[Problem]:
@@ -238,6 +245,7 @@ class Verdict(NamedTuple):
     pending: Pending = Pending()       # 可以安全重新套用的收緊；hold 不是 NOT_HELD 時也一樣
     problems: Tuple[Problem, ...] = ()
     latest: Optional[Area] = None
+    cause: str = CLEAN
 
 
 def latest_area(areas: Tuple[Union[Area, Problem], ...], generation: bytes) -> Tuple[Optional[Area], Tuple[Problem, ...]]:
@@ -263,7 +271,7 @@ def latest_area(areas: Tuple[Union[Area, Problem], ...], generation: bytes) -> T
 def judge(content: Optional[bytes], access: Access, generation: bytes) -> Verdict:
     """啟動時的判斷。generation 是確認紀錄裡登記的世代；content 是 None 代表檔案不見或讀不到。"""
     if content is None or len(content) != FILE_BYTES:
-        return Verdict(HELD_UNKNOWN, problems=(Problem(WRONG_SIZE if content is not None else TRUNCATED),))
+        return Verdict(HELD_UNKNOWN, problems=(Problem(WRONG_SIZE if content is not None else TRUNCATED),), cause=INCONSISTENT)
     marks = [decode_run(content[at:at + BLOCK]) for at in RUN_OFFSETS]
     areas = tuple(decode_area(content[at:at + AREA_BYTES]) for at in AREA_OFFSETS)
     newest, problems = latest_area(areas, generation)
@@ -282,15 +290,48 @@ def judge(content: Optional[bytes], access: Access, generation: bytes) -> Verdic
             found.append(problem)
         elif access.restrictions < newest.restrictions:
             pending = newest.pending  # 授權檔每次都保存全部內容：次數已經跟上，就包含這些收緊，不再套用
+    hold, more = _stopped(marks, areas, newest, access, generation)
+    found += more
+    if found or newest is None:
+        return Verdict(HELD_UNKNOWN, pending, tuple(found), newest, INCONSISTENT)
+    return Verdict(hold, pending, (), newest, _cause(marks[0], hold))
+
+
+def _stopped(marks: List[Union[RunMark, Problem]], areas: Tuple[Union[Area, Problem], ...], newest: Optional[Area],
+             access: Access, generation: bytes) -> Tuple[int, List[Problem]]:
+    """上次是怎麼停止的。完整恢復的每一項證據都要成立；有一項不成立就是 HELD_UNKNOWN，並回傳原因。
+
+    只有在斷電或當機（標記還是執行中）時沒有原因：那不是不一致，而是本來就沒有證據。
+    """
     first, second = marks
-    if found or newest is None or not isinstance(first, RunMark) or first != second or first.generation != generation:
-        return Verdict(HELD_UNKNOWN, pending, tuple(found), newest)
-    if first.state == CLOSED and newest.kind == CLEARED and all(item.kind == CLEARED for item in areas) and first.access == access.sha256:
-        return Verdict(first.hold, pending, (), newest)
-    if first.state == STOPPED_WITH_PENDING and newest.kind == PENDING \
-            and (first.pending_seq, first.pending_digest) == (newest.seq, newest.digest):
-        return Verdict(max(first.hold, HELD_RECOVERABLE), pending, (), newest)
-    return Verdict(HELD_UNKNOWN, pending, (), newest)
+    if not isinstance(first, RunMark) or not isinstance(second, RunMark):
+        return HELD_UNKNOWN, []  # 讀不出來的原因已經由呼叫的人記下
+    if first != second:
+        return HELD_UNKNOWN, [Problem(MARKS_DIFFER)]
+    if first.generation != generation:
+        return HELD_UNKNOWN, [Problem(OTHER_GENERATION, "執行標記")]
+    if first.state == RUNNING or newest is None:
+        return HELD_UNKNOWN, []
+    wrong = []
+    if first.access != access.sha256:
+        wrong.append(Problem(ACCESS_CHANGED))
+    if first.state == CLOSED:
+        if not all(isinstance(item, Area) and item.kind == CLEARED for item in areas):
+            wrong.append(Problem(NOT_CLEARED))
+        return (HELD_UNKNOWN, wrong) if wrong else (first.hold, [])
+    if newest.kind != PENDING or (first.pending_seq, first.pending_digest) != (newest.seq, newest.digest):
+        wrong.append(Problem(PENDING_CHANGED))
+    if first.restrictions != max(newest.restrictions, access.restrictions):
+        wrong.append(Problem(NOT_COMPLETE))  # 最後一次收緊既不在授權檔，也不在應急紀錄
+    return (HELD_UNKNOWN, wrong) if wrong else (max(first.hold, HELD_RECOVERABLE), [])
+
+
+def _cause(mark: Union[RunMark, Problem], hold: int) -> str:
+    if hold == NOT_HELD:
+        return CLEAN
+    if not isinstance(mark, RunMark) or mark.state == RUNNING:
+        return INTERRUPTED
+    return RECOVERABLE if hold == HELD_RECOVERABLE and mark.state == STOPPED_WITH_PENDING else EARLIER
 
 
 # ── 固定大小的檔案 ──
