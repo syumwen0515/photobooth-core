@@ -9,6 +9,8 @@
     python tools/acceptance_batch.py join --batch <這台裝置的空資料夾> --from <從正式主機複製來的 batch.json> --origin external-client
     python tools/acceptance_batch.py record --case L1 --executed yes --conditions yes --origin formal-host --batch … --report …   人工項目的紀錄
     python tools/acceptance_batch.py handle --batch … --report … --id <報告編號> --reason test-step --owner-approved               處理失敗或無效的報告
+    python tools/acceptance_batch.py retest --batch <這台裝置的批次資料夾> --code <處理編號>                                      測試機或外部裝置：重新驗收之前
+    python tools/acceptance_batch.py review --batch … --report … --id <報告編號> --owner-approved                               專案擁有者評估過重新驗收的觀察結果
     python tools/acceptance_batch.py summary --batch … --report … [--save]                                                       彙整，以及是否具備送審條件
 """
 
@@ -22,9 +24,8 @@ import secrets
 import shutil
 import sys
 import time
-from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Union
+from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Tuple, Union
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -58,10 +59,29 @@ class Entry(NamedTuple):
     safety: List[str]
 
 
+class Handling(NamedTuple):
+    """正式主機登記的一次處理。order 和這台主機的報告在同一份登記紀錄，可以直接比較先後。"""
+    order: int
+    time: str
+    reason: str
+    approved: bool
+    code: str  # 處理時才產生的隨機編號；舊紀錄沒有。別的裝置先登記這個編號，才能證明之後的量測在處理之後
+
+    def text(self) -> str:
+        return self.reason + ("，專案擁有者同意" if self.approved else "")
+
+
 class Journal(NamedTuple):
     reports: Dict[str, Entry]
-    handled: Dict[str, str]  # 報告編號 → 原因
-    damaged: int             # 看不懂的行數
+    handlings: Dict[str, List[Handling]]           # 報告編號 → 每一次處理，依先後
+    reviews: Dict[str, List[Tuple[int, List[str]]]]  # 報告編號 → 專案擁有者評估過的重新驗收報告
+    retests: Dict[Tuple[str, str], int]            # （處理編號, 裝置）→ 在那台裝置登記的先後
+    damaged: int                                   # 看不懂的行數
+
+    @property
+    def handled(self) -> Dict[str, str]:
+        """報告編號 → 最後一次處理的原因。"""
+        return {report: found[-1].text() for report, found in self.handlings.items()}
 
 
 def environment(storage: Optional[Path]) -> Dict[str, Any]:
@@ -148,12 +168,21 @@ class Batch:
         self._append({"種類": "報告", "報告編號": header["報告編號"], "批次": self.run, "裝置": self.device, "時間": header["開始時間"], "sha256": hashlib.sha256(body).hexdigest(),
                       "案例": header["測試案例編號"], "判定": [list(outcome) for outcome in outcomes], "違反的安全性": sorted(safety)})
 
-    def handle(self, report: str, reason: str, approved: bool) -> None:
-        self._append({"種類": "處理", "報告編號": report, "批次": self.run, "裝置": self.device, "時間": _now(), "原因": REASONS[reason], "專案擁有者同意": approved})
+    def handle(self, report: str, reason: str, approved: bool) -> str:
+        code = secrets.token_hex(8)
+        self._append({"種類": "處理", "報告編號": report, "批次": self.run, "裝置": self.device, "時間": _now(), "原因": REASONS[reason], "專案擁有者同意": approved, "處理編號": code})
+        return code
+
+    def retest(self, code: str) -> None:
+        """這台裝置之後登記的報告，都在那次處理之後：處理之前還沒有這個編號。"""
+        self._append({"種類": "重新驗收", "處理編號": code, "批次": self.run, "裝置": self.device, "時間": _now()})
+
+    def review(self, report: str, evidence: List[str]) -> None:
+        self._append({"種類": "評估", "報告編號": report, "依據": evidence, "批次": self.run, "裝置": self.device, "時間": _now(), "專案擁有者同意": True})
 
     def journals(self, reports: Path) -> Journal:
         """這台裝置的登記，以及和報告一起複製來的其他裝置的登記。"""
-        found = Journal({}, {}, 0)
+        found = Journal({}, {}, {}, {}, 0)
         damaged = 0
         with self._held() as held:
             texts = [(self.device, held.read(self.journal))] if held.exists(self.journal) else []
@@ -166,7 +195,16 @@ class Batch:
                     content = json.loads(line)
                     if content["種類"] == "處理":
                         if device:  # 只有正式主機的批次資料夾可以處理失敗
-                            found.handled[content["報告編號"]] = content["原因"] + ("，專案擁有者同意" if content["專案擁有者同意"] is True else "")
+                            code = content.get("處理編號", "")
+                            found.handlings.setdefault(content["報告編號"], []).append(Handling(
+                                order, str(content.get("時間", "")), str(content["原因"]), content["專案擁有者同意"] is True, code if isinstance(code, str) else ""))
+                        continue
+                    if content["種類"] == "評估":
+                        if device and content["專案擁有者同意"] is True:
+                            found.reviews.setdefault(content["報告編號"], []).append((order, [str(name) for name in content["依據"]]))
+                        continue
+                    if content["種類"] == "重新驗收":
+                        found.retests.setdefault((content["處理編號"], content["裝置"]), order)
                         continue
                     entry = Entry(content["報告編號"], content["批次"], content["裝置"], order, content["時間"], content["sha256"], content["案例"],
                                   [list(map(str, row)) for row in content["判定"]], [str(rule) for rule in content["違反的安全性"]])
@@ -181,14 +219,6 @@ class Batch:
 
 def _now() -> str:
     return time.strftime("%Y-%m-%d %H:%M:%S %z")
-
-
-def when(text: str) -> float:
-    """看不懂時當成最早，不會蓋過別的結果。"""
-    try:
-        return datetime.strptime(text, "%Y-%m-%d %H:%M:%S %z").timestamp()
-    except (ValueError, OverflowError):
-        return 0.0
 
 
 # ── 指令 ────────────────────────────────────────────────────
@@ -282,8 +312,31 @@ def _handle(args: argparse.Namespace) -> int:
         raise acceptance.AcceptanceError("這個批次沒有這個編號的失敗或無效報告")
     if args.id in found.unsafe_ids() and not args.owner_approved:
         raise acceptance.AcceptanceError("這份報告有安全性失敗，或登記紀錄損壞。要由專案擁有者確認原因，同意之後加上 --owner-approved")
-    batch.handle(args.id, args.reason, args.owner_approved)
-    print("已登記處理原因。原本的紀錄仍然保留；同一個項目要重新驗收，並得到之後的有效結果，才算修正")
+    code = batch.handle(args.id, args.reason, args.owner_approved)
+    print("已登記處理原因。原本的紀錄仍然保留；從現在開始重新驗收同一個項目，得到完整的通過結果才算修正。處理之前的成功只供參考")
+    print(f"在測試機或外部裝置重新驗收時，先在那台裝置執行 acceptance_batch.py retest --batch <那台裝置的批次資料夾> --code {code}")
+    return 0
+
+
+def _retest(args: argparse.Namespace) -> int:
+    Batch(args.batch, args.formal_storage).retest(args.code)
+    print("已登記。請在這台裝置重新驗收，完成後把報告與登記紀錄（journal）一起複製到正式主機")
+    return 0
+
+
+def _review(args: argparse.Namespace) -> int:
+    """沒有核定門檻的觀察結果不能自動解除失敗：由專案擁有者看過處理之後的報告，再登記依據。"""
+    import acceptance_summary
+    batch = Batch(args.batch, args.formal_storage)
+    if batch.role != acceptance.FORMAL_HOST:
+        raise acceptance.AcceptanceError("評估要在正式主機的批次資料夾登記")
+    evidence = acceptance_summary.summarize(args.report, batch).awaiting_review().get(args.id)
+    if not evidence:
+        raise acceptance.AcceptanceError("這份報告沒有等待評估的重新驗收結果。要先處理，並在處理之後重新驗收")
+    if not args.owner_approved:
+        raise acceptance.AcceptanceError(f"專案擁有者看過重新驗收的報告 {'、'.join(evidence)} 並同意之後，才能加上 --owner-approved")
+    batch.review(args.id, evidence)
+    print(f"已登記專案擁有者的評估，依據是 {'、'.join(evidence)}。之後再重新量測時，要重新評估")
     return 0
 
 
@@ -315,13 +368,20 @@ def _report_id(text: str) -> str:
     return text
 
 
+def _handling_code(text: str) -> str:
+    if not re.fullmatch(r"[0-9a-f]{16}", text):
+        raise argparse.ArgumentTypeError("請使用 handle 顯示的處理編號")
+    return text
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="驗收批次：開始、加入、人工紀錄、處理失敗與彙整")
     sub = parser.add_subparsers(dest="command", required=True)
-    start, join, record, handle, summary = (sub.add_parser(name, help=text) for name, text in (
+    start, join, record, handle, retest, review, summary = (sub.add_parser(name, help=text) for name, text in (
         ("start", "在正式主機開始一個批次"), ("join", "測試機或外部裝置加入批次"), ("record", "記錄人工項目的結果"),
-        ("handle", "登記失敗或無效報告的處理原因"), ("summary", "彙整這個批次，並判斷是否具備送審條件")))
-    for command in (start, join, handle, summary):
+        ("handle", "登記失敗或無效報告的處理原因"),
+        ("retest", "在測試機或外部裝置，重新驗收之前登記處理編號"), ("review", "登記專案擁有者對重新驗收觀察結果的評估"), ("summary", "彙整這個批次，並判斷是否具備送審條件")))
+    for command in (start, join, handle, retest, review, summary):
         command.add_argument("--batch", type=Path, required=True, help="這台裝置的批次資料夾，不能在服務的資料夾裡")
     for command in (start, join):
         command.add_argument("--new", action="store_true", help="結束目前的批次並開始新的；舊的結果只供歷史參考")
@@ -330,18 +390,21 @@ def main() -> int:
     acceptance.add_report_options(record, "", origins=ROLES)
     record.add_argument("--executed", choices=("yes", "no"), required=True, help="有沒有照手冊的步驟完成")
     record.add_argument("--conditions", choices=("yes", "no"), required=True, help="通過條件是否全部符合")
-    for command in (handle, summary):
+    retest.add_argument("--code", type=_handling_code, required=True, help="handle 顯示的處理編號，彙整也會列出")
+    review.add_argument("--id", type=_report_id, required=True, help="原本失敗的報告編號")
+    review.add_argument("--owner-approved", action="store_true", help="專案擁有者已經看過重新驗收的報告並同意")
+    for command in (handle, review, summary):
         command.add_argument("--report", type=Path, required=True, help="報告資料夾")
     handle.add_argument("--id", type=_report_id, required=True, help="報告編號")
     handle.add_argument("--reason", choices=list(REASONS), required=True, help="；".join(f"{name} {text}" for name, text in REASONS.items()))
     handle.add_argument("--owner-approved", action="store_true", help="專案擁有者已經確認原因並同意；安全性失敗必須加上")
     summary.add_argument("--save", action="store_true", help="另外在報告資料夾存成文字檔")
-    for command in (start, join, record, handle, summary):
+    for command in (start, join, record, handle, retest, review, summary):
         acceptance.add_safety_options(command)
     args = parser.parse_args()
     if args.command == "record" and not (args.report and args.batch):
         parser.error("人工紀錄需要 --report 與 --batch")
-    return {"start": _start, "join": _join, "record": _record, "handle": _handle, "summary": _summary}[args.command](args)
+    return {"start": _start, "join": _join, "record": _record, "handle": _handle, "retest": _retest, "review": _review, "summary": _summary}[args.command](args)
 
 
 if __name__ == "__main__":

@@ -918,7 +918,7 @@ def test_restart_reports_have_the_names_the_matrix_needs():
     data = load_plan.read()
     result = {"原始樣本": {"啟動額外耗時": [1.0] * 20}}
     made = {bench_report.alone(load_plan.start_scale(count, data["history"]), result).name for count in data["start_photos"]}
-    assert made == set(load_plan.required_scenarios()["P13"])
+    assert made == {step.scenario for step in load_plan.steps(load_plan.read()) if step.codes == ("P13",)} > set(load_plan.required_scenarios()["P13"])
 
 
 def test_low_space_from_the_start_stops_the_preparation(host):

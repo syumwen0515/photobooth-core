@@ -35,8 +35,7 @@ class Step(NamedTuple):
     case: Optional["Scenario"]
     codes: Tuple[str, ...]  # 要有結果的 P 項目
     scenario: str           # 報告裡的情境名稱
-    standard: bool
-    required: bool          # 目前核定的必要情境；B 類另外記錄
+    standard: bool          # 每一台正式活動電腦都要自己完成；其他的只屬於 Full，由代表性的最低配置主機完成
 
     def title(self) -> str:
         what = "重新啟動" if self.codes == ("P13",) else self.case.title() if self.case else ALONE
@@ -134,14 +133,10 @@ def scenario_name(scale: Scale, name: str) -> str:
 
 
 def required_scenarios(data: Optional[Dict[str, Any]] = None) -> Dict[str, List[str]]:
-    """每個效能項目要有結果的情境：單獨執行的張數，以及所有 A 類負載。B 類另外記錄，不影響是否完成。"""
+    """每一台正式活動電腦的每個效能項目都要有結果的情境，也就是 Standard。只屬於 Full 的張數與 B 類另外計算。"""
     from acceptance_rules import PERFORMANCE
-    data = data or read()
-    alone = [scenario_name(parse_scale(f"{total}:{session}", data["history"]), ALONE) for total, session in data["scales"]]
-    starts = [scenario_name(start_scale(count, data["history"]), ALONE) for count in data["start_photos"]]
-    return {code: (starts if code == "P13" else alone if rule["alone"] else []) + [
-        scenario_name(scale, case.name) for scale, case in planned_runs(data) if case.kind == "A" and set(rule["load"]) & set(operations_of(case))]
-        for code, rule in PERFORMANCE.items()}
+    found = [step for step in steps(data or read()) if step.standard]
+    return {code: [step.scenario for step in found if code in step.codes] for code in PERFORMANCE}
 
 
 def steps(data: Dict[str, Any]) -> List[Step]:
@@ -152,13 +147,13 @@ def steps(data: Dict[str, Any]) -> List[Step]:
     for total, session in data["scales"]:
         scale = parse_scale(f"{total}:{session}", data["history"])
         found.append(Step(f"alone-{total}:{session}", scale, None, tuple(code for code, rule in PERFORMANCE.items() if rule["alone"] and code != "P13"), scenario_name(scale, ALONE),
-                          (total, session) in scales, True))
+                          (total, session) in scales))
     for scale, case in planned_runs(data):
         found.append(Step(f"{case.name}-{scale.total}:{scale.session}", scale, case, tuple(code for code, rule in PERFORMANCE.items() if set(rule["load"]) & set(operations_of(case))),
-                          scenario_name(scale, case.name), case.kind == "A" and (scale.total, scale.session) in scales, case.kind == "A"))
+                          scenario_name(scale, case.name), case.kind == "A" and (scale.total, scale.session) in scales))
     for count in data["start_photos"]:
         scale = start_scale(count, data["history"])
-        found.append(Step(f"start-{count}", scale, None, ("P13",), scenario_name(scale, ALONE), count in starts, True))
+        found.append(Step(f"start-{count}", scale, None, ("P13",), scenario_name(scale, ALONE), count in starts))
     return sorted(found, key=lambda step: (not step.standard, step.scale.total, step.scale.session, step.case is not None))
 
 

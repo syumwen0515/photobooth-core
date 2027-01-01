@@ -1,8 +1,8 @@
 """分階段執行驗收的量測，可以隨時中斷，之後接續沒有完成的部分。
 
 - quick：工具自檢與活動前快速檢查，結果一律不列入驗收。
-- standard：必要的正常營運與營運高峰。
-- full：全部張數、長期容量與極端壓力，包含 standard。
+- standard：每一台正式活動電腦都要自己完成的正常營運與營運高峰。
+- full：全部張數、長期容量與極端壓力，包含 standard。由具有代表性的最低配置主機完成，不能補足別台主機的 standard。
 
 這個工具只依序執行既有的驗收工具，不另外判定；是否具備送審條件只看 acceptance_batch.py summary。
 
@@ -33,7 +33,7 @@ CONTENTS = {
                  "5,000 與 20,000 張、極端壓力（B1、B2），以及需要人工操作的項目（上傳、斷電、外部取件、LINE 等）"),
     "full": ("Standard 的全部內容；5,000 與 20,000 張；30 位與 50 位的極端壓力", "需要人工操作的項目（上傳、斷電、外部取件、LINE 等），見 docs/acceptance.md"),
 }
-_DONE, _LEFT, _BROKEN = "已完成", "未完成", "有失敗，先處理再重新驗收"
+_DONE, _LEFT, _BROKEN = "已完成", "未完成", "有失敗，先處理再重新驗收；已經重新驗收的，等專案擁有者評估"
 
 
 class Job(NamedTuple):
@@ -78,7 +78,7 @@ def state(job: Job, summary: Any) -> str:
     if job.step is None:
         return _DONE if all(summary.rows.get(code) for code in rules.CASES if code.startswith("E") and rules.CASES[code]["class"] == "required") else _LEFT
     wanted = {(code, job.step.scenario) for code in job.step.codes}
-    if any(failure.item.id not in summary.handled and failure.item.failed & wanted for failure in summary.unresolved if failure.item.current):
+    if any((failure.item.id not in summary.handled or failure.item.id in summary.awaiting_review()) and failure.item.failed & wanted for failure in summary.unresolved if failure.item.current):
         return _BROKEN
     return _DONE if rules.finished(summary.rows, job.step.codes, job.step.scenario) else _LEFT
 

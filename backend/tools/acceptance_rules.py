@@ -10,6 +10,9 @@ FAIL, NOT_RUN, FEW, PASS, MEASURED, LIMIT, UNDECIDED, WAITING = RULES["statuses"
 SAFETY: Dict[str, str] = RULES["safety"]
 PERFORMANCE: Dict[str, Dict[str, Any]] = {rule["id"]: rule for rule in RULES["performance"]}
 EXTERNAL_CASES = ("L11", "L12", "L13")
+PROVES, REVIEWED, NEVER = "可以解除失敗", "要由專案擁有者評估後才能解除", "不能解除失敗"
+# 失敗處理之後重新驗收得到的判定，能不能證明已經修正。只有「通過」符合原本的驗收條件；沒有核定門檻的觀察結果不能自動解除
+CLOSING: Dict[str, str] = {status: PROVES if status == PASS else REVIEWED if status in (MEASURED, LIMIT) else NEVER for status in RULES["statuses"]}
 COMPARED = "狀態比對"  # pickup_state.py 的結果
 SENT = "傳送照片"      # make_test_photos.py 的結果
 MANUAL = "人工紀錄"    # acceptance_batch.py record 的結果
@@ -127,14 +130,18 @@ def parameters(header: Dict[str, Any], code: str) -> Optional[str]:
 
 def recordable(code: str) -> bool:
     """可以用人工紀錄的項目：沒有工具能量測或比對的。環境檢查的人工紀錄只是補上「需要人工確認」的部分。"""
-    return code in CASES and "snapshot" not in CASES[code] and CASES[code]["class"] in ("required", "manual", "optional") and code not in EXTERNAL_CASES
+    return code in CASES and "snapshot" not in CASES[code] and CASES[code]["class"] in ("required", "manual", "scope", "optional") and code not in EXTERNAL_CASES
 
 
 _ORDER = (FAIL, UNDECIDED, WAITING, FEW, NOT_RUN, LIMIT, MEASURED, PASS)
 
 
+def worst(statuses: Iterable[str], default: str = NOT_RUN) -> str:
+    return min(statuses, key=_ORDER.index, default=default)
+
+
 def _result(rows: List[Dict[str, str]], default: str = NOT_RUN) -> str:
-    return min((row["判定"] for row in rows), key=_ORDER.index) if rows else default
+    return worst((row["判定"] for row in rows), default)
 
 
 def _performance(rows: List[Dict[str, str]], needed: Sequence[str]) -> str:
@@ -181,11 +188,11 @@ def status_of(code: str, rows: List[Dict[str, str]], needed: Dict[str, List[str]
     return _result(rows, default=WAITING if CASES[code]["class"] in ("decision", "approval") else NOT_RUN)
 
 
-_DONE = {"required": (PASS,), "manual": (PASS,), "known-limit": (LIMIT,), "observe": (MEASURED, PASS)}
+_DONE = {"required": (PASS,), "manual": (PASS,), "scope": (PASS,), "known-limit": (LIMIT,), "observe": (MEASURED, PASS)}
 
 
 def missing(found: Dict[str, List[Dict[str, str]]]) -> List[Tuple[str, str, str]]:
-    """還沒完成的必要項目：（編號, 名稱, 目前的結果）。效能項目要全部必要情境都有結果。"""
+    """這台主機還沒完成的必要項目：（編號, 名稱, 目前的結果）。效能項目要 Standard 的全部情境都有結果；Full 由代表主機完成，在這裡是 F1 的人工確認。"""
     import load_plan
     needed = load_plan.required_scenarios()
     rows = [(code, rule["title"], status_of(code, found.get(code, []), needed)) for code, rule in PERFORMANCE.items()]
@@ -207,13 +214,30 @@ def finished(found: Dict[str, List[Dict[str, str]]], codes: Iterable[str], scena
     return all(status(code) in (PASS, MEASURED) for code in codes)
 
 
-def progress(found: Dict[str, List[Dict[str, str]]]) -> List[str]:
-    """各階段的效能情境完成了幾個；不代表其他項目完成。"""
+class Scope(NamedTuple):
+    """核定的適用範圍，分開回答，不能用其中一個代替另一個。"""
+    standard: Tuple[int, int]    # 這台主機完成的 Standard 情境, 全部
+    full: Tuple[int, int]        # 這台主機完成的 Full 情境（含 Standard）, 全部
+    environment: bool            # 環境檢查全部完成
+    representative: str          # F1：代表主機的 Full，人工確認
+    hardware: str                # F2：和代表主機的硬體差異，人工確認
+
+    @property
+    def standard_done(self) -> bool:
+        return self.environment and self.standard[0] == self.standard[1]
+
+    @property
+    def full_done(self) -> bool:
+        return self.environment and self.full[0] == self.full[1]
+
+
+def scope(found: Dict[str, List[Dict[str, str]]]) -> Scope:
     import load_plan
     steps = load_plan.steps(load_plan.read())
     done = {step.name for step in steps if finished(found, step.codes, step.scenario)}
-    return [f"{title}：{sum(step.name in done for step in part)}／{len(part)}" for title, part in (
-        ("Standard", [step for step in steps if step.standard]), ("Full（含 Standard）", steps), ("目前核定的必要情境", [step for step in steps if step.required]))]
+    standard = [step for step in steps if step.standard]
+    return Scope((sum(step.name in done for step in standard), len(standard)), (len(done), len(steps)),
+                 all(status_of(code, found.get(code, []), {}) == PASS for code in CASES if code.startswith("E")), *(status_of(code, found.get(code, []), {}) for code in ("F1", "F2")))
 
 
 def markdown(found: Optional[Dict[str, List[Dict[str, str]]]] = None) -> str:

@@ -149,6 +149,14 @@ def batches(formal, temp):
         if text not in shown:
             failures.append(f"the summary does not say: {text}")
     run(OK, "tools/acceptance.py", "matrix", "--reports", official, "--batch", mine)
+    # 失敗、成功、處理、再次成功：只有最後的成功能解除失敗
+    run(FAILED, batch, "record", "--report", official, "--executed", "yes", "--conditions", "no", *names, "--case", "O3", "--origin", "formal-host", "--batch", mine)
+    failed = next(official.glob("manual_record-O3-*.json")).stem.rpartition("-")[2]
+    run(OK, batch, *record, "--case", "O3", "--origin", "formal-host", "--batch", mine)
+    run(OK, batch, "handle", "--id", failed, "--reason", "test-step", "--report", official, "--batch", mine, *names, says="retest")
+    run(UNDECIDED, batch, *summary, says="[已處理，等待重新驗收]")
+    run(OK, batch, *record, "--case", "O3", "--origin", "formal-host", "--batch", mine)
+    run(UNDECIDED, batch, *summary, says="[重新驗收後已修正]")
     report = next(official.glob("manual_record-O1-*.json"))
     report.write_bytes(report.read_bytes()[:100])
     run(FAILED, batch, *summary, says="當次報告損壞：1 份")
