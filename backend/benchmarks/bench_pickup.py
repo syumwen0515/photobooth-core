@@ -1,48 +1,71 @@
-"""取件授權的效能量測。只使用自己建立的暫存資料夾，結束後刪除；不讀取正式的照片、設定、取件碼或憑證，不必停止服務。
+"""取件授權的效能量測。只使用自己在 --temp 建立的工作資料夾，結束後刪除；不讀取正式的照片、設定、取件碼或憑證，不必停止服務。
 
 用法與結果的看法見同資料夾的 README.md。在 backend 資料夾執行：
-    python benchmarks/bench_pickup.py --temp <正式 storage 所在磁碟上的資料夾>
+    python benchmarks/bench_pickup.py --temp <正式 storage 所在磁碟上的空資料夾>
+    python benchmarks/bench_pickup.py --temp … --baseline-source <348003c 的 backend 資料夾> --report <報告資料夾>   重新啟動的額外耗時（P13）
 """
 
 import argparse
 import asyncio
+import hashlib
 import json
 import logging
-import math
 import os
 import platform
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence
 
+sys.dont_write_bytecode = True
 BACKEND = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(BACKEND / "tools"))
+import acceptance  # noqa: E402  也會把 benchmarks 加入 sys.path：嵌入版 Python 不會自己加
+import acceptance_rules as rules  # noqa: E402
+
 SETTINGS = {"PB_TEST_STORAGE_DIR": "storage", "MFA_SECRETS_DIR": "private", "LOG_DIR": "logs", "BACKUP_WORK_DIR": "backup_work"}
-# 量測程序只拿到這些環境變數：正式服務的設定與憑證不會傳進去
-SYSTEM_VARIABLES = {
-    "PATH", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE", "USERNAME",
-    "USERDOMAIN", "USER", "LANG", "LC_ALL", "LOCALAPPDATA", "APPDATA", "VIRTUAL_ENV", "PYTHONUTF8", "PYTHONIOENCODING",
-}
 WRITE_P95_MS, STARTUP_MS = 150, 2000  # 使用者核定的正式主機門檻（20,000 張）
 CODE_LETTERS = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
 BLOCK = 1024 * 1024
 OPTIONS = ("history", "rounds", "lookups", "starts", "photo_mb")
 
 
+watch: Optional[acceptance.DiskWatch] = None  # 量測程序執行期間注意剩餘空間
+
+
+class Stopped(Exception):
+    """剩餘空間低於安全保留：停止新增負載，保留已經量到的樣本。"""
+
+
+class SafetyFailure(Exception):
+    """量測期間違反安全性判定（X1 到 X5）；不論效能多好都是未通過。"""
+
+    def __init__(self, rule: str) -> None:
+        super().__init__(rule)
+        self.rule = rule
+
+
 def summary(values: List[float]) -> Dict[str, float]:
     """最近秩百分位數；樣本少時高百分位數就是最大值。"""
-    ordered = sorted(values)
-    at = {f"P{percent}": ordered[max(0, math.ceil(len(ordered) * percent / 100) - 1)] for percent in (50, 95, 99)}
-    return {"樣本": len(ordered), **{name: round(value, 3) for name, value in at.items()}, "最大": round(ordered[-1], 3)}
+    return {"樣本": len(values), **{f"P{percent}": round(rules.percentile(values, percent), 3) for percent in (50, 95, 99)}, "最大": round(max(values), 3)}
 
 
 def timed(call: Callable[[], Any]) -> float:
+    if watch and watch.low:
+        raise Stopped
     start = time.perf_counter()
     call()
     return (time.perf_counter() - start) * 1000
+
+
+def collect(results: Dict[str, List[float]], name: str, calls: Iterable[Callable[[], Any]]) -> List[float]:
+    """依序執行並記下每一次的時間；中途停止時，已經量到的仍然留在 results。"""
+    values = results.setdefault(name, [])
+    for call in calls:
+        values.append(timed(call))
+    return values
 
 
 def code_of(index: int) -> str:
@@ -58,7 +81,7 @@ def photo_name(start: int, index: int) -> str:
     return f"{start + index:013d}_p{index}.jpg"
 
 
-def measure(args: argparse.Namespace) -> Dict[str, Any]:
+def measure(args: argparse.Namespace, results: Dict[str, List[float]]) -> Dict[str, Any]:
     """在子程序執行；環境變數已經指向暫存資料夾。"""
     sys.path.insert(0, str(BACKEND))
     logging.disable(logging.WARNING)  # 每次模擬升級都會提醒一次
@@ -95,7 +118,8 @@ def measure(args: argparse.Namespace) -> Dict[str, Any]:
         config.PHOTO_CODES_FILE.write_text(old_codes, encoding="utf-8")
         return timed(boot)
 
-    results = {"首次遷移的啟動": [first_boot() for _ in range(args.starts)]}
+    for _ in range(args.starts):
+        results.setdefault("首次遷移的啟動", []).append(first_boot())
     pickup_access.confirm_upgrade(pickup_access.status()["upgrade"]["token"], {"until": None})  # 遷移後既有照片先暫停，等 admin 確認
     if len(pickup_codes.code_by_file) != count or not all(pickup_access.locate(code_of(index)) for index in (0, count - 1)):
         raise SystemExit("首次遷移的結果不正確，量測沒有意義")
@@ -103,18 +127,28 @@ def measure(args: argparse.Namespace) -> Dict[str, Any]:
     ledger = ledger.with_entries([(f"{index:032x}", pickup_records.ENDED, f"{index:032x}", f"{index:064x}")
                                   for index in range(args.history - len(ledger.entries))])
     pickup_records.write_ledger(ledger)
-    results["正常啟動"] = [timed(boot) for _ in range(args.starts)]
+    if args.baseline_source:
+        with Baseline(args.baseline_source) as baseline:  # 兩個版本輪流啟動，主機當時的負載才會相同
+            for _ in range(args.starts):
+                codes_before = config.PHOTO_CODES_FILE.read_bytes()
+                old = baseline.boot()
+                results.setdefault("基準版本的啟動", []).append(old)
+                if config.PHOTO_CODES_FILE.read_bytes() != codes_before:
+                    raise SystemExit("基準版本改寫了取件碼檔，量測沒有意義")
+                results.setdefault("正常啟動", []).append(timed(boot))
+                results.setdefault("啟動額外耗時", []).append(results["正常啟動"][-1] - old)
+    else:
+        collect(results, "正常啟動", [boot] * args.starts)
 
     new = [photo_name(1_800_000_000_000, index) for index in range(args.rounds)]
-    publish: List[float] = []
+    publish = results.setdefault("新照片發布", [])
     for name in new:
         (config.INCOMING_DIR / name).write_bytes(content)
         publish.append(timed(lambda: pickup_codes.issue_code(name)))
-    results["新照片發布"] = publish
 
     codes = [pickup_codes.code_by_file[name] for name in new]
-    results["取件判斷"] = [timed(lambda: pickup_access.locate(code_of(index % count))) for index in range(args.lookups)]
-    recheck: List[float] = []
+    collect(results, "取件判斷", (lambda index=index: pickup_access.locate(code_of(index % count)) for index in range(args.lookups)))
+    recheck = results.setdefault("檔案變動後的取件核對", [])
     for name, code in zip(new, codes):  # 內容相同、檔案資訊不同（例如備份軟體動過）：客人來取件時核對那一張
         path = config.INCOMING_DIR / name
         moved = path.stat().st_mtime_ns + BLOCK * 1000
@@ -122,8 +156,7 @@ def measure(args: argparse.Namespace) -> Dict[str, Any]:
         recheck.append(timed(lambda: pickup_access.check_now(code)))
         if pickup_access.locate(code) != path:
             raise SystemExit("核對內容後仍不能取件，量測沒有意義")
-    results["檔案變動後的取件核對"] = recheck
-    results["刪除照片"] = [timed(lambda: photo_library.delete_photos([config.INCOMING_DIR / name])) for name in new]
+    collect(results, "刪除照片", (lambda name=name: photo_library.delete_photos([config.INCOMING_DIR / name]) for name in new))
     single = min(args.rounds, count // 2)
 
     def version(name: str) -> str:
@@ -134,15 +167,14 @@ def measure(args: argparse.Namespace) -> Dict[str, Any]:
         if result.problem or result.revoked != len(targets):  # 沒有真的寫入磁碟的時間不能算進去
             raise SystemExit(f"停用沒有完成，量測沒有意義：{result.problem or result}")
 
-    results["單筆補發"] = [timed(lambda: pickup_codes.reissue(name, version(name), False)) for name in names[:single]]
-    results["單筆停用"] = [timed(lambda: revoke({name: version(name)})) for name in names[:single]]
-    size, batches = min(config.PICKUP_REVOKE_MAX, max(1, (count - single) // args.starts)), []
+    collect(results, "單筆補發", (lambda name=name: pickup_codes.reissue(name, version(name), False) for name in names[:single]))
+    collect(results, "單筆停用", (lambda name=name: revoke({name: version(name)}) for name in names[:single]))
+    size, batches = min(config.PICKUP_REVOKE_MAX, max(1, (count - single) // args.starts)), results.setdefault("批次停用", [])
     for start in range(single, count, size)[:args.starts]:
         targets = {name: version(name) for name in names[start:start + size]}
         batches.append(timed(lambda: revoke(targets)))
         if any(pickup_access.locate(code_of(index)) for index in range(start, start + len(targets))):
-            raise SystemExit("批次停用後仍能取件，量測沒有意義")
-    results["批次停用"] = batches
+            raise SafetyFailure("X4")
     results["寫入期間事件迴圈的延遲"] = asyncio.run(loop_delay(config, pickup_codes, content))
     return {
         "照片": count, "歷史取件碼": len(ledger.entries), "每批停用": size, "授權檔 MB": round(config.PICKUP_ACCESS_FILE.stat().st_size / 1e6, 2),
@@ -171,20 +203,122 @@ async def loop_delay(config: Any, pickup_codes: Any, content: bytes) -> List[flo
     return delays
 
 
-def run_isolated(args: argparse.Namespace, count: int, script: str = __file__, names: Sequence[str] = OPTIONS) -> Dict[str, Any]:
-    """每一種張數用一個新的程序與新的暫存資料夾；程序結束後才刪除，Windows 上不會有開啟中的檔案。"""
-    folder = Path(tempfile.mkdtemp(prefix="photobooth-bench-", dir=args.temp)).resolve()
-    try:
-        environment = {name: value for name, value in os.environ.items() if name.upper() in SYSTEM_VARIABLES}
-        environment |= {name: str(folder / part) for name, part in SETTINGS.items()}
+class Baseline:
+    """另一個程序裡的基準版本（acceptance_rules.json 的 baseline），使用同一份資料，只執行啟動時和取件有關的步驟。"""
+
+    def __init__(self, source: Path) -> None:
+        self._process = subprocess.Popen([sys.executable, str(Path(__file__).with_name("baseline_start.py")), str(check_baseline(source))],
+                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+
+    def boot(self) -> float:
+        assert self._process.stdin and self._process.stdout
+        self._process.stdin.write("\n")
+        self._process.stdin.flush()
+        answer = self._process.stdout.readline()
+        if not answer:
+            raise SystemExit("基準版本沒有正常啟動，量測沒有意義")
+        return float(answer)
+
+    def __enter__(self) -> "Baseline":
+        return self
+
+    def __exit__(self, *_details: Any) -> None:
+        self._process.communicate()
+
+
+def check_baseline(source: Path) -> Path:
+    """確認是指定的基準版本：比對相關檔案的內容。"""
+    folder = acceptance.real_folder(source, "基準版本的資料夾")
+    wanted = rules.RULES["baseline"]
+    for name, digest in wanted["files"].items():
+        try:
+            found = hashlib.sha256((folder / name).read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+        except OSError:
+            found = ""
+        if found != digest:
+            raise acceptance.AcceptanceError(f"這不是基準版本 {wanted['commit']} 的 backend 資料夾（{Path(name).name} 不同）")
+    return folder
+
+
+def child(args: argparse.Namespace, run: Callable[[argparse.Namespace, Dict[str, List[float]]], Dict[str, Any]]) -> int:
+    """量測程序：不論正常完成、空間不足、違反安全性或發生錯誤，都把已經量到的樣本寫進 result.json。"""
+    global watch
+    root, results = Path(os.environ["PB_TEST_STORAGE_DIR"]).parent, {}  # type: Path, Dict[str, List[float]]
+    with acceptance.DiskWatch(root, args.reserve_bytes) as watch:
+        try:
+            result = run(args, results)
+            if watch.low:
+                raise Stopped
+        except Stopped:
+            result = {"停止": "剩餘空間低於安全保留"}
+        except SafetyFailure as failure:
+            result = {"安全性": [failure.rule]}
+        except SystemExit as error:
+            result = {"錯誤": [str(error)]}
+        except Exception as error:
+            import traceback
+            traceback.print_exc()
+            result = {"錯誤": [f"非預期的錯誤（{type(error).__name__}）"]}
+    (root / "result.json").write_text(json.dumps({"原始樣本": results, **result}, ensure_ascii=False), encoding="utf-8")
+    return 0
+
+
+def run_isolated(args: argparse.Namespace, count: int, script: str = __file__, names: Sequence[str] = OPTIONS, extra: Sequence[str] = ()) -> Dict[str, Any]:
+    """每一種張數用一個新的程序與新的工作資料夾；程序結束後才刪除，Windows 上不會有開啟中的檔案。
+
+    違反安全性、發生錯誤或中斷時保留工作資料夾，當作證據。
+    """
+    with acceptance.Workspace(args.temp, "bench", args.formal_storage) as space:
+        environment = {name: value for name, value in os.environ.items() if name.upper() in acceptance.SYSTEM_VARIABLES}
+        environment |= {name: str(space.folder / part) for name, part in SETTINGS.items()}
         options = [f"--{name.replace('_', '-')}={getattr(args, name)}" for name in names]
-        subprocess.run([sys.executable, str(Path(script).resolve()), "--child", f"--photos={count}", *options],
-                       env=environment | {"PYTHONUTF8": "1"}, check=True)
-        return json.loads((folder / "result.json").read_text(encoding="utf-8"))
-    finally:
-        shutil.rmtree(folder, ignore_errors=True)
-        if folder.exists():
-            print(f"⚠ 暫存資料夾沒有刪除乾淨，請手動刪除：{folder}", file=sys.stderr)
+        reserve = acceptance.reserve_bytes(shutil.disk_usage(space.folder).total, args.reserve_gb)
+        try:
+            subprocess.run([sys.executable, str(Path(script).resolve()), "--child", f"--photos={count}", f"--reserve-bytes={reserve}", *options, *extra],
+                           env=environment | {"PYTHONUTF8": "1"}, check=True)
+            result = json.loads((space.folder / "result.json").read_text(encoding="utf-8"))
+        except (subprocess.SubprocessError, OSError, ValueError) as error:
+            raise acceptance.AcceptanceError(f"量測程序沒有正常結束（{type(error).__name__}）") from error
+        if problem := result.get("安全性") or result.get("錯誤"):
+            raise Broken(result, problem)
+        return result
+
+
+class Broken(acceptance.AcceptanceError):
+    """量測違反安全性或發生錯誤；result 是已經量到的內容，仍然要寫進報告。"""
+
+    def __init__(self, result: Dict[str, Any], problem: List[str]) -> None:
+        super().__init__("量測沒有通過：" + "、".join(f"{code} {rules.SAFETY[code]}" if code in rules.SAFETY else code for code in problem))
+        self.result = result
+
+
+def run_kept(args: argparse.Namespace, count: int, script: str = __file__, names: Sequence[str] = OPTIONS, extra: Sequence[str] = ()) -> Dict[str, Any]:
+    """同 run_isolated()，但違反安全性或發生錯誤時也回傳已經量到的內容。"""
+    try:
+        return run_isolated(args, count, script, names, extra)
+    except Broken as broken:
+        print(f"✗ {broken}", file=sys.stderr)
+        return broken.result
+
+
+def check_space(args: argparse.Namespace, budgets: List[acceptance.Budget]) -> Dict[str, Any]:
+    """每一輪的暫存資料會先刪除，所以空間看最大的一輪，時間是全部相加。"""
+    largest = max(budgets, key=lambda budget: budget.peak_bytes)
+    base = acceptance.real_folder(args.temp, "測試資料夾")
+    acceptance.require_separate(base, args.formal_storage)
+    rows = largest._replace(seconds=sum(budget.seconds for budget in budgets), report_bytes=sum(budget.report_bytes for budget in budgets)).describe(base, args.reserve_gb)
+    acceptance.show_budget(rows)
+    if not rows["空間足夠"]:
+        raise acceptance.LowSpaceError("磁碟空間不足，沒有開始量測。請減少張數或照片大小，或換用較大的磁碟")
+    return rows
+
+
+def add_common_options(parser: argparse.ArgumentParser) -> None:
+    acceptance.add_safety_options(parser)
+    parser.add_argument("--dry-run", action="store_true", help="只預估需要的空間與時間，不量測")
+    parser.add_argument("--reserve-gb", type=float, default=acceptance.MIN_RESERVE_GB, help="至少保留多少磁碟空間；只能比預設更多")
+    parser.add_argument("--reserve-bytes", type=int, default=0, help=argparse.SUPPRESS)
+    parser.add_argument("--child", action="store_true", help=argparse.SUPPRESS)
 
 
 def machine(args: argparse.Namespace) -> Dict[str, Any]:
@@ -197,7 +331,7 @@ def machine(args: argparse.Namespace) -> Dict[str, Any]:
 
 
 def verdict(result: Dict[str, Any]) -> Optional[Dict[str, bool]]:
-    if result["照片"] < 20_000:
+    if result.get("照片", 0) < 20_000:
         return None
     ms = result["毫秒"]
     return {
@@ -208,7 +342,7 @@ def verdict(result: Dict[str, Any]) -> Optional[Dict[str, bool]]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="取件授權的效能量測（只用暫存資料夾）")
-    parser.add_argument("--temp", type=Path, help="暫存資料夾建立在哪裡；要和正式 storage 同一顆磁碟，結果才有意義")
+    parser.add_argument("--temp", type=Path, help="空的測試資料夾；要和正式 storage 同一顆磁碟，結果才有意義")
     parser.add_argument("--photos", type=int, nargs="+", default=[1000, 5000, 20000], help="照片張數")
     parser.add_argument("--history", type=int, default=100_000, help="歷史取件碼筆數")
     parser.add_argument("--rounds", type=int, default=200, help="發布、核對、刪除、補發與停用各量幾次")
@@ -216,37 +350,62 @@ def main() -> int:
     parser.add_argument("--starts", type=int, default=10, help="首次遷移、正常啟動與批次停用各量幾次")
     parser.add_argument("--photo-mb", type=float, default=8, help="每張新照片的大小")
     parser.add_argument("--json", type=Path, help="另外把完整結果存成這個檔案；已存在時不覆寫")
-    parser.add_argument("--child", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--baseline-source", type=Path, help="基準版本（348003c）的 backend 資料夾；用來計算重新啟動的額外耗時")
+    add_common_options(parser)
+    acceptance.add_report_options(parser, "P13")
     args = parser.parse_args()
     if min(*args.photos, args.rounds, args.lookups, args.starts) < 1 or args.history < 0 or args.photo_mb <= 0:
         parser.error("張數、次數與大小必須大於 0")
     if args.child:
-        (Path(os.environ["PB_TEST_STORAGE_DIR"]).parent / "result.json").write_text(
-            json.dumps(measure(args), ensure_ascii=False), encoding="utf-8")
-        return 0
-    if args.temp and not args.temp.is_dir():
-        parser.error(f"找不到資料夾：{args.temp}")
+        return child(args, measure)
+    if not args.temp or not args.temp.is_dir():
+        parser.error(f"必須用 --temp 指定已經存在的空資料夾：{args.temp or '沒有指定'}")
     if args.json and args.json.exists():
         parser.error(f"檔案已存在，不覆寫：{args.json}")
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(errors="replace")
+    if args.report and not args.baseline_source:
+        parser.error("這個工具的報告只判定重新啟動的額外耗時，需要 --baseline-source")
+    if args.baseline_source:
+        check_baseline(args.baseline_source)
+    import load_plan
+    scales = [load_plan.Scale(count, count, args.history) for count in args.photos]
+    budgets = []
+    for scale in scales:
+        files, photos, records = load_plan.space(scale, args.rounds + 20, int(args.photo_mb * BLOCK))
+        seconds = 20 + scale.total / 100 + args.starts * 4 * (0.1 + scale.total / 30_000) + args.rounds * 5 * (0.05 + scale.total / 200_000)
+        budgets.append(acceptance.Budget(files, photos, records, 200_000, seconds, photos + records))
+    check_space(args, budgets)
+    if args.dry_run:
+        return 0
+    title = "；".join(scale.title() for scale in scales)
+    made = acceptance.Report("bench_pickup", args, title, {"每張新照片 MB": args.photo_mb, "啟動次數": args.starts}) if args.report else None
     report: Dict[str, Any] = {"環境": machine(args), "結果": []}
     for name, value in report["環境"].items():
         print(f"{name}：{value}")
+    options = (*OPTIONS, "baseline_source") if args.baseline_source else OPTIONS
+    failed = False
     for count in args.photos:
-        result = run_isolated(args, count)
-        result["門檻"] = verdict(result)
+        result = run_kept(args, count, __file__, options)
         report["結果"].append(result)
-        print(f"\n{count:,} 張（每批停用 {result['每批停用']} 張），{result['歷史取件碼']:,} 筆歷史取件碼，授權檔 {result['授權檔 MB']} MB（單位：毫秒）")
+        failed |= any(name in result for name in ("停止", "安全性", "錯誤"))
+        if "毫秒" not in result:
+            result["毫秒"] = {name: summary(values) for name, values in result["原始樣本"].items() if values}
+            print(f"\n{count:,} 張：沒有完成，以下是停止之前的樣本（單位：毫秒）")
+        else:
+            result["門檻"] = verdict(result)
+            print(f"\n{count:,} 張（每批停用 {result['每批停用']} 張），{result['歷史取件碼']:,} 筆歷史取件碼，授權檔 {result['授權檔 MB']} MB（單位：毫秒）")
         for name, values in result["毫秒"].items():
             print(f"  {name}：" + "，".join(f"{key} {value:,}" for key, value in values.items()))
-        for name, passed in (result["門檻"] or {}).items():
+        for name, passed in (result.get("門檻") or {}).items():
             print(f"  {'符合' if passed else '超過'}：{name}")
-    print("\n門檻的結果只代表執行量測的這台主機。暫存資料已刪除。")
+    print("\n門檻的結果只代表執行量測的這台主機。" + ("" if failed else "暫存資料已刪除。"))
     if args.json:
         args.json.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
-    return 0
+    if made:
+        import bench_report
+        code = bench_report.save(made, args, [bench_report.alone(scale, result) for scale, result in zip(scales, report["結果"])], ("P13",))
+        return code or (acceptance.FAILED if failed else 0)
+    return acceptance.FAILED if failed else 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(acceptance.run(main))
