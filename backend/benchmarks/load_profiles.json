@@ -1,0 +1,21 @@
+{
+ "說明": "全部是測試假設，不是已確認的活動流量。專案擁有者提供實際數字後改這個檔案，或複製一份用 --profiles 指定。",
+ "workloads": {
+  "daily": {"title": "日常營運", "class": "A", "think_seconds": 10, "photo_seconds": 5, "burst_photos": 10, "burst_seconds": 60, "line_seconds": 2, "single_seconds": 5, "ftp_seconds": 2, "operation_seconds": 0, "operations": [], "revoked_pickups": false, "seconds": 1100},
+  "peak": {"title": "營運高峰及場次交接", "class": "A", "think_seconds": 3, "photo_seconds": 5, "burst_photos": 10, "burst_seconds": 60, "line_seconds": 1, "single_seconds": 10, "ftp_seconds": 2, "operation_seconds": 10, "operations": ["場次切換", "整場延長", "整場縮短", "整場停用", "過期整理"], "revoked_pickups": false, "seconds": 5400},
+  "stress": {"title": "極端壓力", "class": "B", "think_seconds": 0.05, "photo_seconds": 0.2, "burst_photos": 0, "burst_seconds": 60, "line_seconds": 0.02, "single_seconds": 1, "ftp_seconds": 0.2, "operation_seconds": 0.1, "operations": ["場次切換", "整場延長", "整場縮短", "整場停用", "過期整理"], "revoked_pickups": true, "seconds": 600}
+ },
+ "guests": {"A1": 5, "A2": 10, "A3": 20, "B1": 30, "B2": 50},
+ "timeout_seconds": 30,
+ "sample_seconds": 5,
+ "scales": [[200, 200], [500, 500], [500, 200], [1000, 200], [5000, 200], [20000, 200], [1000, 1000], [5000, 5000], [20000, 20000]],
+ "load_runs": [
+  {"scale": [200, 200], "scenarios": ["daily-A1", "daily-A2", "daily-A3", "peak-A1", "peak-A2", "peak-A3", "stress-B1", "stress-B2"]},
+  {"scale": [500, 200], "scenarios": ["daily-A3", "peak-A3", "stress-B2"]},
+  {"scale": [1000, 200], "scenarios": ["daily-A3", "peak-A3", "stress-B2"]},
+  {"scale": [5000, 200], "scenarios": ["daily-A3", "peak-A3", "stress-B2"]},
+  {"scale": [20000, 200], "scenarios": ["daily-A3", "peak-A3", "stress-B2"]},
+  {"scale": [20000, 20000], "scenarios": ["daily-A3", "peak-A3", "stress-B2"]}
+ ],
+ "history": 100000
+}

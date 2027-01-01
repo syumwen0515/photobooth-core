@@ -1,0 +1,144 @@
+"""驗收的判定規則。數字與分類只寫在 acceptance_rules.json，工具、docs/acceptance.md 與驗收報告都由這裡取得。"""
+
+import json
+import math
+import sys
+from pathlib import Path
+from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence
+
+RULES: Dict[str, Any] = json.loads(Path(__file__).with_suffix(".json").read_text(encoding="utf-8"))
+FAIL, NOT_RUN, FEW, PASS, MEASURED, LIMIT, UNDECIDED, WAITING = RULES["statuses"]
+SAFETY: Dict[str, str] = RULES["safety"]
+PERFORMANCE: Dict[str, Dict[str, Any]] = {rule["id"]: rule for rule in RULES["performance"]}
+CASES: Dict[str, Dict[str, Any]] = {case["id"]: case for case in RULES["cases"]}
+
+
+def percentile(values: Sequence[float], percent: int) -> float:
+    """最近秩百分位數；樣本少時高百分位數就是最大值。"""
+    ordered = sorted(values)
+    return ordered[max(0, math.ceil(len(ordered) * percent / 100) - 1)]
+
+
+class Verdict(NamedTuple):
+    status: str
+    reason: str
+
+
+def judge(rule: Dict[str, Any], samples: Optional[Sequence[float]], *, safety: Iterable[str] = (), errors: int = 0, stopped: bool = False) -> Verdict:
+    """效能項目的判定，順序固定：安全性失敗、非預期錯誤、沒有結果、樣本不足、門檻。
+
+    safety 是違反的 X1 到 X5；errors 包含逾時；stopped 代表量測中途停止，不論數字多好都不算通過。
+    """
+    broken = sorted(set(safety))
+    if broken:
+        return Verdict(FAIL, "違反 " + "、".join(f"{code} {SAFETY[code]}" for code in broken))
+    if errors:
+        return Verdict(FAIL, f"有 {errors} 次非預期的錯誤或逾時")
+    if not samples:
+        return Verdict(NOT_RUN, "沒有量測結果")
+    if len(samples) < rule["min_samples"]:
+        return Verdict(FEW, f"{len(samples)} 個樣本，至少要 {rule['min_samples']} 個")
+    limit = rule["limit_ms"]
+    value = max(samples) if rule["statistic"] == "最大" else percentile(samples, 95)
+    if limit is not None and value >= limit:
+        return Verdict(FAIL, f"{rule['statistic']} {value:.1f} ms，門檻是小於 {limit} ms")
+    if stopped:
+        return Verdict(FEW, "量測中途停止，不能算通過")
+    if limit is None:
+        return Verdict(MEASURED, "沒有核定的門檻，由專案擁有者評估")
+    return Verdict(PASS, f"{rule['statistic']} {value:.1f} ms，門檻是小於 {limit} ms")
+
+
+class CaseResult(NamedTuple):
+    """非效能項目分成四個問題，不能用其中一個代替另一個。"""
+    executed: Optional[bool]    # A 測試是否正確執行；None 代表還沒有執行
+    controlled: Optional[bool]  # B 安全控制是否符合要求；None 代表無法判定
+    limit: Optional[str]        # C 已知的架構限制
+    accepted: Optional[str]     # D 專案擁有者是否已接受剩餘風險
+    status: str
+
+    def rows(self) -> Dict[str, str]:
+        def words(value: Optional[bool], yes: str, no: str, unknown: str) -> str:
+            return unknown if value is None else yes if value else no
+        return {"測試是否正確執行": words(self.executed, "是", "否", "尚未執行"), "安全控制是否符合要求": words(self.controlled, "符合", "不符合", "無法判定"),
+                "已知的架構限制": self.limit or "無", "剩餘風險是否已接受": self.accepted or "不適用"}
+
+
+def judge_case(case_id: str, executed: Optional[bool], controlled: Optional[bool], safety: Iterable[str] = ()) -> CaseResult:
+    """已知限制的項目最好的結果是「已重現已知限制」：即使沒有觀察到問題，也不能證明安全控制有效。
+
+    safety 是觀察到的 X1 到 X5；不屬於這個已知限制的，一律未通過，不論測試步驟有沒有完成。
+    """
+    case = CASES[case_id]
+    limit = case.get("known_limit")
+    if executed is None:
+        status = WAITING if case["class"] in ("decision", "approval") else NOT_RUN
+    elif set(safety) - set(case.get("limit_rules", ())):
+        status = FAIL
+    elif not executed:
+        status = UNDECIDED
+    elif limit:
+        status = LIMIT if controlled is False else UNDECIDED
+    elif controlled is None:
+        status = UNDECIDED
+    else:
+        status = PASS if controlled else FAIL
+    return CaseResult(executed, controlled, limit, case.get("accepted"), status)
+
+
+# ── 結果彙整與文件 ──────────────────────────────────────────
+
+def _applies(level: str, origin: str) -> bool:
+    import acceptance
+    if origin == acceptance.ORIGINS[acceptance.FORMAL_HOST]:
+        return True
+    return origin == acceptance.ORIGINS[acceptance.TEST_MACHINE] and "測" in level
+
+
+def collect(folder: Optional[Path]) -> Dict[str, List[Dict[str, str]]]:
+    """報告裡的項目結果。模擬資料不列入；只能在正式主機驗收的項目，測試機的結果也不列入。"""
+    found: Dict[str, List[Dict[str, str]]] = {}
+    for path in sorted(folder.glob("*.json")) if folder else ():
+        try:
+            report = json.loads(path.read_text(encoding="utf-8"))
+            origin, rows = report["標頭"]["資料來源"], report["項目結果"]
+            for row in rows:
+                level = CASES[row["編號"]]["level"] if row["編號"] in CASES else "正"
+                if _applies(level, origin):
+                    found.setdefault(row["編號"], []).append(row)
+        except (OSError, ValueError, KeyError, TypeError):
+            print(f"⚠ 看不懂的報告，沒有列入：{path.name}", file=sys.stderr)
+    return found
+
+
+_ORDER = (FAIL, UNDECIDED, WAITING, FEW, NOT_RUN, LIMIT, MEASURED, PASS)
+
+
+def _result(rows: List[Dict[str, str]], needed: Sequence[str] = (), default: str = NOT_RUN) -> str:
+    if not rows:
+        return default
+    worst = min((row["判定"] for row in rows), key=_ORDER.index)
+    missing = set(needed) - {row["情境"] for row in rows}
+    if worst in (PASS, MEASURED) and missing:
+        return f"{FEW}：還缺 {len(missing)} 種情境"
+    return worst
+
+
+def markdown(reports: Optional[Path] = None) -> str:
+    """docs/acceptance.md 裡由程式產生的表格。"""
+    import load_plan
+    found = collect(reports)
+    needed = load_plan.required_scenarios()
+    lines = ["| 編號 | 項目 | 門檻 | 最少樣本 | 結果 |", "| --- | --- | --- | --- | --- |"]
+    for rule in PERFORMANCE.values():
+        limit = f"{rule['statistic']} < {rule['limit_ms']:,} ms" if rule["limit_ms"] else "沒有核定，只記錄"
+        lines.append(f"| {rule['id']} | {rule['title']} | {limit} | {rule['min_samples']:,} | {_result(found.get(rule['id'], []), needed[rule['id']])} |")
+    for code, title in RULES["classes"].items():
+        cases = [case for case in CASES.values() if case["class"] == code]
+        lines += ["", f"**{title}**", "", "| 編號 | 情境與操作 | 通過條件 | 執行位置 | 結果 |", "| --- | --- | --- | --- | --- |"]
+        for case in cases:
+            passes = case["passes"] + (f"。限制：{case['known_limit']}。{case['accepted']}" if "known_limit" in case else "") \
+                + (f"。需要：{case['needs']}" if "needs" in case else "")
+            default = WAITING if code in ("decision", "approval") else NOT_RUN
+            lines.append(f"| {case['id']} | {case['title']} | {passes} | {case['level']} | {_result(found.get(case['id'], []), default=default)} |")
+    return "\n".join(lines) + "\n"

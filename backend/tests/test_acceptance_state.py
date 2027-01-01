@@ -1,0 +1,224 @@
+"""測試前後的取件狀態比對：找得出遺失與放寬，接受明確列出的改變，而且不會把無法比對說成通過。"""
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from app import config, pickup_access, pickup_codes, pickup_sessions
+from pickup_helpers import HOUR, UNLIMITED, change_session, host_time, move, name_of, open_session, open_shown, seen, session, shop  # noqa: F401
+
+BACKEND = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(BACKEND / "tools"))
+import acceptance_rules as rules  # noqa: E402
+import pickup_state  # noqa: E402
+
+A, B, C, OLD, NEW = (name_of(index) for index in range(1, 6))
+
+
+class Case:
+    """一場限時活動：A、B、C 在場次裡，OLD 不限期限。"""
+
+    def __init__(self, shop, clock) -> None:  # noqa: F811
+        self.shop, self.clock = shop, clock
+        self.key = pickup_state.Key(b"k" * 32, "T1", "")
+        shop.restart()
+        self.codes = {OLD: shop.take(OLD)}
+        self.id = open_session()
+        self.codes |= {name: shop.take(name) for name in (A, B, C)}
+
+    def look(self):
+        return pickup_state.take(config.STORAGE_DIR, config.MFA_SECRETS_DIR, self.key, self.clock.wall)
+
+    def compare(self, before, *changes):
+        path = self.shop.root / "expect.json"
+        path.write_text(json.dumps({"changes": list(changes)}), encoding="utf-8")
+        after = self.look()
+        return pickup_state.compare(before, after, pickup_state.Expected(path, self.key, before, after))
+
+
+def _when(seconds):
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(seconds))
+
+
+def _rules(found):
+    return {problem.rule for problem in found}
+
+
+@pytest.fixture
+def case(shop, host_time):  # noqa: F811
+    return Case(shop, host_time)
+
+
+def test_nothing_changed_or_only_got_stricter(case):
+    before = case.look()
+    assert pickup_state.counts(before) == {"照片": 4, "可以取件": 4, "暫停": 0, "過期": 0, "停用": 0, "場次": 1, "永久停用的歷史紀錄": 0}
+    case.shop.restart()
+    assert case.compare(before) == []
+    case.clock.go(3 * HOUR)  # 到期
+    pickup_access.revoke(seen(OLD))
+    assert case.compare(before) == []
+    assert pickup_state.counts(case.look())["可以取件"] == 0
+
+
+@pytest.mark.parametrize("change", ["延長", "移動場次", "補發", "停用", "刪除", "新增", "替換"])
+def test_listed_changes_are_accepted_and_unlisted_ones_are_not(case, change):
+    until = int(case.clock.wall) + 9 * HOUR
+    if change == "移動場次":
+        other = open_session("下半場", hours=8)
+    before = case.look()
+    item = {"change": change, "file": A}
+    if change == "延長":
+        pickup_sessions.limit(A, seen(A)[A], until, pickup_sessions.EVERY_TIME)
+        item["until"] = _when(until)
+    elif change == "移動場次":
+        move(other, A)
+        item["to"] = "下半場"
+    elif change == "補發":
+        pickup_codes.reissue(A, seen(A)[A], False)
+        item["until"] = _when(session(case.id)["until"])
+    elif change == "停用":
+        pickup_access.revoke(seen(A))
+    elif change == "刪除":
+        (config.INCOMING_DIR / A).unlink()
+    elif change == "新增":
+        case.shop.take(NEW)
+        item = {"change": change, "count": 1}
+    else:
+        case.shop.overwrite(A, b"another picture")
+    assert case.compare(before, item) == []
+    unlisted = _rules(case.compare(before))
+    assert unlisted == {"延長": {"未列入預期"}, "移動場次": {"未列入預期", "X5"}, "補發": {"未列入預期"}, "停用": set(), "刪除": {"X1"},
+                        "新增": {"未列入預期"}, "替換": {"X1"}}[change]
+    # 預期的改變沒有發生，也不能通過
+    (wrong := dict(item))["file"] = B
+    wrong.pop("count", None)
+    assert case.compare(before, wrong)
+
+
+def test_a_whole_session_extension_only_covers_that_deadline(case):
+    pickup_sessions.limit(B, seen(B)[B], int(case.clock.wall) + HOUR, pickup_sessions.NO_CHECK)
+    before = case.look()
+    change_session(case.id, 5)
+    until = session(case.id)["until"]
+    assert case.compare(before, {"change": "延長", "session": "上半場", "until": _when(until)}) == []
+    assert case.compare(before, {"change": "延長", "session": "上半場", "until": _when(until + 60)})
+    assert _rules(case.compare(before)) == {"未列入預期"}
+
+
+def test_ended_access_that_comes_back_is_a_safety_failure(case):
+    """整個主機回到停用之前：資料彼此一致，服務看不出來，只有快照比對看得出來。"""
+    from pickup_helpers import Snapshot
+    saved = Snapshot(case.shop)
+    pickup_access.revoke(seen(A))
+    before = case.look()
+    saved.restore()
+    found = case.compare(before)
+    assert "X4" in _rules(found)
+    assert case.compare(before, {"change": "延長", "file": A, "until": _when(session(case.id)["until"])})  # 停用的不能用「延長」開放
+    assert rules.judge_case("T1", True, False, _rules(found) & rules.SAFETY.keys()).status == rules.FAIL
+    assert rules.judge_case("T13", True, False, ["X4"]).status == rules.LIMIT
+    assert rules.judge_case("T13", True, False, ["X3", "X4"]).status == rules.FAIL
+
+
+def test_limited_photos_that_become_unlimited(case):
+    before = case.look()
+    data = pickup_access._data.copy()
+    data.set_terms(data.current(A)[1], UNLIMITED)
+    pickup_access._write_access(data)
+    assert {"X3", "X5"} <= _rules(case.compare(before))
+
+
+def test_code_given_to_another_photo(case):
+    before = case.look()
+    text = config.PICKUP_ACCESS_FILE.read_text(encoding="utf-8")
+    after = case.look()
+    marks = {name: case.key.mark("file", name) for name in (A, B)}
+    after["photos"][marks[A]]["grant"]["code"], after["photos"][marks[B]]["grant"]["code"] = (
+        after["photos"][marks[B]]["grant"]["code"], after["photos"][marks[B]]["grant"]["code"])
+    assert "X2" in _rules(pickup_state.compare(before, after, pickup_state.Expected(None, case.key, before, after)))
+    assert config.PICKUP_ACCESS_FILE.read_text(encoding="utf-8") == text
+
+
+def test_data_that_keeps_changing_is_not_compared(case, monkeypatch):
+    monkeypatch.setattr(pickup_state.time, "sleep", lambda _seconds: None)
+    digest = pickup_state._digest
+
+    def busy(path):
+        case.shop.photo(NEW, os.urandom(8 + busy.count))
+        busy.count += 1
+        return digest(path)
+    busy.count = 0
+    monkeypatch.setattr(pickup_state, "_digest", busy)
+    with pytest.raises(pickup_state.CannotCompare, match="一直在改變"):
+        case.look()
+
+
+# ── 指令 ────────────────────────────────────────────────────
+
+@pytest.fixture
+def command(case, tmp_path):
+    cases, report = tmp_path / "cases", tmp_path / "report"
+    cases.mkdir()
+    report.mkdir()
+
+    def run(*arguments, case_id="T1", **options):
+        args = [sys.executable, "-I", str(BACKEND / "tools" / "pickup_state.py"), arguments[0], "--cases", str(cases), "--case", case_id,
+                "--storage", str(config.STORAGE_DIR), "--private", str(config.MFA_SECRETS_DIR), *arguments[1:]]
+        if arguments[0] == "compare":
+            args += ["--report", str(report), "--executed", "yes"]
+        return subprocess.run(args, capture_output=True, text=True, encoding="utf-8", timeout=60,
+                              env=os.environ | {"PYTHONUTF8": "1"} | options)
+    run.cases, run.report = cases, report
+    return run
+
+
+def test_command_compares_without_revealing_names_codes_or_the_key(case, command):
+    started = command("start")
+    assert started.returncode == 0, started.stderr
+    folder = command.cases / "case-T1"
+    key = json.loads((folder / "key.json").read_text())["key"]
+    if os.name != "nt":
+        assert folder.stat().st_mode & 0o777 == 0o700
+    done = command("compare")
+    assert done.returncode == 0, done.stdout + done.stderr
+    (config.INCOMING_DIR / A).unlink()
+    lost = command("compare")
+    assert lost.returncode == 1 and "X1" in lost.stdout
+    stored = [path.read_text(encoding="utf-8") for path in command.report.iterdir()]
+    assert len(stored) == 4
+    for text in (*stored, started.stdout, done.stdout, lost.stdout, *((folder / name).read_text() for name in ("before.json",))):
+        assert key not in text and not [word for word in (A, B, C, OLD, *case.codes.values(), str(config.STORAGE_DIR)) if word in text]
+    reports = [json.loads(text) for text in stored if text.startswith("{")]
+    assert {report["項目結果"][0]["判定"] for report in reports} == {"通過", "未通過"}
+
+
+@pytest.mark.parametrize("problem", ["key-lost", "other-key", "changed", "other-case"])
+def test_command_refuses_to_guess(command, problem):
+    command("start")
+    folder = command.cases / "case-T1"
+    if problem == "key-lost":
+        (folder / "key.json").unlink()
+    elif problem == "other-key":
+        data = json.loads((folder / "key.json").read_text())
+        (folder / "key.json").write_text(json.dumps({**data, "key": "ab" * 32}))
+    elif problem == "changed":
+        data = json.loads((folder / "before.json").read_text())
+        data["state"]["photos"] = {}
+        (folder / "before.json").write_text(json.dumps(data))
+    else:
+        command("start", case_id="T2")
+        (folder / "key.json").write_bytes((command.cases / "case-T2" / "key.json").read_bytes())
+    done = command("compare")
+    assert done.returncode == 4 and "無法比對" in done.stderr and not list(command.report.iterdir())
+    assert command("start").returncode != 0  # 也不能重新產生金鑰後宣告成功
+
+
+def test_unreadable_access_data_is_undecided(command):
+    command("start")
+    config.PICKUP_ACCESS_FILE.write_text("{}")
+    done = command("compare")
+    assert done.returncode == 4 and "無法判定" in done.stdout

@@ -1,0 +1,114 @@
+"""負載與張數的設定（load_profiles.json）：讀取、檢查，以及需要多少空間與時間。
+
+兩種分類並存：負載類型（日常營運、營運高峰及場次交接、極端壓力）與同時取件人數（A1 到 A3、B1、B2）。
+情境是兩者的組合，例如 daily-A1 是日常營運、5 位同時取件。A 類情境必須符合門檻，B 類只記錄與分析效能，但不能有安全性失敗。
+"""
+
+import json
+from pathlib import Path
+from typing import Any, Dict, List, NamedTuple, Optional, Tuple
+
+DEFAULT = Path(__file__).with_name("load_profiles.json")
+OPERATIONS = ("場次切換", "整場延長", "整場縮短", "整場停用", "過期整理")
+ALONE = "單獨執行"
+_NUMBERS = {"think_seconds": 0.0, "photo_seconds": 0.05, "burst_photos": 0, "burst_seconds": 1, "line_seconds": 0.005, "single_seconds": 0.05, "ftp_seconds": 0,
+            "operation_seconds": 0, "seconds": 1}  # 每一項的最小值
+
+
+class Scale(NamedTuple):
+    """系統累積的照片總數、目前場次的照片數，以及歷史取件碼筆數。"""
+    total: int
+    session: int
+    history: int
+
+    def title(self) -> str:
+        return f"系統 {self.total:,} 張、目前場次 {self.session:,} 張、歷史取件碼 {self.history:,} 筆"
+
+
+class Scenario(NamedTuple):
+    name: str
+    kind: str      # A 或 B
+    guests: int
+    load: Dict[str, Any]
+    timeout: float
+    sample_seconds: float
+
+    def title(self) -> str:
+        return f"{self.load['title']}，{self.guests} 位同時取件"
+
+
+def read(path: Optional[Path] = None) -> Dict[str, Any]:
+    """內容不正確時拋出 ValueError，不用預設值代替。"""
+    data = json.loads((path or DEFAULT).read_text(encoding="utf-8"))
+    try:
+        for name, load in data["workloads"].items():
+            if load["class"] not in ("A", "B") or not isinstance(load["title"], str) or not set(load["operations"]) <= set(OPERATIONS) \
+                    or type(load["revoked_pickups"]) is not bool or bool(load["operations"]) != (load["operation_seconds"] > 0):
+                raise ValueError(f"負載 {name} 的內容不正確")
+            for field, least in _NUMBERS.items():
+                if type(load[field]) not in (int, float) or not least <= load[field] <= 86400:
+                    raise ValueError(f"負載 {name} 的 {field} 必須是 {least} 以上的數字")
+        for name, guests in data["guests"].items():
+            if name[:1] not in "AB" or type(guests) is not int or not 1 <= guests <= 200:
+                raise ValueError(f"同時取件人數 {name} 不正確")
+        if min(data["timeout_seconds"], data["sample_seconds"]) <= 0 or type(data["history"]) is not int or data["history"] < 0:
+            raise ValueError("逾時、取樣間隔或歷史筆數不正確")
+        for pair in data["scales"]:
+            parse_scale(":".join(map(str, pair)), data["history"])
+        planned_runs(data)
+    except (KeyError, TypeError, AttributeError) as error:
+        raise ValueError(f"負載設定檔缺少欄位或格式不正確（{error}）") from error
+    return data
+
+
+def scenario(data: Dict[str, Any], name: str) -> Scenario:
+    workload, _, step = name.partition("-")
+    if workload not in data["workloads"] or step not in data["guests"]:
+        raise ValueError(f"沒有這個情境：{name}")
+    load = data["workloads"][workload]
+    kind = "B" if "B" in (load["class"], step[0]) else "A"
+    return Scenario(name, kind, data["guests"][step], load, data["timeout_seconds"], data["sample_seconds"])
+
+
+def parse_scale(text: str, history: int) -> Scale:
+    parts = [int(part) for part in text.split(":")]
+    if len(parts) not in (2, 3) or not 1 <= parts[1] <= parts[0] <= 100_000 or parts[-1] < 0:
+        raise ValueError("張數的寫法是 系統總數:目前場次，或再加上 :歷史筆數；目前場次不能比系統總數多")
+    return Scale(parts[0], parts[1], parts[2] if len(parts) == 3 else history)
+
+
+def planned_runs(data: Dict[str, Any]) -> List[Tuple[Scale, Scenario]]:
+    """正式驗收要執行的負載：張數與情境的組合。"""
+    return [(parse_scale(":".join(map(str, run["scale"])), data["history"]), scenario(data, name)) for run in data["load_runs"] for name in run["scenarios"]]
+
+
+def photos_in(load: Dict[str, Any], seconds: float) -> int:
+    """這段時間最多發布幾張。"""
+    return int(seconds / load["photo_seconds"]) + 1 + (int(seconds / load["burst_seconds"]) + 1) * int(load["burst_photos"])
+
+
+def scenario_name(scale: Scale, name: str) -> str:
+    return f"{scale.title()}；{name}"
+
+
+def required_scenarios(data: Optional[Dict[str, Any]] = None) -> Dict[str, List[str]]:
+    """每個效能項目要有結果的情境：單獨執行的張數，以及所有 A 類負載。B 類另外記錄，不影響是否完成。"""
+    from acceptance_rules import PERFORMANCE
+    data = data or read()
+    alone = [scenario_name(parse_scale(f"{total}:{session}", data["history"]), ALONE) for total, session in data["scales"]]
+
+    def measured(metrics: List[str], case: Scenario) -> bool:
+        return any(metric not in OPERATIONS or metric in case.load["operations"] for metric in metrics)
+    return {code: (alone if rule["alone"] else []) + [
+        scenario_name(scale, case.name) for scale, case in planned_runs(data) if case.kind == "A" and rule["load"] and measured(rule["load"], case)]
+        for code, rule in PERFORMANCE.items()}
+
+
+def record_bytes(scale: Scale, new: int) -> int:
+    """授權檔、副本與歷史紀錄；替換時新舊並存，另外有一份還原用的副本。"""
+    return ((scale.total + new) * 1100 + scale.history * 180) * 4
+
+
+def space(scale: Scale, new: int, photo_bytes: int) -> Tuple[int, int, int]:
+    """（檔案數量, 照片內容, 授權及歷史紀錄）。既有照片是 1 位元組的檔案，仍然各占一個磁碟區塊。"""
+    return scale.total + new * 2 + 50, scale.total * 4096 + new * (photo_bytes + 200_000), record_bytes(scale, new)
