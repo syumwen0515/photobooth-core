@@ -289,7 +289,9 @@ def measure(args: argparse.Namespace, results: Dict[str, List[float]]) -> Dict[s
     # 整場停用不能復原：每次把磁碟還原到停用之前再重新載入。啟動後第一次要重新編碼整份歷史紀錄，之後只加上新的，所以分開量
     pickup_records.write_ledger(pickup_access._ledger)  # undo_revoke() 只放回記憶體
     saved, folders = root / "saved", (config.PICKUP_ACCESS_FILE, config.PHOTO_CODES_FILE, config.MFA_SECRETS_DIR)
-    saved.mkdir()
+    require_space()
+    saved.mkdir(mode=0o700)
+    bench_pickup.ground.add(saved)
     for path in folders:
         shutil.copytree(path, saved / path.name) if path.is_dir() else shutil.copy2(path, saved / path.name)
     spent = {False: Steps(), True: Steps()}

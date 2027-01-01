@@ -275,6 +275,11 @@ class Ground:
             raise UnsafePathError("其他帳號可以改變工作資料夾，沒有開始量測")
         self._others: Dict[Path, Optional[Tuple[int, int]]] = dict.fromkeys(others)
 
+    def add(self, folder: Path) -> None:
+        """工具自己另外建立的資料夾，也要一直是同一個。"""
+        self._others[folder] = None
+        self.check()
+
     def check(self) -> None:
         if not all(held.at_path() for held in self.held):
             raise UnsafePathError("工作資料夾被調換，已經停止")
@@ -785,7 +790,10 @@ def mark_test_install(storage: Path, formal: Sequence[Path]) -> Path:
             raise UnsafePathError("指定的正式 storage 沒有服務的檔案，無法確認它是正式的。請確認路徑有沒有寫反")
     if _used(target):
         raise UnsafePathError("這個 storage 已經使用過（有檔案、使用權紀錄或受保護資料夾），不能標記為測試安裝。請在第一次啟動之前標記")
-    write_mark(target, "install", "acceptance")
+    with held_folder(target, "測試安裝的 storage", lambda found: require_separate(found, formal)) as held:
+        if held.names() and _used(target):
+            raise UnsafePathError("這個 storage 在檢查途中出現檔案，沒有標記")
+        write_mark(held, "install", "acceptance")
     return target
 
 

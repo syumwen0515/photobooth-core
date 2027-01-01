@@ -21,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import acceptance  # noqa: E402
 import acceptance_host as host  # noqa: E402
 import acceptance_rules as rules  # noqa: E402
+from acceptance_files import Held  # noqa: E402
 
 OK, BAD, UNKNOWN, HUMAN = "符合", "不符合", "無法判斷", "需要人工確認"
 MIN_MEMORY_MB = 7.5 * 1024  # 標示 8 GB 的主機，扣掉硬體保留後看到的會少一些
@@ -174,23 +175,31 @@ def _probe(folder: Path, formal: List[Path]) -> List[Finding]:
     """只在自己建立的子資料夾試驗：改變時間、檔案鎖、整份替換與磁碟延遲。"""
     from app import config, file_times
     from app.persistence import atomic_write_bytes
-    with acceptance.Workspace(folder, "probe", formal) as space:
+    with acceptance.Workspace(folder, "probe", formal) as space, Held(space.folder.parent) as base, Held(space.folder, base) as held:
         work = space.folder
+
+        def unchanged() -> None:  # 試驗的程式用一般路徑寫入，所以每一項之前都確認資料夾沒有被調換
+            if not held.at_path():
+                raise acceptance.UnsafePathError("試驗的資料夾被調換，已經停止")
         try:
             same = config.STORAGE_DIR.exists() and os.stat(config.STORAGE_DIR).st_dev == os.stat(work).st_dev
         except OSError:
             same = False
         found = [Finding("E5", "試驗的磁碟", OK if same else BAD, "和 storage 是同一個磁碟區" if same else "和 storage 不是同一個磁碟區，下面的結果不能代表 storage")]
+        unchanged()
         changed = file_times.works_in(work)
         found.append(Finding("E5", "檔案改變時間", UNKNOWN if changed is None else OK if changed else BAD, {True: "可以使用", False: "看不出內容被換過", None: "無法試驗"}[changed]))
+        unchanged()
         found.append(_lock_probe(work))
         target, large = work / "replace", (b"1" * 200_000, b"2" * 200_000)
         complete = True
         for index in range(20):
+            unchanged()
             atomic_write_bytes(target, large[index % 2])
             complete = complete and target.read_bytes() == large[index % 2]
         found.append(Finding("E5", "整份替換", OK if complete and [path.name for path in work.glob("*replace*")] == ["replace"] else BAD,
                              "替換 20 次都是完整的新內容，沒有留下暫存檔。斷電時的行為要另外在測試機驗收"))
+        unchanged()
         writes, reads = host.disk_latency(work, 50)
         found.append(Finding("E5", "磁碟延遲", HUMAN, f"寫入並等待完成：P50 {rules.percentile(writes, 50):.2f}、P95 {rules.percentile(writes, 95):.2f} ms；讀取 P95 {rules.percentile(reads, 95):.2f} ms。只記錄"))
     return found
