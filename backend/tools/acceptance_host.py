@@ -37,6 +37,7 @@ if WINDOWS:
     _kernel32.GlobalMemoryStatusEx.argtypes = [ctypes.POINTER(_MemoryStatus)]
     _kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
     _kernel32.OpenProcess.restype = wintypes.HANDLE
+    _kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
     _kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
     _kernel32.K32GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.POINTER(_ProcessMemory), wintypes.DWORD]
     _kernel32.K32EnumPageFilesW.argtypes = [_PageFileCallback, wintypes.LPVOID]
@@ -154,6 +155,20 @@ def process_image(pid: int) -> Optional[Path]:
 
 
 _DRIVES = {2: "卸除式磁碟", 3: "本機固定磁碟", 4: "網路磁碟", 5: "光碟", 6: "記憶體磁碟"}
+
+
+def end_with(parent: int) -> None:
+    """parent 結束時，這個程序也立刻結束：量測工具被強制關閉之後，不能留下還在寫入的量測程序。"""
+    def wait() -> None:
+        if os.name == "nt":
+            handle = _kernel32.OpenProcess(0x00100000, False, parent)  # SYNCHRONIZE
+            if handle:
+                _kernel32.WaitForSingleObject(handle, 0xFFFFFFFF)
+        else:
+            while os.getppid() == parent:
+                time.sleep(0.5)
+        os._exit(1)
+    threading.Thread(target=wait, daemon=True).start()
 
 
 def volume(folder: Path) -> Tuple[Optional[str], Optional[str]]:

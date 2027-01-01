@@ -29,7 +29,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Iterator, List, NamedTuple, Optional, Sequence, Set, Tuple, Union
 
-VERSION = "1.0"
+VERSION = "1.1"  # 1.0 沒有主機與批次編號，只供歷史參考
 TOOLS = Path(__file__).resolve().parent
 BACKEND = TOOLS.parent
 for _folder in (str(BACKEND / "benchmarks"), str(TOOLS), str(BACKEND)):  # 嵌入版 Python 不會自己加入執行中檔案的資料夾
@@ -255,11 +255,36 @@ def require_inside(root: Path, folders: Dict[str, Path]) -> None:
 
 
 def _only_mine(folder: Held) -> bool:
-    """POSIX：只有目前帳號能進入。Windows 的資料夾沿用上層的權限，不在這裡判斷。"""
+    """只有目前帳號能進入（Windows 另外允許 SYSTEM 與系統管理員）。讀不到權限時當成不是。"""
     if os.name == "nt":
-        return True
+        try:
+            from app import windows_acl
+            return windows_acl.problem(folder.path, directory=True) is None
+        except (OSError, ImportError):
+            return False
     info = os.fstat(folder.fd)
     return info.st_uid == os.geteuid() and not stat.S_IMODE(info.st_mode) & 0o077
+
+
+def require_trusted_parents(folder: Path) -> Optional[str]:
+    """測試資料夾與每一個上層資料夾由誰管理：其他帳號能調換工作資料夾，或無法判斷時停止。回傳仍然存在、需要告知的限制。"""
+    if os.name == "nt":
+        try:
+            from app import windows_acl
+            security, mine = windows_acl.read(folder), {windows_acl.SYSTEM_SID, windows_acl.ADMINISTRATORS_SID, windows_acl.current_user_sid()}
+        except (OSError, ImportError) as error:
+            raise UnsafePathError("讀不到測試資料夾的權限，無法確認由誰管理，沒有繼續") from error
+        if security.owner not in mine:
+            raise UnsafePathError("測試資料夾屬於其他帳號，沒有繼續。請用目前的帳號另外建立一個空的資料夾")
+        if not security.entries or any(sid not in mine | {"S-1-3-0", "S-1-3-4"} for kind, sid in security.entries):  # 另外兩個代表建立者與擁有者
+            return "其他帳號也能使用測試資料夾。工作資料夾本身只有目前帳號、SYSTEM 與系統管理員能進入，量測期間也不能被調換；沒有檢查更上層的資料夾"
+        return None
+    for part in (folder, *folder.parents):
+        info = os.stat(part)
+        mode = stat.S_IMODE(info.st_mode)
+        if info.st_uid not in (0, os.geteuid()) or mode & 0o022 and not mode & stat.S_ISVTX:  # 有 sticky 的資料夾（例如 /tmp）只有擁有者能改名
+            raise UnsafePathError("其他帳號可以調換測試資料夾或它的上層資料夾，沒有繼續。請改用只有目前帳號能寫入的位置")
+    return None
 
 
 class Ground:
@@ -333,6 +358,14 @@ def cleaned() -> bool:
     return not _left_behind
 
 
+def _make_private(parent: Held, name: str) -> None:
+    """建立時就只有目前帳號能進入，沒有先建立、再收緊權限的空檔。"""
+    if os.name != "nt":
+        return parent.make_folder(name)
+    from app import windows_acl
+    windows_acl.create_private_directory(parent.path / name)  # 上層資料夾拿住期間不能被調換
+
+
 class Workspace:
     """--temp 底下自己建立的子資料夾。正常結束時刪除；失敗或中斷時保留，由 clean 指令或人工處理。"""
 
@@ -340,13 +373,15 @@ class Workspace:
         self.formal = list(formal)
         with held_folder(base, "測試資料夾", lambda folder: require_separate(folder, self.formal)) as held:
             self.base, self._identity = held.path, held.identity
+            if limit := require_trusted_parents(held.path):
+                print(f"⚠ 安全限制：{limit}", file=sys.stderr)
             if _mark_in(held, "base") is None:
                 if held.names():
                     raise UnsafePathError("測試資料夾不是空的，也沒有測試標記。請另外建立一個空的資料夾")
                 write_mark(held, "base", tool)
             name = f"{WORK_PREFIX}{tool}-{secrets.token_hex(6)}"
-            held.make_folder(name)
             self.folder = self.base / name
+            _make_private(held, name)
             with Held(self.folder, held) as work:  # 從建立到拿住之間可能被調換：只標記沒有任何內容的資料夾，清理時才不會刪到別人的檔案
                 if work.names() or not _only_mine(work) or not work.at_path():
                     raise UnsafePathError("剛建立的工作資料夾被調換，沒有使用")
@@ -589,6 +624,8 @@ def is_case(value: Any) -> bool:
 HEADER = {
     "資料來源": OneOf(*ORIGINS.values()), "工具": Matches(r"[a-z_]+"), "工具版本": Matches(r"[\d.]+"), "Commit SHA": Matches(r"[0-9a-f]{40}|無法確認"),
     "Commit 來源": OneOf("程式資料夾的 Git 紀錄", "由操作者提供", "無法確認"), "程式內容雜湊": Matches(r"[0-9a-f]{64}"), "負載設定雜湊": Matches(r"[0-9a-f]{64}"), "測試案例編號": is_case,
+    "報告編號": Matches(r"[0-9a-f]{16}"), "驗收批次": Matches(r"[0-9a-f]{32}|沒有"), "執行裝置編號": Matches(r"[0-9a-f]{32}|沒有"), "受測主機編號": Matches(r"[0-9a-f]{32}|沒有"),
+    "環境": Each(Text(20), lambda value: number(value) or Text(120)(value)),
     "開始時間": Matches(r"[\d: +-]+"), "執行秒數": number, "作業系統": Text(), "Python": Matches(r"[\w.+]+"), "測試規模": Text(), "負載參數": Each(Text(40), lambda value: number(value) or Text()(value)),
 }
 
@@ -635,12 +672,23 @@ class Report:
 
     def __init__(self, tool: str, args: argparse.Namespace, scale: str, load: Optional[Dict[str, Any]] = None) -> None:
         self._started = time.monotonic()
+        self.batch: Any = None
+        settings = settings_digest(getattr(args, "profiles", None))
+        identity: Dict[str, Any] = {"驗收批次": "沒有", "執行裝置編號": "沒有", "受測主機編號": "沒有", "環境": {}}
+        if folder := getattr(args, "batch", None):
+            from acceptance_batch import Batch
+            if args.origin == SIMULATED:
+                raise AcceptanceError("模擬資料不能放進驗收批次。正式驗收要加上 --origin")
+            self.batch = Batch(folder, getattr(args, "formal_storage", ()))
+            identity = self.batch.header(args.origin, settings)
+        elif args.origin != SIMULATED and getattr(args, "report", None):
+            raise AcceptanceError("正式主機、測試機與外部裝置的報告要用 --batch 指定驗收批次，才不會和其他主機的結果混在一起。先執行 tools/acceptance_batch.py")
         found = _git_commit()
         commit = found or args.commit
         self.header: Dict[str, Any] = {
             "資料來源": ORIGINS[args.origin], "工具": tool, "工具版本": VERSION, "Commit SHA": commit or "無法確認",
             "Commit 來源": "程式資料夾的 Git 紀錄" if found else "由操作者提供" if commit else "無法確認", "程式內容雜湊": code_digest(),
-            "負載設定雜湊": settings_digest(getattr(args, "profiles", None)),
+            "負載設定雜湊": settings, "報告編號": secrets.token_hex(8), **identity,
             "測試案例編號": args.case, "開始時間": time.strftime("%Y-%m-%d %H:%M:%S %z"), "作業系統": f"{platform.system()} {platform.release()}（{platform.version()[:60]}）" if os.name == "nt" else f"{platform.system()} {platform.release()}",
             "Python": platform.python_version(), "測試規模": scale, "負載參數": load or {},
         }
@@ -656,14 +704,21 @@ class Report:
         if not is_case(self.header["測試案例編號"]):
             raise ReportError("測試案例編號沒有登記，沒有產生報告")
         admit(full, {"標頭": HEADER, **schema})
-        head = [f"{name}：{value}" for name, value in self.header.items() if name != "負載參數"]
+        head = [f"{name}：{value}" for name, value in self.header.items() if name not in ("負載參數", "環境")]
+        head += [f"環境：{'；'.join(f'{name} {value}' for name, value in self.header['環境'].items())}"] if self.header["環境"] else []
         text = "\n".join([f"【{self.header['資料來源']}】", *head, "", *lines, "", f"【{self.header['資料來源']}】"]) + "\n"
         machine = json.dumps(full, ensure_ascii=False, indent=1)
         known = set(known)
         if kind := next(filter(None, (leak_in(line, known) for line in lines)), None) or _identity_in(machine, known):
             raise ReportError(f"報告含有{kind}，沒有產生報告")
-        name = f"{self.header['工具']}-{self.header['測試案例編號']}-{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(2)}"
+        # 檔名有批次與報告編號：內容損壞時，仍然知道它是不是這個批次的
+        name = f"{self.header['工具']}-{self.header['測試案例編號']}-{time.strftime('%Y%m%d-%H%M%S')}-{self.batch.run[:8] if self.batch else SIMULATED}-{self.header['報告編號']}"
         written = []
+        if self.batch:
+            import acceptance_evidence
+            self.batch.require_same(self.header["負載設定雜湊"])  # 量測期間也不能改變
+            with _held_report(folder, formal, apart):  # 先確認可以寫入，再登記
+                self.batch.register(self.header, machine.encode(), acceptance_evidence.outcomes(full), acceptance_evidence.broken(full))
         with _held_report(folder, formal, apart) as target:
             for suffix, body in ((".json", machine), (".txt", text)):
                 with target.create(name + suffix) as file:
@@ -728,6 +783,7 @@ def add_report_options(parser: argparse.ArgumentParser, case: str, *, origins: S
     parser.add_argument("--report", type=Path, help="報告存放在哪個既有的資料夾（不能在服務的資料夾裡）")
     parser.add_argument("--case", type=_case, default=case, required=not case, help="測試案例編號，見 docs/acceptance.md")
     parser.add_argument("--origin", choices=list(origins), default=SIMULATED, help="在哪裡執行；沒有指定時報告標示為模擬")
+    parser.add_argument("--batch", type=Path, help="驗收批次的資料夾；正式主機、測試機與外部裝置的報告必須加上，見 tools/acceptance_batch.py")
     parser.add_argument("--commit", type=_sha, help="程式資料夾沒有 Git 紀錄時，由操作者提供完整的 Commit SHA")
 
 
@@ -867,7 +923,8 @@ def main() -> int:
     clean.add_argument("--temp", type=Path, required=True)
     clean.add_argument("--yes", action="store_true", help="真的刪除")
     matrix = sub.add_parser("matrix", help="列出全部驗收項目與判定規則（Markdown）")
-    matrix.add_argument("--reports", type=Path, help="依這個資料夾裡的報告填入結果")
+    matrix.add_argument("--reports", type=Path, help="依這個資料夾裡的報告填入結果；要和 --batch 一起使用")
+    matrix.add_argument("--batch", type=Path, help="驗收批次的資料夾：只採用這個批次的結果")
     install = sub.add_parser("mark-test-install", help="把空的測試安裝標記為可以放入測試照片")
     install.add_argument("--storage", type=Path, required=True)
     install.add_argument("--formal-storage", type=Path, action="append", required=True)
@@ -879,7 +936,16 @@ def main() -> int:
         print("已標記為測試安裝")
         return 0
     import acceptance_rules
-    print(acceptance_rules.markdown(args.reports), end="")
+    if bool(args.reports) != bool(args.batch):
+        parser.error("--reports 與 --batch 要一起使用")
+    found = None
+    if args.reports:
+        import acceptance_batch
+        import acceptance_summary
+        summary = acceptance_summary.summarize(args.reports, acceptance_batch.Batch(args.batch))
+        found = summary.rows
+        print(f"採用 {len(summary.accepted)} 份報告；無效的有 {len(summary.invalid)} 份。是否具備送審條件請看 acceptance_batch.py summary", file=sys.stderr)
+    print(acceptance_rules.markdown(found), end="")
     return 0
 
 

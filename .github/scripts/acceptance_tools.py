@@ -4,11 +4,14 @@
 全部使用合成的資料；報告印在紀錄裡，不上傳。
 """
 
+import contextlib
+import hashlib
 import json
 import os
 import subprocess
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -46,6 +49,114 @@ def run(expected, script, *arguments, says="", **environment):
     if not right:
         failures.append(f"{script} exit {done.returncode}, expected {expected}" + (f" with: {says}" if says else "") + (" (crashed)" if "Traceback" in done.stdout else ""))
     return done.stdout
+
+
+def tree(folder):
+    """每一個檔案的大小、修改時間與內容雜湊，以及每一個資料夾。"""
+    return {path.relative_to(folder).as_posix(): [path.stat().st_size, path.stat().st_mtime_ns, hashlib.sha256(path.read_bytes()).hexdigest()] if path.is_file() else "folder"
+            for path in sorted(folder.rglob("*"))}
+
+
+@contextlib.contextmanager
+def untouched(folder, name, kept):
+    """前後比對正式資料的替身：檔案清單、修改時間與內容雜湊都必須相同。"""
+    before = tree(folder)
+    yield
+    after = tree(folder)
+    kept[name] = {"before": before, "after": after, "same": before == after}
+    print(f"isolation {name}: {len(before)} entries, same: {before == after}")
+    for path, about in before.items():
+        print(f"  {path} {about if about == 'folder' else about[2][:16]}", "" if after.get(path) == about else "CHANGED")
+    if before != after:
+        failures.append(f"the formal stand-in changed: {name}")
+
+
+def isolation(formal, temp):
+    """正式資料替身（合成）在正常執行、拒絕執行、執行中斷與清理失敗時都不能改變。"""
+    kept, service = {}, formal.parent
+    for name, body in {"storage/accounts.json": "[]", "storage/photo_codes.json": "{}", "storage/incoming/guest-1.jpg": "one", "storage/incoming/guest-2.jpg": "two",
+                       ".photobooth-secrets/pickup-ledger.json": "{}", "logs/app.log": "line"}.items():
+        (service / name).parent.mkdir(parents=True, exist_ok=True)
+        (service / name).write_text(body)
+    names = ("--formal-storage", formal)
+    small = ("benchmarks/bench_pickup_sessions.py", "--history", 50, "--rounds", 3, "--lookups", 5, "--photo-mb", 0.05, "--sessions", 2, "--heavy", 1, "--scale", "60:20:50", *names)
+    with untouched(service, "normal", kept):
+        run(UNDECIDED, *small, "--temp", temp)
+        run(OK, "tools/make_test_photos.py", "make", "--temp", temp, "--count", 2, "--size-mb", 0.1, *names)
+        run(OK, "tools/acceptance.py", "clean", "--temp", temp, "--yes")
+    with untouched(service, "refused", kept):
+        for target in (formal, formal / "incoming", service, service / "logs"):
+            run(UNSAFE, *small, "--temp", target)
+        run(UNSAFE, "tools/check_host.py", "--probe", formal / "incoming", *names)
+        run(UNSAFE, "tools/acceptance.py", "clean", "--temp", formal, "--yes")
+        run(UNSAFE, "tools/acceptance_batch.py", "start", "--batch", service / "logs", *names)
+    with untouched(service, "interrupted", kept):
+        process = subprocess.Popen([sys.executable, str(BACKEND / small[0]), *map(str, small[1:]), "--temp", str(temp), "--profile", "stress-B1", "--load-seconds", "60"], cwd=BACKEND,
+                                   env={**os.environ, "PYTHONUTF8": "1"}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline and not list(temp.glob("photobooth-bench-*/storage/incoming/*")):
+            time.sleep(0.1)
+        time.sleep(1)
+        process.kill()  # 強制結束，沒有機會清理
+        process.wait()
+        time.sleep(3)  # 量測程序會自己發現並結束
+        left = list(temp.glob("photobooth-bench-*"))
+        if len(left) != 1 or not (left[0] / ".photobooth-acceptance.json").is_file():
+            failures.append("an interrupted run did not leave a folder that can be recognised")
+        print(f"interrupted: {[path.name for path in left]} is kept and marked")
+    with untouched(service, "cleanup-failure", kept):
+        (foreign := temp / "photobooth-bench-not-ours").mkdir()
+        (foreign / "family.txt").write_text("keep")
+        held = contextlib.nullcontext()
+        if os.name == "nt":  # 檔案正在使用：刪不掉，而且要說沒有刪乾淨
+            held = next(path for path in left[0].rglob("*") if path.is_file() and path.name != ".photobooth-acceptance.json").open("rb")
+        with held:
+            shown = run(FAILED if os.name == "nt" else OK, "tools/acceptance.py", "clean", "--temp", temp, "--yes")
+            print(shown)
+            if os.name == "nt" and not (left[0] / ".photobooth-acceptance.json").is_file():
+                failures.append("a failed cleanup lost the mark")
+        if (foreign / "family.txt").read_text() != "keep":
+            failures.append("cleanup changed a folder it did not make")
+        (foreign / "family.txt").unlink()
+        foreign.rmdir()
+        run(OK, "tools/acceptance.py", "clean", "--temp", temp, "--yes")
+        if list(temp.glob("photobooth-*")):
+            failures.append("cleanup left something behind")
+    (WORK / "isolation.json").write_text(json.dumps(kept, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def batches(formal, temp):
+    """批次、人工紀錄、彙整與分階段工具。在這台測試機產生，只測試工具，不是任何正式主機的結果，所以不印出報告。"""
+    folders = [WORK / name for name in ("batch-host", "batch-other", "batch-machine", "official")]
+    for folder in folders:
+        folder.mkdir()
+    (mine, other, machine, official), names, batch = folders, ("--formal-storage", formal), "tools/acceptance_batch.py"
+    run(FAILED, "tools/check_host.py", "--origin", "formal-host", "--report", official, *names, says="--batch")
+    run(OK, batch, "start", "--batch", mine, *names)
+    run(OK, batch, "start", "--batch", other, *names)
+    run(OK, batch, "join", "--batch", machine, "--from", mine / "batch.json", "--origin", "test-machine", *names)
+    record = ("record", "--report", official, "--executed", "yes", "--conditions", "yes", *names)
+    run(OK, batch, *record, "--case", "O1", "--origin", "formal-host", "--batch", mine)
+    run(OK, batch, *record, "--case", "L1", "--origin", "test-machine", "--batch", machine)
+    run(OK, batch, *record, "--case", "O2", "--origin", "formal-host", "--batch", other)
+    run(FAILED, batch, *record, "--case", "T1", "--origin", "formal-host", "--batch", mine, says="不能用人工紀錄")
+    summary = ("summary", "--report", official, "--batch", mine, *names)
+    run(FAILED, batch, *summary, says="沒有登記：1 份")  # 測試機的登記紀錄還沒有一起複製來
+    journal = next(machine.glob("journal-*.jsonl"))
+    (official / journal.name).write_bytes(journal.read_bytes())
+    shown = run(UNDECIDED, batch, *summary, says="其他主機的歷史報告：1 份")
+    for text in ("接受的報告：2 份", "O2 ", "是否具備送審條件：否"):
+        if text not in shown:
+            failures.append(f"the summary does not say: {text}")
+    run(OK, "tools/acceptance.py", "matrix", "--reports", official, "--batch", mine)
+    report = next(official.glob("manual_record-O1-*.json"))
+    report.write_bytes(report.read_bytes()[:100])
+    run(FAILED, batch, *summary, says="當次報告損壞：1 份")
+    for mode, nights in (("standard", "第 2 晚"), ("full", "第 3 晚")):
+        run(OK, "tools/acceptance_run.py", "--mode", mode, "--dry-run", "--hours", 8, "--temp", temp, says=nights)
+    shown = run(FAILED, "tools/acceptance_run.py", "--mode", "quick", "--temp", temp, *names, says="工具自檢：完成")  # 這台的時區不是台北
+    if "不是驗收結果" not in shown:
+        failures.append("quick does not say that it is not an acceptance result")
 
 
 class Photos(BaseHTTPRequestHandler):
@@ -162,7 +273,9 @@ def main() -> int:
     run(USAGE, "benchmarks/bench_download.py", *watch, "--refused-expected")
     server.shutdown()
 
-    run(OK, "tools/acceptance.py", "matrix", "--reports", report)
+    isolation(formal, temp)
+    batches(formal, temp)
+    run(OK, "tools/acceptance.py", "matrix")
     for path in sorted(report.glob("*.txt")):
         print(f"::group::{path.name}\n{path.read_text(encoding='utf-8')}\n::endgroup::")
     if any("ci-fake-token" in path.read_text(encoding="utf-8") for path in report.iterdir()):

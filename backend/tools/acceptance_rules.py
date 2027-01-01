@@ -2,9 +2,8 @@
 
 import json
 import math
-import sys
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Set
+from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
 
 RULES: Dict[str, Any] = json.loads(Path(__file__).with_suffix(".json").read_text(encoding="utf-8"))
 FAIL, NOT_RUN, FEW, PASS, MEASURED, LIMIT, UNDECIDED, WAITING = RULES["statuses"]
@@ -13,6 +12,7 @@ PERFORMANCE: Dict[str, Dict[str, Any]] = {rule["id"]: rule for rule in RULES["pe
 EXTERNAL_CASES = ("L11", "L12", "L13")
 COMPARED = "狀態比對"  # pickup_state.py 的結果
 SENT = "傳送照片"      # make_test_photos.py 的結果
+MANUAL = "人工紀錄"    # acceptance_batch.py record 的結果
 SAME_DISK = "和正式 storage 同一個磁碟區"
 CASES: Dict[str, Dict[str, Any]] = {case["id"]: case for case in RULES["cases"]}
 
@@ -93,30 +93,31 @@ def judge_case(case_id: str, executed: Optional[bool], controlled: Optional[bool
 # ── 結果彙整與文件 ──────────────────────────────────────────
 
 def allowed_at(code: str, origin: str) -> bool:
-    """這個案例能不能在那裡執行：只能在測試機做的破壞性案例，不接受正式主機的結果。效能項目只看正式主機。"""
+    """這個案例能不能在那裡執行：只能在測試機做的破壞性案例，不接受正式主機的結果。效能項目只看正式主機。
+
+    只寫「設」或「人」的案例（例如 LINE 的查詢）沒有限定主機，正式主機與測試機都可以。
+    """
     import acceptance
     level = CASES[code]["level"] if code in CASES else "正"
-    return {acceptance.ORIGINS[acceptance.FORMAL_HOST]: "正" in level, acceptance.ORIGINS[acceptance.TEST_MACHINE]: "測" in level or "設" in level}.get(origin, True)
+    anywhere = "正" not in level and "測" not in level
+    return {acceptance.ORIGINS[acceptance.FORMAL_HOST]: "正" in level or anywhere, acceptance.ORIGINS[acceptance.TEST_MACHINE]: "測" in level or "設" in level or anywhere}.get(origin, True)
 
 
-def _applies(code: str, origin: str, situation: str = "") -> bool:
+def applies(code: str, origin: str, situation: str = "") -> bool:
+    """這一列結果能不能列入。每台主機都要自己完成「正」的項目：測試機的結果不能代替，只有沒有「正」的項目才看測試機。"""
     import acceptance
     if origin == acceptance.ORIGINS[acceptance.EXTERNAL]:  # 量測的裝置不是主機，但受測的是正式主機：只有外部取件的項目可以這樣量
         return code in EXTERNAL_CASES
     if origin == acceptance.ORIGINS[acceptance.FORMAL_HOST]:
         return allowed_at(code, origin) and (code not in EXTERNAL_CASES or code == "L13" and situation == COMPARED)  # 在主機自己上面量，走的不是客人的網路
-    return origin == acceptance.ORIGINS[acceptance.TEST_MACHINE] and code in CASES and "測" in CASES[code]["level"]
+    return origin == acceptance.ORIGINS[acceptance.TEST_MACHINE] and code in CASES and "正" not in CASES[code]["level"]
 
 
-def _same_batch(header: Dict[str, Any], code: str) -> Optional[str]:
-    """報告和現在的程式不是同一批時，說明哪裡不同；相同時 None。"""
+def parameters(header: Dict[str, Any], code: str) -> Optional[str]:
+    """量測的參數不能代表正式主機時說明原因；可以時 None。程式、設定與主機由批次核對。"""
     import acceptance
     import load_plan
-    if header["程式內容雜湊"] != acceptance.code_digest():  # 服務、工具、判定規則與預設的負載設定都在裡面
-        return "程式內容或判定規則不同"
     if code in PERFORMANCE:
-        if header["負載設定雜湊"] != acceptance.settings_digest():
-            return "使用了另一份負載設定"
         if header["負載參數"]["每張新照片 MB"] != load_plan.read()["photo_mb"]:
             return "照片大小不同"
         if header["資料來源"] == acceptance.ORIGINS[acceptance.FORMAL_HOST] and header["負載參數"].get("測試磁碟") != SAME_DISK:
@@ -124,35 +125,9 @@ def _same_batch(header: Dict[str, Any], code: str) -> Optional[str]:
     return None
 
 
-def collect(folder: Optional[Path]) -> Dict[str, List[Dict[str, str]]]:
-    """報告裡的項目結果。模擬資料不列入；只能在正式主機驗收的項目，測試機的結果也不列入。
-
-    不同版本、規則或負載參數的結果不能合在一起說通過：和現在的程式不同的只供參考，不列入。報告寫的判定不直接採用，
-    由 acceptance_evidence 依裡面的樣本與紀錄重新判定，不同就不列入。違反安全性的結果不論在哪裡量到都列入。
-    """
-    import acceptance
-    import acceptance_evidence
-    found: Dict[str, List[Dict[str, str]]] = {}
-    for path in sorted(folder.glob("*.json")) if folder else ():
-        try:
-            report = json.loads(path.read_text(encoding="utf-8"))
-            origin = report["標頭"]["資料來源"]
-            if origin == acceptance.ORIGINS[acceptance.SIMULATED]:
-                continue
-            unsafe = acceptance_evidence.check(report)
-            for row in report["項目結果"]:
-                if different := _same_batch(report["標頭"], row["編號"]):
-                    print(f"⚠ 只供參考，沒有列入：{path.name} 的 {row['編號']}（{different}）", file=sys.stderr)
-                    continue
-                if _applies(row["編號"], origin, row["情境"]) or unsafe and row["判定"] == FAIL:
-                    found.setdefault(row["編號"], []).append({**row, "案例": report["標頭"]["測試案例編號"]})
-        except acceptance.AcceptanceError as error:
-            print(f"⚠ 沒有列入：{path.name}（{error}）", file=sys.stderr)
-        except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError):
-            print(f"⚠ 看不懂的報告，沒有列入：{path.name}", file=sys.stderr)
-    for code, rows in found.items():  # 傳送照片只是案例的一個步驟，有比對的結果之後就看比對
-        found[code] = [row for row in rows if row["情境"] != SENT] or rows
-    return found
+def recordable(code: str) -> bool:
+    """可以用人工紀錄的項目：沒有工具能量測或比對的。環境檢查的人工紀錄只是補上「需要人工確認」的部分。"""
+    return code in CASES and "snapshot" not in CASES[code] and CASES[code]["class"] in ("required", "manual", "optional") and code not in EXTERNAL_CASES
 
 
 _ORDER = (FAIL, UNDECIDED, WAITING, FEW, NOT_RUN, LIMIT, MEASURED, PASS)
@@ -176,30 +151,85 @@ def _performance(rows: List[Dict[str, str]], needed: Sequence[str]) -> str:
 
 def _recovered(rows: List[Dict[str, str]]) -> str:
     """L13 要兩份報告：外部裝置量到的恢復，以及主機上的狀態比對。案例編號（含第幾次執行）相同的才是同一次中斷。"""
-    worst = _result(rows)
-    if worst not in (PASS, MEASURED):
-        return worst
-    runs: Dict[str, Set[bool]] = {}
+    if any(row["判定"] == FAIL for row in rows):
+        return FAIL
+    runs: Dict[str, Dict[bool, str]] = {}
     for row in rows:
-        runs.setdefault(row["案例"], set()).add(row["情境"] == COMPARED)
-    return PASS if all(parts == {True, False} for parts in runs.values()) else f"{UNDECIDED}：外部恢復與狀態比對沒有成對"
+        runs.setdefault(row["案例"], {})[row["情境"] == COMPARED] = row["判定"]
+    if any(set(parts) == {True, False} and set(parts.values()) <= {PASS, MEASURED} for parts in runs.values()):
+        return PASS
+    worst = _result(rows)
+    return worst if worst not in (PASS, MEASURED) else f"{UNDECIDED}：外部恢復與狀態比對沒有成對"
 
 
-def markdown(reports: Optional[Path] = None) -> str:
-    """docs/acceptance.md 裡由程式產生的表格。"""
+def _checked(rows: List[Dict[str, str]]) -> str:
+    """環境檢查：工具留下「需要人工確認」時，另外要有人工紀錄；人工紀錄不能代替工具的檢查。"""
+    tool, manual = [row for row in rows if row["情境"] != MANUAL], [row for row in rows if row["情境"] == MANUAL]
+    status = FAIL if any(row["判定"] == FAIL for row in rows) else _result(tool)
+    return PASS if status == WAITING and manual and _result(manual) == PASS else status
+
+
+def status_of(code: str, rows: List[Dict[str, str]], needed: Dict[str, List[str]]) -> str:
+    """一個項目目前的結果；rows 是已經採用的。"""
+    if code in PERFORMANCE:
+        return _performance(rows, needed[code])
+    rows = [row for row in rows if row["情境"] != SENT] or rows  # 傳送照片只是案例的一個步驟，有比對的結果之後就看比對
+    if code == "L13" and rows:
+        return _recovered(rows)
+    if code.startswith("E"):
+        return _checked(rows)
+    return _result(rows, default=WAITING if CASES[code]["class"] in ("decision", "approval") else NOT_RUN)
+
+
+_DONE = {"required": (PASS,), "manual": (PASS,), "known-limit": (LIMIT,), "observe": (MEASURED, PASS)}
+
+
+def missing(found: Dict[str, List[Dict[str, str]]]) -> List[Tuple[str, str, str]]:
+    """還沒完成的必要項目：（編號, 名稱, 目前的結果）。效能項目要全部必要情境都有結果。"""
     import load_plan
-    found = collect(reports)
+    needed = load_plan.required_scenarios()
+    rows = [(code, rule["title"], status_of(code, found.get(code, []), needed)) for code, rule in PERFORMANCE.items()]
+    left = [(code, title, status) for code, title, status in rows if status.partition("（")[0] not in (PASS, MEASURED)]
+    for code, case in CASES.items():
+        if case["class"] in _DONE and (status := status_of(code, found.get(code, []), needed)) not in _DONE[case["class"]]:
+            left.append((code, case["title"], status))
+    return left
+
+
+def owner_items() -> List[str]:
+    return [code for code, case in CASES.items() if case["class"] not in _DONE]
+
+
+def finished(found: Dict[str, List[Dict[str, str]]], codes: Iterable[str], scenario: str) -> bool:
+    """這個情境的每一個項目都有完整的結果。"""
+    def status(code: str) -> str:
+        return _result([row for row in found.get(code, []) if row["情境"] == scenario])
+    return all(status(code) in (PASS, MEASURED) for code in codes)
+
+
+def progress(found: Dict[str, List[Dict[str, str]]]) -> List[str]:
+    """各階段的效能情境完成了幾個；不代表其他項目完成。"""
+    import load_plan
+    steps = load_plan.steps(load_plan.read())
+    done = {step.name for step in steps if finished(found, step.codes, step.scenario)}
+    return [f"{title}：{sum(step.name in done for step in part)}／{len(part)}" for title, part in (
+        ("Standard", [step for step in steps if step.standard]), ("Full（含 Standard）", steps), ("目前核定的必要情境", [step for step in steps if step.required]))]
+
+
+def markdown(found: Optional[Dict[str, List[Dict[str, str]]]] = None) -> str:
+    """docs/acceptance.md 裡由程式產生的表格。found 是彙整之後採用的結果。"""
+    import load_plan
+    found = found or {}
     needed = load_plan.required_scenarios()
     lines = ["| 編號 | 項目 | 門檻 | 最少樣本 | 結果 |", "| --- | --- | --- | --- | --- |"]
     for rule in PERFORMANCE.values():
         limit = f"{rule['statistic']} < {rule['limit_ms']:,} ms" if rule["limit_ms"] else "沒有核定，只記錄"
-        lines.append(f"| {rule['id']} | {rule['title']} | {limit} | {rule['min_samples']:,} | {_performance(found.get(rule['id'], []), needed[rule['id']])} |")
+        lines.append(f"| {rule['id']} | {rule['title']} | {limit} | {rule['min_samples']:,} | {status_of(rule['id'], found.get(rule['id'], []), needed)} |")
     for code, title in RULES["classes"].items():
         cases = [case for case in CASES.values() if case["class"] == code]
         lines += ["", f"**{title}**", "", "| 編號 | 情境與操作 | 通過條件 | 執行位置 | 結果 |", "| --- | --- | --- | --- | --- |"]
         for case in cases:
             passes = case["passes"] + (f"。限制：{case['known_limit']}。{case['accepted']}" if "known_limit" in case else "") \
                 + (f"。需要：{case['needs']}" if "needs" in case else "")
-            default = WAITING if code in ("decision", "approval") else NOT_RUN
-            lines.append(f"| {case['id']} | {case['title']} | {passes} | {case['level']} | {_recovered(found[case['id']]) if case['id'] == 'L13' and found.get('L13') else _result(found.get(case['id'], []), default=default)} |")
+            lines.append(f"| {case['id']} | {case['title']} | {passes} | {case['level']} | {status_of(case['id'], found.get(case['id'], []), needed)} |")
     return "\n".join(lines) + "\n"

@@ -15,7 +15,9 @@
   - 清理或覆寫時，資料夾或檔案已經不是剛才確認的那一個，或檔案還有其他硬連結。
   - 工作資料夾裡有掛載點。裡面可能是別處的資料，不會進去刪除。
   - 量測期間，工作資料夾或裡面的 `storage`、受保護資料夾、日誌被調換成另一個資料夾或連結。每一次操作之前都會確認。
-- 工作資料夾只有目前帳號可以使用。沒有刪除乾淨時會印出位置，結束代碼也不會是 0。
+- 工作資料夾只有目前帳號可以使用（Windows 另外有 SYSTEM 與系統管理員）。沒有刪除乾淨時會印出位置，結束代碼也不會是 0。
+- 測試資料夾屬於其他帳號，或讀不到權限時，工具會停止。Windows 上其他帳號也能使用測試資料夾時，會印出「安全限制」：量測期間工作資料夾不能被調換，但工具沒有檢查更上層的資料夾，所以請放在只有你會使用的位置。Linux 上，任何一層上層資料夾能被其他帳號改名時就停止。
+- 量測工具被強制關閉時，它啟動的量測程序也會結束。工作資料夾留在原處，用 `tools\acceptance.py clean` 刪除。
 - 環境變數可能和正式服務不同。所有會寫入的工具都可以用 `--formal-storage` 指定正式的 `storage`，和它重疊時停止；`make_test_photos.py` 一定要指定。
 - 工具開始時就從自己的程序移除用不到的環境變數，Token、密碼與金鑰不會傳進量測程序。
 - 報告只含有固定的欄位，寫入前再檢查一次。發現密碼、Token、取件碼、網址、照片檔名、檔案路徑、IP 位址、主機或使用者名稱時，不產生報告。
@@ -38,20 +40,71 @@
 
 以下指令都在 `backend` 資料夾執行。正式主機要用和服務相同的 Python：`..\python\python.exe`。
 
-1. 準備三個分開的資料夾，例如：
+1. 準備四個分開的空資料夾，例如：
 
    ```powershell
-   mkdir D:\pb-test, D:\pb-report, D:\pb-cases
+   mkdir D:\pb-test, D:\pb-report, D:\pb-cases, D:\pb-batch
    ```
 
-   `D:\pb-test` 放測試資料，要和 `storage` 同一顆磁碟；`D:\pb-report` 放報告；`D:\pb-cases` 放狀態比對的金鑰與快照，不要交給別人。
+   `D:\pb-test` 放測試資料，要和 `storage` 同一顆磁碟；`D:\pb-report` 放報告；`D:\pb-cases` 放狀態比對的金鑰與快照，不要交給別人；`D:\pb-batch` 是下一節的驗收批次。
 2. 在正式主機執行時加上 `--origin formal-host`，在隔離的測試機執行時加上 `--origin test-machine`。沒有加上時，報告標示為模擬資料。
 3. 程式資料夾沒有 Git 紀錄時，用 `--commit` 提供完整的 Commit SHA。
+
+## 驗收批次
+
+活動電腦不固定，所以**每一台正式主機都要各自完成全部必要項目**，別台主機的結果不能補上。開始之前，在要驗收的正式主機建立一個批次：
+
+```powershell
+..\python\python.exe tools\acceptance_batch.py start --batch D:\pb-batch
+```
+
+- 批次有隨機產生的主機編號與批次編號。編號不是由硬體計算，也不記錄 MAC 位址、序號、帳號或電腦名稱。
+- 同一個批次可以分很多個晚上完成。每次執行都會重新確認程式、負載設定與環境和開始時相同；處理器、記憶體、磁碟、Windows 版本、Python 或套件改變時會停止，要用 `start --new` 開始新的批次，原本的結果只供歷史參考。
+- `--batch` 是必要的：在正式主機、測試機與外部裝置產生報告時，沒有加上就不會執行。模擬資料不能放進批次。
+- 批次資料夾不能複製到別台電腦使用。隔離的測試機與外部下載裝置要加入同一個批次，各有自己的裝置編號：
+
+  ```powershell
+  # 先把正式主機的 D:\pb-batch\batch.json 複製到這台裝置
+  ..\python\python.exe tools\acceptance_batch.py join --batch D:\pb-batch --from D:\batch.json --origin external-client
+  ```
+
+  完成後，把這台裝置的報告和 `D:\pb-batch\journal-*.jsonl` 一起複製到正式主機的報告資料夾。沒有登記紀錄的報告無法確認來源，不會採用。
+- 沒有工具能量測的項目（E 的人工確認、R、O 與部分 L 項目），依手冊執行後用 `record` 記錄。工具能量測或比對的項目不能用人工紀錄代替：
+
+  ```powershell
+  ..\python\python.exe tools\acceptance_batch.py record --case O1 --executed yes --conditions yes --origin formal-host --batch D:\pb-batch --report D:\pb-report
+  ```
+
+### 彙整與送審條件
+
+```powershell
+..\python\python.exe tools\acceptance_batch.py summary --batch D:\pb-batch --report D:\pb-report --save
+```
+
+彙整列出接受、排除與無效的報告各有幾份及原因、還沒完成的必要項目、還沒處理的安全性失敗，以及是否具備送審條件。
+
+| 分類 | 包含 | 對結論的影響 |
+| --- | --- | --- |
+| 接受 | 這個批次完整、有登記、樣本與判定相符的報告 | 列入 |
+| 排除 | 模擬資料、其他主機、其他版本、不同設定或環境、其他批次、沒有批次的舊版報告、執行位置不適用 | 只供參考，不能補上缺少的項目。裡面的安全性失敗仍然要列出；除了模擬資料，這個批次重新驗收同一項目之前不能送審 |
+| 無效 | 這個批次的報告損壞、不見、不完整、內容和登記時不同、樣本與判定不一致，或沒有登記 | 處理之前不能送審，不論其他項目是不是都完成 |
+
+每一份報告在寫入之前先登記，所以報告之後損壞、遺失或被改過都看得出來。登記紀錄沒有數位簽章，不能防止有人同時改掉報告與登記紀錄。
+
+同一個批次有失敗時，**之後的成功報告不會直接蓋過去**。先查明原因，再登記並重新驗收同一個項目與情境：
+
+```powershell
+..\python\python.exe tools\acceptance_batch.py handle --id <彙整列出的報告編號> --reason environment --batch D:\pb-batch --report D:\pb-report
+```
+
+安全性失敗必須先由專案擁有者確認原因並同意，才能加上 `--owner-approved`。失敗的狀態分成「目前仍存在」、「已處理，等待重新驗收」、「重新驗收後已修正」與歷史失敗；修正之後原本的紀錄仍然會列出來。效能超過門檻時先提出瓶頸分析，不能用「環境問題」反覆重新量測。
+
+結束代碼：0 具備送審條件；1 有還沒處理的安全性失敗或無效報告；4 還沒有完成。具備送審條件不代表核准正式部署。
 
 ## 環境檢查
 
 ```powershell
-..\python\python.exe tools\check_host.py --origin formal-host --report D:\pb-report
+..\python\python.exe tools\check_host.py --origin formal-host --batch D:\pb-batch --report D:\pb-report
 ```
 
 完全唯讀，服務執行中也可以使用，請以執行服務的 Windows 帳號執行。結果有四種：符合、不符合、無法判斷、需要人工確認。後兩種都不是通過，要有人確認並記錄。
@@ -59,7 +112,7 @@
 磁碟試驗（檔案鎖、整份替換、改變時間與延遲）要另外指定一個核准的空資料夾，只在裡面寫入：
 
 ```powershell
-..\python\python.exe tools\check_host.py --probe D:\pb-test --origin formal-host --report D:\pb-report
+..\python\python.exe tools\check_host.py --probe D:\pb-test --origin formal-host --batch D:\pb-batch --report D:\pb-report
 ```
 
 ### 活動開始前的時間檢查
@@ -83,7 +136,7 @@
 # 測試之前
 ..\python\python.exe tools\pickup_state.py start --case T2 --cases D:\pb-cases --storage D:\pb-install\storage
 # 執行測試步驟，然後
-..\python\python.exe tools\pickup_state.py compare --case T2 --cases D:\pb-cases --storage D:\pb-install\storage --executed yes --conditions yes --origin test-machine --report D:\pb-report
+..\python\python.exe tools\pickup_state.py compare --case T2 --cases D:\pb-cases --storage D:\pb-install\storage --executed yes --conditions yes --origin test-machine --batch D:\pb-batch --report D:\pb-report
 ```
 
 - 每個案例有自己的金鑰，放在 `D:\pb-cases` 裡只有目前帳號能讀取的資料夾，不會出現在報告、日誌或指令列。金鑰遺失，或拿到另一個案例的快照時，結果是「無法比對」；不能重新產生金鑰，要重新做一次案例。同一個案例做第二次時加上 `--run 2`（只能用數字），報告的案例編號會是 `T2-2`。
@@ -139,6 +192,39 @@
 
 這只代替不需要真實相機的部分。Sony A7III、真實 FTP 與後製軟體仍然要在現場驗收。
 
+## 分階段執行與多夜驗收
+
+`acceptance_run.py` 依序執行環境檢查與效能量測，可以中斷，之後用相同的指令接續。它只執行既有的工具，不另外判定。
+
+| 階段 | 包含 | 未包含 | 預估時間 | 測試資料最多 |
+| --- | --- | --- | --- | --- |
+| Quick | 工具能不能執行、主機設定與時間的快速檢查 | 所有正式驗收項目。不產生報告，也不能代替 Standard 或 Full | 約 2 分鐘 | 不到 0.1 GB |
+| Standard | 環境檢查；200、500、1,000 張的單獨執行與重新啟動；A1、A2、A3 的日常營運與營運高峰 | 5,000 與 20,000 張、B1 與 B2，以及人工項目 | 約 10 小時 4 分 | 16.3 GB |
+| Full | Standard 的全部內容；5,000 與 20,000 張；30 位與 50 位的極端壓力 | 人工項目 | 約 18 小時 40 分 | 24.6 GB |
+
+時間是保守預估，不含準備與人工操作；慢的磁碟或 8 GB 的主機可能更久。磁碟除了測試資料，還要留下容量的 5%（最少 2 GB、最多 20 GB）：500 GB 以下的磁碟執行 Full，至少要有約 50 GB 可用。
+
+**目前核定的必要範圍是 A 類的全部張數，所以只完成 Standard 還不能送審。** 階段只決定先後與分段，沒有減少任何必要項目。
+
+```powershell
+# 只列出步驟、時間、空間，以及每晚 8 小時要分成幾個晚上
+..\python\python.exe tools\acceptance_run.py --mode standard --dry-run --hours 8 --temp D:\pb-test
+# 活動前的快速檢查；完全唯讀，加上 --temp 時另外用很小的模擬資料自檢
+..\python\python.exe tools\acceptance_run.py --mode quick
+# 正式執行
+..\python\python.exe tools\acceptance_run.py --mode standard --hours 8 --batch D:\pb-batch --report D:\pb-report --temp D:\pb-test --baseline-source D:\pb-baseline\backend
+```
+
+分成幾個晚上執行時：
+
+1. 第一天白天：建立批次，用 `--dry-run --hours` 看每晚會完成哪些步驟，並確認磁碟空間。關閉 Windows 的自動睡眠，避開活動與 Windows 更新的時間。
+2. 每天晚上：執行相同的指令。已經有有效結果的步驟會略過；預估會超過 `--hours` 時不開始下一個步驟。每個步驟使用自己新建立的測試資料，不沿用前一晚的。
+3. 要提早停止時按 Ctrl+C：已經完成的步驟保留，中斷的那一步要重做，並用 `tools\acceptance.py clean --temp D:\pb-test --yes` 刪除留下的測試資料。
+4. 每天早上：執行 `acceptance_batch.py summary`。有失敗的步驟不會自動重新執行，要先查明原因並用 `handle` 登記；有安全性失敗時，整個執行會停止。
+5. 全部步驟完成之後，再完成人工、測試機與外部裝置的項目，最後以 `summary` 的結論為準。
+
+結束代碼 0 只代表這個階段的步驟都有有效結果，不代表驗收通過。
+
 ## 效能量測
 
 先看需要多少空間與時間，再執行：
@@ -177,7 +263,7 @@ P13 的基準是 Phase 3 開始之前的版本（`348003c9b1ddb1a05b272ca276c8ae
 | B1、B2 | 30、50 | B：效能可以超過門檻，但要記錄與分析 |
 
 - 負載類型或人數只要有一個屬於 B，整個情境就是 B。B 類仍然不能有資料遺失、授權異常、錯誤開放、資料損壞或沒有處理的服務失效。
-- **這些間隔與人數都是測試假設，不是已經確認的活動流量。** A3 屬於 A 類，也是工具目前採用的解讀。專案擁有者提供實際數字後，修改設定檔或用 `--profiles` 指定另一份。
+- **這些間隔與人數都是測試假設，不是已經確認的活動流量。** A3 同時 20 位已由專案擁有者核准為必要的營運高峰驗收，A 類維持原本的門檻。人數（`guests`）與工作負載（`workloads`）在設定檔分開管理；專案擁有者提供實際數字後修改設定檔，並開始新的批次。
 
 ### 8 GB 主機與同時執行的程式
 
@@ -186,7 +272,7 @@ P13 的基準是 Phase 3 開始之前的版本（`348003c9b1ddb1a05b272ca276c8ae
 ## 外部下載體驗
 
 ```powershell
-..\python\python.exe benchmarks\bench_download.py --links links.txt --route ngrok --approved-test-tunnel --origin external-client --report D:\pb-report
+..\python\python.exe benchmarks\bench_download.py --links links.txt --route ngrok --approved-test-tunnel --origin external-client --batch D:\pb-batch --report D:\pb-report
 ```
 
 - `links.txt` 每行一個測試照片的取件網址。只能使用核准的測試通道、測試照片與測試帳號；用完請刪除這個檔案。
@@ -229,11 +315,11 @@ P13 的基準是 Phase 3 開始之前的版本（`348003c9b1ddb1a05b272ca276c8ae
 
 ## 全部項目與結果
 
-執行完一批之後，用 `tools\acceptance.py matrix --reports D:\pb-report` 把正式主機與測試機的報告填進下面的表格。模擬資料不會列入；只能在正式主機驗收的項目，測試機的結果也不列入；L11 到 L13 只列入在外部裝置量到的結果，L13 另外需要主機上的狀態比對。
+用 `tools\acceptance.py matrix --reports D:\pb-report --batch D:\pb-batch` 把這個批次採用的報告填進下面的表格。模擬資料不會列入；執行位置含有「正」的項目，每一台正式主機都要自己完成，測試機的結果不能代替；L11 到 L13 只列入在外部裝置量到的結果，L13 另外需要主機上的狀態比對。
 
-報告寫的判定不會直接採用：工具會檢查欄位與產生它的工具，並用裡面的原始樣本重新判定，不完整或不一致的不列入。這不能證明樣本是真的，所以報告要由執行的人直接交付。違反安全性的結果不論在哪裡量到都會列入。B 類負載與其他額外的情境另外列出，不影響必要的情境是否完成；但只要有一個未通過，整個項目就是未通過。
+報告寫的判定不會直接採用：工具會檢查欄位與產生它的工具，並用裡面的原始樣本重新判定；不完整或不一致的不會採用，但會在彙整列為無效，不能當作沒有發生。這不能證明樣本是真的，所以報告要由執行的人直接交付。違反安全性的結果不論在哪裡量到都會列入。B 類負載與其他額外的情境另外列出，不影響必要的情境是否完成；但只要有一個未通過，整個項目就是未通過。
 
-不同版本的結果不能合在一起：報告裡的程式內容雜湊、負載設定或照片大小和現在的程式不同，或沒有確認量測的是正式 `storage` 的磁碟時，只供參考，不列入表格。程式、判定規則或負載設定修改之後，要重新執行。
+不同主機、批次與版本的結果不能合在一起：報告裡的批次、主機編號、程式內容雜湊、負載設定或照片大小和這個批次不同，或沒有確認量測的是正式 `storage` 的磁碟時，只供參考，不列入表格。程式、判定規則或負載設定修改之後，要開始新的批次。
 
 執行位置：「測」是隔離的 Windows 測試機或虛擬機，「正」是正式 Windows 主機，「設」是真實相機、手機或網路設備，「人」是人工判斷。
 

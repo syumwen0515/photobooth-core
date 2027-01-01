@@ -323,6 +323,9 @@ def check_baseline(source: Path) -> Path:
 def child(args: argparse.Namespace, run: Callable[[argparse.Namespace, Dict[str, List[float]]], Dict[str, Any]]) -> int:
     """量測程序：不論正常完成、空間不足、違反安全性或發生錯誤，都把已經量到的樣本寫進 result.json。"""
     global watch, ground
+    if getattr(args, "parent", 0):
+        import acceptance_host
+        acceptance_host.end_with(args.parent)
     root, results = isolated_root(args), {}  # type: Path, Dict[str, List[float]]
     watch = acceptance.DiskWatch(root, args.reserve_bytes)
     watch.standing = args.standing_bytes
@@ -369,7 +372,7 @@ def run_isolated(args: argparse.Namespace, count: int, script: str = __file__, n
         reserve = acceptance.reserve_bytes(shutil.disk_usage(space.folder).total, args.reserve_gb)
         try:
             with Held(space.folder) as held:  # 量測期間一直拿住，結果也從同一個資料夾讀取
-                subprocess.run([sys.executable, "-X", "utf8", str(Path(script).resolve()), "--child", f"--photos={count}", f"--reserve-bytes={reserve}", f"--standing-bytes={args.standing_bytes}", *options, *extra],
+                subprocess.run([sys.executable, "-X", "utf8", str(Path(script).resolve()), "--child", f"--photos={count}", f"--reserve-bytes={reserve}", f"--standing-bytes={args.standing_bytes}", f"--parent={os.getpid()}", *options, *extra],
                                env=environment | {"PYTHONUTF8": "1"}, check=True)
                 with held.open("result.json") as file:
                     result = json.loads(file.read())
@@ -397,6 +400,13 @@ def run_kept(args: argparse.Namespace, count: int, script: str = __file__, names
     except Broken as broken:
         print(f"✗ {broken}", file=sys.stderr)
         return broken.result
+
+
+def budget(args: argparse.Namespace, scale: Any) -> acceptance.Budget:
+    import load_plan
+    files, photos, records = load_plan.space(scale, args.rounds + 20, int(args.photo_mb * BLOCK))
+    seconds = 20 + scale.total / 100 + args.starts * 4 * (0.1 + scale.total / 30_000) + args.rounds * 5 * (0.05 + scale.total / 200_000)
+    return acceptance.Budget(files, photos, records, 200_000, seconds, photos + records)
 
 
 def check_space(args: argparse.Namespace, budgets: List[acceptance.Budget]) -> Dict[str, Any]:
@@ -432,6 +442,7 @@ def add_common_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--reserve-gb", type=float, default=acceptance.MIN_RESERVE_GB, help="至少保留多少磁碟空間；只能比預設更多")
     parser.add_argument("--reserve-bytes", type=int, default=0, help=argparse.SUPPRESS)
     parser.add_argument("--standing-bytes", type=int, default=0, help=argparse.SUPPRESS)
+    parser.add_argument("--parent", type=int, default=0, help=argparse.SUPPRESS)
     parser.add_argument("--child", action="store_true", help=argparse.SUPPRESS)
 
 
@@ -462,7 +473,7 @@ def verdict(result: Dict[str, Any]) -> Optional[Dict[str, bool]]:
     }
 
 
-def main() -> int:
+def options() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="取件授權的效能量測（只用暫存資料夾）")
     parser.add_argument("--temp", type=Path, help="空的測試資料夾；要和正式 storage 同一顆磁碟，結果才有意義")
     parser.add_argument("--photos", type=int, nargs="+", help="照片張數；省略時是 1000、5000、20000，產生報告時是 load_profiles.json 的 start_photos")
@@ -475,11 +486,22 @@ def main() -> int:
     parser.add_argument("--baseline-source", type=Path, help="基準版本（348003c）的 backend 資料夾；用來計算重新啟動的額外耗時")
     add_common_options(parser)
     acceptance.add_report_options(parser, "P13")
-    args = parser.parse_args()
+    return parser
+
+
+def complete(args: argparse.Namespace) -> argparse.Namespace:
+    """補上沒有指定的張數與次數。"""
     import load_plan
     data = load_plan.read()
     args.photos = args.photos or (data["start_photos"] if args.report else [1000, 5000, 20000])
     args.starts = (rules.PERFORMANCE["P13"]["min_samples"] if args.report else 10) if args.starts is None else args.starts
+    return args
+
+
+def main() -> int:
+    parser = options()
+    args = complete(parser.parse_args())
+    import load_plan
     if min(*args.photos, args.rounds, args.lookups, args.starts) < 1 or args.history < 0 or args.photo_mb <= 0:
         parser.error("張數、次數與大小必須大於 0")
     if args.child:
@@ -492,12 +514,7 @@ def main() -> int:
     if args.baseline_source:
         check_baseline(args.baseline_source)
     scales = [load_plan.start_scale(count, args.history) for count in args.photos]
-    budgets = []
-    for scale in scales:
-        files, photos, records = load_plan.space(scale, args.rounds + 20, int(args.photo_mb * BLOCK))
-        seconds = 20 + scale.total / 100 + args.starts * 4 * (0.1 + scale.total / 30_000) + args.rounds * 5 * (0.05 + scale.total / 200_000)
-        budgets.append(acceptance.Budget(files, photos, records, 200_000, seconds, photos + records))
-    check_space(args, budgets)
+    check_space(args, [budget(args, scale) for scale in scales])
     if args.dry_run:
         return 0
     title = "；".join(scale.title() for scale in scales)
@@ -505,10 +522,10 @@ def main() -> int:
     report: Dict[str, Any] = {"環境": machine(args), "結果": []}
     for name, value in report["環境"].items():
         print(f"{name}：{value}")
-    options = (*OPTIONS, "baseline_source") if args.baseline_source else OPTIONS
+    passed_on = (*OPTIONS, "baseline_source") if args.baseline_source else OPTIONS
     failed = stopped = False
     for count in args.photos:
-        result = run_kept(args, count, __file__, options)
+        result = run_kept(args, count, __file__, passed_on)
         report["結果"].append(result)
         failed |= any(name in result for name in ("安全性", "錯誤"))
         if "毫秒" not in result:

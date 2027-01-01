@@ -28,6 +28,21 @@ class Scale(NamedTuple):
         return f"系統 {self.total:,} 張、目前場次 {self.session:,} 張、歷史取件碼 {self.history:,} 筆"
 
 
+class Step(NamedTuple):
+    """可以單獨執行與續測的一段效能量測。"""
+    name: str               # 例如 alone-20000:200、peak-A3-200:200、start-5000
+    scale: Scale
+    case: Optional["Scenario"]
+    codes: Tuple[str, ...]  # 要有結果的 P 項目
+    scenario: str           # 報告裡的情境名稱
+    standard: bool
+    required: bool          # 目前核定的必要情境；B 類另外記錄
+
+    def title(self) -> str:
+        what = "重新啟動" if self.codes == ("P13",) else self.case.title() if self.case else ALONE
+        return f"{self.scale.total:,}/{self.scale.session:,} 張　{what}"
+
+
 class Scenario(NamedTuple):
     name: str
     kind: str      # A 或 B
@@ -64,6 +79,9 @@ def read(path: Optional[Path] = None) -> Dict[str, Any]:
                 or type(data["photo_mb"]) not in (int, float) or not 0 < data["photo_mb"] <= 50:
             raise ValueError("重新啟動的照片張數或照片大小不正確")
         planned_runs(data)
+        standard = data["standard"]
+        if not all(pair in data["scales"] for pair in standard["scales"]) or not set(standard["start_photos"]) <= set(data["start_photos"]):
+            raise ValueError("Standard 只能是全部張數的一部分")
     except (KeyError, TypeError, AttributeError) as error:
         raise ValueError(f"負載設定檔缺少欄位或格式不正確（{error}）") from error
     return data
@@ -124,6 +142,24 @@ def required_scenarios(data: Optional[Dict[str, Any]] = None) -> Dict[str, List[
     return {code: (starts if code == "P13" else alone if rule["alone"] else []) + [
         scenario_name(scale, case.name) for scale, case in planned_runs(data) if case.kind == "A" and set(rule["load"]) & set(operations_of(case))]
         for code, rule in PERFORMANCE.items()}
+
+
+def steps(data: Dict[str, Any]) -> List[Step]:
+    """全部的效能量測，Standard 在前面。數量只由設定檔決定，不在這裡減少。"""
+    from acceptance_rules import PERFORMANCE
+    scales, starts = [tuple(pair) for pair in data["standard"]["scales"]], data["standard"]["start_photos"]
+    found = []
+    for total, session in data["scales"]:
+        scale = parse_scale(f"{total}:{session}", data["history"])
+        found.append(Step(f"alone-{total}:{session}", scale, None, tuple(code for code, rule in PERFORMANCE.items() if rule["alone"] and code != "P13"), scenario_name(scale, ALONE),
+                          (total, session) in scales, True))
+    for scale, case in planned_runs(data):
+        found.append(Step(f"{case.name}-{scale.total}:{scale.session}", scale, case, tuple(code for code, rule in PERFORMANCE.items() if set(rule["load"]) & set(operations_of(case))),
+                          scenario_name(scale, case.name), case.kind == "A" and (scale.total, scale.session) in scales, case.kind == "A"))
+    for count in data["start_photos"]:
+        scale = start_scale(count, data["history"])
+        found.append(Step(f"start-{count}", scale, None, ("P13",), scenario_name(scale, ALONE), count in starts, True))
+    return sorted(found, key=lambda step: (not step.standard, step.scale.total, step.scale.session, step.case is not None))
 
 
 def record_bytes(scale: Scale, new: int) -> int:

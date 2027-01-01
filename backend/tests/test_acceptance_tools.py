@@ -1,6 +1,7 @@
 """驗收工具的安全性：測試資料的隔離與清理、磁碟保留、報告不含機密、判定順序，以及唯讀工具真的不寫入。"""
 import json
 import os
+import secrets
 import shutil
 import subprocess
 import sys
@@ -14,9 +15,12 @@ import pytest
 BACKEND = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(BACKEND / "tools"), str(BACKEND / "benchmarks")]
 import acceptance  # noqa: E402
+import acceptance_batch  # noqa: E402
+import acceptance_evidence  # noqa: E402
 import acceptance_files  # noqa: E402
 import acceptance_host  # noqa: E402
 import acceptance_rules as rules  # noqa: E402
+import acceptance_summary  # noqa: E402
 import bench_pickup  # noqa: E402
 import bench_report  # noqa: E402
 import load_plan  # noqa: E402
@@ -346,15 +350,53 @@ def _report(origin, code, **changed):
     else:
         body = {"之前": {}, "之後": {}, "預期的改變": {}, "問題": [], "分項": rules.judge_case(code, True, True).rows(), "項目結果": [row]}
     header = {"資料來源": acceptance.ORIGINS[origin], "工具": tool, "工具版本": acceptance.VERSION, "Commit SHA": "0" * 40, "Commit 來源": "由操作者提供",
-              "程式內容雜湊": acceptance.code_digest(), "負載設定雜湊": acceptance.settings_digest(), "測試案例編號": code if code in rules.CASES else "P",
+              "報告編號": secrets.token_hex(8), "驗收批次": "沒有", "執行裝置編號": "沒有", "受測主機編號": "沒有", "環境": {}, "程式內容雜湊": acceptance.code_digest(), "負載設定雜湊": acceptance.settings_digest(), "測試案例編號": code if code in rules.CASES else "P",
               "開始時間": "2027-01-01 00:00:00 +0800", "執行秒數": 1, "作業系統": "Windows 11", "Python": "3.14.2", "測試規模": "x",
               "負載參數": {"每張新照片 MB": 8, "測試磁碟": rules.SAME_DISK}}
     return {"標頭": header | changed, **body}
 
 
+def _batch(host, role=acceptance.FORMAL_HOST, name="", shared=None):
+    """這台裝置的批次資料夾；沒有 shared 的測試機與外部裝置，加入 host 的正式主機批次。"""
+    folder = host.root / f"batch-{name or role}"
+    if not folder.exists():
+        folder.mkdir()
+        if role != acceptance.FORMAL_HOST:
+            shared = shared or _batch(host).about
+        acceptance_batch._create(SimpleNamespace(batch=folder, formal_storage=[], new=False), role, host.formal if role == acceptance.FORMAL_HOST else None, shared)
+    return acceptance_batch.Batch(folder)
+
+
+def _write(host, report, batch, *, registered=True, folder=None):
+    """和 Report.save 相同：先登記再寫入。回傳檔案。"""
+    folder, header = folder or host.report, report["標頭"]
+    body = json.dumps(report, ensure_ascii=False).encode()
+    if registered:
+        batch.register(header, body, acceptance_evidence.outcomes(report), acceptance_evidence.broken(report) if "情境" in report or "問題" in report or "違反的安全性" in report else ())
+        if folder == host.report and batch.folder != _batch(host).folder:
+            shutil.copy2(batch.folder / batch.journal, folder / batch.journal)
+    path = folder / f"{header['工具']}-{header['測試案例編號']}-20270101-000000-{batch.run[:8]}-{header['報告編號']}.json"
+    path.write_bytes(body)
+    return path
+
+
+def _official(origin, code, batch, **changed):
+    about = batch.about
+    return _report(origin, code, **{"驗收批次": batch.run, "執行裝置編號": batch.device, "受測主機編號": batch.host, "環境": about["環境"], **changed})
+
+
+def _summary(host):
+    return acceptance_summary.summarize(host.report, _batch(host))
+
+
+def _used(summary):
+    return {row["編號"] for item in summary.accepted for row in item.rows}
+
+
 def test_simulated_and_wrong_place_reports_do_not_count(host):
-    def report(name, origin, code, **changed):
-        (host.report / name).write_text(json.dumps(_report(origin, code, **changed)), encoding="utf-8")
+    def report(_name, origin, code, **changed):
+        batch = _batch(host, acceptance.FORMAL_HOST if origin == acceptance.SIMULATED else origin)
+        (_write(host, _report(origin, code, **changed), batch, registered=False) if origin == acceptance.SIMULATED else _write(host, _official(origin, code, batch, **changed), batch))
     report("1.json", acceptance.SIMULATED, "T1")
     report("2.json", acceptance.TEST_MACHINE, "T2")
     report("3.json", acceptance.TEST_MACHINE, "P1")
@@ -371,22 +413,28 @@ def test_simulated_and_wrong_place_reports_do_not_count(host):
     # 只能在測試機執行的破壞性案例，不接受正式主機的結果
     report("12.json", acceptance.FORMAL_HOST, "T3")
     report("13.json", acceptance.FORMAL_HOST, "B2")
-    assert set(rules.collect(host.report)) == {"T2", "P2", "L11", "L12"}
+    summary = _summary(host)
+    assert _used(summary) == set(summary.rows) == {"T2", "P2", "L11", "L12"} and not summary.ready
 
 
 def _only(host, report):
-    (host.report / "one.json").write_text(json.dumps(report), encoding="utf-8")
-    return rules.collect(host.report)
+    for path in host.report.glob("*.json"):
+        path.unlink()
+    _write(host, report, _batch(host))
+    return _summary(host)
 
 
 def test_a_result_without_matching_evidence_is_not_collected(host):
     """報告寫「通過」不算數：樣本、必要的量測與回答要和判定相符，也要由對應的工具產生。"""
     formal = acceptance.FORMAL_HOST
-    assert set(_only(host, _report(formal, "P6"))) == {"P6"} and set(_only(host, _report(formal, "T1"))) == {"T1"}
+    batch = _batch(host)
+    assert _used(_only(host, _official(formal, "P6", batch))) == {"P6"} and _used(_only(host, _official(formal, "T1", batch))) == {"T1"}
 
     def changed(code, change):
-        change(report := _report(formal, code))
-        return _only(host, report)
+        change(report := _official(formal, code, batch))
+        summary = _only(host, report)
+        assert report["標頭"]["報告編號"] in {item.id for item in summary.invalid}  # 無效的報告一定列出來，不能只是略過
+        return _used(summary)
     samples = "原始樣本（毫秒）"
     assert not changed("P6", lambda report: report["情境"][0][samples].popitem())  # 少了一種整場停用
     assert not changed("P2", lambda report: report["情境"][0][samples].update({"單筆延長": [1.0] * 10}))  # 樣本不足
@@ -404,9 +452,10 @@ def test_a_result_without_matching_evidence_is_not_collected(host):
 def test_safety_failures_count_wherever_they_were_found(host):
     """在主機上量到應該拒絕卻可以下載：這裡不能代表外部取件，但安全性失敗不能消失。"""
     import bench_download
-    report = _report(acceptance.FORMAL_HOST, "L11")
+    report = _official(acceptance.FORMAL_HOST, "L11", _batch(host))
     report |= {"路徑": bench_download.ROUTES["local"], "違反的安全性": ["X4"], "項目結果": bench_download.results("local", report["下載"], None, 1, True)}
-    assert [row["判定"] for row in _only(host, report)["L11"]] == [rules.FAIL]
+    summary = _only(host, report)
+    assert [row["判定"] for row in summary.rows["L11"]] == [rules.FAIL] and summary.unsafe_ids() == {report["標頭"]["報告編號"]}
 
 
 def test_stress_results_do_not_change_what_is_complete():
@@ -647,7 +696,7 @@ def test_ci_uses_the_same_baseline_version():
 
 def test_tools_contain_no_destructive_commands():
     """自動斷電、寫滿磁碟、修改主機時間與上傳報告都不在工具裡。"""
-    names = ["tools/acceptance.py", "tools/acceptance_host.py", "tools/acceptance_rules.py", "tools/check_host.py", "tools/pickup_state.py", "tools/make_test_photos.py",
+    names = ["tools/acceptance.py", "tools/acceptance_host.py", "tools/acceptance_rules.py", "tools/acceptance_batch.py", "tools/acceptance_summary.py", "tools/acceptance_run.py", "tools/check_host.py", "tools/pickup_state.py", "tools/make_test_photos.py",
              *(f"benchmarks/{path.name}" for path in (BACKEND / "benchmarks").glob("*.py"))]
     for name in names:
         code = (BACKEND / name).read_text(encoding="utf-8")
@@ -902,8 +951,13 @@ def test_external_downloads_are_not_measured_on_the_host(host, web):
     (links := host.root / "links.txt").write_text(web + "GQQDAA")
     external = ("benchmarks/bench_download.py", "--links", links, "--route", "ngrok", "--approved-test-tunnel", "--people", 1, "--rounds", 2, "--report", host.report)
     assert _run(host, *external, "--origin", "formal-host").returncode == 2
-    assert _run(host, *external, "--origin", "external-client").returncode == 0
-    assert set(rules.collect(host.report)) == {"L11", "L12"}
+    done = _run(host, *external, "--origin", "external-client")
+    assert done.returncode == acceptance.FAILED and "--batch" in done.stderr and not list(host.report.iterdir())  # 沒有批次就分不出是量測哪一台主機
+    device = _batch(host, acceptance.EXTERNAL)
+    done = _run(host, *external, "--origin", "external-client", "--batch", device.folder)
+    assert done.returncode == 0, done.stdout + done.stderr
+    shutil.copy2(device.folder / device.journal, host.report)
+    assert set(_summary(host).rows) == {"L11", "L12"}
 
 
 # ── 檢查之後才調換 ──────────────────────────────────────────
@@ -1147,8 +1201,8 @@ def test_reconnection_needs_both_the_outside_and_the_state_result():
     for rows in ([outside], [state], [outside, state | {"案例": "L13"}]):
         assert rules._recovered(rows).startswith(rules.UNDECIDED)
     assert rules._recovered([outside, state | {"判定": rules.FAIL}]) == rules.FAIL
-    assert rules._applies("L13", acceptance.ORIGINS[acceptance.FORMAL_HOST], rules.COMPARED)
-    assert not rules._applies("L13", acceptance.ORIGINS[acceptance.FORMAL_HOST], "外部：ngrok")
+    assert rules.applies("L13", acceptance.ORIGINS[acceptance.FORMAL_HOST], rules.COMPARED)
+    assert not rules.applies("L13", acceptance.ORIGINS[acceptance.FORMAL_HOST], "外部：ngrok")
 
 
 def test_watching_without_an_outage_proves_nothing(host, web):

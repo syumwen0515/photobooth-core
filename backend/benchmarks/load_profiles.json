@@ -19,5 +19,6 @@
   {"scale": [20000, 200], "scenarios": ["daily-A3", "peak-A3", "stress-B2"]},
   {"scale": [20000, 20000], "scenarios": ["daily-A3", "peak-A3", "stress-B2"]}
  ],
- "history": 100000
+ "history": 100000,
+ "standard": {"scales": [[200, 200], [500, 200], [500, 500], [1000, 200], [1000, 1000]], "start_photos": [200, 500, 1000]}
 }

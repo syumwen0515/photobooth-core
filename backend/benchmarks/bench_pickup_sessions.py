@@ -449,7 +449,7 @@ def _print(title: str, rows: Dict[str, Dict[str, float]]) -> None:
         print(f"  {name}：" + "，".join(f"{key} {value:,}" for key, value in values.items()) + few)
 
 
-def main() -> int:
+def options() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="限時場次的效能量測（只用暫存資料夾）")
     parser.add_argument("--temp", type=Path, help="空的測試資料夾；要和正式 storage 同一顆磁碟，結果才有意義")
     parser.add_argument("--photos", type=int, nargs="+", default=[1000, 5000, 20000], help="一個場次的照片張數")
@@ -469,6 +469,11 @@ def main() -> int:
     parser.add_argument("--alone", action="store_true", help=argparse.SUPPRESS)
     bench_pickup.add_common_options(parser)
     acceptance.add_report_options(parser, "P")
+    return parser
+
+
+def main() -> int:
+    parser = options()
     args = parser.parse_args()
     if min(args.photos) < 2:
         parser.error("目前場次至少要有 2 張照片，才能分開量測單筆與整場操作")
@@ -487,7 +492,7 @@ def main() -> int:
     if args.report:
         parser.error("報告需要用 --scale 說明系統總數與目前場次的張數")
     import load_plan
-    bench_pickup.check_space(args, [_budget(args, load_plan.Scale(count, count, args.history), False) for count in args.photos])
+    bench_pickup.check_space(args, [budget(args, load_plan.Scale(count, count, args.history), False) for count in args.photos])
     if args.dry_run:
         return 0
     report: Dict[str, Any] = {"環境": machine(args), "結果": []}
@@ -521,7 +526,7 @@ def main() -> int:
     return acceptance.FAILED if failed else acceptance.NO_SPACE if stopped else 0
 
 
-def _budget(args: argparse.Namespace, scale: Any, alone: bool) -> acceptance.Budget:
+def budget(args: argparse.Namespace, scale: Any, alone: bool) -> acceptance.Budget:
     import load_plan
     new = args.rounds + 30 + (0 if alone else args.seconds * 5 * 5)  # 連續整場操作的對照：五個階段，每 0.2 秒最多一張
     files, photos, records = load_plan.space(scale, new, int(args.photo_mb * BLOCK))
@@ -543,8 +548,7 @@ def _accept(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
         parser.error(str(error))
     if scale.session < 2:
         parser.error("目前場次至少要有 2 張照片，才能分開量測單筆與整場操作")
-    budget = load_run.budget(scale, case, args.photo_mb, args.load_seconds) if case else _budget(args, scale, True)
-    bench_pickup.check_space(args, [budget])
+    bench_pickup.check_space(args, [load_run.budget(scale, case, args.photo_mb, args.load_seconds) if case else budget(args, scale, True)])
     if args.dry_run:
         return 0
     load = {"每張新照片 MB": args.photo_mb, "測試磁碟": bench_pickup.test_disk(args, args.temp)}
