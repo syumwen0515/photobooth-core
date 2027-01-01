@@ -1,4 +1,5 @@
 """測試前後的取件狀態比對：找得出遺失與放寬，接受明確列出的改變，而且不會把無法比對說成通過。"""
+import argparse
 import json
 import os
 import shutil
@@ -14,6 +15,7 @@ from pickup_helpers import HOUR, UNLIMITED, change_session, host_time, move, nam
 
 BACKEND = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND / "tools"))
+import acceptance  # noqa: E402
 import acceptance_rules as rules  # noqa: E402
 import pickup_state  # noqa: E402
 
@@ -544,3 +546,29 @@ def test_unreadable_access_data_is_undecided(command):
     config.PICKUP_ACCESS_FILE.write_text("{}")
     done = command("compare")
     assert done.returncode == 4 and "無法判定" in done.stdout
+
+
+def test_a_case_folder_swapped_during_the_snapshot_is_refused(case, command, tmp_path, monkeypatch):
+    """快照要讀取全部照片，時間很長：期間案例資料夾被換成別處的連結時，金鑰與快照不能建立在那裡。"""
+    (elsewhere := tmp_path / "elsewhere").mkdir()
+    real, swapped = pickup_state.take, []
+
+    def take(*arguments, **options):
+        state = real(*arguments, **options)
+        try:
+            command.cases.rename(tmp_path / "cases-moved")
+        except OSError:  # Windows：拿住期間不能改名
+            assert os.name == "nt"
+            return state
+        command.cases.symlink_to(elsewhere, target_is_directory=True)
+        swapped.append(True)
+        return state
+    monkeypatch.setattr(pickup_state, "take", take)
+    args = argparse.Namespace(case="T1", run=None, cases=command.cases, storage=config.STORAGE_DIR, private=config.MFA_SECRETS_DIR)
+    if os.name == "nt":
+        assert pickup_state._start(args) == 0 and not swapped
+    else:
+        with pytest.raises(acceptance.UnsafePathError, match="調換"):
+            pickup_state._start(args)
+        assert swapped and not list((tmp_path / "cases-moved").iterdir())
+    assert not list(elsewhere.iterdir())
