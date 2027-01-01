@@ -1295,14 +1295,14 @@ def test_photos_are_not_sent_into_a_mounted_incoming(host, monkeypatch, mode):
 def test_a_folder_swapped_in_before_it_was_held_is_never_marked(host, monkeypatch):
     """建立工作資料夾之後、拿住之前被換成有照片的資料夾：不能標記，也就不會被清理。"""
     _isolated(host, monkeypatch)
-    real = acceptance_files.Held.make_folder
+    real = acceptance._make_private  # Windows 不經過 Held.make_folder
 
-    def make(self, name):
-        real(self, name)
-        (self.path / name).rename(host.root / "moved")
-        (self.path / name).mkdir(mode=0o700)
-        (self.path / name / "guest.jpg").write_bytes(b"guest")
-    monkeypatch.setattr(acceptance_files.Held, "make_folder", make)
+    def make(parent, name):
+        real(parent, name)
+        (parent.path / name).rename(host.root / "moved")
+        (parent.path / name).mkdir(mode=0o700)
+        (parent.path / name / "guest.jpg").write_bytes(b"guest")
+    monkeypatch.setattr(acceptance, "_make_private", make)
     with pytest.raises(acceptance.UnsafePathError, match="調換"):
         acceptance.Workspace(host.temp, "probe")
     folder = next(host.temp.glob("photobooth-probe-*"))
