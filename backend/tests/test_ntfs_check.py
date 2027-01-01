@@ -237,6 +237,21 @@ def test_acknowledged_writes_survive_killing_the_writer(tmp_path):
     assert last > 2 and newest.seq >= last and tool.expected(newest)
 
 
+def test_kills_before_the_first_write_are_not_samples(tmp_path, monkeypatch):
+    results = iter([0, 3, 0, 0, 4])
+    monkeypatch.setattr(tool, "kill_writer", lambda _path, _delay: next(results))
+    args = tool.build_parser().parse_args(["simulate", "--report", "x", "--kills", "2"])
+    row = tool.Checks(tmp_path, tool.SIMULATED, args).n6()[0]
+    assert (row["samples"], row["killed_before_writing"]) == (2, 3)
+    assert row["status"] == tool.FAIL and row["outcomes"]["遺失已經確認的寫入"]  # 檔案裡沒有宣稱已經確認的版本
+
+
+def test_replacing_reports_what_was_written(tmp_path):
+    row = tool.replacing(tmp_path / "a.json", 3, 4096).report()
+    assert (row["成功"], row["寫入位元組"], row["讀回位元組"], row["同步成功"]) == (3, 12288, None, 3)
+    assert tool.replacing(tmp_path / "missing" / "a.json", 2, 4096).report()["寫入位元組"] == 0
+
+
 def test_percentiles():
     found = tool.percentiles([number / 1000 for number in range(1, 101)])
     assert (found["P50"], found["P95"], found["P99"], found["最大值"]) == (50, 95, 99, 100)

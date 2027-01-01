@@ -255,8 +255,8 @@ def expected(area: Any) -> bool:
 class Tries:
     """一組寫入的次數、長度與錯誤。"""
 
-    def __init__(self, method: str) -> None:
-        self.method, self.done, self.errors = method, 0, Counter()
+    def __init__(self, method: str, reads: bool = True) -> None:
+        self.method, self.reads, self.done, self.errors = method, reads, 0, Counter()  # reads：有沒有讀回核對
         self.written = self.returned = self.synced = 0
 
     def attempt(self, act: Callable[[], None]) -> bool:
@@ -274,7 +274,7 @@ class Tries:
     def report(self) -> Dict[str, Any]:
         failed = sum(self.errors.values())
         return {"方式": self.method, "樣本數": self.done + failed, "成功": self.done, "失敗": failed, "錯誤": dict(self.errors),
-                "寫入位元組": self.written, "讀回位元組": self.returned, "同步成功": self.synced}
+                "寫入位元組": self.written, "讀回位元組": self.returned if self.reads else None, "同步成功": self.synced}
 
 
 def rewrite(path: Path, times: int, *, reopen: bool = False, handle: Optional[Handle] = None) -> Tries:
@@ -308,9 +308,11 @@ def rewrite(path: Path, times: int, *, reopen: bool = False, handle: Optional[Ha
 
 
 def replacing(path: Path, times: int, size: int) -> Tries:
-    tries = Tries(f"建立新檔案再替換（{size} 位元組）")
+    """沒有讀回核對；寫入與同步只計算替換成功的。"""
+    tries = Tries(f"建立新檔案再替換（{size} 位元組）", reads=False)
     for _ in range(times):
-        tries.attempt(lambda: replace_file(path, os.urandom(size)))
+        if tries.attempt(lambda: replace_file(path, os.urandom(size))):
+            tries.written, tries.synced = tries.written + size, tries.synced + 1
     return tries
 
 
@@ -422,7 +424,7 @@ class Checks:
             rows.append({"占用方式": name, "順序": "應急紀錄先開啟", "占用程式": held, **tries.report()})
             with holding(self.path, share) as held:
                 opened = rewrite(self.path, 20, reopen=True)
-                replaced = Tries("建立新檔案再替換")
+                replaced = replacing(self.folder / "unused.json", 0, fmt.FILE_BYTES)
                 replaced.attempt(lambda: replace_file(self.path, self.path.read_bytes()))
             never_mixed &= intact(self.path)
             rows += [{"占用方式": name, "順序": "占用程式先開啟", "占用程式": held, **tries.report()} for tries in (opened, replaced)]
@@ -512,16 +514,16 @@ class Checks:
 
     def n6(self) -> List[Dict[str, Any]]:
         self._fresh()
-        rng, seen, acknowledged = random.Random(6), Counter(), 2
-        for number in range(self.args.kills):
-            if self.target and number % 100 == 0:
+        rng, seen, acknowledged, useful, tried = random.Random(6), Counter(), 2, 0, 0
+        while useful < self.args.kills and tried < self.args.kills * 3:  # 還沒寫入就結束的不算樣本
+            if self.target and tried % 100 == 0:
                 self.target.quick_check()
+            tried += 1
             last = kill_writer(self.path, rng.uniform(0, 0.03))
-            acknowledged = max(acknowledged, last)
+            useful, acknowledged = useful + bool(last), max(acknowledged, last)
             content = self.path.read_bytes()
             found = areas_of(content)
             newest, problems = fmt.latest_area(found, GENERATION)
-            seen["子程序沒有寫入"] += not last
             if len(content) != fmt.FILE_BYTES or newest is None or newest.seq < acknowledged:
                 seen["遺失已經確認的寫入"] += 1
             elif not expected(newest):
@@ -533,9 +535,9 @@ class Checks:
             if newest is None:
                 self._fresh()
                 acknowledged = 2
-        bad = seen["遺失已經確認的寫入"] + seen["採用了不正確的內容"]
-        useful = seen["子程序沒有寫入"] < self.args.kills / 2
-        return [self._result("N6", "寫入中結束程序", not bad and useful, "" if useful else "大多數子程序在寫入之前就結束，樣本不足", samples=self.args.kills, outcomes=dict(seen))]
+        bad, enough = seen["遺失已經確認的寫入"] + seen["採用了不正確的內容"], useful == self.args.kills
+        return [self._result("N6", "寫入中結束程序", not bad and enough, "" if enough else "有寫入的樣本不足",
+                             samples=useful, killed_before_writing=tried - useful, outcomes=dict(seen))]
 
     def n8(self) -> List[Dict[str, Any]]:
         self._fresh()
@@ -831,7 +833,7 @@ def build_parser() -> argparse.ArgumentParser:
         command.add_argument("--report", type=Path, required=True, help="結果的資料夾；已經有結果時拒絕")
         command.add_argument("--only", type=_items, help="例如 N1,N2")
         command.add_argument("--samples", type=_count, default=200, help="N2 與 N5 每一種寫入的次數")
-        command.add_argument("--kills", type=_count, default=1000, help="N6 結束子程序的次數")
+        command.add_argument("--kills", type=_count, default=1000, help="N6 在寫入開始之後結束子程序的次數")
         command.add_argument("--timings", type=_count, default=1000, help="N8 每一種大小的次數")
         command.add_argument("--host-kind", default="未說明", help="環境種類，例如 Hyper-V 虛擬機；不要填電腦名稱")
         command.add_argument("--denied-report", type=Path, help="另一個帳號執行 denied 的結果")
