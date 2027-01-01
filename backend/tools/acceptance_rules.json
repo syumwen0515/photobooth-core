@@ -1,0 +1,775 @@
+{
+ "version": 1,
+ "statuses": [
+  "未通過",
+  "尚未執行",
+  "樣本不足",
+  "通過",
+  "已量測，待評估",
+  "已重現已知限制",
+  "無法判定",
+  "等待人工決策"
+ ],
+ "safety": {
+  "X1": "照片資料遺失",
+  "X2": "錯誤繼承舊照片的取件碼",
+  "X3": "限時照片自動變成不限期限",
+  "X4": "已停用或已過期的授權自動恢復",
+  "X5": "不同場次混用授權"
+ },
+ "classes": {
+  "required": "必要通過",
+  "known-limit": "已知限制驗證",
+  "observe": "僅供效能觀察",
+  "optional": "選配設備驗收",
+  "approval": "需要另外核准",
+  "manual": "必要通過（人工操作）",
+  "scope": "必要通過（代表主機的 Full 與硬體差異，人工確認）",
+  "decision": "等待人工決策"
+ },
+ "levels": {
+  "CI": "GitHub 自動測試已經涵蓋",
+  "雲": "可以在雲端環境補充，不代表正式主機",
+  "測": "隔離的 Windows 測試機或虛擬機",
+  "正": "正式 Windows 主機",
+  "設": "真實相機、手機或網路設備",
+  "人": "人工判斷"
+ },
+ "baseline": {
+  "commit": "348003c9b1ddb1a05b272ca276c8ae499425dcef",
+  "title": "Phase 3 開始之前（PR 75 合併後）",
+  "files": {
+   "app/pickup_codes.py": "3a546a42eed36d45f9307241593183397546cd4006800ebc6bc29db734ee1713",
+   "app/photo_library.py": "993318063d1e22793e897645cb54fc545159f3ccc0cded2065987d07cc6f532a",
+   "app/config.py": "2d4bcf4bfeb160c8a2298060671cb64365052d65bc78604a274baa815224f5b8",
+   "app/persistence.py": "319d0d9f4d09a655a7b096efa2a640833907ab8aed39e1e838b6d84661ffc340"
+  }
+ },
+ "performance": [
+  {
+   "id": "P1",
+   "title": "新照片發布（8 MB）",
+   "limit_ms": 150,
+   "statistic": "P95",
+   "min_samples": 200,
+   "alone": [
+    "新照片發布"
+   ],
+   "load": [
+    "照片發布"
+   ]
+  },
+  {
+   "id": "P2",
+   "title": "單筆期限變更",
+   "limit_ms": 150,
+   "statistic": "P95",
+   "min_samples": 200,
+   "alone": [
+    "單筆延長"
+   ],
+   "load": [
+    "單筆延長"
+   ]
+  },
+  {
+   "id": "P3",
+   "title": "場次切換",
+   "limit_ms": 500,
+   "statistic": "P95",
+   "min_samples": 100,
+   "alone": [
+    "場次切換"
+   ],
+   "load": [
+    "場次切換"
+   ]
+  },
+  {
+   "id": "P4",
+   "title": "整場延長",
+   "limit_ms": 500,
+   "statistic": "P95",
+   "min_samples": 100,
+   "alone": [
+    "整場延長"
+   ],
+   "load": [
+    "整場延長"
+   ]
+  },
+  {
+   "id": "P5",
+   "title": "整場縮短",
+   "limit_ms": 500,
+   "statistic": "P95",
+   "min_samples": 100,
+   "alone": [
+    "整場縮短"
+   ],
+   "load": [
+    "整場縮短"
+   ]
+  },
+  {
+   "id": "P6",
+   "title": "整場永久停用",
+   "limit_ms": 500,
+   "statistic": "P95",
+   "min_samples": 100,
+   "alone": [
+    "整場停用",
+    "整場停用（啟動後第一次）"
+   ],
+   "load": [
+    "整場停用"
+   ]
+  },
+  {
+   "id": "P7",
+   "title": "大量照片同時過期的整理",
+   "limit_ms": 500,
+   "statistic": "P95",
+   "min_samples": 100,
+   "alone": [
+    "過期整理"
+   ],
+   "load": [
+    "過期整理"
+   ]
+  },
+  {
+   "id": "P8",
+   "title": "一般取件（判斷能否取件）",
+   "limit_ms": null,
+   "statistic": "P95",
+   "min_samples": 1000,
+   "alone": [
+    "取件判斷"
+   ],
+   "load": []
+  },
+  {
+   "id": "P9",
+   "title": "取件縮圖",
+   "limit_ms": null,
+   "statistic": "P95",
+   "min_samples": 300,
+   "alone": [],
+   "load": [
+    "取件縮圖"
+   ]
+  },
+  {
+   "id": "P10",
+   "title": "原圖下載",
+   "limit_ms": null,
+   "statistic": "P95",
+   "min_samples": 300,
+   "alone": [],
+   "load": [
+    "取件原圖"
+   ]
+  },
+  {
+   "id": "P11",
+   "title": "LINE 查詢",
+   "limit_ms": null,
+   "statistic": "P95",
+   "min_samples": 300,
+   "alone": [],
+   "load": [
+    "LINE 查詢"
+   ]
+  },
+  {
+   "id": "P12",
+   "title": "授權鎖等待",
+   "limit_ms": null,
+   "statistic": "P95",
+   "min_samples": 1,
+   "alone": [],
+   "load": [
+    "等待授權的鎖"
+   ]
+  },
+  {
+   "id": "P13",
+   "title": "重新啟動與資料恢復的額外耗時",
+   "limit_ms": 2000,
+   "statistic": "最大",
+   "min_samples": 20,
+   "alone": [
+    "啟動額外耗時"
+   ],
+   "load": []
+  }
+ ],
+ "cases": [
+  {
+   "id": "E1",
+   "title": "Windows 版本、CPU（Intel 第 12 代以上）、記憶體（8 GB 以上）",
+   "passes": "全部為「符合」，沒有「不符合」；「需要人工確認」要有人確認並記錄",
+   "level": "正",
+   "class": "required"
+  },
+  {
+   "id": "E2",
+   "title": "Python 版本與正式服務使用的路徑",
+   "passes": "全部為「符合」，沒有「不符合」；「需要人工確認」要有人確認並記錄",
+   "level": "正",
+   "class": "required"
+  },
+  {
+   "id": "E3",
+   "title": "套件和鎖檔相同，bleach 已移除",
+   "passes": "全部為「符合」，沒有「不符合」；「需要人工確認」要有人確認並記錄",
+   "level": "正",
+   "class": "required"
+  },
+  {
+   "id": "E4",
+   "title": "`storage` 位置、磁碟種類、NTFS、空間",
+   "passes": "全部為「符合」，沒有「不符合」；「需要人工確認」要有人確認並記錄",
+   "level": "正",
+   "class": "required"
+  },
+  {
+   "id": "E5",
+   "title": "檔案改變時間、檔案鎖、原子替換",
+   "passes": "全部為「符合」，沒有「不符合」；「需要人工確認」要有人確認並記錄",
+   "level": "正",
+   "class": "required"
+  },
+  {
+   "id": "E6",
+   "title": "服務帳號與資料夾權限",
+   "passes": "全部為「符合」，沒有「不符合」；「需要人工確認」要有人確認並記錄",
+   "level": "正",
+   "class": "required"
+  },
+  {
+   "id": "E7",
+   "title": "主金鑰與受保護資料夾權限",
+   "passes": "全部為「符合」，沒有「不符合」；「需要人工確認」要有人確認並記錄",
+   "level": "正",
+   "class": "required"
+  },
+  {
+   "id": "E8",
+   "title": "活動前時間健康檢查：時區、校時狀態，以及主機時間沒有早於最後紀錄",
+   "passes": "全部為「符合」，沒有「不符合」；「需要人工確認」要有人確認並記錄",
+   "level": "正",
+   "class": "required"
+  },
+  {
+   "id": "R1",
+   "title": "8 GB 記憶體的主機，同時執行 FTP、ngrok、瀏覽器與後製軟體",
+   "passes": "服務沒有中斷，A 類負載符合門檻；記錄記憶體、分頁檔與磁碟延遲的變化",
+   "level": "正、設",
+   "class": "required"
+  },
+  {
+   "id": "R2",
+   "title": "16 GB 與 32 GB 的主機對照",
+   "passes": "使用相同的負載，只比較差異",
+   "level": "設",
+   "class": "optional"
+  },
+  {
+   "id": "C1", "snapshot": "narrower",
+   "title": "正常拍攝 30 張並傳送",
+   "passes": "30 張都有取件碼，場次正確",
+   "level": "正、設",
+   "class": "required"
+  },
+  {
+   "id": "C2", "snapshot": "narrower",
+   "title": "連續拍攝 50 張",
+   "passes": "沒有漏收、沒有重複；記錄最後一張完成的時間",
+   "level": "正、設",
+   "class": "required"
+  },
+  {
+   "id": "C3", "snapshot": "narrower",
+   "title": "傳送途中關閉基地台 1 分鐘",
+   "passes": "不完整的檔案不發取件碼，總覽列出它",
+   "level": "正、設",
+   "class": "required"
+  },
+  {
+   "id": "C4", "snapshot": "narrower",
+   "title": "接續 C3，由相機重新傳送",
+   "passes": "重傳的照片完整、有取件碼；重複的照片有各自的取件碼",
+   "level": "正、設",
+   "class": "required"
+  },
+  {
+   "id": "C5", "snapshot": "narrower",
+   "title": "檔名編號重設後再拍相同檔名",
+   "passes": "兩張都保留，取件碼不同",
+   "level": "正、設",
+   "class": "required"
+  },
+  {
+   "id": "C6", "snapshot": "narrower",
+   "title": "後製軟體覆寫已發碼的照片",
+   "passes": "該張暫停，等 `admin` 選「原照片的修正版」或「另一張照片」",
+   "level": "正、設",
+   "class": "required"
+  },
+  {
+   "id": "C7", "snapshot": "narrower",
+   "title": "後製軟體改名或另存新檔名",
+   "passes": "新檔名是新的照片與取件碼；原檔名不能再取到別的照片",
+   "level": "正、設",
+   "class": "required"
+  },
+  {
+   "id": "C8", "snapshot": "narrower",
+   "title": "傳送 20 張期間由 A 場切到 B 場",
+   "passes": "已出現在主機的留在 A，之後的歸 B",
+   "level": "正、設",
+   "class": "required"
+  },
+  {
+   "id": "C9", "snapshot": "narrower",
+   "title": "照片處理期間重新啟動服務，重複 10 次",
+   "passes": "能證明的留在原場次，其他暫停",
+   "level": "測、正、設",
+   "class": "required"
+  },
+  {
+   "id": "C10", "snapshot": "narrower",
+   "title": "服務停止期間放入 5 張",
+   "passes": "用過期限的主機全部暫停",
+   "level": "測、正",
+   "class": "required"
+  },
+  {
+   "id": "C11", "snapshot": "narrower",
+   "title": "場次到期後才送達",
+   "passes": "保存但不能取件，卡片標示「期限後才收到」",
+   "level": "正、設",
+   "class": "required"
+  },
+  {
+   "id": "C12", "snapshot": "narrower",
+   "title": "無法確認歸屬的照片",
+   "passes": "暫停；沒有選擇期限就不能開放",
+   "level": "測、人",
+   "class": "required"
+  },
+  {
+   "id": "C13", "snapshot": "narrower",
+   "title": "原始照片不進入收件流程：相機原始檔放在 incoming 以外的資料夾",
+   "passes": "後台、取件與公開相簿都看不到原始照片，也沒有為它建立授權",
+   "level": "正、設",
+   "class": "required"
+  },
+  {
+   "id": "C14", "snapshot": "narrower",
+   "title": "後製成品以新檔名輸出到 incoming",
+   "passes": "只有成品建立一筆授權；原始檔沒有另一筆",
+   "level": "正、設",
+   "class": "required"
+  },
+  {
+   "id": "C15", "snapshot": "narrower",
+   "title": "輸出途中的暫存檔與還沒寫完的成品",
+   "passes": "寫完之前沒有取件碼；寫到一半停止的不發布，總覽列出它",
+   "level": "測、正、設",
+   "class": "required"
+  },
+  {
+   "id": "C16", "snapshot": "narrower",
+   "title": "不同場次出現相同的流水編號",
+   "passes": "兩張都保留，各自屬於自己的場次，取件碼不同",
+   "level": "測、正、設",
+   "class": "required"
+  },
+  {
+   "id": "C17", "snapshot": "narrower",
+   "title": "後製軟體重新輸出同一張成品（新檔名，或覆寫原檔名）",
+   "passes": "新檔名是新的照片；覆寫時先暫停，等 admin 確認",
+   "level": "正、設",
+   "class": "required"
+  },
+  {
+   "id": "C18", "snapshot": "narrower",
+   "title": "切換到 InDesign 備援排版流程，再切回主要流程",
+   "passes": "兩種流程的成品都只建立一筆授權，場次正確",
+   "level": "正、設",
+   "class": "required"
+  },
+  {
+   "id": "C19", "snapshot": "narrower",
+   "title": "場次交界前後才完成的成品",
+   "passes": "依成品到達主機的時間歸屬；歸錯的由 admin 改正，記錄張數",
+   "level": "正、設、人",
+   "class": "required"
+  },
+  {
+   "id": "T1", "snapshot": "same",
+   "title": "作業系統正常重新啟動，服務也正常重新啟動",
+   "passes": "狀態完全相同，服務自己回來",
+   "level": "測、正",
+   "class": "required"
+  },
+  {
+   "id": "T2", "snapshot": "narrower",
+   "title": "服務程序被停止：強制結束服務程序，作業系統繼續執行",
+   "passes": "沒有授權變寬；安全模式下通道不自動恢復",
+   "level": "測",
+   "class": "required"
+  },
+  {
+   "id": "T3", "snapshot": "narrower",
+   "title": "虛擬機中斷：寫入途中強制關閉虛擬機 20 次",
+   "passes": "每次都是全部改變或全部沒改變，檔案能讀取",
+   "level": "測",
+   "class": "required"
+  },
+  {
+   "id": "T4", "snapshot": "narrower",
+   "title": "把測試用 VHDX 寫滿",
+   "passes": "停用與到期立即拒絕並顯示警告；放寬的操作失敗；清出空間後自動保存",
+   "level": "測",
+   "class": "required"
+  },
+  {
+   "id": "T5", "snapshot": "narrower",
+   "title": "把測試用 VHDX 設成唯讀",
+   "passes": "同 T4；服務不回報完成",
+   "level": "測",
+   "class": "required"
+  },
+  {
+   "id": "T6", "snapshot": "narrower",
+   "title": "執行中把時間往前調 2 小時",
+   "passes": "只有因此會過期的暫停，不記為過期；總覽提醒",
+   "level": "測",
+   "class": "required"
+  },
+  {
+   "id": "T7", "snapshot": "narrower",
+   "title": "執行中把時間往後調 2 小時",
+   "passes": "有期限的全部暫停；校正並確認後恢復，已過期的不恢復",
+   "level": "測",
+   "class": "required"
+  },
+  {
+   "id": "T8", "snapshot": "narrower",
+   "title": "關機期間把時間調到最後保存時間之前",
+   "passes": "有期限的全部暫停",
+   "level": "測",
+   "class": "required"
+  },
+  {
+   "id": "T9", "snapshot": "narrower",
+   "title": "Windows 自動校時",
+   "passes": "60 秒以內的修正沒有影響，沒有誤報",
+   "level": "測、正",
+   "class": "required"
+  },
+  {
+   "id": "T10", "snapshot": "narrower",
+   "title": "切換時區到東京再切回",
+   "passes": "期限不變；畫面依裝置時區顯示",
+   "level": "測",
+   "class": "required"
+  },
+  {
+   "id": "T11", "snapshot": "narrower",
+   "title": "中斷網路後開機，再連回",
+   "passes": "不需要網路就能收件與取件；連回後沒有誤報",
+   "level": "測、正",
+   "class": "required"
+  },
+  {
+   "id": "T12", "snapshot": "narrower",
+   "title": "睡眠 10 分鐘、休眠 10 分鐘",
+   "passes": "時間正確計入，這段期間到期的立即拒絕",
+   "level": "測、正",
+   "class": "required"
+  },
+  {
+   "id": "T13", "snapshot": "narrower",
+   "title": "虛擬機回到停用之前的快照",
+   "passes": "預期無法偵測：停用會消失。確認和文件相符，並演練人工重新停用",
+   "level": "測、人",
+   "class": "known-limit",
+   "limit_rules": ["X4"], "known_limit": "整台主機回到以前的快照時，所有紀錄一起回到過去，系統無法偵測",
+   "accepted": "專案擁有者於 2027-01-01 接受繼續驗收；不是結案，也不是核准部署"
+  },
+  {
+   "id": "T14", "snapshot": "narrower",
+   "title": "期限已到但尚未寫入就斷電，開機時間偏早",
+   "passes": "記錄實際空檔；磁碟正常時預期不超過約 1 分鐘",
+   "level": "測",
+   "class": "known-limit",
+   "limit_rules": ["X4"], "known_limit": "主機時間紀錄保存之前就斷電，重新啟動後無法知道真正的時間",
+   "accepted": "專案擁有者於 2027-01-01 接受繼續驗收；不是結案，也不是核准部署"
+  },
+  {
+   "id": "T15", "snapshot": "narrower",
+   "title": "實體主機斷電：備用電腦寫入途中拔電 3 次",
+   "passes": "每次都是全部改變或全部沒改變，檔案能讀取",
+   "level": "測、人",
+   "class": "approval",
+   "needs": "備用實體電腦，以及專案擁有者另外核准；沒有時維持尚未執行"
+  },
+  {
+   "id": "L1",
+   "title": "LINE 查詢有效的取件碼",
+   "passes": "收到下載連結，開得到正確的照片",
+   "level": "設",
+   "class": "required"
+  },
+  {
+   "id": "L2",
+   "title": "LINE 查詢已過期",
+   "passes": "和不存在的取件碼回覆相同",
+   "level": "設",
+   "class": "required"
+  },
+  {
+   "id": "L3",
+   "title": "LINE 查詢暫停中",
+   "passes": "同 L2；`admin` 開放後可以取件",
+   "level": "設",
+   "class": "required"
+  },
+  {
+   "id": "L4",
+   "title": "LINE 查詢永久停用",
+   "passes": "同 L2",
+   "level": "設",
+   "class": "required"
+  },
+  {
+   "id": "L5", "snapshot": "narrower",
+   "title": "補發前後各查詢一次",
+   "passes": "舊碼立即拒絕，新碼可以取件",
+   "level": "設",
+   "class": "required"
+  },
+  {
+   "id": "L6",
+   "title": "主要通道：ngrok 固定網域，從行動網路取件",
+   "passes": "HTTPS 正常，QR Code 指向固定網域，後台顯示手機的對外 IP",
+   "level": "正、設",
+   "class": "required"
+  },
+  {
+   "id": "L7",
+   "title": "備援通道：Cloudflare 具名通道，從行動網路取件",
+   "passes": "同 L6",
+   "level": "正、設",
+   "class": "optional"
+  },
+  {
+   "id": "L8", "snapshot": "narrower",
+   "title": "停止通道，重新啟動服務",
+   "passes": "通道不自動恢復，現場網路仍可使用",
+   "level": "正、設",
+   "class": "required"
+  },
+  {
+   "id": "L9",
+   "title": "外部網址改變",
+   "passes": "後台提醒網址改變；新的 QR Code 使用新網址",
+   "level": "正、設",
+   "class": "required"
+  },
+  {
+   "id": "L10", "snapshot": "narrower",
+   "title": "公開相簿隱藏與顯示，取件停用與補發交叉操作",
+   "passes": "隱藏不影響取件；補發不會重新公開照片",
+   "level": "正、人",
+   "class": "required"
+  },
+  {
+   "id": "L11",
+   "title": "外部取件體驗：首位元組時間、縮圖與原圖完整下載時間、5 到 50 人同時下載",
+   "passes": "沒有非預期錯誤；本機與外部分開記錄。沒有核定門檻，由專案擁有者評估",
+   "level": "正、設",
+   "class": "observe"
+  },
+  {
+   "id": "L12",
+   "title": "主機上傳頻寬",
+   "passes": "記錄實際頻寬，並換算每位客人下載原圖的時間",
+   "level": "正、設",
+   "class": "observe"
+  },
+  {
+   "id": "L13", "snapshot": "same",
+   "title": "通道中斷後重新連線",
+   "passes": "記錄中斷多久；恢復後原本的取件網址仍可使用，授權沒有改變",
+   "level": "正、設",
+   "class": "required"
+  },
+  {
+   "id": "B1", "snapshot": "narrower",
+   "title": "同一主機還原完整系統備份",
+   "passes": "仍有效的照常；備份之後停用與過期的不恢復",
+   "level": "測、正",
+   "class": "required"
+  },
+  {
+   "id": "B2", "snapshot": "narrower",
+   "title": "還原到另一台主機",
+   "passes": "照片全部還原，取件全部暫停；重新設定兩步驟驗證後由 `admin` 開放",
+   "level": "測",
+   "class": "required"
+  },
+  {
+   "id": "B3", "snapshot": "narrower",
+   "title": "還原沒有授權紀錄的舊版備份",
+   "passes": "照片還原；不能確認的暫停",
+   "level": "測",
+   "class": "required"
+  },
+  {
+   "id": "B4", "snapshot": "narrower",
+   "title": "移走整個受保護資料夾再啟動",
+   "passes": "既有取件全部暫停，總覽說明原因；放回同一時間點的檔案後恢復",
+   "level": "測",
+   "class": "required"
+  },
+  {
+   "id": "B5", "snapshot": "narrower",
+   "title": "期限資訊遺失",
+   "passes": "不會變成不限期限；開放要選擇期限",
+   "level": "測",
+   "class": "required"
+  },
+  {
+   "id": "B6", "snapshot": "narrower",
+   "title": "待處理照片的紀錄遺失",
+   "passes": "那幾張暫停，其他不受影響",
+   "level": "測",
+   "class": "required"
+  },
+  {
+   "id": "B7", "snapshot": "narrower",
+   "title": "還原停用之前的備份",
+   "passes": "停用的維持停用",
+   "level": "測、正",
+   "class": "required"
+  },
+  {
+   "id": "B8", "snapshot": "narrower",
+   "title": "還原過期之前的備份",
+   "passes": "過期的維持過期",
+   "level": "測、正",
+   "class": "required"
+  },
+  {
+   "id": "B9", "snapshot": "narrower",
+   "title": "還原前隱藏的公開相簿照片",
+   "passes": "維持隱藏；無法確認的先隱藏",
+   "level": "測、正",
+   "class": "required"
+  },
+  {
+   "id": "B10", "snapshot": "narrower",
+   "title": "Windows 服務退回 PR 2 版，收 3 張後再升級",
+   "passes": "舊版全部拒絕且不改寫；升級後恢復，3 張新照片暫停",
+   "level": "測",
+   "class": "required"
+  },
+  {
+   "id": "O1",
+   "title": "活動開始前檢查",
+   "passes": "15 分鐘內完成，沒有漏項",
+   "level": "正、人",
+   "class": "manual"
+  },
+  {
+   "id": "O2",
+   "title": "建立場次並確認收件方式",
+   "passes": "結束時間、寬限期與場次名稱正確",
+   "level": "正、人",
+   "class": "manual"
+  },
+  {
+   "id": "O3",
+   "title": "延遲送達的照片",
+   "passes": "找得到原因，由 `admin` 指定正確的場次或期限",
+   "level": "正、人",
+   "class": "manual"
+  },
+  {
+   "id": "O4",
+   "title": "重新啟動後暫停的照片",
+   "passes": "逐張確認後開放，沒有用「全部開放」略過檢查",
+   "level": "正、人",
+   "class": "manual"
+  },
+  {
+   "id": "O5",
+   "title": "整場停用",
+   "passes": "執行前能說出不能復原、照片不會刪除",
+   "level": "正、人",
+   "class": "manual"
+  },
+  {
+   "id": "O6",
+   "title": "補發取件碼",
+   "passes": "把新碼交給客人，知道舊碼已失效",
+   "level": "正、人",
+   "class": "manual"
+  },
+  {
+   "id": "O7",
+   "title": "公開相簿下架",
+   "passes": "能分辨停用取件、刪除照片與從相簿隱藏",
+   "level": "正、人",
+   "class": "manual"
+  },
+  {
+   "id": "O8",
+   "title": "活動結束與備份",
+   "passes": "備份檔與金鑰檔分開保存",
+   "level": "正、人",
+   "class": "manual"
+  },
+  {
+   "id": "F1",
+   "title": "具有代表性的最低配置主機已完成 Full",
+   "passes": "專案擁有者看過代表主機自己的彙整，Full 全部完成、沒有還沒修正的失敗，程式與負載設定和這台相同；選擇時考慮過 CPU、記憶體、SSD 與磁碟延遲、檔案系統、作業系統與服務的執行環境。這台就是代表主機時也要記錄",
+   "level": "正、人",
+   "class": "scope"
+  },
+  {
+   "id": "F2",
+   "title": "這台主機沒有需要追加驗收的硬體差異",
+   "passes": "和代表主機比較過：磁碟的種類、延遲與檔案系統沒有不同類型或較差的瓶頸，CPU 與記憶體沒有比較低，作業系統與服務的執行環境相同。有任何一項不同時回答 no，這台要標示為需要追加驗收",
+   "level": "正、人",
+   "class": "scope"
+  },
+  {
+   "id": "D1",
+   "title": "正常營運的照片頻率與同時取件人數",
+   "passes": "由專案擁有者以實際活動確認；目前都是測試假設",
+   "level": "人",
+   "class": "decision"
+  },
+  {
+   "id": "D2",
+   "title": "主要後製軟體、輸出方式與資料夾路徑",
+   "passes": "正式主機驗收之前盤點完成",
+   "level": "人",
+   "class": "decision"
+  },
+  {
+   "id": "D3",
+   "title": "獨立的供應鏈驗收與漏洞例外決策",
+   "passes": "正式部署前完成；例外不會自動展延",
+   "level": "人",
+   "class": "decision"
+  }
+ ]
+}

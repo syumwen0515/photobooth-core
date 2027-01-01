@@ -7,22 +7,24 @@
 
 **在別的電腦、雲端或 GitHub 上量到的結果，不能當作正式主機已經通過。**
 
+正式驗收的完整步驟、判定規則、活動負載與外部下載量測見[正式主機驗收手冊](../../docs/acceptance.md)。這一頁說明量測的內容。
+
 ## 執行
 
-不必停止服務，但量測會寫入磁碟（20,000 張時約 5 GB、數分鐘），請避開活動時間，並先確認剩餘空間。`--temp` 要指向和正式 `storage` 同一顆磁碟、但不在 `storage` 裡面的資料夾，否則量到的是另一顆磁碟。
+不必停止服務，但量測會寫入磁碟（20,000 張時約 5 GB、數分鐘），請避開活動時間，並先加上 `--dry-run` 看需要的空間與時間。`--temp` 要指向和正式 `storage` 同一顆磁碟、但不在服務資料夾裡的**空資料夾**，否則量到的是另一顆磁碟，或直接停止。`--json` 的結果放在另一個資料夾，不能在服務的資料夾裡，副檔名是 `.json`。
 
 Windows（在 `backend` 資料夾）：
 
 ```powershell
-mkdir D:\photobooth-bench
-..\python\python.exe benchmarks\bench_pickup.py --temp D:\photobooth-bench --json D:\photobooth-bench\result.json
+mkdir D:\photobooth-bench, D:\photobooth-report
+..\python\python.exe benchmarks\bench_pickup.py --temp D:\photobooth-bench --json D:\photobooth-report\result.json
 ```
 
 Linux（在 `backend` 資料夾，`.venv` 在上一層）：
 
 ```bash
-mkdir -p /srv/photobooth-bench
-../.venv/bin/python benchmarks/bench_pickup.py --temp /srv/photobooth-bench --json /srv/photobooth-bench/result.json
+mkdir -p /srv/photobooth-bench /srv/photobooth-report
+../.venv/bin/python benchmarks/bench_pickup.py --temp /srv/photobooth-bench --json /srv/photobooth-report/result.json
 ```
 
 只想先試一次時加上 `--photos 1000 --rounds 20`。`--help` 列出其他選項；請把 `--json` 的檔案和驗收紀錄一起保存。
@@ -39,8 +41,9 @@ mkdir -p /srv/photobooth-bench
 
 ## 不會碰到正式資料
 
-- 每一種張數都建立新的 `photobooth-bench-*` 資料夾，照片、取件碼、受保護資料夾與日誌都在裡面，結束或失敗後刪除。強制關閉視窗或斷電時會留下，可以直接刪除。
-- 量測在另一個程序執行，開始前先確認所有路徑都在這個資料夾裡，不是就停止。正式服務的環境變數（包含憑證）不會傳進去。
+- 每一種張數都建立新的 `photobooth-bench-*` 資料夾，照片、取件碼、受保護資料夾與日誌都在裡面，正常結束後刪除。違反安全性、發生錯誤、強制關閉視窗或斷電時會留下，確認後用 `tools/acceptance.py clean` 刪除。
+- `--temp` 和服務的資料夾重疊、不是空的，或路徑經過連結時停止，不寫入任何檔案。剩餘空間低於安全保留時停止量測，保存已經量到的樣本。
+- 量測在另一個程序執行，開始前自己再確認這是工具剛建立的資料夾，而且所有路徑都在裡面，不是就停止。正式服務的環境變數（包含憑證）不會傳進去。
 
 ## 結果的看法
 

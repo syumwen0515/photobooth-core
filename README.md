@@ -101,6 +101,7 @@ cd photobooth-core
 | [設定](docs/configuration.md) | 所有環境變數、上傳上限、資料存放位置、救援 |
 | [備份與還原](docs/backup.md) | 加密備份、上傳還原、指令列 |
 | [安全性設計](docs/security.md) | 防護機制、日誌、操作紀錄、CSRF |
+| [正式主機驗收手冊](docs/acceptance.md) | 環境檢查、狀態比對、效能與下載量測、判定規則 |
 | [API 端點](docs/api.md) | 完整的 API 清單 |
 | [更新紀錄](CHANGELOG.md) | 各版本的改變 |
 | [`AGENTS.md`](AGENTS.md) | 程式結構、開發慣例與決策紀錄 |
