@@ -5,7 +5,7 @@ import pytest
 
 from app import backup, config, pickup_access, pickup_cli, pickup_codes, pickup_data, private_dir
 from mfa_helpers import run_python
-from pickup_helpers import Crash, Snapshot, name_of, open_shown, shop, writes  # noqa: F401 — fixture 由 pytest 依名稱取用
+from pickup_helpers import Crash, Snapshot, host_time, name_of, open_shown, shop, writes  # noqa: F401 — fixture 由 pytest 依名稱取用
 from test_offline_tools import _content, _finish, _run, used  # noqa: F401
 from test_storage_lock import OLD, _refused_start, _service, host  # noqa: F401
 
@@ -108,11 +108,27 @@ def test_backup_restored_by_the_old_version_does_not_revive_a_revoked_code(busy)
     assert not any(busy.usable(busy.codes[state]) for state in ("revoked", "reissued"))
 
 
-def test_preparing_twice_is_the_same(busy):
+def test_preparing_twice_is_the_same(host_time, busy):  # noqa: F811
+    """主機時間由測試控制：兩次之間沒有經過時間，所有檔案都要逐位元組相同。"""
     pickup_access.prepare_downgrade()
     first = _content(busy.root)
     assert pickup_access.prepare_downgrade() == 0
     assert _content(busy.root) == first and pickup_access.downgrade_preview()["active"] == 0
+
+
+@pytest.mark.parametrize("seconds", [1, 90])
+def test_preparing_again_later_only_moves_the_confirmed_time(host_time, busy, seconds):  # noqa: F811
+    """真的跨過時間時，只有最後確認的時間往後，而且剛好是經過的秒數；其他檔案逐位元組相同。"""
+    pickup_access.prepare_downgrade()
+    first = _content(busy.root)
+    host_time.go(seconds, check=False)
+    assert pickup_access.prepare_downgrade() == 0
+    second = _content(busy.root)
+    assert first.keys() == second.keys()
+    changed = [name for name in first if first[name] != second[name]]
+    assert [name.rsplit("/", 1)[-1] for name in changed] == [config.PICKUP_CLOCK_FILE_NAME]
+    before, after = json.loads(first[changed[0]]), json.loads(second[changed[0]])
+    assert after == before | {"seen_at": before["seen_at"] + seconds}
 
 
 def test_interrupted_at_every_write_never_opens_more(busy, writes):  # noqa: F811
