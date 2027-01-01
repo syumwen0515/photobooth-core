@@ -298,3 +298,32 @@ jobs:
       - name: Install, upgrade, fail and start offline
         shell: powershell
         run: .github\scripts\windows-service-upgrade.ps1
+
+  acceptance-tools:
+    # 驗收工具要能用正式 Windows 服務的嵌入版 Python 執行：它不會把執行中檔案的資料夾放進搜尋路徑，一般 Python 的測試看不出來
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      BASELINE: 348003c9b1ddb1a05b272ca276c8ae499425dcef  # Phase 3 開始之前；acceptance_rules.json 的 baseline
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download Windows embeddable Python and the baseline version
+        shell: powershell
+        run: |
+          Invoke-WebRequest -UseBasicParsing https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip -OutFile py.zip
+          Expand-Archive py.zip -DestinationPath python
+          git fetch --depth 1 origin $env:BASELINE
+          git archive --format=zip -o baseline.zip $env:BASELINE backend
+          if ($LASTEXITCODE -ne 0) { throw 'the baseline version was not read' }
+          Expand-Archive baseline.zip -DestinationPath baseline
+      - name: Install the locked dependencies like a server does
+        shell: cmd
+        timeout-minutes: 10
+        env:
+          PB_SETUP_CLEAR_DATA: N
+        run: first_run_setup.bat < nul
+      - name: Run every acceptance tool with a small case
+        shell: cmd
+        env:
+          NGROK_AUTHTOKEN: ci-fake-token-must-not-be-used  # 假的憑證：不能出現在報告裡
+        run: python\python.exe .github\scripts\acceptance_tools.py "%RUNNER_TEMP%\acceptance" baseline\backend

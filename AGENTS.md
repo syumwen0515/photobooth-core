@@ -73,7 +73,7 @@ $env:LINE_CHANNEL_ACCESS_TOKEN="your_line_token"
 ..\python\python.exe -m uvicorn app.main:app --no-proxy-headers --host 0.0.0.0 --port 8000
 ```
 
-`start.sh` / `start.bat` 以 `PORT` 環境變數指定監聽埠（預設 8000）。回歸測試位於 `backend/tests/`，於 `backend/` 下執行 `python -m pytest -q tests`。效能量測在 `backend/benchmarks/`，用法見該資料夾的 README。
+`start.sh` / `start.bat` 以 `PORT` 環境變數指定監聽埠（預設 8000）。回歸測試位於 `backend/tests/`，於 `backend/` 下執行 `python -m pytest -q tests`。效能量測在 `backend/benchmarks/`，用法見該資料夾的 README；正式主機的驗收工具見 [`docs/acceptance.md`](docs/acceptance.md)，門檻、最少樣本與案例只寫在 `backend/tools/acceptance_rules.json`，改了之後用 `tools/acceptance.py matrix` 更新手冊裡的表格。
 
 `PRODUCTION_MODE=true` 時啟動必須設定 `SECURE_COOKIES=true`、HTTPS `PUBLIC_BASE_URL` 和單一 worker；此檢查不驗證代理 TLS 或公開網路。多個 worker 與重複啟動在任何模式都會被拒絕（`storage_lock.py`、`lifecycle._require_single_worker()`）。`deploy/` 是 Linux／Windows 服務與營運範本，實際監控、告警、加密備份及定期還原演練須由營運方設定。以 CLI 備份與還原前須停止服務與照片寫入（服務執行中 CLI 還原會被拒絕；後台備份／還原會自行處理）；不自動刪照。
 
@@ -294,6 +294,7 @@ img = Image.open(io.BytesIO(src_path.read_bytes()))
 
 | 日期 | 決策 | 原因 |
 |------|------|------|
+| 2027-01-01 | 驗收工具的標記檔不是唯一的安全依據：另外核對實際路徑、檔案識別資料，並和服務的資料夾比對有沒有重疊，無法確認就停止；只刪除自己建立的子資料夾，出錯時保留。報告用允許的欄位清單（`acceptance.admit()`），不用刪除敏感欄位的方式 | 專案擁有者核定（PR 4）。標記檔可能被複製到正式資料夾；漏掉一種敏感欄位時，刪除清單會讓它寫進報告 |
 | 2027-01-01 | 照片到達時的場次在發碼之前寫入 `pickup-arrivals.json`；重新啟動後，檔案資訊完全相同才沿用，否則先暫停（`pickup_access._origin()`）。沒有用過期限的主機不寫，行為不變 | PR 3 的第一輪獨立審查 P1-01。啟動時原本套用當下的收件方式，限時的照片會變成不限期限，停用場次的照片會歸到新的場次。檔案時間只比對有沒有改變，不推測場次 |
 | 2026-12-31 | 照片歸入檔案**出現**當時的場次（`pickup_access.arrival()`），不是發碼當時的；整場停用另外記入歷史紀錄（`session_entry()`）；開放中斷時，同時指定的期限也還原。處理完之前同一個檔名又出現、收件方式也不同時，照片先暫停（`same_arrival()`） | PR 3 的 Codex 第 1 輪審查。處理照片要幾秒，期間切換場次會歸錯；只停用照片而沒有記下場次時，之後的照片又能取件；中斷後再選一次期限會被忽略 |
 | 2026-12-31 | 格式 2 的授權檔結尾有整份內容的檢查碼（`pickup_data.seal()`、`intact()`），不符就當成損壞重建，不逐欄推測 | PR 3 的 Codex 第 2 輪審查。單張期限變成空的、少了還原用的欄位，看起來都是正確的內容，結果卻是不限期限；逐欄檢查一定會漏 |

@@ -99,7 +99,7 @@ def send_one(folder: Path, name: str, content: bytes, mode: str, seconds: float)
     target = folder / name
     if mode == "overwrite":
         if not target.is_file() or acceptance.is_redirect(target):
-            raise acceptance.AcceptanceError("覆寫模式只能用在已經送過、還在原本檔名的照片")
+            raise acceptance.AcceptanceError("覆寫模式找不到要覆寫的照片。系統收到照片後會改名，請用 --target 指定現在的檔名")
         _write(target, content, seconds)
         return name, time.time()
     if mode == "same-name":
@@ -149,7 +149,7 @@ def _send(args: argparse.Namespace) -> int:
     for name in names:
         start = time.monotonic()
         content = (source / name).read_bytes()
-        as_name = f"{args.rename}{name}" if args.rename else name
+        as_name = args.target or (f"{args.rename}{name}" if args.rename else name)
         if args.mode == "overwrite":  # 內容和原本不同，和重新輸出的成品一樣
             content = draw(int(Path(name).stem.rsplit("-", 1)[1]) + 1, f"{Path(name).stem} v2", args.edited_mb)
         used, finished = send_one(incoming, as_name, content, args.mode, args.seconds)
@@ -187,6 +187,7 @@ def main() -> int:
     send.add_argument("--interval", type=float, default=1, help="兩張之間隔幾秒")
     send.add_argument("--seconds", type=float, default=1, help="每張花幾秒傳完")
     send.add_argument("--rename", type=acceptance.run_name, help="檔名前面加上這段文字，模擬後製輸出的新檔名")
+    send.add_argument("--target", help="覆寫模式：照片現在的檔名（系統收到後會改名）；只處理一張")
     send.add_argument("--edited-mb", type=float, default=1, help="覆寫模式的新內容大小")
     acceptance.add_report_options(send, "C1")
     for command in (make, send):
@@ -203,6 +204,10 @@ def main() -> int:
         return _make(args)
     if min(args.skip, args.interval, args.seconds) < 0 or not 0 < args.edited_mb <= MAX_MB:
         parser.error("間隔與秒數不能是負數")
+    if args.target and (args.mode != "overwrite" or args.target != Path(args.target).name or not args.target.lower().endswith((".jpg", ".jpeg"))):
+        parser.error("--target 只能和 overwrite 一起使用，而且必須是 incoming 裡的 JPEG 檔名")
+    if args.target:
+        args.count = 1
     return _send(args)
 
 
