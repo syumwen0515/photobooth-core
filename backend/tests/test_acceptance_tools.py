@@ -871,6 +871,7 @@ def test_swapped_folders_stop_the_load_run_with_the_unsafe_exit_code(monkeypatch
         async def execute(self, _seconds):
             raise acceptance.UnsafePathError("x")
     monkeypatch.setattr(load_run, "Load", Load)
+    monkeypatch.setattr(load_run.logging, "disable", lambda _level: None)  # 不影響之後的測試
     with pytest.raises(acceptance.UnsafePathError):
         load_run.measure(SimpleNamespace(profiles=None, profile="daily-A1", scale="20:10", load_seconds=1), {})
 
