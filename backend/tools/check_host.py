@@ -190,7 +190,7 @@ def _probe(folder: Path, formal: List[Path]) -> List[Finding]:
         changed = file_times.works_in(work)
         found.append(Finding("E5", "檔案改變時間", UNKNOWN if changed is None else OK if changed else BAD, {True: "可以使用", False: "看不出內容被換過", None: "無法試驗"}[changed]))
         unchanged()
-        found.append(_lock_probe(work))
+        found.append(_lock_probe(held))
         target, large = work / "replace", (b"1" * 200_000, b"2" * 200_000)
         complete = True
         for index in range(20):
@@ -220,16 +220,16 @@ except OSError:
 """
 
 
-def _lock_probe(work: Path) -> Finding:
+def _lock_probe(work: Held) -> Finding:
     """第二個程序拿不到鎖；放開之後就拿得到。"""
     import subprocess
-    path = work / "lock"
-    path.write_bytes(b"0" * 16)
 
     def other() -> int:
-        return subprocess.run([sys.executable, "-X", "utf8", "-c", _LOCK_CHILD, str(path)], timeout=60).returncode
-    descriptor = os.open(path, os.O_RDWR)
-    try:
+        return subprocess.run([sys.executable, "-X", "utf8", "-c", _LOCK_CHILD, str(work.path / "lock")], timeout=60).returncode
+    with work.create("lock") as file:
+        file.write(b"0" * 16)
+        file.seek(0)  # 也會寫入磁碟；Windows 的鎖從目前的位置開始
+        descriptor = file.fileno()
         if os.name == "nt":
             import msvcrt
             msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
@@ -237,8 +237,6 @@ def _lock_probe(work: Path) -> Finding:
             import fcntl
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
         held = other()
-    finally:
-        os.close(descriptor)
     works = (held, other()) == (7, 0)
     return Finding("E5", "檔案鎖", OK if works else BAD, "第二個程序拿不到鎖，放開之後可以取得" if works else "檔案鎖沒有作用")
 

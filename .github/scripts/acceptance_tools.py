@@ -35,22 +35,23 @@ for name in ('1767200000000_A.jpg', '1767200000001_B.jpg'):
 """
 
 
-def run(expected, script, *arguments, **environment):
+def run(expected, script, *arguments, says="", **environment):
+    """says：輸出裡一定要有的文字。程式崩潰時的結束代碼也是 1，所以預期失敗的案例要確認是預期的原因。"""
     done = subprocess.run([sys.executable, *([str(BACKEND / script)] if script else []), *map(str, arguments)], cwd=BACKEND, text=True, encoding="utf-8",
                           errors="replace", stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600, env={**os.environ, "PYTHONUTF8": "1", **environment})
-    right = done.returncode == expected
+    right = done.returncode == expected and says in done.stdout and "Traceback" not in done.stdout
     print(f"::group::{'OK' if right else 'WRONG'} exit {done.returncode}, expected {expected}: {script or 'setup'} {' '.join(map(str, arguments[:1]))}")
     print(done.stdout)
     print("::endgroup::", flush=True)
     if not right:
-        failures.append(f"{script} exit {done.returncode}, expected {expected}")
+        failures.append(f"{script} exit {done.returncode}, expected {expected}" + (f" with: {says}" if says else "") + (" (crashed)" if "Traceback" in done.stdout else ""))
     return done.stdout
 
 
 class Photos(BaseHTTPRequestHandler):
     def do_GET(self):
         body = b"x" * 100_000
-        self.send_response(200 if "GOODAA" in self.path else 404)
+        self.send_response(200 if "GQQDAA" in self.path else 404)
         self.send_header("Content-Type", "image/jpeg")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -88,7 +89,7 @@ def main() -> int:
         if verdicts.get(f"E{number}") != expected:
             failures.append(f"check_host: E{number} is {verdicts.get(f'E{number}')}, its checks say {expected}")
     required = {"E1": ("Windows 版本", "處理器", "記憶體"), "E2": ("Python 版本",), "E3": ("套件與鎖檔",), "E4": ("storage 位置",),
-                "E5": ("檔案改變時間", "檔案鎖", "整份替換", "磁碟延遲"), "E6": ("目前帳號",), "E7": ("受保護資料夾",), "E8": ("時區", "自動校時", "目前的主機時間")}
+                "E5": ("檔案改變時間", "檔案鎖", "整份替換", "磁碟延遲"), "E6": ("目前帳號",), "E7": ("受保護資料夾",), "E8": ("時區", "自動校時", "目前的主機時間", "最後的時間紀錄")}
     for item in ((case, name) for case, names in required.items() for name in names):
         if item not in states:
             failures.append(f"check_host did not report {item[0]} {item[1]}")
@@ -119,12 +120,12 @@ def main() -> int:
         BACKUP_WORK_DIR=str(state / "backup_work"))
     case = ("--case", "T1", "--cases", cases, "--storage", state / "storage")
     compare = ("compare", *case, "--executed", "yes", "--conditions", "yes", "--report", report)
-    run(FAILED, "tools/pickup_state.py", "start", "--case", "D3", *case[2:])
+    run(FAILED, "tools/pickup_state.py", "start", "--case", "D3", *case[2:], says="這個案例不能用狀態比對")
     run(OK, "tools/pickup_state.py", "start", *case)
     run(UNDECIDED, "tools/pickup_state.py", "compare", *case, "--executed", "yes")  # 其他通過條件還沒有人工確認
     run(OK, "tools/pickup_state.py", *compare)
     (state / "storage" / "incoming" / "1767200000000_A.jpg").unlink()
-    run(FAILED, "tools/pickup_state.py", *compare)
+    run(FAILED, "tools/pickup_state.py", *compare, says="違反 X1")
     (cases / "case-T1" / "key.json").unlink()
     run(UNDECIDED, "tools/pickup_state.py", *compare)
 
@@ -150,12 +151,12 @@ def main() -> int:
     server = ThreadingHTTPServer(("127.0.0.1", 0), Photos)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     links = WORK / "links.txt"
-    for code, expected in (("GOODAA", OK), ("GONEAA", FAILED)):
+    for code, expected, says in (("GQQDAA", OK, "L11 已量測"), ("GXNEAA", FAILED, "次非預期的錯誤或逾時")):
         links.write_text(f"http://127.0.0.1:{server.server_address[1]}/download/{code}")
-        run(expected, "benchmarks/bench_download.py", "--links", links, "--route", "ngrok", "--approved-test-tunnel", "--people", 1, 5, "--rounds", 5, "--report", report)
+        run(expected, "benchmarks/bench_download.py", "--links", links, "--route", "ngrok", "--approved-test-tunnel", "--people", 1, 5, "--rounds", 5, "--report", report, says=says)
     run(USAGE, "benchmarks/bench_download.py", "--links", links, "--route", "ngrok")
-    links.write_text(links.read_text().replace("GONEAA", "GOODAA"))
-    run(FAILED, "benchmarks/bench_download.py", "--links", links, "--route", "local", "--people", 1, "--rounds", 2, "--refused-expected", "--report", report)
+    links.write_text(links.read_text().replace("GXNEAA", "GQQDAA"))
+    run(FAILED, "benchmarks/bench_download.py", "--links", links, "--route", "local", "--people", 1, "--rounds", 2, "--refused-expected", "--report", report, says="違反 X4")
     watch = ("--links", links, "--route", "ngrok", "--approved-test-tunnel", "--watch", 1)
     run(UNDECIDED, "benchmarks/bench_download.py", *watch, "--report", report)  # 沒有觀察到中斷，不是通過
     run(USAGE, "benchmarks/bench_download.py", *watch, "--refused-expected")

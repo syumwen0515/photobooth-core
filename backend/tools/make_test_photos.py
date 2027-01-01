@@ -189,12 +189,18 @@ def _send(args: argparse.Namespace) -> int:
     source_folder = acceptance.real_folder(args.source, "照片資料夾")
     storage = acceptance.test_storage(args.storage, args.formal_storage)
     incoming_folder = acceptance.real_folder(storage / "incoming", "測試安裝的 incoming")
-    with Held(source_folder) as source, Held(incoming_folder) as incoming:
+    with Held(source_folder) as source, Held(storage) as owner, Held(incoming_folder, owner) as incoming:
         mark = acceptance.read_mark(source_folder, "work")
         if mark is None or mark["tool"] != "photos":
             raise acceptance.UnsafePathError("只能傳送 make 建立的照片，不能傳送其他資料夾的照片")
+        try:  # 掛載點看起來是一般的資料夾，裡面卻可能是正式的照片
+            owner.require_same_mount(incoming)
+        except NotSameError as error:
+            raise acceptance.UnsafePathError("測試安裝的 incoming 是掛載點，或無法確認，沒有傳送") from error
+        for formal in args.formal_storage:
+            acceptance.refuse_overlap(incoming_folder, {"指定的正式 storage": formal, "正式的 incoming": formal / "incoming"})
         # 拿住之後再確認一次：之後寫入的就是這裡確認過的資料夾
-        if acceptance.test_storage(args.storage, args.formal_storage) != storage or not (source.at_path() and incoming.at_path()):
+        if acceptance.test_storage(args.storage, args.formal_storage) != storage or not (source.at_path() and owner.at_path() and incoming.at_path()):
             raise acceptance.UnsafePathError("資料夾在檢查途中被調換，沒有傳送")
         return _deliver(args, source, incoming)
 
@@ -245,7 +251,7 @@ def _deliver(args: argparse.Namespace, source: Held, incoming: Held) -> int:
         content_: Dict[str, object] = {
             "傳送方式": MODES[args.mode], "張數": len(names), "完成的張數": len(sent), "每張間隔秒": args.interval, "每張傳送秒": args.seconds,
             "全部傳送秒": round(time.monotonic() - began, 1), "每張開始到寫完的毫秒": times,
-            "項目結果": [{"編號": args.case, "情境": "傳送照片", "判定": rules.UNDECIDED, "說明": "只完成傳送；結果要到後台確認，並用 pickup_state.py 比對"}]}
+            "項目結果": [{"編號": args.case, "情境": rules.SENT, "判定": rules.UNDECIDED, "說明": "只完成傳送；結果要到後台確認，並用 pickup_state.py 比對"}]}
         lines = [f"傳送方式：{MODES[args.mode]}", f"完成 {len(sent)} 張，共 {len(names)} 張", "只完成傳送，不代表案例通過"]
         for path in report.save(args.report, content_, SCHEMA, lines, formal=args.formal_storage):
             print(f"報告：{path}")

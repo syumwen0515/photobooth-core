@@ -15,7 +15,7 @@ import secrets
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Set
+from typing import Any, Awaitable, Callable, Dict, Iterable, List, Optional, Set
 
 import acceptance
 import acceptance_host
@@ -62,6 +62,7 @@ class Counter:
             done, _pending = await asyncio.wait({task}, timeout=self.timeout)
         except asyncio.CancelledError as error:
             done, ending = set(), error
+        whole = task.done() or not cancel  # 被要求結束之前就做完的，或等它做完的：結果要算；中途取消的不算
         spent = (time.perf_counter() - start) * 1000
         result = OK if done else LATE
         if not done and cancel:
@@ -71,7 +72,7 @@ class Counter:
         if isinstance(error, STOPPING):
             raise error
         if ending:
-            if error and not cancel and not isinstance(error, Refused):  # 量測結束而中斷的請求不算錯誤；等它做完的才算
+            if error and whole and not isinstance(error, Refused):
                 self.wrong(kind, error, spent)
             raise ending
         if isinstance(error, Refused):
@@ -82,6 +83,12 @@ class Counter:
         elif error:
             self.kinds.add(type(error).__name__)
         self.add(kind, result, spent)
+
+
+def worst(errors: Iterable[Any]) -> Optional[Exception]:
+    """最重要的錯誤：路徑不安全、安全性失敗，然後才是其他的。不含取消。"""
+    found = [error for error in errors if isinstance(error, Exception)]
+    return next((error for kind in (acceptance.UnsafePathError, SafetyFailure, Exception) for error in found if isinstance(error, kind)), None)
 
 
 async def settle(task: "asyncio.Future[Any]") -> Optional[BaseException]:
@@ -183,8 +190,6 @@ class Load:
             bench_pickup.put_photo(name, b"x")
             self.owners[pickup_codes.issue_code(name).code] = name
         self.before = {entry.name: _digest(Path(entry.path)) for entry in os.scandir(config.INCOMING_DIR)}
-        if self.watch:  # 之後每一次授權變更都整份重寫：新舊並存，另外有一份副本
-            self.watch.standing = load_plan.record_bytes(self.scale, 0) // 2
         self.lock = pickup_access._lock = TimedLock()  # type: ignore[assignment]
         line_bot._code_lookup = pickup_access.locate
         self.reported = {name: list(codes) for name, codes in (("客人", self.pool), ("場次", self.same))}
@@ -293,6 +298,7 @@ class Load:
     async def _camera(self, pause: float, several: int) -> None:
         """several 大於 1 時是短時間連拍：一起到達。"""
         running: Set["asyncio.Task[None]"] = set()
+        ending: Optional[BaseException] = None
         try:
             while True:
                 for _ in range(several):
@@ -306,11 +312,10 @@ class Load:
                     for task in [task for task in running if task.done()]:
                         running.discard(task)
                         task.result()
-        finally:
-            if running:  # 結束時已經在傳送的照片要做完，才能核對有沒有遺失
-                finished = [error for error in await asyncio.gather(*running, return_exceptions=True) if isinstance(error, Exception)]
-                if finished:
-                    raise next((error for error in finished if isinstance(error, SafetyFailure)), finished[0])
+        except BaseException as error:
+            ending = error
+        # 結束時已經在傳送的照片要做完，才能核對有沒有遺失；先發生的和之後發生的錯誤一起看，安全性失敗優先
+        raise worst([ending, *await asyncio.gather(*running, return_exceptions=True)]) or ending
 
     # ── 後台操作 ────────────────────────────────────────────
 
@@ -433,10 +438,9 @@ class Load:
             self.counter.samples["等待授權的鎖"] = self.lock.waits
             self.counter.samples["拿著授權的鎖"] = self.lock.holds
         errors = [error for error in finished if isinstance(error, Exception)]
-        for kinds in (acceptance.UnsafePathError, SafetyFailure):
-            for error in errors:
-                if isinstance(error, kinds):
-                    raise error
+        first = worst(errors)
+        if isinstance(first, (acceptance.UnsafePathError, SafetyFailure)):
+            raise first
         await loop.run_in_executor(None, self._verify)  # 有其他錯誤時也要核對：遺失或放寬比錯誤更重要
         for error in errors:
             if not isinstance(error, bench_pickup.Stopped):

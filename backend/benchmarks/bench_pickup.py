@@ -118,9 +118,10 @@ def put_photo(name: str, content: bytes) -> None:
 
 
 def put_codes(config: Any, text: str) -> None:
+    content = text.encode()
+    require_space(len(content))
     assert ground
-    ground.check()
-    ground.storage.put(config.PHOTO_CODES_FILE.name, text.encode())
+    ground.storage.put(config.PHOTO_CODES_FILE.name, content)
 
 
 def timed(call: Callable[[], Any]) -> float:
@@ -311,12 +312,14 @@ def child(args: argparse.Namespace, run: Callable[[argparse.Namespace, Dict[str,
     """量測程序：不論正常完成、空間不足、違反安全性或發生錯誤，都把已經量到的樣本寫進 result.json。"""
     global watch, ground
     root, results = isolated_root(args), {}  # type: Path, Dict[str, List[float]]
-    with acceptance.DiskWatch(root, args.reserve_bytes) as watch:
+    watch = acceptance.DiskWatch(root, args.reserve_bytes)
+    watch.standing = args.standing_bytes
+    with watch:
         try:
             require_space()
             result = run(args, results)
-            if watch.low:
-                raise Stopped
+            if watch.low:  # 已經量到的結果與安全性失敗都要留著
+                result.setdefault("停止", "剩餘空間低於安全保留")
         except Stopped:
             result = {"停止": "剩餘空間低於安全保留"}
         except SafetyFailure as failure:
@@ -354,7 +357,7 @@ def run_isolated(args: argparse.Namespace, count: int, script: str = __file__, n
         reserve = acceptance.reserve_bytes(shutil.disk_usage(space.folder).total, args.reserve_gb)
         try:
             with Held(space.folder) as held:  # 量測期間一直拿住，結果也從同一個資料夾讀取
-                subprocess.run([sys.executable, "-X", "utf8", str(Path(script).resolve()), "--child", f"--photos={count}", f"--reserve-bytes={reserve}", *options, *extra],
+                subprocess.run([sys.executable, "-X", "utf8", str(Path(script).resolve()), "--child", f"--photos={count}", f"--reserve-bytes={reserve}", f"--standing-bytes={args.standing_bytes}", *options, *extra],
                                env=environment | {"PYTHONUTF8": "1"}, check=True)
                 with held.open("result.json") as file:
                     result = json.loads(file.read())
@@ -385,7 +388,8 @@ def run_kept(args: argparse.Namespace, count: int, script: str = __file__, names
 
 
 def check_space(args: argparse.Namespace, budgets: List[acceptance.Budget]) -> Dict[str, Any]:
-    """每一輪的暫存資料會先刪除，所以空間看最大的一輪，時間是全部相加。"""
+    """每一輪的暫存資料會先刪除，所以空間看最大的一輪，時間是全部相加。紀錄檔整份替換需要的空間，從準備資料開始就一直預留。"""
+    args.standing_bytes = max(budget.record_bytes for budget in budgets) // 2  # 新舊並存
     largest = max(budgets, key=lambda budget: budget.peak_bytes)
     base = acceptance.real_folder(args.temp, "測試資料夾")
     acceptance.require_separate(base, args.formal_storage)
@@ -415,6 +419,7 @@ def add_common_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--dry-run", action="store_true", help="只預估需要的空間與時間，不量測")
     parser.add_argument("--reserve-gb", type=float, default=acceptance.MIN_RESERVE_GB, help="至少保留多少磁碟空間；只能比預設更多")
     parser.add_argument("--reserve-bytes", type=int, default=0, help=argparse.SUPPRESS)
+    parser.add_argument("--standing-bytes", type=int, default=0, help=argparse.SUPPRESS)
     parser.add_argument("--child", action="store_true", help=argparse.SUPPRESS)
 
 

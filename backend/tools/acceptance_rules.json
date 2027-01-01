@@ -603,7 +603,7 @@
    "class": "observe"
   },
   {
-   "id": "L13", "snapshot": "narrower",
+   "id": "L13", "snapshot": "same",
    "title": "通道中斷後重新連線",
    "passes": "記錄中斷多久；恢復後原本的取件網址仍可使用，授權沒有改變",
    "level": "正、設",

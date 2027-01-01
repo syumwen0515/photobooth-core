@@ -12,6 +12,7 @@ SAFETY: Dict[str, str] = RULES["safety"]
 PERFORMANCE: Dict[str, Dict[str, Any]] = {rule["id"]: rule for rule in RULES["performance"]}
 EXTERNAL_CASES = ("L11", "L12", "L13")
 COMPARED = "狀態比對"  # pickup_state.py 的結果
+SENT = "傳送照片"      # make_test_photos.py 的結果
 SAME_DISK = "和正式 storage 同一個磁碟區"
 CASES: Dict[str, Dict[str, Any]] = {case["id"]: case for case in RULES["cases"]}
 
@@ -91,13 +92,20 @@ def judge_case(case_id: str, executed: Optional[bool], controlled: Optional[bool
 
 # ── 結果彙整與文件 ──────────────────────────────────────────
 
-def _applies(code: str, level: str, origin: str, situation: str = "") -> bool:
+def allowed_at(code: str, origin: str) -> bool:
+    """這個案例能不能在那裡執行：只能在測試機做的破壞性案例，不接受正式主機的結果。效能項目只看正式主機。"""
+    import acceptance
+    level = CASES[code]["level"] if code in CASES else "正"
+    return {acceptance.ORIGINS[acceptance.FORMAL_HOST]: "正" in level, acceptance.ORIGINS[acceptance.TEST_MACHINE]: "測" in level or "設" in level}.get(origin, True)
+
+
+def _applies(code: str, origin: str, situation: str = "") -> bool:
     import acceptance
     if origin == acceptance.ORIGINS[acceptance.EXTERNAL]:  # 量測的裝置不是主機，但受測的是正式主機：只有外部取件的項目可以這樣量
         return code in EXTERNAL_CASES
     if origin == acceptance.ORIGINS[acceptance.FORMAL_HOST]:
-        return code not in EXTERNAL_CASES or code == "L13" and situation == COMPARED  # 在主機自己上面量，走的不是客人的網路
-    return origin == acceptance.ORIGINS[acceptance.TEST_MACHINE] and "測" in level
+        return allowed_at(code, origin) and (code not in EXTERNAL_CASES or code == "L13" and situation == COMPARED)  # 在主機自己上面量，走的不是客人的網路
+    return origin == acceptance.ORIGINS[acceptance.TEST_MACHINE] and code in CASES and "測" in CASES[code]["level"]
 
 
 def _same_batch(header: Dict[str, Any], code: str) -> Optional[str]:
@@ -119,36 +127,51 @@ def _same_batch(header: Dict[str, Any], code: str) -> Optional[str]:
 def collect(folder: Optional[Path]) -> Dict[str, List[Dict[str, str]]]:
     """報告裡的項目結果。模擬資料不列入；只能在正式主機驗收的項目，測試機的結果也不列入。
 
-    不同版本、規則或負載參數的結果不能合在一起說通過：和現在的程式不同的只供參考，不列入。
+    不同版本、規則或負載參數的結果不能合在一起說通過：和現在的程式不同的只供參考，不列入。報告寫的判定不直接採用，
+    由 acceptance_evidence 依裡面的樣本與紀錄重新判定，不同就不列入。違反安全性的結果不論在哪裡量到都列入。
     """
+    import acceptance
+    import acceptance_evidence
     found: Dict[str, List[Dict[str, str]]] = {}
     for path in sorted(folder.glob("*.json")) if folder else ():
         try:
             report = json.loads(path.read_text(encoding="utf-8"))
-            origin, rows = report["標頭"]["資料來源"], report["項目結果"]
-            for row in rows:
+            origin = report["標頭"]["資料來源"]
+            if origin == acceptance.ORIGINS[acceptance.SIMULATED]:
+                continue
+            unsafe = acceptance_evidence.check(report)
+            for row in report["項目結果"]:
                 if different := _same_batch(report["標頭"], row["編號"]):
                     print(f"⚠ 只供參考，沒有列入：{path.name} 的 {row['編號']}（{different}）", file=sys.stderr)
                     continue
-                level = CASES[row["編號"]]["level"] if row["編號"] in CASES else "正"
-                if _applies(row["編號"], level, origin, row["情境"]):
+                if _applies(row["編號"], origin, row["情境"]) or unsafe and row["判定"] == FAIL:
                     found.setdefault(row["編號"], []).append({**row, "案例": report["標頭"]["測試案例編號"]})
-        except (OSError, ValueError, KeyError, TypeError):
+        except acceptance.AcceptanceError as error:
+            print(f"⚠ 沒有列入：{path.name}（{error}）", file=sys.stderr)
+        except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError):
             print(f"⚠ 看不懂的報告，沒有列入：{path.name}", file=sys.stderr)
+    for code, rows in found.items():  # 傳送照片只是案例的一個步驟，有比對的結果之後就看比對
+        found[code] = [row for row in rows if row["情境"] != SENT] or rows
     return found
 
 
 _ORDER = (FAIL, UNDECIDED, WAITING, FEW, NOT_RUN, LIMIT, MEASURED, PASS)
 
 
-def _result(rows: List[Dict[str, str]], needed: Sequence[str] = (), default: str = NOT_RUN) -> str:
-    if not rows:
-        return default
-    worst = min((row["判定"] for row in rows), key=_ORDER.index)
-    missing = set(needed) - {row["情境"] for row in rows}
-    if worst in (PASS, MEASURED) and missing:
-        return f"{FEW}：還缺 {len(missing)} 種情境"
-    return worst
+def _result(rows: List[Dict[str, str]], default: str = NOT_RUN) -> str:
+    return min((row["判定"] for row in rows), key=_ORDER.index) if rows else default
+
+
+def _performance(rows: List[Dict[str, str]], needed: Sequence[str]) -> str:
+    """是否完成只看必要的情境（單獨執行與 A 類負載）。B 類的效能另外列出，但任何情境的安全性失敗或非預期錯誤都是未通過。"""
+    main, others = [row for row in rows if row["情境"] in needed], [row for row in rows if row["情境"] not in needed]
+    if any(row["判定"] == FAIL for row in rows):
+        return FAIL
+    missing = set(needed) - {row["情境"] for row in main}
+    status = _result(main)
+    if missing and (main or others) and status in (PASS, MEASURED, NOT_RUN):
+        status = f"{FEW}：還缺 {len(missing)} 種情境"
+    return status + (f"（其他情境：{_result(others)}）" if others else "")
 
 
 def _recovered(rows: List[Dict[str, str]]) -> str:
@@ -170,7 +193,7 @@ def markdown(reports: Optional[Path] = None) -> str:
     lines = ["| 編號 | 項目 | 門檻 | 最少樣本 | 結果 |", "| --- | --- | --- | --- | --- |"]
     for rule in PERFORMANCE.values():
         limit = f"{rule['statistic']} < {rule['limit_ms']:,} ms" if rule["limit_ms"] else "沒有核定，只記錄"
-        lines.append(f"| {rule['id']} | {rule['title']} | {limit} | {rule['min_samples']:,} | {_result(found.get(rule['id'], []), needed[rule['id']])} |")
+        lines.append(f"| {rule['id']} | {rule['title']} | {limit} | {rule['min_samples']:,} | {_performance(found.get(rule['id'], []), needed[rule['id']])} |")
     for code, title in RULES["classes"].items():
         cases = [case for case in CASES.values() if case["class"] == code]
         lines += ["", f"**{title}**", "", "| 編號 | 情境與操作 | 通過條件 | 執行位置 | 結果 |", "| --- | --- | --- | --- | --- |"]

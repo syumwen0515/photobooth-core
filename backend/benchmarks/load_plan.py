@@ -6,12 +6,14 @@
 
 import json
 import re
+import unicodedata
 from pathlib import Path
 from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
 DEFAULT = Path(__file__).with_name("load_profiles.json")
 OPERATIONS = ("場次切換", "整場延長", "整場縮短", "整場停用", "過期整理")
 ALONE = "單獨執行"
+NAMES = ("daily", "peak", "stress")
 _NUMBERS = {"think_seconds": 0.0, "photo_seconds": 0.05, "burst_photos": 0, "burst_seconds": 1, "line_seconds": 0.005, "single_seconds": 0.05, "ftp_seconds": 0,
             "operation_seconds": 0, "seconds": 1}  # 每一項的最小值
 
@@ -43,8 +45,8 @@ def read(path: Optional[Path] = None) -> Dict[str, Any]:
     data = json.loads((path or DEFAULT).read_text(encoding="utf-8"))
     try:
         for name, load in data["workloads"].items():
-            if not re.fullmatch(r"[a-z]{1,20}", name) or not _plain(load["title"]):  # 名稱會寫進報告
-                raise ValueError("負載的名稱只能用小寫英文字母，標題不能有像取件碼的文字")
+            if name not in NAMES and not re.fullmatch(r"[a-z]{1,5}", name) or not _plain(load["title"]):  # 名稱會寫進報告
+                raise ValueError("自訂負載的名稱只能用 1 到 5 個小寫英文字母，標題不能有像取件碼的文字")
             if load["class"] not in ("A", "B") or not isinstance(load["title"], str) or not set(load["operations"]) <= set(OPERATIONS) \
                     or type(load["revoked_pickups"]) is not bool or bool(load["operations"]) != (load["operation_seconds"] > 0):
                 raise ValueError(f"負載 {name} 的內容不正確")
@@ -68,8 +70,9 @@ def read(path: Optional[Path] = None) -> Dict[str, Any]:
 
 
 def _plain(title: Any) -> bool:
-    """標題會寫進報告：不能太長，也不能有連續 6 個以上的英文字母或數字（可能是取件碼或檔名）。"""
-    return isinstance(title, str) and 1 <= len(title) <= 40 and re.search(r"[A-Za-z0-9]{6,}", title) is None
+    """標題會寫進報告：不能太長，也不能有 6 個以上的英文字母或數字連在一起（可能是取件碼或檔名）。全形字與中間的空格、連字號也算，和服務接受的取件碼寫法相同。"""
+    return isinstance(title, str) and 1 <= len(title) <= 40 \
+        and re.search(r"[A-Za-z0-9]{6,}", re.sub(r"[\s\-_.·\u2010-\u2015]", "", unicodedata.normalize("NFKC", title))) is None
 
 
 def scenario(data: Dict[str, Any], name: str) -> Scenario:

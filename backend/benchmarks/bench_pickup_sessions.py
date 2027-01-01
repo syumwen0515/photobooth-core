@@ -14,7 +14,7 @@ import json
 import logging
 import os
 import secrets
-import shutil
+import stat
 import sys
 import threading
 import time
@@ -25,6 +25,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # 嵌入版 Python 不會自己加入這個資料夾
 import bench_pickup  # noqa: E402
 from bench_pickup import BACKEND, BLOCK, SafetyFailure, acceptance, code_of, collect, machine, photo_name, put_codes, put_photo, require_space, run_kept, summary, timed  # noqa: E402
+from acceptance_files import Held  # noqa: E402
 
 HOUR = 3600
 SINGLE_P95_MS, SESSION_P95_MS = 150, 500  # 使用者核定的正式主機門檻（20,000 張）
@@ -141,7 +142,7 @@ def measure(args: argparse.Namespace, results: Dict[str, List[float]]) -> Dict[s
     logging.disable(logging.ERROR)
     from app import config
 
-    root = bench_pickup.prepare_ground(args, config)
+    bench_pickup.prepare_ground(args, config)
     from app import main
     from app import intake_gate, line_bot, master_key, photo_library, pickup_access, pickup_clock, pickup_codes, pickup_data, pickup_records, pickup_sessions
 
@@ -288,12 +289,10 @@ def measure(args: argparse.Namespace, results: Dict[str, List[float]]) -> Dict[s
 
     # 整場停用不能復原：每次把磁碟還原到停用之前再重新載入。啟動後第一次要重新編碼整份歷史紀錄，之後只加上新的，所以分開量
     pickup_records.write_ledger(pickup_access._ledger)  # undo_revoke() 只放回記憶體
-    saved, folders = root / "saved", (config.PICKUP_ACCESS_FILE, config.PHOTO_CODES_FILE, config.MFA_SECRETS_DIR)
-    require_space()
-    saved.mkdir(mode=0o700)
-    bench_pickup.ground.add(saved)
-    for path in folders:
-        shutil.copytree(path, saved / path.name) if path.is_dir() else shutil.copy2(path, saved / path.name)
+    private = Held(config.MFA_SECRETS_DIR, bench_pickup.ground.root)
+    places = [(bench_pickup.ground.storage, path.name) for path in (config.PICKUP_ACCESS_FILE, config.PHOTO_CODES_FILE)]
+    places += [(private, name) for name in private.names() if stat.S_ISREG(private.info(name).st_mode)]
+    saved = [(folder, name, folder.read(name)) for folder, name in places]  # 留在記憶體，不另外寫一份到磁碟
     spent = {False: Steps(), True: Steps()}
     current = [spent[False]]
     for owner, name, step in (
@@ -309,12 +308,11 @@ def measure(args: argparse.Namespace, results: Dict[str, List[float]]) -> Dict[s
         require_space()
         current[0] = spent[warm]
         results["整場停用" if warm else "整場停用（啟動後第一次）"].append(spent[warm].run(revoke))
-        require_space()
-        for path in folders:
-            for source in ((saved / path.name).iterdir() if path.is_dir() else [saved / path.name]):
-                if source.is_file():
-                    shutil.copyfile(source, path / source.name if path.is_dir() else path)
+        for folder, name, content_ in saved:
+            require_space(len(content_))
+            folder.put(name, content_)
         boot()
+    private.close()
     return {
         "照片": total, "場次照片": count, "歷史取件碼": args.history, "授權檔 MB": round(config.PICKUP_ACCESS_FILE.stat().st_size / 1e6, 2),
         "毫秒": {name: summary(values) for name, values in results.items()}, "混合負載（毫秒）": {title: _summaries(kinds) for title, kinds in mixed.items()},

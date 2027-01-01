@@ -10,14 +10,16 @@ links.txt 每行一個測試照片的取件網址（…/download/取件碼）。
 """
 
 import argparse
+import hashlib
 import http.client
 import itertools
+import re
 import ssl
 import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, List, NamedTuple, Optional
+from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 from urllib.parse import urlsplit
 
 sys.dont_write_bytecode = True
@@ -28,8 +30,13 @@ import acceptance_rules as rules  # noqa: E402
 ROUTES = {"local": "現場網路（不經過通道）", "ngrok": "外部：ngrok", "cloudflare": "外部：Cloudflare Tunnel"}
 STEPS = (1, 5, 10, 20, 30, 50)
 OK, REFUSED, ERROR, LATE = "成功", "預期的拒絕", "非預期錯誤", "逾時"
+AWAY = "通道沒有連上主機"  # 由通道業者回應，要求沒有到達服務
+GATEWAY = {502, 503, 504, *range(520, 531)}
 MB = 1024 * 1024
 MAX_PHOTO = 100 * MB
+
+
+_CODE = re.compile(r"[A-HJ-NP-Z2-9]{6}(?:[A-HJ-NP-Z2-9]{2})?")  # 和服務的取件碼相同；這個工具在別的裝置執行，不讀取服務的設定
 
 
 class Link(NamedTuple):
@@ -46,6 +53,8 @@ class Download(NamedTuple):
     total: float
     size: int
     error: str = ""
+    lost: bool = False  # 沒有收到服務的回應：網路中斷、逾時，或通道沒有連上主機
+    content: str = ""   # 內容的雜湊；只有觀察中斷時才計算
 
 
 def read_links(path: Path) -> List[Link]:
@@ -57,7 +66,7 @@ def read_links(path: Path) -> List[Link]:
                 continue
             parts = urlsplit(line.strip())
             head, _, code = parts.path.rpartition("/")
-            if parts.scheme not in ("http", "https") or not parts.hostname or head != "/download" or not code.isalnum():
+            if parts.scheme not in ("http", "https") or not parts.hostname or head != "/download" or not _CODE.fullmatch(code):
                 raise ValueError
             links.append(Link(parts.scheme == "https", parts.hostname, parts.port, code))
     except (OSError, ValueError) as error:
@@ -67,11 +76,11 @@ def read_links(path: Path) -> List[Link]:
     return links
 
 
-def fetch(link: Link, thumb: bool, timeout: float) -> Download:
+def fetch(link: Link, thumb: bool, timeout: float, compare: bool = False) -> Download:
     """每一次都重新連線，和不同客人的手機相同。不跟隨轉址：取件不需要轉址，出現時代表通道設定不對。"""
     start = time.perf_counter()
     connected = first = 0.0
-    size = 0
+    size, digest = 0, hashlib.sha256()
 
     def spent() -> float:
         return (time.perf_counter() - start) * 1000
@@ -85,11 +94,15 @@ def fetch(link: Link, thumb: bool, timeout: float) -> Download:
         while chunk := response.read1(256 * 1024):
             first = first or spent()
             size += len(chunk)
+            if compare:
+                digest.update(chunk)
             if spent() > timeout * 1000:
-                return Download(LATE, connected, first, spent(), size)
+                return Download(LATE, connected, first, spent(), size, lost=True)
             if size > MAX_PHOTO:
                 return Download(ERROR, connected, first, spent(), size, "內容太大")
         total = spent()
+        if response.status in GATEWAY or response.getheader("ngrok-error-code"):  # ngrok 離線時也回應 404，不是服務拒絕
+            return Download(ERROR, connected, first, total, size, AWAY, True)
         if response.status == 404:
             return Download(REFUSED, connected, first, total, size)
         if response.status != 200:
@@ -98,11 +111,11 @@ def fetch(link: Link, thumb: bool, timeout: float) -> Download:
             return Download(ERROR, connected, first, total, size, "回應不是照片")
         if (response.getheader("Content-Length") or str(size)) != str(size):
             return Download(ERROR, connected, first, total, size, "下載不完整")
-        return Download(OK, connected, first, total, size)
+        return Download(OK, connected, first, total, size, content=digest.hexdigest() if compare else "")
     except TimeoutError:
-        return Download(LATE, connected, first, spent(), size)
+        return Download(LATE, connected, first, spent(), size, lost=True)
     except (OSError, http.client.HTTPException) as error:
-        return Download(ERROR, connected, first, spent(), size, type(error).__name__)
+        return Download(ERROR, connected, first, spent(), size, type(error).__name__, True)
     finally:
         connection.close()
 
@@ -112,7 +125,8 @@ class Step:
 
     def __init__(self, links: List[Link], people: int, rounds: int, timeout: float, refused: bool) -> None:
         self.links, self.people, self.timeout, self.refused = links, people, timeout, refused
-        self.turns = iter(range(rounds))
+        self.rounds, self.turns = rounds, iter(range(rounds))
+        self.broken: List[str] = []  # 量測程式自己的錯誤
         self.found: Dict[str, List[Download]] = {"縮圖": [], "原圖": []}
         self.opened = 0  # 應該拒絕卻可以下載的次數
         self._lock = threading.Lock()
@@ -125,7 +139,12 @@ class Step:
         while (turn := self._next()) is not None:
             link = self.links[turn % len(self.links)]
             for kind, thumb in (("縮圖", True), ("原圖", False)):
-                done = fetch(link, thumb, self.timeout)
+                try:
+                    done = fetch(link, thumb, self.timeout)
+                except Exception as error:  # 執行緒的例外不會傳回主程序
+                    with self._lock:
+                        self.broken.append(type(error).__name__)
+                    return
                 with self._lock:
                     self.found[kind].append(done)
 
@@ -136,6 +155,8 @@ class Step:
             person.start()
         for person in people:
             person.join()
+        if self.broken or any(len(downloads) != self.rounds for downloads in self.found.values()):
+            raise acceptance.AcceptanceError(f"下載沒有全部做完（{'、'.join(sorted(set(self.broken))) or '次數不符'}），不能產生結果")
         seconds = time.perf_counter() - began
         everything = [done for kind in self.found.values() for done in kind]
         return {"同時人數": self.people, "秒": round(seconds, 2), "合計 MB/秒": round(sum(done.size for done in everything) / MB / seconds, 3),
@@ -155,11 +176,19 @@ class Step:
 
 
 def watch(link: Link, seconds: float, timeout: float) -> Dict[str, Any]:
-    """每秒取一次縮圖，記下每一次中斷持續多久。操作者在這段期間中斷並恢復通道。"""
-    began, broken, outages, tries, failures = time.monotonic(), None, [], 0, 0
-    while (now := time.monotonic()) - began < seconds:
+    """每秒取一次縮圖，記下每一次中斷持續多久。操作者在這段期間中斷並恢復通道。
+
+    先確認原本可以下載，恢復後要拿到相同的內容。只有沒收到服務的回應才算中斷；服務自己回應的錯誤（例如次數限制）另外計算。
+    """
+    first = fetch(link, True, min(timeout, 5), True)
+    began, broken, outages, tries, failures, wrong = time.monotonic(), None, [], 0, 0, 0
+    while first.result == OK and (now := time.monotonic()) - began < seconds:
         tries += 1
-        if fetch(link, True, min(timeout, 5)).result == OK:
+        done = fetch(link, True, min(timeout, 5), True)
+        if not done.lost and (done.result != OK or done.content != first.content):
+            failures, wrong = failures + 1, wrong + 1
+            print(f"{time.strftime('%H:%M:%S')} 服務的回應不正確")
+        elif done.result == OK:
             if broken is not None:
                 outages.append(round(time.monotonic() - broken, 1))
                 broken = None
@@ -170,7 +199,8 @@ def watch(link: Link, seconds: float, timeout: float) -> Dict[str, Any]:
                 broken = now
                 print(f"{time.strftime('%H:%M:%S')} 中斷")
         time.sleep(max(0.0, 1 - (time.monotonic() - now)))
-    return {"觀察秒數": round(time.monotonic() - began, 1), "嘗試": tries, "失敗": failures, "每次中斷秒數": outages, "結束時仍然中斷": broken is not None}
+    return {"觀察秒數": round(time.monotonic() - began, 1), "嘗試": tries, "失敗": failures, "每次中斷秒數": outages, "結束時仍然中斷": broken is not None,
+            "開始時可以下載": first.result == OK, "服務回應錯誤": wrong}
 
 
 _KIND = {
@@ -180,7 +210,8 @@ _KIND = {
 SCHEMA = {
     "路徑": acceptance.OneOf(*ROUTES.values()),
     "下載": [{"同時人數": acceptance.number, "秒": acceptance.number, "合計 MB/秒": acceptance.number, "縮圖": _KIND, "原圖": _KIND}],
-    "中斷觀察": {"觀察秒數": acceptance.number, "嘗試": acceptance.number, "失敗": acceptance.number, "每次中斷秒數": [acceptance.number], "結束時仍然中斷": acceptance.number},
+    "中斷觀察": {"觀察秒數": acceptance.number, "嘗試": acceptance.number, "失敗": acceptance.number, "每次中斷秒數": [acceptance.number], "結束時仍然中斷": acceptance.number,
+               "開始時可以下載": acceptance.number, "服務回應錯誤": acceptance.number},
     "違反的安全性": [acceptance.OneOf(*rules.SAFETY)],
     "項目結果": [{"編號": acceptance.OneOf("L11", "L12", "L13"), "情境": acceptance.Text(60), "判定": acceptance.OneOf(*rules.RULES["statuses"]), "說明": acceptance.Text(200)}],
 }
@@ -201,11 +232,21 @@ def results(route: str, steps: List[Dict[str, Any]], outage: Optional[Dict[str, 
         rows.append({"編號": "L12", "情境": ROUTES[route], "判定": rules.MEASURED if good else rules.NOT_RUN,
                      "說明": f"同時下載時合計最高 {max(step['合計 MB/秒'] for step in steps)} MB/秒；兩端網路較慢的一邊決定，是主機上傳頻寬的下限"})
     if outage:
-        recovered = bool(outage["每次中斷秒數"]) and not outage["結束時仍然中斷"]
-        rows.append({"編號": "L13", "情境": ROUTES[route], "判定": rules.FAIL if outage["結束時仍然中斷"] else rules.MEASURED if recovered else rules.UNDECIDED,
-                     "說明": "恢復後原本的取件網址可以使用；同一個案例編號的狀態比對也通過，L13 才算通過" if recovered
-                     else "結束時仍然中斷" if outage["結束時仍然中斷"] else "觀察期間沒有中斷，還沒有驗證到恢復"})
+        status, reason = _recovery(outage)
+        rows.append({"編號": "L13", "情境": ROUTES[route], "判定": status, "說明": reason})
     return rows
+
+
+def _recovery(outage: Dict[str, Any]) -> Tuple[str, str]:
+    if not outage["開始時可以下載"]:
+        return rules.UNDECIDED, "開始時就不能下載，不能當作恢復的依據"
+    if outage["服務回應錯誤"]:
+        return rules.FAIL, f"有 {outage['服務回應錯誤']} 次是服務回應錯誤，或內容和原本不同"
+    if outage["結束時仍然中斷"]:
+        return rules.FAIL, "結束時仍然中斷"
+    if not outage["每次中斷秒數"]:
+        return rules.UNDECIDED, "觀察期間沒有中斷，還沒有驗證到恢復"
+    return rules.MEASURED, "恢復後原本的取件網址可以取得相同的照片；同一個案例編號的狀態比對也通過，L13 才算通過"
 
 
 def main() -> int:
@@ -232,6 +273,8 @@ def main() -> int:
     if not all(1 <= people <= 50 for people in args.people) or not 1 <= args.rounds <= 5000 or args.timeout <= 0 or (args.watch is not None and args.watch <= 0):
         parser.error("同時人數是 1 到 50，次數是 1 到 5,000，秒數要大於 0")
     links = read_links(args.links)
+    if args.refused_expected:  # 每一個都要確認被拒絕
+        args.rounds = max(args.rounds, len(links))
     load = {"測試照片": len(links), "每段次數": args.rounds, "逾時秒數": args.timeout}
     report = acceptance.Report("bench_download", args, "通道中斷觀察" if args.watch else f"{'、'.join(map(str, args.people))} 人同時下載", load)
     steps, outage, opened, lines = [], None, 0, [f"路徑：{ROUTES[args.route]}"]
@@ -262,9 +305,8 @@ def main() -> int:
         for path in report.save(args.report, content, SCHEMA, lines, known=[link.code for link in links], formal=args.formal_storage):
             print(f"報告：{path}")
     bad = any(step[kind]["次數"][name] for step in steps for kind in ("縮圖", "原圖") for name in (ERROR, LATE))
-    if bad or opened or outage and outage["結束時仍然中斷"]:
-        return acceptance.FAILED
-    return acceptance.CANNOT_DECIDE if outage and not outage["每次中斷秒數"] else 0
+    status = _recovery(outage)[0] if outage else rules.MEASURED
+    return acceptance.FAILED if bad or opened or status == rules.FAIL else acceptance.CANNOT_DECIDE if status == rules.UNDECIDED else 0
 
 
 if __name__ == "__main__":

@@ -109,6 +109,10 @@ class Held:
         where, options = self._where(name)
         return os.stat(where, follow_symlinks=False, **options)
 
+    def read(self, name: str) -> bytes:
+        with self.open(name) as file:
+            return file.read()
+
     def put(self, name: str, content: bytes) -> None:
         """整份寫入：沒有時建立，已經有時只覆寫原本的一般檔案，不跟隨連結。"""
         try:
@@ -174,6 +178,8 @@ class Held:
             os.rename(source, target)
         else:
             os.link(source, target, src_dir_fd=self.fd, dst_dir_fd=self.fd, follow_symlinks=False)
+            if not identity(self.info(new)) == identity(self.info(old)) == same:  # 有任何一個不是它：兩個名稱都留著
+                raise NotSameError("改名途中檔案被調換")
             os.unlink(source, **options)
         if identity(self.info(new)) != same:
             raise NotSameError("改名途中檔案被調換")
@@ -209,7 +215,7 @@ class Held:
 
     def require_same_mount(self, child: "Held") -> None:
         if not WINDOWS and _mount(child.fd) != _mount(self.fd):
-            raise NotSameError("裡面有掛載點，沒有進去刪除")
+            raise NotSameError("裡面有掛載點，沒有進去")
 
     def _remove_tree(self, name: str) -> None:
         """每一層都先拿住再刪除。掛載點裡面是別處的資料，不能進去；Windows 的掛載點是重新解析點，不會走到這裡。"""

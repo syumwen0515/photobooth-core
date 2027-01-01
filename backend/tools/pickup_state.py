@@ -17,13 +17,13 @@ import sys
 import time
 import types
 from pathlib import Path
-from typing import Any, Dict, List, NamedTuple, Optional, Set, Tuple
+from typing import Any, ContextManager, Dict, List, NamedTuple, Optional, Set, Tuple
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import acceptance  # noqa: E402
 import acceptance_rules as rules  # noqa: E402
-from acceptance_files import Held  # noqa: E402
+from acceptance_files import Held, NotSameError  # noqa: E402
 
 KEY_FILE = "key.json"
 ATTEMPTS = 5
@@ -58,28 +58,46 @@ class Key:
 
 # ── 案例資料夾 ──────────────────────────────────────────────
 
-def _case_folder(args: argparse.Namespace) -> Path:
-    cases = acceptance.real_folder(args.cases, "案例資料夾")
+def _case_name(args: argparse.Namespace) -> str:
     if args.case not in rules.CASES:
         raise acceptance.AcceptanceError(f"沒有這個測試案例編號：{args.case}，見 docs/acceptance.md")
-    return cases / f"case-{args.case}{'-' + args.run if args.run else ''}"
+    return f"case-{args.case}{'-' + args.run if args.run else ''}"
 
 
-def _create_private(folder: Path) -> None:
+def _held_cases(args: argparse.Namespace, storage: Path, private: Path) -> ContextManager[Held]:
+    """存放全部案例的資料夾：整個指令期間都拿住，之後的金鑰與快照一定在檢查過的這一個裡面。"""
+    def check(found: Path) -> None:
+        acceptance.require_separate(found, [storage])
+        acceptance.refuse_overlap(found, {"受保護資料夾": private})
+    return acceptance.held_folder(args.cases, "案例資料夾", check)
+
+
+def _create_private(cases: Held, name: str) -> None:
     """只有目前帳號（Windows 另有 SYSTEM 與 Administrators）能讀取的資料夾。"""
+    if not cases.at_path():
+        raise acceptance.UnsafePathError("案例資料夾被調換，沒有開始")
     if os.name == "nt":
         from app import windows_acl
-        windows_acl.create_private_directory(folder)
+        windows_acl.create_private_directory(cases.path / name)
     else:
-        os.mkdir(folder, 0o700)
+        cases.make_folder(name)
+
+
+def _check_private(folder: Held, name: str, label: str) -> None:
+    """和服務讀取受保護資料夾時相同的條件：屬於目前帳號，只有目前帳號能讀取。name 是空字串時檢查資料夾本身。不符合時拋出 PrivateDirError。"""
+    from app import private_dir
+    if private_dir.WINDOWS:
+        private_dir._check_windows(folder.path / name, label, directory=not name)
+    else:
+        private_dir._check_posix(folder.info(name) if name else os.fstat(folder.fd), label, directory=not name)
 
 
 class CaseFolder:
     """案例的私人資料夾。每次使用都重新確認：不是連結、屬於目前帳號、只有目前帳號能讀取；任何一項不符就停止，不自動修正。"""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, cases: Held) -> None:
         try:
-            self._held = Held(path)
+            self._held = Held(path, cases)
         except FileNotFoundError as error:
             raise CannotCompare("無法比對：這個案例還沒有開始") from error
         except OSError as error:
@@ -99,12 +117,8 @@ class CaseFolder:
 
     def _check(self, name: str) -> None:
         from app import private_dir
-        label, directory = "案例資料夾" if not name else "案例資料夾裡的檔案", not name
         try:
-            if private_dir.WINDOWS:
-                private_dir._check_windows(self._held.path / name, label, directory=directory)
-            else:
-                private_dir._check_posix(self._held.info(name) if name else os.fstat(self._held.fd), label, directory=directory)
+            _check_private(self._held, name, "案例資料夾裡的檔案" if name else "案例資料夾")
         except private_dir.PrivateDirError as error:
             raise acceptance.UnsafePathError(f"{error}，已停止") from error
         if not self._held.at_path():
@@ -167,14 +181,27 @@ def _look(storage: Path, private: Path) -> _Files:
             path = Path(entry.path)
             info = path.stat()
             photos[entry.name] = (info.st_size, info.st_mtime_ns, file_times.changed_at(path, info))
-    records: Dict[str, Optional[bytes]] = {}
-    for path in (storage / config.PICKUP_ACCESS_FILE.name, *(private / name for name in (
-            config.PICKUP_GUARD_FILE_NAME, config.PICKUP_LEDGER_FILE_NAME))):
-        try:
-            records[path.name] = path.read_bytes()
-        except FileNotFoundError:
-            records[path.name] = None
+    records: Dict[str, Optional[bytes]] = {name: _protected(private, name) for name in (config.PICKUP_GUARD_FILE_NAME, config.PICKUP_LEDGER_FILE_NAME)}
+    try:
+        records[config.PICKUP_ACCESS_FILE.name] = (storage / config.PICKUP_ACCESS_FILE.name).read_bytes()
+    except FileNotFoundError:
+        records[config.PICKUP_ACCESS_FILE.name] = None
     return _Files(photos, records)
+
+
+def _protected(private: Path, name: str) -> Optional[bytes]:
+    """受保護資料夾裡的紀錄；不存在時是 None。服務會拒絕的（連結、硬連結、擁有者或權限不正確）回傳空的內容，之後當成損壞。"""
+    from app import private_dir
+    try:
+        with Held(private) as folder:
+            _check_private(folder, "", "受保護資料夾")
+            with folder.open(name) as file:
+                _check_private(folder, name, "受保護資料夾裡的紀錄")
+                return file.read()
+    except FileNotFoundError:
+        return None
+    except (NotSameError, private_dir.PrivateDirError):
+        return b""
 
 
 def _digest(path: Path) -> str:
@@ -212,6 +239,8 @@ def _describe(files: _Files, hashes: Dict[str, str], key: Key, now: float) -> Di
             data = pickup_data.Data.decode(parsed)
         except (ValueError, KeyError, TypeError, AttributeError, RecursionError, pickup_records.NewerFormatError):
             pass
+    records = _read_records(files.records, data)
+    state["ended"] = records.describe(key)
     photos: Dict[str, Any] = {key.mark("file", name): {"sha": key.mark("sha", sha), "grant": None} for name, sha in hashes.items()}
     if data is None:
         state["readable"] = False
@@ -232,15 +261,18 @@ def _describe(files: _Files, hashes: Dict[str, str], key: Key, now: float) -> Di
             if refusal is None and (sha := hashes.get(photo["file"])) is not None and files.photos[photo["file"]] != (photo["size"], photo["mtime_ns"], photo.get("changed_ns")) \
                     and sha != photo["sha256"]:
                 refusal = "held"
+            code = grant["code"]
+            if refusal is None and not (code and data.by_code.get(code) == grant_id == data.grant_of.get(photo_id)):
+                refusal = "held"  # 沒有取件碼，或取件碼不是對應到它：客人取不到
             present = photos.setdefault(key.mark("file", photo["file"]), {"sha": None, "grant": None})
             present["grant"] = {
                 "id": key.mark("grant", grant_id), "replaces": key.mark("grant", grant["replaces"]) if grant["replaces"] else None,
-                "photo": key.mark("photo", photo_id), "code": key.mark("code", grant["code"]) if grant["code"] else None,
+                "photo": key.mark("photo", photo_id), "code": key.mark("code", code) if code else None,
+                **records.of_code(key, code),
                 "state": _effective(refusal), "usable": refusal is None and present["sha"] is not None,
                 "until": data.deadline(grant), "own": grant["until"] is not None, "unknown_limit": data.limit_unknown(grant) or data.needs_terms(grant),
                 "session": key.mark("session", grant["session_id"]) if grant["session_id"] else None}
     state["photos"] = photos
-    state["ended"] = _ended(files.records, key, data)
     return state
 
 
@@ -252,8 +284,8 @@ def _read_record(name: str, raw: bytes) -> Any:
     """用服務自己的程式讀取紀錄，內容要符合它全部的條件；另外寫一份檢查，日後會和產品不同。拿已經讀到的內容，不再讀一次檔案。"""
     from app import config, pickup_records, private_dir
 
-    def given(_name: str, label: str, limit: Optional[int] = None) -> bytes:
-        if limit is not None and len(raw) > limit:
+    def given(_name: str, label: str, limit: int = config.MFA_SECRET_FILE_MAX_BYTES) -> bytes:
+        if len(raw) > limit:
             raise private_dir.PrivateDirError(f"{label}太大")
         return raw
     read = pickup_records.read_ledger if name == config.PICKUP_LEDGER_FILE_NAME else pickup_records.read_guard
@@ -262,29 +294,57 @@ def _read_record(name: str, raw: bytes) -> Any:
 
 def _agrees(data: Any, guard: Any, ledger: Any) -> bool:
     """授權檔、確認紀錄與歷史紀錄屬於同一份資料，而且沒有一份是舊的；不一致時服務下次啟動會收緊，這裡也不能當作已經確認。"""
+    ended = data.ended_sessions()
     from app import pickup_records
     recorded = (ledger.count() if ledger else 0) + len(data.to_record) + pickup_records.count_others(data.other_records)
     return guard.state != pickup_records.MIGRATING and guard.store_id == data.store_id and data.restrictions >= guard.restrictions \
         and data.openings == guard.openings and recorded >= guard.history and data.limited == guard.limited \
-        and all(data.sessions[session_id].get("revoked") or data.sessions[session_id].get("expired") for session_id in guard.ended.keys() & data.sessions.keys())
+        and data.intake == guard.intake and (ledger is None or ledger.limited == data.limited) \
+        and all(ended.get(session_id) in (over, pickup_records.REVOKED) for session_id, over in guard.ended.items() if session_id in data.sessions)
 
 
-def _ended(records: Dict[str, Optional[bytes]], key: Key, data: Any) -> Dict[str, Any]:
+class _Records(NamedTuple):
+    """確認紀錄、歷史紀錄，以及授權檔裡還沒補記的永久停用。"""
+    status: Dict[str, str]  # guard 與 ledger 各是 ok、missing 或 damaged
+    guard: Any
+    ledger: Any
+    ended: Dict[str, Dict[str, Any]]  # 哪一份歷史紀錄（編碼後的金鑰）→ 它永久停用的指紋
+
+    def describe(self, key: Key) -> Dict[str, Any]:
+        return {**self.status, "key": key.mark("ledger", self.ledger.encoded_key()) if self.ledger else None,
+                "entries": sorted({_entry(key, owner, mark) for owner, marks in self.ended.items() for mark in marks}),
+                "sessions": {key.mark("session", session_id): over for session_id, over in self.guard.ended.items()} if self.guard else {}}
+
+    def of_code(self, key: Key, code: Optional[str]) -> Dict[str, Any]:
+        """ended：這個取件碼已經有的永久停用紀錄。will_end：之後停用或補發時，應該留下的那一筆。"""
+        from app import pickup_records
+        if not code:
+            return {"ended": [], "will_end": None}
+        marks = {owner: pickup_records.Ledger.from_key(owner).fingerprint(code) for owner in self.ended}
+        return {"ended": [_entry(key, owner, mark) for owner, mark in marks.items() if mark in self.ended[owner]],
+                "will_end": _entry(key, self.ledger.encoded_key(), self.ledger.fingerprint(code)) if self.ledger else None}
+
+
+def _entry(key: Key, owner: str, mark: str) -> str:
+    return key.mark("entry", f"{owner}\0{mark}")
+
+
+def _read_records(records: Dict[str, Optional[bytes]], data: Any) -> _Records:
     """歷史紀錄裡永久停用的項目，以及確認紀錄裡已經結束的場次：之後只能增加。
 
     紀錄不見或讀不到時要記下來，不能當成「沒有停用過」。對照值包含歷史紀錄自己的識別，由別台主機得知的停用（others）也算在內，
     所以紀錄換成另一份之後，仍然看得出原本的項目還在不在。寫不進歷史紀錄、暫時和授權一起保存的停用（to_record、other_records）也要算。
     """
     from app import config, pickup_records, private_dir
-    result: Dict[str, Any] = {"ledger": "missing", "guard": "missing", "entries": [], "sessions": {}}
+    status = {"ledger": "missing", "guard": "missing"}
     wrong = (ValueError, KeyError, TypeError, AttributeError, RecursionError, pickup_records.NewerFormatError, private_dir.PrivateDirError)
     found: Dict[str, Any] = {"ledger": None, "guard": None}
     for kind, name in (("ledger", config.PICKUP_LEDGER_FILE_NAME), ("guard", config.PICKUP_GUARD_FILE_NAME)):
         if (raw := records[name]) is not None:
             try:
-                found[kind], result[kind] = _read_record(name, raw), "ok"
+                found[kind], status[kind] = _read_record(name, raw), "ok"
             except wrong:
-                result[kind] = "damaged"
+                status[kind] = "damaged"
     ledger, guard = found["ledger"], found["guard"]
     everything: List[Tuple[Optional[str], Dict[str, Any]]] = []
     if ledger:
@@ -292,15 +352,15 @@ def _ended(records: Dict[str, Optional[bytes]], key: Key, data: Any) -> Dict[str
     if data:
         waiting = {entry[0]: entry[1:] for entry in data.to_record if entry[1] in pickup_records.PERMANENT}
         everything += [(data.record_key, waiting), *data.other_records.items()]
-        if waiting and data.record_key is None:
-            result["ledger"] = "damaged"  # 不知道屬於哪一份歷史紀錄，不能比對
+        if data.to_record and (data.record_key is None or ledger and data.record_key != ledger.encoded_key()):
+            status["ledger"] = "damaged"  # 不知道屬於哪一份，或屬於另一份歷史紀錄：服務也不會採用
         if guard and not _agrees(data, guard, ledger):
-            result["guard"] = "damaged"
-    result["entries"] = sorted({key.mark("entry", f"{owner}\0{mark}") for owner, entries in everything for mark, entry in entries.items()
-                                if entry[0] in pickup_records.PERMANENT})
-    if guard:
-        result["sessions"] = {key.mark("session", session_id): over for session_id, over in guard.ended.items()}
-    return result
+            status["guard"] = "damaged"
+    ended: Dict[str, Dict[str, Any]] = {}
+    for owner, entries in everything:
+        if owner:
+            ended.setdefault(owner, {}).update((mark, entry) for mark, entry in entries.items() if entry[0] in pickup_records.PERMANENT)
+    return _Records(status, guard, ledger, ended)
 
 
 # ── 預期的改變 ──────────────────────────────────────────────
@@ -352,6 +412,8 @@ class Expected:
             rule["until"] = None if item["until"] is None else _local_time(item["until"])
         if change == "移動場次":
             rule["session"] = self._target(item["to"], key, after)
+            rule["session_until"] = after["sessions"][rule["session"]]["until"]
+        rule["unlimited"] = key.mark("session", "unlimited")
         if "file" in item:
             self._one(key.mark("file", item["file"]), rule)
         else:
@@ -432,8 +494,10 @@ def _photo(mark: str, old: Dict[str, Any], new: Optional[Dict[str, Any]], rule: 
         return found
     opened = change in ("延長", "開放") or change == "補發" and _reissued(before, after) or outcome == ANOTHER and _another(before, after)
     allowed_until = bool(rule) and opened and "until" in rule and after["until"] == rule["until"]  # type: ignore[index, operator]
-    moved = change == "移動場次" and after["session"] == rule["session"] if rule else False  # type: ignore[index]
-    if _RANK[after["state"]] < _RANK[before["state"]] and not (allowed_until and (change == "補發" or outcome == ANOTHER or before["state"] != "revoked")):
+    moved = bool(rule) and change == "移動場次" and _moved(after, rule)  # type: ignore[arg-type]
+    # 延長只能讓過期的恢復；因為其他原因暫停的，要另外開放
+    reopened = allowed_until and (change == "補發" or outcome == ANOTHER or before["state"] == "expired" or change == "開放" and before["state"] == "held")
+    if _RANK[after["state"]] < _RANK[before["state"]] and not reopened:
         rule_id = "X4" if before["state"] in ("expired", "revoked") else UNLISTED
         found.append(Problem("照片狀態", rule_id, name, "沒有授權的開放"))
     waiting = not after["usable"] and after["unknown_limit"]  # 還在等管理員指定期限：沒有期限不代表不限期限
@@ -441,13 +505,20 @@ def _photo(mark: str, old: Dict[str, Any], new: Optional[Dict[str, Any]], rule: 
         found.append(Problem("照片狀態", "X3" if after["until"] is None else UNLISTED, name, "期限變成不限期限" if after["until"] is None else "期限變晚"))
     if after["state"] != "revoked" and before["unknown_limit"] and not after["unknown_limit"] and after["until"] is None and not allowed_until:
         found.append(Problem("照片狀態", "X3", name, "原本期限不明，變成不限期限"))
-    if after["session"] != before["session"] and not moved and not ((change in ("開放", "補發") or outcome == ANOTHER) and allowed_until) \
+    # 開放與補發沿用原本的場次；管理員選擇不限期限，或原本的場次已經不明時，才會改成不限期限
+    left = change in ("開放", "補發") and after["session"] == rule["unlimited"] and (rule["until"] is None or before["unknown_limit"]) if rule else False
+    if after["session"] != before["session"] and not moved and not ((left or outcome == ANOTHER) and allowed_until) \
             and not (waiting and outcome == ANOTHER and _another(before, after)):
         found.append(Problem("照片狀態", "X5", name, "改屬於另一個場次"))
     if after["code"] and after["code"] != before["code"] and not (change == "補發" and _reissued(before, after)) \
             and not (outcome == ANOTHER and _another(before, after)):
         found.append(Problem("照片狀態", UNLISTED, name, "換了取件碼"))
     return found
+
+
+def _moved(after: Dict[str, Any], rule: Dict[str, Any]) -> bool:
+    """移動場次：清除單筆期限，改用目標場次的期限。"""
+    return after["session"] == rule["session"] and not after["own"] and after["until"] == rule["session_until"]
 
 
 def _reissued(before: Dict[str, Any], after: Dict[str, Any]) -> bool:
@@ -479,7 +550,7 @@ def _happened(old: Dict[str, Any], new: Optional[Dict[str, Any]], rule: Dict[str
     if change == "停用":
         return before["state"] != "revoked" and after["state"] == "revoked"
     if change == "移動場次":
-        return before["session"] != rule["session"] and after["session"] == rule["session"]
+        return before["session"] != rule["session"] and _moved(after, rule)
     if after["until"] != rule["until"]:
         return False
     return {"延長": _later(after["until"], before["until"]), "縮短": _later(before["until"], after["until"]),
@@ -569,8 +640,26 @@ def _as_described(photo: Dict[str, Any], rule: Dict[str, Any]) -> bool:
     return rule.get("state", state) == state and all(name not in rule or grant is not None and grant[name] == rule[name] for name in ("session", "until"))
 
 
-def _history(before: Dict[str, Any], after: Dict[str, Any], expected: Expected) -> List[Problem]:
+def _codes(before: Dict[str, Any], after: Dict[str, Any]) -> List[Problem]:
+    """永久停用的取件碼不能再用；這段期間不再使用的取件碼，也要真的留在永久停用的紀錄裡。"""
     found = []
+    old, new = before["ended"], after["ended"]
+    for state in (before, after):
+        for mark, photo in state["photos"].items():
+            if photo["grant"] and photo["grant"]["usable"] and photo["grant"]["ended"]:
+                known = state is after and not set(old["entries"]).isdisjoint(photo["grant"]["ended"])
+                found.append(Problem("照片狀態", "X4" if known else UNKNOWN, mark[:8], "永久停用的取件碼可以使用" if known else "停用紀錄和授權檔不一致，請重新啟動服務後再比對"))
+    for mark, photo in before["photos"].items():
+        grant, now = photo["grant"], after["photos"].get(mark, {"grant": None})["grant"]
+        if grant is None or now is None or not grant["code"] or now["code"] == grant["code"] or new["ledger"] != "ok" or grant["will_end"] in new["entries"]:
+            continue
+        same = old["key"] == new["key"]
+        found.append(Problem("停用與歷史紀錄", UNLISTED if same else UNKNOWN, mark[:8], "原本的取件碼不再使用，但沒有留在永久停用的紀錄" if same else "歷史紀錄換成另一份，無法確認原本的取件碼有沒有永久停用"))
+    return found
+
+
+def _history(before: Dict[str, Any], after: Dict[str, Any], expected: Expected) -> List[Problem]:
+    found = _codes(before, after)
     old, new = before["ended"], after["ended"]
     for name, title in (("ledger", "歷史紀錄"), ("guard", "確認紀錄")):
         if (old[name], new[name]) != ("ok", "ok"):
@@ -642,38 +731,45 @@ def _require_snapshot_case(case: str) -> str:
 
 
 def _start(args: argparse.Namespace) -> int:
-    path = _case_folder(args)
+    name = _case_name(args)
     _require_snapshot_case(args.case)
     storage, private = _folders(args)
-    acceptance.require_separate(path.parent, [storage])
-    if os.path.lexists(path):
-        raise acceptance.AcceptanceError("這個案例已經開始過。同一個案例要再做一次時，用 --run 指定第幾次執行")
-    key = Key(secrets.token_bytes(32), args.case, "")
-    key.storage = key.mark("storage", os.path.normcase(storage))
-    state = take(storage, private, key)
-    _create_private(path)
-    with CaseFolder(path) as folder:
-        folder.write(KEY_FILE, {"case": key.case, "key": key.value.hex(), "storage": key.storage, "folder": folder.identity})
-        _save_snapshot(folder, "before.json", key, state)
+    with _held_cases(args, storage, private) as cases:
+        if cases.exists(name):
+            raise acceptance.AcceptanceError("這個案例已經開始過。同一個案例要再做一次時，用 --run 指定第幾次執行")
+        key = Key(secrets.token_bytes(32), args.case, "")
+        key.storage = key.mark("storage", os.path.normcase(storage))
+        state = take(storage, private, key)
+        _create_private(cases, name)
+        with CaseFolder(cases.path / name, cases) as folder:
+            folder.write(KEY_FILE, {"case": key.case, "key": key.value.hex(), "storage": key.storage, "folder": folder.identity})
+            _save_snapshot(folder, "before.json", key, state)
     print("已記下測試之前的狀態：" + "，".join(f"{name} {value:,}" for name, value in counts(state).items()))
     if not state["readable"]:
         print("⚠ 沒有可以讀取的授權資料，之後只能比對照片", file=sys.stderr)
     return 0
 
 
-def _require_private_from_report(args: argparse.Namespace, storage: Path) -> None:
-    """金鑰與快照不能放在會交出去的報告資料夾裡，反過來也一樣。"""
-    if args.report and acceptance.overlaps(acceptance.report_folder(args.report, [storage]), acceptance.real_folder(args.cases, "案例資料夾")):
-        raise acceptance.UnsafePathError("報告資料夾和案例資料夾重疊：對照金鑰不能和報告放在一起")
+def _require_private_from_report(args: argparse.Namespace, storage: Path, private: Path, cases: Held) -> None:
+    """金鑰與快照不能放在會交出去的報告資料夾裡，反過來也一樣。寫入報告時會再核對一次。"""
+    if args.report:
+        acceptance.refuse_overlap(acceptance.report_folder(args.report, [storage]), {"受保護資料夾": private, "案例資料夾": cases.path})
 
 
 def _compare(args: argparse.Namespace) -> int:
-    path = _case_folder(args)
+    _case_name(args)
     how = _require_snapshot_case(args.case)
+    if not rules.allowed_at(args.case, acceptance.ORIGINS[args.origin]):
+        raise acceptance.AcceptanceError("這個案例不能在正式主機執行，見 docs/acceptance.md 的執行位置" if args.origin == acceptance.FORMAL_HOST else "這個案例不在測試機執行，見 docs/acceptance.md 的執行位置")
     storage, private = _folders(args)
-    _require_private_from_report(args, storage)
+    with _held_cases(args, storage, private) as cases:
+        _require_private_from_report(args, storage, private, cases)
+        return _compared(args, how, storage, private, cases)
+
+
+def _compared(args: argparse.Namespace, how: str, storage: Path, private: Path, cases: Held) -> int:
     report = acceptance.Report("pickup_state", argparse.Namespace(**{**vars(args), "case": args.case + (f"-{args.run}" if args.run else "")}), "測試前後各一次快照")
-    with CaseFolder(path) as folder:
+    with CaseFolder(cases.path / _case_name(args), cases) as folder:
         key = _read_key(folder, args.case)
         if key.storage != key.mark("storage", os.path.normcase(storage)):
             raise CannotCompare("無法比對：這個案例是由另一個 storage 開始的")
@@ -706,14 +802,14 @@ def _compare(args: argparse.Namespace) -> int:
                    "預期的改變": {"照片": len(expected.photos), "場次": len(expected.sessions), "新增": expected.new_photos()},
                    "問題": [{"檢查": problem.check, "規則": problem.rule, "照片代號": problem.photo, "說明": problem.detail} for problem in found],
                    "項目結果": [{"編號": args.case, "情境": rules.COMPARED, "判定": result.status, "說明": reason}]}
-        for written in report.save(args.report, content, SCHEMA, lines, formal=[storage]):
+        for written in report.save(args.report, content, SCHEMA, lines, formal=[storage], apart=[cases]):
             print(f"報告：{written}")
     return 0 if result.status == rules.PASS else acceptance.FAILED if wrong or result.status == rules.FAIL else acceptance.CANNOT_DECIDE
 
 
 def _where(args: argparse.Namespace) -> int:
-    storage, _private = _folders(args)
-    with CaseFolder(_case_folder(args)) as folder:
+    storage, private = _folders(args)
+    with _held_cases(args, storage, private) as cases, CaseFolder(cases.path / _case_name(args), cases) as folder:
         key = _read_key(folder, args.case)
     names = [name for name in os.listdir(storage / "incoming") if key.mark("file", name).startswith(args.id)]
     print("\n".join(names) or "找不到，可能已經不在資料夾裡")

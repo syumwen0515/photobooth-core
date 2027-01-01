@@ -172,6 +172,7 @@ def test_replacement_does_not_allow_the_old_code_unless_the_result_is_listed(cas
     assert found(after, result="修正版") == set()
     assert found(after, result="另一張照片")
     grant = after["photos"][mark]["grant"]
+    after["ended"]["entries"].append(grant["will_end"])
     grant["code"] = "1" * 24
     until = {"until": _when(grant["until"])}
     assert found(after, result="另一張照片", **until)  # 服務會換成新的照片識別碼；只換取件碼不是這個流程
@@ -197,7 +198,7 @@ def test_lost_permanent_records_are_a_safety_failure_even_in_another_ledger(case
     from app import pickup_records
     pickup_access.revoke(seen(A))
     ledger = pickup_records.read_ledger()
-    other = pickup_records.Ledger.new(complete=True)
+    other = pickup_records.Ledger.new(complete=True).with_limited(ledger.limited)
     before = case.look()
     pickup_records.write_ledger(other)  # 換成另一份，原本的停用不見了
     assert _rules(case.compare(before)) == {"X4", pickup_state.UNKNOWN}  # 筆數比確認紀錄少，也不能確認
@@ -291,6 +292,7 @@ def test_codes_that_move_between_old_photos_are_x2_even_when_a_change_is_listed(
 def test_reissue_has_to_follow_the_original_grant(case):
     before, after = case.look(), case.look()
     grant = after["photos"][case.key.mark("file", A)]["grant"]
+    after["ended"]["entries"].append(grant["will_end"])
     grant |= {"id": "3" * 24, "code": "4" * 24}
     path = case.shop.root / "expect.json"
     path.write_text(json.dumps({"changes": [{"change": "補發", "file": A, "until": _when(session(case.id)["until"])}]}), encoding="utf-8")
@@ -325,6 +327,115 @@ def test_unchanged_cases_need_exactly_the_same_state(case):
     assert pickup_state.differences(before, later) == []
     pickup_access.revoke(seen(OLD))
     assert pickup_state.differences(later, case.look())
+
+
+def _rewrite(change):
+    """直接改授權檔：模擬服務出錯的結果。"""
+    data = pickup_access._data.copy()
+    change(data)
+    pickup_access._write_access(data)
+
+
+def test_permanently_ended_codes_that_are_used_again_are_found(case):
+    """A 停用後，原碼給了 B；兩筆停用紀錄都還在，場次與期限也相同。"""
+    pickup_access.revoke(seen(A))
+    before = case.look()
+
+    def reuse(data):
+        grant_id = data.current(B)[1]
+        del data.by_code[data.grants[grant_id]["code"]]
+        data.grants[grant_id] = {**data.grants[grant_id], "code": case.codes[A]}
+        data.by_code[case.codes[A]] = grant_id
+    _rewrite(reuse)
+    assert "X4" in _rules(case.compare(before))
+
+
+@pytest.mark.parametrize("change", ["停用", "補發"])
+def test_codes_that_stop_working_must_be_kept_as_ended(case, change):
+    from app import pickup_records
+    before = case.look()
+    clean = pickup_records.read_ledger()
+    if change == "停用":
+        pickup_access.revoke(seen(A))
+        item = {"change": change, "file": A}
+    else:
+        pickup_codes.reissue(A, seen(A)[A], False)
+        item = {"change": change, "file": A, "until": _when(session(case.id)["until"])}
+    assert case.compare(before, item) == []
+    pickup_records.write_ledger(clean)
+    pickup_records.write_guard(pickup_records.read_guard()._replace(history=0))  # 筆數也看不出來
+    assert any("沒有留在永久停用的紀錄" in problem.detail for problem in case.compare(before, item))
+
+
+def test_waiting_records_of_another_ledger_are_undecided(case, monkeypatch):
+    from app import pickup_records
+    before = case.look()
+
+    monkeypatch.setattr(pickup_access, "_ledger", pickup_records.Ledger.new(complete=True))  # 授權檔記下的是這一份的金鑰
+    _rewrite(lambda data: setattr(data, "to_record", [("c" * 32, pickup_records.ENDED, None, None)]))
+    assert pickup_state.UNKNOWN in _rules(case.compare(before))
+
+
+@pytest.mark.parametrize("problem", ["intake", "ended", "limited", "large", "link", "mode"])
+def test_records_the_service_would_not_trust_are_undecided(case, problem):
+    from app import pickup_records
+    if problem == "ended":
+        case.clock.go(3 * HOUR)  # 場次過期
+    before = case.look()
+    path = config.MFA_SECRETS_DIR / config.PICKUP_GUARD_FILE_NAME
+    guard, ledger = pickup_records.read_guard(), pickup_records.read_ledger()
+    if problem == "intake":
+        pickup_records.write_guard(guard._replace(intake={"session_id": "unlimited", "until": None}))
+    elif problem == "ended":
+        assert guard.ended
+        pickup_records.write_guard(guard._replace(ended=dict.fromkeys(guard.ended, pickup_records.REVOKED)))
+    elif problem == "limited":
+        pickup_records.write_ledger(ledger.with_limited(False))
+    elif problem == "large":
+        path.write_bytes(path.read_bytes() + b" " * config.MFA_SECRET_FILE_MAX_BYTES)
+    elif problem == "link":
+        os.link(path, case.shop.root / "other-name")
+    elif os.name == "nt":
+        pytest.skip("Windows 的權限由 private_dir 的測試涵蓋")
+    else:
+        path.chmod(0o644)
+    assert pickup_state.UNKNOWN in _rules(case.compare(before))
+
+
+def test_an_extension_does_not_cover_photos_held_for_another_reason(case):
+    from app import pickup_data
+    _rewrite(lambda data: data.change_grant(data.current(A)[1], state=pickup_data.HELD, reason="x"))
+    before = case.look()
+    until = int(case.clock.wall) + 9 * HOUR
+    _rewrite(lambda data: data.change_grant(data.current(A)[1], state=pickup_data.ACTIVE, until=until))
+    assert pickup_state.UNLISTED in _rules(case.compare(before, {"change": "延長", "file": A, "until": _when(until)}))
+
+
+def test_a_moved_photo_has_to_follow_the_new_session(case):
+    other = open_session("下半場", hours=8)
+    before = case.look()
+    move(other, A)
+    item = {"change": "移動場次", "file": A, "to": "下半場"}
+    assert case.compare(before, item) == []
+    pickup_sessions.limit(A, seen(A)[A], session(other)["until"] + 9 * HOUR, pickup_sessions.EVERY_TIME)
+    assert pickup_state.UNLISTED in _rules(case.compare(before, item))
+
+
+def test_a_reissue_does_not_move_the_photo_to_another_session(case):
+    other = open_session("下半場", hours=8)
+    until = session(case.id)["until"]
+    before = case.look()
+    pickup_codes.reissue(A, seen(A)[A], False)
+    item = {"change": "補發", "file": A, "until": _when(until)}
+    assert case.compare(before, item) == []
+    _rewrite(lambda data: data.change_grant(data.current(A)[1], session_id=other, until=until))
+    assert "X5" in _rules(case.compare(before, item))
+
+
+def test_access_without_a_code_is_not_usable(case):
+    _rewrite(lambda data: data.change_grant(data.current(A)[1], code=None))
+    found = case.look()["photos"][case.key.mark("file", A)]["grant"]
+    assert found["state"] == "held" and not found["usable"]
 
 
 # ── 指令 ────────────────────────────────────────────────────
