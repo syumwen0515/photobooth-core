@@ -41,10 +41,20 @@ if WINDOWS:
 MIB = 1024 * 1024
 LABEL = "PBNTFSTEST"
 VHDX_NAME, STATE_NAME, MARKER_NAME = "photobooth-ntfs-test.vhdx", "ntfs-check-state.json", "photobooth-ntfs-test.json"
+BATCH_NAME = "ntfs-check-batch.json"
 DEFAULT_MIB, MIN_MIB, MAX_MIB = 1024, 64, 4096
 HOST_RESERVE = 5 * 1024 * MIB  # 宿主機磁碟在整個過程中至少保留這麼多
 
-PASS, FAIL, NOT_RUN = "通過", "失敗", "尚未執行"
+PASS, DONE, SHORT, UNSURE, FAIL, NOT_RUN = "正式驗證通過", "執行成功", "樣本不足", "無法判定", "未通過", "尚未執行"
+STATUSES = (PASS, DONE, SHORT, UNSURE, FAIL, NOT_RUN)  # DONE：結果正確而且樣本足夠，但環境不是 Windows 實測，不能當成驗收
+GOOD, BAD, UNPROVED = "good", "bad", "unproved"       # 單一條件的判斷；狀態由 conclude() 決定
+MINIMUM = {"normal": 10, "N2": 200, "N3": 20, "N4": 20, "N5": 200, "N6": 1000, "N8": 1000}  # 正式驗證每一種寫入方式的最低樣本數；操作手冊有說明
+QUICK = {"samples": 5, "kills": 5, "timings": 10}       # --quick：只確認工具可以執行，一律不足以正式驗證
+SIZES = (4096, 8192, 16384, 28672)                     # N8 核定的寫入大小
+REPLACE_SIZES = (65536, 4096)                          # N2、N5 核定的替換大小
+SPACE_ERRORS = {"ENOSPC", "Windows 錯誤 112", "Windows 錯誤 39"}
+SHARING_VIOLATION = "error 32"
+HELD_ERRORS = {"EACCES", "Windows 錯誤 32", "Windows 錯誤 33"}  # 占用與鎖定；EACCES 分不出權限問題，所以放開之後還要寫得進去
 REAL, SIMULATED = "Windows NTFS 實測（虛擬磁碟）", "模擬（不是 Windows NTFS 實測）"
 ITEMS = {"N1": "空間配置", "N2": "磁碟已滿", "N3": "檔案占用與防毒環境", "N4": "檔案權限", "N5": "陰影複製與 BitLocker",
          "N6": "程序中斷", "N8": "寫入與同步的時間"}
@@ -285,7 +295,11 @@ def rewrite(path: Path, times: int, *, reopen: bool = False, handle: Optional[Ha
 
     def write(opened: Handle) -> None:
         journal = fmt.Journal(opened, GENERATION, STORE_ID, bytes(16))
+        start = (opened.written, opened.returned, opened.synced)
         journal.note(pending_for(journal.seq + 1), journal.seq + 1, 0)
+        written, returned, synced = (now - then for now, then in zip((opened.written, opened.returned, opened.synced), start))
+        if not written or written % fmt.BLOCK or returned != written or synced != 1:
+            raise fmt.ShortError("寫入、同步或讀回沒有完整完成")  # 不算有效樣本
 
     def once() -> None:
         if shared:
@@ -327,6 +341,129 @@ def result(item: str, name: str, status: str, evidence: str, detail: str = "", *
     return {"type": "result", "item": item, "check": name, "status": status, "evidence": evidence if status != NOT_RUN else None, "detail": detail, **data}
 
 
+# ── 判定：只看收集到的證據，不碰檔案，所以每一種情況都能單獨測試 ──
+
+Finding = Tuple[str, str]  # (GOOD、BAD 或 UNPROVED, 原因)
+Samples = Dict[str, Tuple[int, int]]  # 名稱 → (有效樣本數, 最低樣本數)
+
+
+def conclude(finding: Finding, samples: Samples, evidence: str) -> Tuple[str, str]:
+    """狀態與說明。順序：未通過、無法判定、樣本不足，最後才是通過；不是 Windows 實測時最多只到執行成功。"""
+    state, detail = finding
+    if state != GOOD:
+        return (FAIL if state == BAD else UNSURE), detail
+    missing = [f"{name} {count}／{least}" for name, (count, least) in samples.items() if count < least]
+    if missing:
+        return SHORT, "樣本不足：" + "、".join(missing)
+    return (PASS if evidence == REAL else DONE), detail
+
+
+def judge_full(before: Tries, replaced: List[Tries], after: Tries, later: Tries, free: Tuple[int, int]) -> Finding:
+    """測試期間磁碟是不是真的一直是滿的，而且替換失敗的原因就是空間不足。"""
+    for name, tries in (("寫滿之前", before), ("清出空間之後", later)):
+        if tries.errors or not tries.done:
+            return UNPROVED, f"{name}，正常替換沒有全部成功，不能證明失敗是空間不足造成的"
+    if max(free) >= min(REPLACE_SIZES):
+        return UNPROVED, f"測試期間還有 {max(free)} 位元組可用，沒有達到空間不足"
+    for tries in (*replaced, after):
+        if tries.done or not tries.errors:
+            return UNPROVED, f"{tries.method}：仍有成功或沒有執行，不能證明磁碟已滿"
+        if other := set(tries.errors) - SPACE_ERRORS:
+            return UNPROVED, f"{tries.method}：失敗原因不是空間不足（{'、'.join(sorted(other))}）"
+    return GOOD, ""
+
+
+def judge_rewrites(tries: List[Tries], good: bool) -> Finding:
+    if broken := [item for item in tries if item.errors]:
+        return BAD, "；".join(f"{item.method}：失敗 {sum(item.errors.values())} 次" for item in broken)
+    return (GOOD, "") if good else (BAD, "最後讀回的內容不正確")
+
+
+def worst(*findings: Finding) -> Finding:
+    return next((item for state in (BAD, UNPROVED) for item in findings if item[0] == state), (GOOD, ""))
+
+
+def judge_holder(expected: str, held: "Held", tries: Tries, good: bool) -> Finding:
+    """占用程式的實際結果要和這一項宣稱的相同，才能拿寫入結果當證據。"""
+    if held.state != expected:
+        return UNPROVED, f"占用程式的結果是 {held.state}，不是 {expected}"
+    if expected == "opened" and not held.alive:
+        return UNPROVED, "占用程式在寫入期間就結束了"
+    return judge_rewrites([tries], good)
+
+
+def judge_refused(held: "Held", tries: Tries, released: Tries, good: bool) -> Finding:
+    """占用程式先占住：寫入應該被拒絕，而且檔案維持完整。"""
+    if not good:
+        return BAD, "寫入被拒絕之後，檔案內容不完整"
+    if held.state != "opened" or not held.alive:
+        return UNPROVED, f"占用程式沒有成功占住檔案（{held.state}）"
+    if tries.done or not tries.errors:
+        return UNPROVED, "占住期間仍有寫入成功，沒有出現要測試的情況"
+    if other := set(tries.errors) - HELD_ERRORS:
+        return UNPROVED, f"寫入失敗的原因不是占用（{'、'.join(sorted(other))}）"
+    if released.errors or not released.done:
+        return UNPROVED, "占用程式結束之後仍然寫不進去，不能證明失敗是占用造成的"
+    return GOOD, ""
+
+
+def judge_scan(exit_code: Optional[int], during: Tries, good: bool) -> Finding:
+    """during 只包含掃描程序還在執行時完成的寫入。"""
+    if during.errors or not good:
+        return judge_rewrites([during], good)
+    if exit_code is None:
+        return UNPROVED, "掃描沒有在時限內結束"
+    if exit_code:
+        return UNPROVED, f"掃描程序的結束代碼是 {exit_code}，不能證明掃描完成"
+    if not during.done:
+        return UNPROVED, "掃描期間沒有完成任何寫入"
+    return GOOD, ""
+
+
+def judge_shadow(kept: List[Optional[bool]]) -> Finding:
+    """每一段測試之後陰影複製都還在，才算在有陰影複製的情況下測試。"""
+    if not kept or None in kept:
+        return UNPROVED, "無法確認陰影複製是否還在"
+    return (GOOD, "") if all(kept) else (UNPROVED, "Windows 在測試期間已經自行刪除陰影複製")
+
+
+LOCAL_SERVICE, ORDINARY, ADMINISTRATOR, SERVICE, OTHER_ROLE = "LOCAL SERVICE", "一般 Windows 使用者", "系統管理員", "服務帳號", "其他"
+ROLES_DENIED = (LOCAL_SERVICE, ORDINARY)  # 必須讀不到受保護檔案的帳號種類，各自判定
+EVIDENCE_HOURS = 24
+
+
+def role_of(user: str, groups: List[str]) -> str:
+    """由 SID 判斷帳號種類。系統管理員群組即使目前沒有提升權限也算。"""
+    if user == "S-1-5-19":
+        return LOCAL_SERVICE
+    if "S-1-5-32-544" in groups or user == "S-1-5-18":
+        return ADMINISTRATOR
+    if user == "S-1-5-20" or user.startswith("S-1-5-80-") or "S-1-5-6" in groups:
+        return SERVICE
+    return ORDINARY if user.startswith(("S-1-5-21-", "S-1-12-1-")) else OTHER_ROLE
+
+
+def judge_denied(role: str, reports: List[Dict[str, Any]], batch: Optional[Dict[str, Any]], now: Dict[str, Any], clock: float) -> Optional[Finding]:
+    """另一個帳號的拒絕結果是不是同一批次、同一個磁碟、同一個檔案實例與同一份權限。沒有這種帳號的結果時是 None。"""
+    mine = [report for report in reports if report.get("role") == role]
+    if not mine:
+        return None
+    for report in mine:
+        if batch is None or report.get("token") != batch["token"] or report.get("batch") != batch["batch"]:
+            return UNPROVED, "結果不屬於這個測試磁碟的這一個批次"
+        if not now or now != batch["instance"]:
+            return UNPROVED, "受測檔案或權限在建立批次之後已經改變"
+        started, finished = report.get("started_at"), report.get("finished_at")
+        if not isinstance(started, (int, float)) or not isinstance(finished, (int, float)) \
+                or not batch["created_at"] <= started <= finished <= clock or clock - batch["created_at"] > EVIDENCE_HOURS * 3600:
+            return UNPROVED, "結果的時間不在這個批次的有效期間"
+        if report.get("result") == "readable":
+            return BAD, "這個帳號讀得到受保護的檔案"
+        if report.get("result") != "denied":
+            return UNPROVED, f"結果是 {report.get('result')}，不是權限拒絕"
+    return GOOD, ""
+
+
 # ── 各項目 ──
 
 class Checks:
@@ -336,8 +473,13 @@ class Checks:
         self.folder, self.evidence, self.args, self.target = folder, evidence, args, target
         self.path = folder / "emergency.bin"
 
-    def _result(self, item: str, name: str, passed: Optional[bool], detail: str = "", **data: Any) -> Dict[str, Any]:
-        return result(item, name, NOT_RUN if passed is None else PASS if passed else FAIL, self.evidence, detail, **data)
+    def _result(self, item: str, name: str, finding: Optional[Finding], detail: str = "", samples: Optional[Samples] = None, **data: Any) -> Dict[str, Any]:
+        """finding 是 None 時是尚未執行，detail 說明原因。"""
+        if finding is None:
+            return result(item, name, NOT_RUN, self.evidence, detail, **data)
+        status, reason = conclude(finding, samples or {}, self.evidence)
+        counted = {"samples": {key: {"有效": count, "最低": least} for key, (count, least) in samples.items()}} if samples else {}
+        return result(item, name, status, self.evidence, reason or detail, **counted, **data)
 
     def _fresh(self) -> None:
         self.path.unlink(missing_ok=True)
@@ -349,13 +491,14 @@ class Checks:
             return [self._result("N1", "實際配置的空間", None, "只有 Windows NTFS 有壓縮、加密與稀疏屬性可以核對")]
         flags, size = win.attributes(self.path), win.allocated(self.path)
         special = flags & (win.COMPRESSED | win.SPARSE | win.ENCRYPTED | win.REPARSE)
-        found = [self._result("N1", "實際配置的空間", size >= fmt.FILE_BYTES and not special, allocated=size, size=self.path.stat().st_size, special_attributes=special)]
+        whole = (GOOD, "") if size >= fmt.FILE_BYTES and not special else (BAD, "沒有完整配置空間，或有壓縮、稀疏、加密屬性")
+        found = [self._result("N1", "實際配置的空間", whole, allocated=size, size=self.path.stat().st_size, special_attributes=special)]
         packed = self.folder / "compressed.bin"  # 對照組：壓縮的檔案一定要看得出來
         packed.write_bytes(bytes(fmt.FILE_BYTES))
         done = subprocess.run(["compact", "/c", str(packed)], capture_output=True)
         seen = bool(win.attributes(packed) & win.COMPRESSED) and win.allocated(packed) < fmt.FILE_BYTES
-        found.append(self._result("N1", "看得出被壓縮的檔案", None if done.returncode else seen, "無法在測試磁碟建立壓縮檔案" if done.returncode else "",
-                                  allocated=win.allocated(packed)))
+        found.append(self._result("N1", "看得出被壓縮的檔案", None if done.returncode else (GOOD, "") if seen else (BAD, "看不出被壓縮的檔案"),
+                                  "無法在測試磁碟建立壓縮檔案" if done.returncode else "", allocated=win.allocated(packed)))
         packed.unlink()
         return found
 
@@ -393,98 +536,132 @@ class Checks:
         finally:
             shutil.rmtree(filler, ignore_errors=True)
 
-    def n2(self) -> List[Dict[str, Any]]:
-        if not self.target:
-            return [self._result("N2", "磁碟已滿時的寫入", None, "模擬不會寫滿任何磁碟")]
+    def _when_full(self) -> Tuple[Finding, Finding, Samples, Samples, Dict[str, Any]]:
+        """核定矩陣：寫滿前後的正常替換、兩種大小的替換、兩種就地改寫。回傳（磁碟已滿的證據, 就地改寫的結果, 各自的樣本數, 資料）。"""
         self._fresh()
-        normal, times = self.folder / "normal.json", self.args.samples
-        before = replacing(normal, 10, 65536)
+        normal, times, least = self.folder / "normal.json", self.args.samples, MINIMUM["N2"]
+        before = replacing(normal, MINIMUM["normal"], REPLACE_SIZES[0])
         with Handle(self.path) as handle, self._full() as space:
-            replaced = replacing(normal, times, 65536)
-            small = replacing(normal, times, 4096)
+            start = shutil.disk_usage(self.folder).free
+            replaced = [replacing(normal, times, size) for size in REPLACE_SIZES]
             kept = rewrite(self.path, times, handle=handle)
             opened = rewrite(self.path, times, reopen=True)
             good = intact(self.path)
-        later = replacing(normal, 10, 65536)
-        proved = before.done == later.done == 10 and not replaced.done
-        found = [self._result("N2", "磁碟真的已滿，而且替換檔案會失敗", proved, "" if proved else "替換沒有全部失敗，這次不能證明磁碟已滿的差別", space=space,
-                              tries=[before.report(), replaced.report(), small.report(), later.report()])]
-        ok = proved and good and not kept.errors and not opened.errors
-        return found + [self._result("N2", "磁碟已滿時就地改寫", ok if proved else None, readback=good, tries=[kept.report(), opened.report()])]
+            after = replacing(normal, MINIMUM["normal"], min(REPLACE_SIZES))  # 改寫之後仍然是滿的
+            end = shutil.disk_usage(self.folder).free
+        later = replacing(normal, MINIMUM["normal"], REPLACE_SIZES[0])
+        full = judge_full(before, replaced, after, later, (start, end))
+        tried = {item.method: (sum(item.errors.values()), least) for item in replaced}
+        tried |= {"寫滿之前的正常替換": (before.done, MINIMUM["normal"]), "清出空間之後的正常替換": (later.done, MINIMUM["normal"])}
+        done = {item.method: (item.done, least) for item in (kept, opened)}
+        return full, judge_rewrites([kept, opened], good), tried, done, {
+            "space": space | {"開始時可用": start, "結束時可用": end}, "readback": good,
+            "tries": [item.report() for item in (before, *replaced, kept, opened, after, later)]}
+
+    def n2(self) -> List[Dict[str, Any]]:
+        names = ("磁碟真的已滿，而且替換檔案會失敗", "磁碟已滿時就地改寫")
+        if not self.target:
+            return [self._result("N2", name, None, "模擬不會寫滿任何磁碟") for name in names]
+        full, rewritten, tried, done, data = self._when_full()
+        return [self._result("N2", names[0], full, samples=tried, **data),
+                self._result("N2", names[1], worst(rewritten, full), samples=tried | done)]
 
     def n3(self) -> List[Dict[str, Any]]:
+        names = ("其他程式已經開啟檔案時就地改寫", "應急紀錄開啟時，Windows 拒絕會阻擋寫入的開啟方式", "其他程式先占住檔案，寫入被拒絕時內容完整", "防毒掃描")
         if not self.target:
-            return [self._result("N3", name, None, "只有 Windows 有檔案共用模式") for name in ("其他程式占用檔案", "防毒掃描")]
-        rows, kept_good, never_mixed = [], True, True
-        for name, share in (("讀取、寫入、刪除都共用", 7), ("讀取與寫入共用", 3), ("只共用讀取", 1), ("完全不共用", 0)):
+            return [self._result("N3", name, None, "只有 Windows 有檔案共用模式") for name in names]
+        rows: List[Dict[str, Any]] = []
+        found: Dict[str, List[Finding]] = {name: [] for name in names}
+        counts: Dict[str, List[int]] = {name: [] for name in names}
+
+        def add(name: str, mode: str, order: str, held: Held, tries: List[Tries], finding: Finding, count: int) -> None:
+            found[name].append(finding)
+            counts[name].append(count)
+            rows.extend({"占用方式": mode, "順序": order, "占用程式": held.state, "寫入結束時仍在占用": held.alive, **item.report()} for item in tries)
+
+        times = MINIMUM["N3"]
+        for mode, share in (("讀取、寫入、刪除都共用", 7), ("讀取與寫入共用", 3), ("只共用讀取", 1), ("完全不共用", 0)):
             self._fresh()
             with Handle(self.path) as handle, holding(self.path, share) as held:
-                tries = rewrite(self.path, 20, handle=handle)
-            kept_good &= not tries.errors and intact(self.path)
-            rows.append({"占用方式": name, "順序": "應急紀錄先開啟", "占用程式": held, **tries.report()})
+                tries = rewrite(self.path, times, handle=handle)
+                held.check()
+            expect = "opened" if share & 2 else SHARING_VIOLATION
+            add(names[0] if share & 2 else names[1], mode, "應急紀錄先開啟", held, [tries], judge_holder(expect, held, tries, intact(self.path)), tries.done)
             with holding(self.path, share) as held:
-                opened = rewrite(self.path, 20, reopen=True)
+                opened = rewrite(self.path, times, reopen=True)
                 replaced = replacing(self.folder / "unused.json", 0, fmt.FILE_BYTES)
                 replaced.attempt(lambda: replace_file(self.path, self.path.read_bytes()))
-            never_mixed &= intact(self.path)
-            rows += [{"占用方式": name, "順序": "占用程式先開啟", "占用程式": held, **tries.report()} for tries in (opened, replaced)]
+                held.check()
+            good = intact(self.path)
+            if share & 2:
+                add(names[0], mode, "占用程式先開啟", held, [opened, replaced], judge_holder("opened", held, opened, good), opened.done)
+            else:
+                add(names[2], mode, "占用程式先開啟", held, [opened, replaced], judge_refused(held, opened, rewrite(self.path, 2, reopen=True), good), sum(opened.errors.values()))
         self._fresh()
         with Handle(self.path) as handle, holding(self.path, 7, lock=True) as held:
-            locked = rewrite(self.path, 20, handle=handle)
-        never_mixed &= intact(self.path)
-        rows.append({"占用方式": "鎖住檔案內容", "順序": "應急紀錄先開啟", "占用程式": held, **locked.report()})
-        return [self._result("N3", "先開啟應急紀錄，其他程式再開啟", kept_good, tries=rows),
-                self._result("N3", "寫入被拒絕時沒有混合內容", never_mixed, "占用程式先開啟或鎖住內容時，失敗的次數在上一項"), self._scan()]
+            locked = rewrite(self.path, times, handle=handle)
+            held.check()
+        good = intact(self.path)
+        add(names[2], "鎖住檔案內容", "應急紀錄先開啟", held, [locked], judge_refused(held, locked, rewrite(self.path, 2, reopen=True), good), sum(locked.errors.values()))
+        results = [self._result("N3", name, worst(*found[name]), samples={"每種占用方式": (min(counts[name]), times)}) for name in names[:3]]
+        results[0]["tries"] = rows
+        return [*results, self._scan()]
 
     def _scan(self) -> Dict[str, Any]:
         status, program = win.defender(), win.scanner()
         if not status.get("real_time") or program is None:
             return self._result("N3", "防毒掃描", None, "這個環境沒有開啟 Defender 即時保護；工具不會改變防毒設定", defender=status)
         self._fresh()
-        with Handle(self.path) as handle, subprocess.Popen([str(program), "-Scan", "-ScanType", "3", "-File", str(self.path), "-DisableRemediation"],
-                                                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as scan:
-            total, rounds = Tries("就地改寫（掃描期間）"), 0
-            while rounds < 5 or scan.poll() is None and rounds < 500:
-                part = rewrite(self.path, 20, handle=handle)
-                total.done, rounds = total.done + part.done, rounds + 1
-                total.errors += part.errors
-        return self._result("N3", "防毒掃描", not total.errors and intact(self.path), defender=status, scan_exit=scan.returncode, tries=[total.report()])
+        try:
+            scan = subprocess.Popen([str(program), "-Scan", "-ScanType", "3", "-File", str(self.path), "-DisableRemediation"],
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError as exc:
+            return self._result("N3", "防毒掃描", None, f"掃描程序沒有啟動（{code_of(exc)}）", defender=status)
+        try:
+            with Handle(self.path) as handle:
+                during = writes_while(scan, lambda: rewrite(self.path, 1, handle=handle))
+            try:
+                code: Optional[int] = scan.wait(timeout=SCAN_SECONDS)
+            except subprocess.TimeoutExpired:
+                code = None
+        finally:
+            if scan.poll() is None:
+                scan.kill()  # 只會是上面啟動的掃描指令；防毒服務不受影響
+                scan.wait()
+        return self._result("N3", "防毒掃描", judge_scan(code, during, intact(self.path)), samples={"掃描期間的寫入": (during.done, MINIMUM["N3"])},
+                            defender=status, scan_exit=code, tries=[during.report()])
 
     def n4(self) -> List[Dict[str, Any]]:
-        names = ("目前帳號與資料夾權限", "其他一般帳號不能讀取")
+        names = {role: f"{role} 不能讀取" for role in ROLES_DENIED}
+        own, service = "系統管理員（目前帳號）可以使用，資料夾權限正確", "實際受限服務帳號"
         if not self.target:
-            return [self._result("N4", name, None, "只有 Windows 有這些權限") for name in names]
-        sys.path.insert(0, str(BACKEND))
-        from app import windows_acl  # 和產品相同的權限與檢查；只使用，不修改
-        private = self.target.root / "private"
-        if not private.exists():
-            windows_acl.create_private_directory(private)
-        path = private / "emergency.bin"
-        path.unlink(missing_ok=True)
-        create(path)
-        tries = rewrite(path, 20)
-        problems = [windows_acl.problem(private, directory=True), windows_acl.problem(path, directory=False)]
-        found = [self._result("N4", names[0], not any(problems) and not tries.errors and intact(path), "；".join(filter(None, problems)), tries=[tries.report()])]
-        denied = self.args.denied_report
-        if denied is None:
-            return found + [self._result("N4", names[1], None, "要用另一個一般帳號執行 denied，再以 --denied-report 帶入，見操作手冊")]
-        data = json.loads(denied.read_text(encoding="utf-8-sig"))
-        if data.get("token") != self.target.state["token"]:
-            return found + [self._result("N4", names[1], None, "另一個帳號的結果不是這一個測試磁碟的")]
-        return found + [self._result("N4", names[1], data["result"] == "denied" and not data["same_account_rights"], account_kind=data["kind"], outcome=data["result"])]
+            return [self._result("N4", name, None, "只有 Windows 有這些權限") for name in (own, *names.values(), service)]
+        batch = Batch(self.target)
+        reports = [json.loads(path.read_text(encoding="utf-8-sig")) for path in self.args.denied_report]
+        if not reports:
+            batch.create()  # 帶入其他帳號的結果時，絕不重新建立受測檔案
+        found = []
+        if batch.record is None:
+            found.append(self._result("N4", own, (UNPROVED, "沒有這個測試磁碟的權限批次；請先不帶 --denied-report 執行一次 N4")))
+        else:
+            tries = rewrite(batch.path, MINIMUM["N4"])
+            problems = batch.problems()
+            finding = (BAD, "；".join(problems)) if problems else judge_rewrites([tries], intact(batch.path))
+            if not win.is_admin():
+                finding = worst(finding, (UNPROVED, "目前帳號不是系統管理員"))
+            found.append(self._result("N4", own, finding, samples={"就地改寫": (tries.done, MINIMUM["N4"])}, tries=[tries.report()]))
+        now = batch.instance()
+        for role, name in names.items():
+            finding = judge_denied(role, reports, batch.record, now, time.time())
+            count = sum(report.get("role") == role for report in reports)
+            found.append(self._result("N4", name, finding, "沒有這種帳號的結果，見操作手冊" if finding is None else "", batch=(batch.record or {}).get("batch"), reports=count))
+        found.append(self._result("N4", service, None, "服務帳號要能使用自己的資料夾，只能在 Windows 正式服務環境驗證"))
+        return found
 
     def n5(self) -> List[Dict[str, Any]]:
         if not self.target:
             return [self._result("N5", name, None, "只有 Windows 有這項功能") for name in ("陰影複製", "BitLocker")]
         return [self._shadow(), self._bitlocker()]
-
-    def _rewrite_when_full(self) -> Tuple[bool, List[Tries], Dict[str, int]]:
-        self._fresh()
-        with Handle(self.path) as handle, self._full() as space:
-            replaced = replacing(self.folder / "normal.json", 10, 65536)
-            tries = [replaced, rewrite(self.path, self.args.samples, handle=handle), rewrite(self.path, self.args.samples, reopen=True)]
-            good = intact(self.path)
-        return good and not replaced.done and not tries[1].errors and not tries[2].errors, tries, space
 
     def _shadow(self) -> Dict[str, Any]:
         assert self.target
@@ -493,24 +670,37 @@ class Checks:
             shadow = win.create_shadow(self.target.letter)
         except (OSError, subprocess.TimeoutExpired) as exc:
             return self._result("N5", "陰影複製", None, f"無法在測試磁碟建立陰影複製（{type(exc).__name__}）")
+        kept: List[Optional[bool]] = []
+
+        def look() -> None:
+            try:
+                kept.append(win.shadow_exists(shadow))
+            except (OSError, ValueError, subprocess.TimeoutExpired):
+                kept.append(None)
+
         try:
+            look()
             with Handle(self.path) as handle:
                 first = rewrite(self.path, self.args.samples, handle=handle)
-            ok, tries, space = self._rewrite_when_full()
-            kept = win.shadow_exists(shadow)
+            look()
+            full, rewritten, tried, done, data = self._when_full()
+            look()
         finally:
             with contextlib.suppress(OSError, subprocess.TimeoutExpired):
                 win.delete_shadow(shadow)
-        return self._result("N5", "陰影複製", ok and not first.errors, "" if kept else "磁碟寫滿之後，Windows 已經自行刪除陰影複製",
-                            shadow_kept=kept, space=space, tries=[item.report() for item in (first, *tries)])
+        samples = tried | done | {"還有空間時就地改寫": (first.done, MINIMUM["N5"])}
+        return self._result("N5", "陰影複製", worst(rewritten, judge_rewrites([first], True), full, judge_shadow(kept)), samples=samples,
+                            shadow_kept={"建立之後": kept[0], "改寫之後": kept[1], "寫滿並改寫之後": kept[2]}, **data)
 
     def _bitlocker(self) -> Dict[str, Any]:
         assert self.target
         status = win.bitlocker(self.target.letter)
         if status != "On":
             return self._result("N5", "BitLocker", None, "測試磁碟沒有啟用 BitLocker；工具不會自己啟用，見操作手冊", bitlocker=status)
-        ok, tries, space = self._rewrite_when_full()
-        return self._result("N5", "BitLocker", ok, bitlocker=status, space=space, tries=[item.report() for item in tries])
+        full, rewritten, tried, done, data = self._when_full()
+        still = win.bitlocker(self.target.letter)
+        on: Finding = (GOOD, "") if still == "On" else (UNPROVED, "測試結束時 BitLocker 已經不是啟用狀態")
+        return self._result("N5", "BitLocker", worst(rewritten, full, on), samples=tried | done, bitlocker=still, **data)
 
     def n6(self) -> List[Dict[str, Any]]:
         self._fresh()
@@ -534,13 +724,14 @@ class Checks:
                 self._fresh()
                 acknowledged = 2
         bad = seen["遺失已經確認的寫入"] + seen["採用了不正確的內容"]
-        return [self._result("N6", "寫入中結束程序", not bad, samples=self.args.kills, outcomes=dict(seen))]
+        finding = (BAD, f"{bad} 次遺失已經確認的寫入，或採用了不正確的內容") if bad else (GOOD, "")
+        return [self._result("N6", "寫入中結束程序", finding, samples={"有效中斷": (sum(seen.values()), MINIMUM["N6"])}, outcomes=dict(seen))]
 
     def n8(self) -> List[Dict[str, Any]]:
         self._fresh()
         rows, normal = [], self.folder / "normal.bin"
         with Handle(self.path) as handle:
-            for size in (4096, 8192, 16384, 28672):
+            for size in SIZES:
                 took: Dict[str, List[float]] = {"就地改寫加同步": [], "讀回核對": [], "建立新檔案再替換": []}
                 for number in range(self.args.timings):
                     data, at = os.urandom(size), fmt.AREA_OFFSETS[number % 2]
@@ -552,12 +743,12 @@ class Checks:
                         raise OSError("讀回的內容和寫入的不同")
                     took["讀回核對"].append(time.perf_counter() - synced)
                     took["就地改寫加同步"].append(synced - started)
-                    if number < self.args.timings // 5:
-                        started = time.perf_counter()
-                        replace_file(normal, data)
-                        took["建立新檔案再替換"].append(time.perf_counter() - started)
+                    started = time.perf_counter()
+                    replace_file(normal, data)
+                    took["建立新檔案再替換"].append(time.perf_counter() - started)
                 rows += [{"方式": name, "位元組": size, **percentiles(values)} for name, values in took.items()]
-        return [self._result("N8", "寫入與同步的時間", True, "只記錄，沒有設定門檻；通過只代表每一次寫入與讀回都成功", timings_ms=rows)]
+        samples = {f"{row['方式']}（{row['位元組']} 位元組）": (row["樣本數"], MINIMUM["N8"]) for row in rows}
+        return [self._result("N8", "寫入與同步的時間", (GOOD, ""), "只記錄時間，沒有設定門檻；通過只代表每一次寫入與讀回都成功", samples, timings_ms=rows)]
 
 
 def percentiles(seconds: List[float]) -> Dict[str, Any]:
@@ -572,15 +763,39 @@ def child(*arguments: str) -> "subprocess.Popen[str]":
     return subprocess.Popen([sys.executable, str(HERE / "ntfs_check.py"), *arguments], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="ascii")
 
 
+class Held:
+    """占用程式有沒有開啟成功，以及寫入結束時是不是還占著。"""
+
+    def __init__(self, state: str, process: Any = None) -> None:
+        self.state, self.process, self.alive = state, process, False
+
+    def check(self) -> None:
+        self.alive = self.state == "opened" and self.process.poll() is None
+
+
 @contextlib.contextmanager
 def holding(path: Path, share: int, lock: bool = False):
-    """另一個程式以指定方式開啟檔案；回傳它有沒有開啟成功。"""
+    """另一個程式以指定方式開啟檔案，直到離開這個區塊。"""
     process = child("_hold", str(path), str(share), *(["--lock"] if lock else []))
     try:
-        yield process.stdout.readline().strip()
+        yield Held(process.stdout.readline().strip(), process)
     finally:
         process.kill()  # 只會是上面建立的子程序
         process.communicate()
+
+
+SCAN_SECONDS = 120
+
+
+def writes_while(process: Any, write: Callable[[], Tries]) -> Tries:
+    """process 執行期間的寫入。寫完時它已經結束的那一次不算。"""
+    total, stop = Tries("就地改寫（掃描期間）"), time.monotonic() + SCAN_SECONDS
+    while process.poll() is None and time.monotonic() < stop:
+        part = write()
+        if process.poll() is None or part.errors:
+            total.done, total.errors = total.done + part.done, total.errors + part.errors
+            total.written, total.returned, total.synced = total.written + part.written, total.returned + part.returned, total.synced + part.synced
+    return total
 
 
 def _hold(path: str, share: int, lock: bool) -> None:
@@ -619,6 +834,8 @@ def kill_writer(path: Path, delay: float) -> int:
             raise OSError("子程序沒有開始寫入")
         first = lines.get(timeout=30)
         time.sleep(delay)
+        if process.poll() is not None:
+            raise OSError("子程序自己結束了，不是被中斷")
     except queue.Empty:
         raise OSError("子程序沒有回應") from None
     finally:
@@ -636,19 +853,57 @@ def iter_queue(lines: "queue.Queue[str]"):
         yield lines.get()
 
 
-def denied(path: Path, output: Path, kind: str) -> int:
-    """由另一個一般帳號執行：確認讀不到受保護的檔案。"""
-    marker = json.loads((Path(path.anchor) / MARKER_NAME).read_text(encoding="utf-8"))
-    try:
-        path.read_bytes()
-        outcome = "readable"
-    except PermissionError:
-        outcome = "denied"
-    except OSError as exc:
-        outcome = code_of(exc)
-    data = {"token": marker["token"], "kind": kind, "result": outcome, "same_account_rights": bool(WINDOWS and win.is_admin())}
-    output.write_text(json.dumps(data), encoding="utf-8")
-    return 0 if outcome == "denied" else 1
+class Batch:
+    """N4 的受測檔案實例。其他帳號的結果只對建立時的那一個檔案與那一份權限有效。"""
+
+    def __init__(self, target: Target) -> None:
+        sys.path.insert(0, str(BACKEND))
+        from app import windows_acl  # 和產品相同的權限與檢查；只使用，不修改
+        self.acl, self.target = windows_acl, target
+        self.folder = target.root / "private"
+        self.path = self.folder / "emergency.bin"
+        self.file = target.work / BATCH_NAME  # 放在只有系統管理員使用的工作資料夾，不在測試磁碟
+        self.record: Optional[Dict[str, Any]] = None
+        with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+            record = json.loads(self.file.read_text(encoding="utf-8"))
+            if record["token"] == target.state["token"] and {"batch", "created_at", "instance"} <= record.keys():
+                self.record = record
+
+    def instance(self) -> Dict[str, Any]:
+        """檔案編號與建立時間認得出重新建立，權限的雜湊認得出改過設定。序號只留在工作資料夾。"""
+        try:
+            info = os.stat(self.path)
+            rights = win.rights(self.folder) + win.rights(self.path)
+        except (OSError, subprocess.SubprocessError):
+            return {}
+        return {"serial": self.target.volume["serial"], "file": info.st_ino, "born": getattr(info, "st_birthtime_ns", None),
+                "rights": hashlib.sha256(rights).hexdigest()}
+
+    def problems(self) -> List[str]:
+        return list(filter(None, (self.acl.problem(self.folder, directory=True), self.acl.problem(self.path, directory=False))))
+
+    def create(self) -> None:
+        if not self.folder.exists():
+            self.acl.create_private_directory(self.folder)
+        self.path.unlink(missing_ok=True)
+        create(self.path)
+        self.record = {"token": self.target.state["token"], "batch": secrets.token_hex(8), "created_at": time.time(), "instance": self.instance()}
+        self.file.write_text(json.dumps(self.record), encoding="utf-8")
+        (self.target.root / BATCH_NAME).write_text(json.dumps({"batch": self.record["batch"]}), encoding="utf-8")
+
+
+def denied(path: Path, output: Path) -> int:
+    """由另一個帳號執行：確認讀不到受保護的檔案。帳號種類由 Windows 判斷，不由執行的人填寫。"""
+    if not WINDOWS:
+        raise Refused("只能在 Windows 執行")
+    started = time.time()
+    root = Path(path.anchor)
+    marker = json.loads((root / MARKER_NAME).read_text(encoding="utf-8"))  # 讀得到標記：磁碟本身可以使用，拒絕的是受保護的檔案
+    batch = json.loads((root / BATCH_NAME).read_text(encoding="utf-8"))
+    data = {"token": marker["token"], "batch": batch["batch"], "role": role_of(*win.account()), "result": win.read_outcome(str(path)),
+            "started_at": started, "finished_at": time.time()}
+    output.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    return 0 if data["result"] == "denied" else 1
 
 
 # ── 準備與清理 ──
@@ -701,6 +956,7 @@ def cleanup(work: Path) -> None:
                     raise
                 time.sleep(1)
     (work / "diskpart.txt").unlink(missing_ok=True)
+    (work / BATCH_NAME).unlink(missing_ok=True)
     (work / STATE_NAME).unlink()
     with contextlib.suppress(OSError):
         work.rmdir()  # 還有其他檔案時留著
@@ -732,15 +988,22 @@ class Report:
         kinds = dict.fromkeys(EVIDENCE, NOT_RUN)
         kinds["格式原型測試"] = "另外執行，見 format_checks.py"
         if real:
-            kinds["Windows NTFS 實測"] = "部分執行" if counts[NOT_RUN] else "已執行"
+            kinds["Windows NTFS 實測"] = "已執行" if summary_complete(results) else "部分執行"
         elif environment["evidence"] == SIMULATED and environment["system"] == "Linux":
             kinds["Linux 模擬"] = "部分執行"
-        summary = {"environment": environment, "counts": {name: counts[name] for name in (PASS, FAIL, NOT_RUN)}, "stopped": stopped,
-                   "evidence": kinds, "results": results, "not_verified": ASSUMPTIONS}
+        summary = {"environment": environment, "counts": {name: counts[name] for name in STATUSES}, "stopped": stopped,
+                   "qualified": not stopped and {line["item"] for line in results} >= ITEMS.keys()
+                   and all(line["status"] == PASS for line in results if line["item"] in ITEMS),  # 只看這個工具的項目；N7 另外驗證
+                   "minimum_samples": MINIMUM, "evidence": kinds, "results": results, "not_verified": ASSUMPTIONS}
         self.raw.close()
         (self.folder / "ntfs-check.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
-        print(f"通過 {counts[PASS]}、失敗 {counts[FAIL]}、尚未執行 {counts[NOT_RUN]}")
-        return 2 if stopped else 1 if counts[FAIL] else 0
+        print("、".join(f"{name} {counts[name]}" for name in STATUSES))
+        print("這個工具的完整驗收資格：" + ("符合" if summary["qualified"] else "不符合"))
+        return 2 if stopped else 1 if counts[FAIL] else 3 if counts[SHORT] or counts[UNSURE] else 0
+
+
+def summary_complete(results: List[Dict[str, Any]]) -> bool:
+    return all(line["status"] == PASS for line in results if line["item"] in ITEMS)
 
 
 def environment_of(evidence: str, target: Optional[Target], note: str) -> Dict[str, Any]:
@@ -776,7 +1039,15 @@ def run_items(checks: Checks, items: List[str], report: Report) -> Optional[str]
     return None
 
 
+def fill_counts(args: argparse.Namespace) -> None:
+    formal = {"samples": max(MINIMUM["N2"], MINIMUM["N5"]), "kills": MINIMUM["N6"], "timings": MINIMUM["N8"]}
+    for name, count in (QUICK if args.quick else formal).items():
+        if getattr(args, name) is None:
+            setattr(args, name, count)
+
+
 def run(args: argparse.Namespace, evidence: str, target: Optional[Target], folder: Path) -> int:
+    fill_counts(args)
     items = args.only or list(ITEMS)
     environment = environment_of(evidence, target, args.host_kind)
     report = Report(args.report)
@@ -832,15 +1103,15 @@ def build_parser() -> argparse.ArgumentParser:
     for command in (commands.choices["run"], simulate):
         command.add_argument("--report", type=Path, required=True, help="結果的資料夾；已經有結果時拒絕")
         command.add_argument("--only", type=_items, help="例如 N1,N2")
-        command.add_argument("--samples", type=_count, default=200, help="N2 與 N5 每一種寫入的次數")
-        command.add_argument("--kills", type=_count, default=1000, help="N6 在寫入開始之後結束子程序的次數")
-        command.add_argument("--timings", type=_count, default=1000, help="N8 每一種大小的次數")
+        command.add_argument("--quick", action="store_true", help="用很少的樣本確認工具可以執行；結果是樣本不足，不能當成驗收")
+        command.add_argument("--samples", type=_count, help=f"N2 與 N5 每一種寫入的次數（正式驗證至少 {MINIMUM['N2']}）")
+        command.add_argument("--kills", type=_count, help=f"N6 中斷的次數（正式驗證至少 {MINIMUM['N6']}）")
+        command.add_argument("--timings", type=_count, help=f"N8 每一種大小與方式的次數（正式驗證至少 {MINIMUM['N8']}）")
         command.add_argument("--host-kind", default="未說明", help="環境種類，例如 Hyper-V 虛擬機；不要填電腦名稱")
-        command.add_argument("--denied-report", type=Path, help="另一個帳號執行 denied 的結果")
+        command.add_argument("--denied-report", type=Path, action="append", default=[], help="另一個帳號執行 denied 的結果；可以重複使用")
     other = commands.add_parser("denied", help="由另一個一般帳號執行，確認讀不到受保護的檔案")
     other.add_argument("--path", type=Path, required=True)
     other.add_argument("--json", type=Path, required=True)
-    other.add_argument("--account-kind", default="未說明", help="例如 LOCAL SERVICE；不要填真實帳號名稱")
     hold = commands.add_parser("_hold")
     hold.add_argument("path")
     hold.add_argument("share", type=int)
@@ -861,7 +1132,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         elif args.command == "_write":
             _write(args.path)
         elif args.command == "denied":
-            return denied(args.path, args.json, args.account_kind)
+            return denied(args.path, args.json)
         elif args.command == "simulate":
             with tempfile.TemporaryDirectory(prefix="ntfs-check-") as folder:
                 return run(args, SIMULATED, None, Path(folder))

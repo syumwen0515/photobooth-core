@@ -7,7 +7,7 @@ import shutil
 import subprocess
 from ctypes import wintypes
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 GENERIC_READ, OPEN_EXISTING = 0x80000000, 3
 COMPRESSED, SPARSE, ENCRYPTED, REPARSE = 0x800, 0x200, 0x4000, 0x400
@@ -154,3 +154,28 @@ def shadow_exists(shadow: str) -> bool:
 
 def delete_shadow(shadow: str) -> None:
     powershell(f"Get-CimInstance Win32_ShadowCopy | Where-Object {{ $_.ID -eq '{shadow}' }} | Remove-CimInstance")
+
+
+def account() -> Tuple[str, List[str]]:
+    """目前帳號與群組的 SID，只用來判斷種類；不寫進報告。"""
+    def sids(what: str) -> List[str]:
+        done = subprocess.run(["whoami", what, "/fo", "csv", "/nh"], capture_output=True, timeout=60)
+        if done.returncode:
+            raise OSError("無法查詢目前帳號的種類")
+        return [part for part in done.stdout.decode("mbcs", "replace").replace('"', ",").split(",") if part.startswith("S-1-")]
+
+    return sids("/user")[0], sids("/groups")
+
+
+def rights(path: Path) -> bytes:
+    """完整的權限清單，包含每個帳號可以做什麼。只用來比對有沒有改變，不寫進報告。"""
+    return subprocess.run(["icacls", str(path)], capture_output=True, timeout=60, check=True).stdout
+
+
+def read_outcome(path: str) -> str:
+    """denied 只代表權限拒絕；檔案占用、不存在等其他錯誤會分開回報。"""
+    try:
+        _kernel32.CloseHandle(wintypes.HANDLE(open_shared(path, 7)))
+        return "readable"
+    except OSError as exc:
+        return "denied" if exc.winerror == 5 else f"Windows 錯誤 {exc.winerror}"
