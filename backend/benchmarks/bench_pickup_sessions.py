@@ -24,7 +24,7 @@ from typing import Any, Awaitable, Callable, Dict, Iterator, List, Tuple
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # 嵌入版 Python 不會自己加入這個資料夾
 import bench_pickup  # noqa: E402
-from bench_pickup import BACKEND, BLOCK, SafetyFailure, acceptance, code_of, collect, machine, photo_name, run_kept, summary, timed  # noqa: E402
+from bench_pickup import BACKEND, BLOCK, SafetyFailure, acceptance, code_of, collect, machine, photo_name, require_space, run_kept, summary, timed  # noqa: E402
 
 HOUR = 3600
 SINGLE_P95_MS, SESSION_P95_MS = 150, 500  # 使用者核定的正式主機門檻（20,000 張）
@@ -141,10 +141,7 @@ def measure(args: argparse.Namespace, results: Dict[str, List[float]]) -> Dict[s
     logging.disable(logging.ERROR)
     from app import config
 
-    root = Path(os.environ["PB_TEST_STORAGE_DIR"]).parent.resolve()
-    for path in (config.STORAGE_DIR, config.INCOMING_DIR, config.PHOTO_CODES_FILE, config.PICKUP_ACCESS_FILE, config.MFA_SECRETS_DIR):
-        if not path.resolve().is_relative_to(root):
-            raise SystemExit(f"資料夾沒有隔離，停止量測：{path}")
+    root = bench_pickup.isolated_root(args, config)
     config.create_storage_dirs()
     from app import main
     from app import intake_gate, line_bot, master_key, photo_library, pickup_access, pickup_clock, pickup_codes, pickup_data, pickup_records, pickup_sessions
@@ -153,6 +150,7 @@ def measure(args: argparse.Namespace, results: Dict[str, List[float]]) -> Dict[s
     count = args.session_photos or total  # 目前場次的張數；其他是以前累積的，維持不限期限
     names = [photo_name(1_700_000_000_000, index) for index in range(total)]
     for name in names:
+        require_space()
         (config.INCOMING_DIR / name).write_bytes(b"x")
     config.PHOTO_CODES_FILE.write_text(json.dumps({name: code_of(index) for index, name in enumerate(names)}), encoding="utf-8")
 
@@ -222,6 +220,7 @@ def measure(args: argparse.Namespace, results: Dict[str, List[float]]) -> Dict[s
     results["新照片發布"] = []
     new = [photo_name(1_800_000_000_000, index) for index in range(args.rounds)]
     for name in new:
+        require_space(len(content))
         (config.INCOMING_DIR / name).write_bytes(content)
         arrived = pickup_access.arrival()
 
@@ -235,6 +234,7 @@ def measure(args: argparse.Namespace, results: Dict[str, List[float]]) -> Dict[s
     create("其他場次")
     other = [photo_name(1_850_000_000_000, index) for index in range(30)]
     for name in other:
+        require_space(len(content))
         (config.INCOMING_DIR / name).write_bytes(content)
         pickup_codes.issue_code(name)
     codes = [pickup_codes.code_by_file[name] for name in other]
@@ -308,8 +308,7 @@ def measure(args: argparse.Namespace, results: Dict[str, List[float]]) -> Dict[s
     for warm in (False, True) * args.heavy:
         if warm:
             pickup_records.write_ledger(pickup_access._ledger)
-        if bench_pickup.watch and bench_pickup.watch.low:
-            raise bench_pickup.Stopped
+        require_space()
         current[0] = spent[warm]
         results["整場停用" if warm else "整場停用（啟動後第一次）"].append(spent[warm].run(revoke))
         for path in folders:
@@ -389,6 +388,7 @@ async def _mixed(args: argparse.Namespace, app: Any, lock: TimedLock, content: b
 
         def arrive(_index: int) -> str:
             name = f"IMG_{next(numbers):06d}.jpg"
+            require_space(len(content))
             (use["folder"] / name).write_bytes(content)
             return name
 
@@ -474,6 +474,8 @@ def main() -> int:
     bench_pickup.add_common_options(parser)
     acceptance.add_report_options(parser, "P")
     args = parser.parse_args()
+    if min(args.photos) < 2:
+        parser.error("目前場次至少要有 2 張照片，才能分開量測單筆與整場操作")
     if min(*args.photos, args.rounds, args.sessions, args.heavy, args.lookups, args.seconds) < 1 or args.history < 0 or args.photo_mb <= 0:
         parser.error("張數、次數與大小必須大於 0")
     if args.child:
@@ -483,8 +485,7 @@ def main() -> int:
         return bench_pickup.child(args, measure)
     if not args.temp or not args.temp.is_dir():
         parser.error(f"必須用 --temp 指定已經存在的空資料夾：{args.temp or '沒有指定'}")
-    if args.json and args.json.exists():
-        parser.error(f"檔案已存在，不覆寫：{args.json}")
+    bench_pickup.check_json(parser, args)
     if args.scale or args.profile:
         return _accept(parser, args)
     if args.report:
@@ -496,14 +497,18 @@ def main() -> int:
     report: Dict[str, Any] = {"環境": machine(args), "結果": []}
     for name, value in report["環境"].items():
         print(f"{name}：{value}")
-    failed = False
+    failed = stopped = False
     for count in args.photos:
         result = run_kept(args, count, __file__, OPTIONS)
         report["結果"].append(result)
         if "毫秒" not in result:
-            failed = True
+            stopped |= "停止" in result
+            failed |= "停止" not in result
             print(f"\n{count:,} 張：沒有完成，以下是停止之前的樣本（單位：毫秒）")
             _print("單獨執行", _summaries(result["原始樣本"]))
+            if stopped:
+                print("⚠ 剩餘空間低於安全保留，不再量測其他張數", file=sys.stderr)
+                break
             continue
         result["門檻"] = verdict(result)
         print(f"\n一個場次 {count:,} 張，{result['歷史取件碼']:,} 筆歷史取件碼，授權檔 {result['授權檔 MB']} MB（單位：毫秒）")
@@ -516,8 +521,8 @@ def main() -> int:
             print(f"  {'符合' if passed else '超過'}：{name}")
     print("\n門檻的結果只代表執行量測的這台主機。" + ("" if failed else "暫存資料已刪除。"))
     if args.json:
-        args.json.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
-    return acceptance.FAILED if failed else 0
+        acceptance.save_raw(args.json, report, args.formal_storage)
+    return acceptance.FAILED if failed else acceptance.NO_SPACE if stopped else 0
 
 
 def _budget(args: argparse.Namespace, scale: Any, alone: bool) -> acceptance.Budget:
@@ -540,6 +545,8 @@ def _accept(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
         case = load_plan.scenario(data, args.profile) if args.profile else None
     except (OSError, ValueError) as error:
         parser.error(str(error))
+    if scale.session < 2:
+        parser.error("目前場次至少要有 2 張照片，才能分開量測單筆與整場操作")
     budget = load_run.budget(scale, case, args.photo_mb, args.load_seconds) if case else _budget(args, scale, True)
     bench_pickup.check_space(args, [budget])
     if args.dry_run:
@@ -563,7 +570,7 @@ def _accept(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
     for name, counts in measured.counts.items():
         print(f"  {name}：" + "，".join(f"{key} {value:,}" for key, value in counts.items()))
     if args.json:
-        args.json.write_text(json.dumps({"環境": machine(args), "結果": [result]}, ensure_ascii=False, indent=2), encoding="utf-8")
+        acceptance.save_raw(args.json, {"環境": machine(args), "結果": [result]}, args.formal_storage)
     codes = [code for code in bench_report.rules.PERFORMANCE if code != "P13"]
     if report:
         return bench_report.save(report, args, [measured], codes)

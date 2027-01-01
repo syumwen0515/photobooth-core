@@ -114,6 +114,7 @@ class Step:
         self.links, self.people, self.timeout, self.refused = links, people, timeout, refused
         self.turns = iter(range(rounds))
         self.found: Dict[str, List[Download]] = {"縮圖": [], "原圖": []}
+        self.opened = 0  # 應該拒絕卻可以下載的次數
         self._lock = threading.Lock()
 
     def _next(self) -> Optional[int]:
@@ -143,7 +144,9 @@ class Step:
     def _rows(self, downloads: List[Download]) -> Dict[str, Any]:
         good = [done for done in downloads if done.result == OK]
         counts = {name: sum(done.result == name for done in downloads) for name in (OK, REFUSED, ERROR, LATE)}
-        if not self.refused:  # 沒有預期拒絕時，拒絕就是錯誤
+        if self.refused:  # 應該被拒絕的取件碼還能下載：不是成功，是違反安全性
+            self.opened += counts[OK]
+        else:  # 沒有預期拒絕時，拒絕就是錯誤
             counts[ERROR], counts[REFUSED] = counts[ERROR] + counts[REFUSED], 0
         errors = {error: sum(done.error == error for done in downloads) for error in {done.error for done in downloads if done.error}}
         return {"次數": counts, "錯誤種類": errors, "每人 MB/秒": [round(done.size / MB / (done.total / 1000), 3) for done in good],
@@ -178,13 +181,16 @@ SCHEMA = {
     "路徑": acceptance.OneOf(*ROUTES.values()),
     "下載": [{"同時人數": acceptance.number, "秒": acceptance.number, "合計 MB/秒": acceptance.number, "縮圖": _KIND, "原圖": _KIND}],
     "中斷觀察": {"觀察秒數": acceptance.number, "嘗試": acceptance.number, "失敗": acceptance.number, "每次中斷秒數": [acceptance.number], "結束時仍然中斷": acceptance.number},
+    "違反的安全性": [acceptance.OneOf(*rules.SAFETY)],
     "項目結果": [{"編號": acceptance.OneOf("L11", "L12", "L13"), "情境": acceptance.Text(60), "判定": acceptance.OneOf(*rules.RULES["statuses"]), "說明": acceptance.Text(200)}],
 }
 
 
-def results(route: str, steps: List[Dict[str, Any]], outage: Optional[Dict[str, Any]]) -> List[Dict[str, str]]:
+def results(route: str, steps: List[Dict[str, Any]], outage: Optional[Dict[str, Any]], opened: int = 0, refused: bool = False) -> List[Dict[str, str]]:
     """只有外部路徑列入 L11 到 L13：本機量得再快，也不能代表客人的下載體驗。"""
-    if route == "local":
+    if opened:  # 安全性失敗不論在哪裡量到都要列出
+        return [{"編號": "L11", "情境": ROUTES[route], "判定": rules.FAIL, "說明": f"違反 X4 {rules.SAFETY['X4']}：應該拒絕的取件碼可以下載 {opened} 次"}]
+    if route == "local" or refused and not outage:
         return []
     rows = []
     if steps:
@@ -212,24 +218,28 @@ def main() -> int:
     parser.add_argument("--timeout", type=float, default=60, help="一次下載最多等幾秒")
     parser.add_argument("--refused-expected", action="store_true", help="這些取件碼應該被拒絕（已停用或過期）")
     parser.add_argument("--watch", type=float, metavar="秒", help="改為觀察通道中斷多久")
-    acceptance.add_report_options(parser, "L11")
+    acceptance.add_report_options(parser, "L11", origins=list(acceptance.ORIGINS))
     acceptance.add_safety_options(parser)
     args = parser.parse_args()
     if args.route != "local" and not args.approved_test_tunnel:
         parser.error("外部路徑只能使用核准的測試通道與測試照片；確認後加上 --approved-test-tunnel")
+    if (args.origin == acceptance.EXTERNAL) == (args.route == "local") and args.origin in (acceptance.EXTERNAL, acceptance.FORMAL_HOST):
+        parser.error("外部路徑要在另一個網路的裝置執行，用 --origin external-client；在正式主機執行只能量現場網路（--route local）")
     if not all(1 <= people <= 50 for people in args.people) or not 1 <= args.rounds <= 5000 or args.timeout <= 0 or (args.watch is not None and args.watch <= 0):
         parser.error("同時人數是 1 到 50，次數是 1 到 5,000，秒數要大於 0")
     links = read_links(args.links)
     load = {"測試照片": len(links), "每段次數": args.rounds, "逾時秒數": args.timeout}
     report = acceptance.Report("bench_download", args, "通道中斷觀察" if args.watch else f"{'、'.join(map(str, args.people))} 人同時下載", load)
-    steps, outage, lines = [], None, [f"路徑：{ROUTES[args.route]}"]
+    steps, outage, opened, lines = [], None, 0, [f"路徑：{ROUTES[args.route]}"]
     if args.watch:
         outage = watch(links[0], args.watch, args.timeout)
         lines += [f"觀察 {outage['觀察秒數']} 秒，嘗試 {outage['嘗試']} 次，失敗 {outage['失敗']} 次", f"中斷 {len(outage['每次中斷秒數'])} 次：{outage['每次中斷秒數']} 秒"]
     else:
         from bench_pickup import summary
         for people in args.people:
-            step = Step(links, people, args.rounds, args.timeout, args.refused_expected).run()
+            group = Step(links, people, args.rounds, args.timeout, args.refused_expected)
+            step = group.run()
+            opened += group.opened
             steps.append(step)
             lines.append(f"{people} 人同時下載：合計 {step['合計 MB/秒']} MB/秒")
             for kind in ("縮圖", "原圖"):
@@ -238,15 +248,17 @@ def main() -> int:
                 lines += [f"  {kind}{name}：" + "，".join(f"{key} {value:,}" for key, value in summary(rows[name]).items())
                           for name in ("連線毫秒", "首位元組毫秒", "完整下載毫秒") if rows[name]]
             print("\n".join(lines[-9:]))
-    found = results(args.route, steps, outage)
+    found = results(args.route, steps, outage, opened, args.refused_expected)
+    if opened:
+        lines.append(f"✗ 違反 X4：應該拒絕的取件碼可以下載 {opened} 次")
     lines += [f"{row['編號']} {row['判定']}：{row['說明']}" for row in found] or ["現場網路的結果只用來對照，不代表客人的外部下載體驗"]
     print("\n".join(lines[-max(1, len(found)):]))
     if args.report:
-        content = {"路徑": ROUTES[args.route], "下載": steps, "項目結果": found, **({"中斷觀察": outage} if outage else {})}
+        content = {"路徑": ROUTES[args.route], "下載": steps, "違反的安全性": ["X4"] if opened else [], "項目結果": found, **({"中斷觀察": outage} if outage else {})}
         for path in report.save(args.report, content, SCHEMA, lines, known=[link.code for link in links], formal=args.formal_storage):
             print(f"報告：{path}")
     bad = any(step[kind]["次數"][name] for step in steps for kind in ("縮圖", "原圖") for name in (ERROR, LATE))
-    return acceptance.FAILED if bad or outage and outage["結束時仍然中斷"] else 0
+    return acceptance.FAILED if bad or opened or outage and outage["結束時仍然中斷"] else 0
 
 
 if __name__ == "__main__":

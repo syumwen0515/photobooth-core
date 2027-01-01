@@ -55,6 +55,9 @@ def read(path: Optional[Path] = None) -> Dict[str, Any]:
             raise ValueError("逾時、取樣間隔或歷史筆數不正確")
         for pair in data["scales"]:
             parse_scale(":".join(map(str, pair)), data["history"])
+        if not data["start_photos"] or not all(type(count) is int and 2 <= count <= 100_000 for count in data["start_photos"]) \
+                or type(data["photo_mb"]) not in (int, float) or not 0 < data["photo_mb"] <= 50:
+            raise ValueError("重新啟動的照片張數或照片大小不正確")
         planned_runs(data)
     except (KeyError, TypeError, AttributeError) as error:
         raise ValueError(f"負載設定檔缺少欄位或格式不正確（{error}）") from error
@@ -87,6 +90,16 @@ def photos_in(load: Dict[str, Any], seconds: float) -> int:
     return int(seconds / load["photo_seconds"]) + 1 + (int(seconds / load["burst_seconds"]) + 1) * int(load["burst_photos"])
 
 
+def start_scale(count: int, history: int) -> Scale:
+    """重新啟動（P13）只看照片總數：全部照片當成同一個場次。工具的報告與驗收清單用同一個名稱。"""
+    return Scale(count, count, history)
+
+
+def operations_of(case: Scenario) -> List[str]:
+    """這種負載一定要有結果的每一種操作；少了任何一種都是尚未執行。"""
+    return ["取件縮圖", "取件原圖", "LINE 查詢", "照片發布", "單筆延長", "等待授權的鎖", *case.load["operations"], *(["停用或過期中的取件"] if case.load["revoked_pickups"] else [])]
+
+
 def scenario_name(scale: Scale, name: str) -> str:
     return f"{scale.title()}；{name}"
 
@@ -96,11 +109,9 @@ def required_scenarios(data: Optional[Dict[str, Any]] = None) -> Dict[str, List[
     from acceptance_rules import PERFORMANCE
     data = data or read()
     alone = [scenario_name(parse_scale(f"{total}:{session}", data["history"]), ALONE) for total, session in data["scales"]]
-
-    def measured(metrics: List[str], case: Scenario) -> bool:
-        return any(metric not in OPERATIONS or metric in case.load["operations"] for metric in metrics)
-    return {code: (alone if rule["alone"] else []) + [
-        scenario_name(scale, case.name) for scale, case in planned_runs(data) if case.kind == "A" and rule["load"] and measured(rule["load"], case)]
+    starts = [scenario_name(start_scale(count, data["history"]), ALONE) for count in data["start_photos"]]
+    return {code: (starts if code == "P13" else alone if rule["alone"] else []) + [
+        scenario_name(scale, case.name) for scale, case in planned_runs(data) if case.kind == "A" and set(rule["load"]) & set(operations_of(case))]
         for code, rule in PERFORMANCE.items()}
 
 

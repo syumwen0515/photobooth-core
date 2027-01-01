@@ -21,7 +21,6 @@ import re
 import secrets
 import shutil
 import socket
-import stat
 import sys
 import tempfile
 import threading
@@ -36,6 +35,9 @@ for _folder in (str(BACKEND / "benchmarks"), str(TOOLS), str(BACKEND)):  # 嵌�
     if _folder not in sys.path:
         sys.path.insert(0, _folder)
 
+import acceptance_files  # noqa: E402  要先加入上面的資料夾
+from acceptance_files import Held  # noqa: E402
+
 GB = 1024 ** 3
 MARK = ".photobooth-acceptance.json"
 WORK_PREFIX = "photobooth-"
@@ -46,11 +48,12 @@ PRODUCT_FILES = ("accounts.json", "photo_codes.json", "pickup_access.json", "sys
                  "pickup-guard.json", "pickup-ledger.json", "mfa-master-key.json")
 # 結束代碼：0 完成而且沒有問題；2 參數錯誤（argparse）
 FAILED, UNSAFE, CANNOT_DECIDE, NO_SPACE = 1, 3, 4, 5
-SIMULATED, TEST_MACHINE, FORMAL_HOST = "simulated", "test-machine", "formal-host"
+SIMULATED, TEST_MACHINE, FORMAL_HOST, EXTERNAL = "simulated", "test-machine", "formal-host", "external-client"
 ORIGINS = {
     SIMULATED: "模擬資料，不是正式主機的驗收結果",
     TEST_MACHINE: "隔離的測試機，不是正式主機的驗收結果",
     FORMAL_HOST: "在正式主機執行，照片是合成的；只代表這台主機",
+    EXTERNAL: "在外部網路的另一台裝置執行，經由核准的測試通道量測正式主機的測試照片",
 }
 
 
@@ -97,15 +100,14 @@ def drop_credentials() -> None:
 
 def is_redirect(path: Path) -> bool:
     """符號連結、Windows 的目錄連接點、掛載點，以及雲端同步的替代檔。讀不到時拋出 OSError。"""
-    info = os.lstat(path)
-    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & 0x400)
+    return acceptance_files.redirects(os.lstat(path))
 
 
 def _identity(path: Path) -> Tuple[int, int]:
-    info = os.stat(path)
-    if not info.st_ino:
-        raise UnsafePathError("這個磁碟沒有檔案識別資料，無法確認資料夾是不是同一個")
-    return info.st_dev, info.st_ino
+    try:
+        return acceptance_files.identity(os.stat(path))
+    except acceptance_files.NotSameError as error:
+        raise UnsafePathError("這個磁碟沒有檔案識別資料，無法確認資料夾是不是同一個") from error
 
 
 def real_folder(path: Union[str, Path], what: str) -> Path:
@@ -164,8 +166,12 @@ def require_separate(target: Path, formal: Iterable[Union[str, Path]] = (), *, p
         others |= {"指定的正式 storage": folder, "正式的受保護資料夾": folder.parent / ".photobooth-secrets"}
         _refuse_overlap(target, others)
     _refuse_overlap(target, others)
+    _refuse_service_folder(target)
+
+
+def _refuse_service_folder(target: Path) -> None:
     for part in (target, *target.parents):
-        if any((part / name).exists() for name in PRODUCT_FILES):
+        if any(os.path.lexists(part / name) for name in PRODUCT_FILES):
             raise UnsafePathError("測試資料夾在服務的資料夾裡面")
 
 
@@ -185,54 +191,68 @@ def write_mark(folder: Path, kind: str, tool: str) -> None:
 
 def read_mark(folder: Path, kind: str) -> Optional[Dict[str, Any]]:
     """有效的標記；沒有、看不懂，或由別的資料夾複製過來時是 None。"""
-    path = folder / MARK
     try:
-        if is_redirect(path) or is_redirect(folder):
-            return None
-        mark = json.loads(path.read_bytes())
-        if mark["format"] == 1 and mark["kind"] == kind and mark["identity"] == list(_identity(folder)):
+        with Held(folder) as held:
+            return _mark_in(held, kind)
+    except OSError:
+        return None
+
+
+def _mark_in(held: Held, kind: str) -> Optional[Dict[str, Any]]:
+    try:
+        with held.open(MARK) as file:
+            mark = json.loads(file.read(10_000))
+        if mark["format"] == 1 and mark["kind"] == kind and mark["identity"] == list(held.identity):
             return mark
     except (OSError, ValueError, KeyError, TypeError):
         pass
     return None
 
 
-def remove_work(folder: Path) -> List[str]:
+def require_own_work(folder: Path, tool: str, *, fresh: bool) -> Path:
+    """量測程序自己再確認一次：這是 tool 建立的工作資料夾，而且不在任何服務的資料夾裡。fresh：還沒有放過任何內容。"""
+    folder = real_folder(folder, "測試工作資料夾")
+    mark = read_mark(folder, "work")
+    if not folder.name.startswith(WORK_PREFIX) or mark is None or mark["tool"] != tool or read_mark(folder.parent, "base") is None:
+        raise UnsafePathError("這不是驗收工具建立的工作資料夾，沒有開始量測")
+    _refuse_overlap(folder, {"程式資料夾": BACKEND})
+    _refuse_service_folder(folder)
+    if fresh and os.listdir(folder) != [MARK]:
+        raise UnsafePathError("工作資料夾已經使用過，沒有開始量測")
+    return folder
+
+
+def remove_work(folder: Path, formal: Iterable[Union[str, Path]] = ()) -> List[str]:
     """刪除一個測試工作資料夾；不是這些工具建立的就拋出 UnsafePathError。回傳沒有刪掉的錯誤種類。
 
-    shutil.rmtree 遇到裡面的連結與目錄連接點時只移除連結本身，不會進去刪除指向的內容。
+    先拿住資料夾再確認，之後只刪除拿住的那一個：確認之後資料夾或上層被調換，也不會刪到別的內容。
     """
     folder = real_folder(folder, "測試工作資料夾")
-    if not folder.name.startswith(WORK_PREFIX) or read_mark(folder, "work") is None or read_mark(folder.parent, "base") is None:
-        raise UnsafePathError("這不是驗收工具建立的工作資料夾，沒有刪除")
-    require_separate(folder)
-    errors: List[str] = []
-    mark = folder / MARK
-    for entry in list(os.scandir(folder)):  # 標記最後才刪：清理途中中斷時，下次仍然認得出來
-        if entry.name == MARK:
-            continue
-        path = Path(entry.path)
-        try:
-            if entry.is_dir(follow_symlinks=False) and not is_redirect(path):
-                shutil.rmtree(path)
-            elif os.name == "nt" and os.path.isjunction(path):
-                os.rmdir(path)
-            else:
-                path.unlink()
-        except OSError as error:
-            errors.append(type(error).__name__)
-    if not errors:
-        mark.unlink()
-        folder.rmdir()
-    return errors
+    try:
+        with Held(folder.parent) as base:
+            with Held(folder, base) as work:
+                if not folder.name.startswith(WORK_PREFIX) or _mark_in(work, "work") is None or _mark_in(base, "base") is None:
+                    raise UnsafePathError("這不是驗收工具建立的工作資料夾，沒有刪除")
+                require_separate(folder, formal)
+                if real_folder(folder, "測試工作資料夾") != folder or not (base.at_path() and work.at_path()):
+                    raise UnsafePathError("測試工作資料夾在檢查途中被調換，沒有刪除")
+                errors = work.empty(keep=MARK)  # 標記最後才刪：清理途中中斷時，下次仍然認得出來
+                if errors:
+                    return errors
+                work.unlink(MARK)
+            base.remove_child(folder.name, work.identity)
+    except OSError as error:
+        raise UnsafePathError(f"無法確認測試工作資料夾，已停止清理（{type(error).__name__}）") from error
+    return []
 
 
 class Workspace:
     """--temp 底下自己建立的子資料夾。正常結束時刪除；失敗或中斷時保留，由 clean 指令或人工處理。"""
 
     def __init__(self, base: Union[str, Path], tool: str, formal: Iterable[Union[str, Path]] = ()) -> None:
+        self.formal = list(formal)
         self.base = real_folder(base, "測試資料夾")
-        require_separate(self.base, formal)
+        require_separate(self.base, self.formal)
         if read_mark(self.base, "base") is None:
             if any(os.scandir(self.base)):
                 raise UnsafePathError("測試資料夾不是空的，也沒有測試標記。請另外建立一個空的資料夾")
@@ -246,7 +266,7 @@ class Workspace:
                   "  確認不再需要後，執行 tools/acceptance.py clean --temp <測試資料夾> 刪除", file=sys.stderr)
             return
         try:
-            errors = remove_work(self.folder)
+            errors = remove_work(self.folder, self.formal)
         except UnsafePathError as error:
             errors = [str(error)]
         if errors:
@@ -308,6 +328,18 @@ class DiskWatch:
         except OSError:
             self.low = True  # 讀不到容量時當成不足
         return self.low
+
+    def room(self, size: int) -> bool:
+        """再寫入 size 位元組之後仍然高於保留量；否則 low 變成 True。"""
+        try:
+            self.low = self.low or shutil.disk_usage(self.folder).free - size < self.reserve
+        except OSError:
+            self.low = True
+        return not self.low
+
+    def need(self, size: int) -> None:
+        if not self.room(size):
+            raise LowSpaceError("剩餘空間低於安全保留，已經停止寫入")
 
     def _run(self) -> None:
         while not self.check() and not self._done.wait(self.interval):
@@ -420,9 +452,16 @@ def admit(value: Any, schema: Any, where: str = "報告") -> None:
         raise ReportError(f"{where}含有不允許的內容，沒有產生報告")
 
 
+def is_case(value: Any) -> bool:
+    """登記過的編號（E0 是全部環境項目，P 是全部效能項目），可以再加上第幾次執行（英文字母與數字）。不接受其他文字：編號也會成為報告的檔名。"""
+    import acceptance_rules as rules
+    code, separator, again = value.partition("-") if isinstance(value, str) else ("", "", "")
+    return (code in rules.CASES or code in rules.PERFORMANCE or code in ("E0", "P")) and (not separator or re.fullmatch(r"[A-Za-z0-9]{1,20}", again) is not None)
+
+
 HEADER = {
     "資料來源": OneOf(*ORIGINS.values()), "工具": Matches(r"[a-z_]+"), "工具版本": Matches(r"[\d.]+"), "Commit SHA": Matches(r"[0-9a-f]{40}|無法確認"),
-    "Commit 來源": OneOf("程式資料夾的 Git 紀錄", "由操作者提供", "無法確認"), "程式內容雜湊": Matches(r"[0-9a-f]{64}"), "測試案例編號": Matches(r"[A-Z]{1,2}\d{0,3}(?:-[\w.-]{1,40})?"),
+    "Commit 來源": OneOf("程式資料夾的 Git 紀錄", "由操作者提供", "無法確認"), "程式內容雜湊": Matches(r"[0-9a-f]{64}"), "負載設定雜湊": Matches(r"[0-9a-f]{64}"), "測試案例編號": is_case,
     "開始時間": Matches(r"[\d: +-]+"), "執行秒數": number, "作業系統": Text(), "Python": Matches(r"[\w.+]+"), "測試規模": Text(), "負載參數": Each(Text(40), lambda value: number(value) or Text()(value)),
 }
 
@@ -456,6 +495,14 @@ def code_digest(root: Path = BACKEND) -> str:
     return digest.hexdigest()
 
 
+def settings_digest(path: Optional[Path] = None) -> str:
+    """負載設定檔的內容；省略時是 benchmarks/load_profiles.json。"""
+    try:
+        return hashlib.sha256((path or BACKEND / "benchmarks" / "load_profiles.json").read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+    except OSError as error:
+        raise AcceptanceError(f"讀不到負載設定檔（{type(error).__name__}）") from error
+
+
 class Report:
     """一份驗收報告：標頭固定，內容的欄位由各工具的 schema 決定。"""
 
@@ -466,6 +513,7 @@ class Report:
         self.header: Dict[str, Any] = {
             "資料來源": ORIGINS[args.origin], "工具": tool, "工具版本": VERSION, "Commit SHA": commit or "無法確認",
             "Commit 來源": "程式資料夾的 Git 紀錄" if found else "由操作者提供" if commit else "無法確認", "程式內容雜湊": code_digest(),
+            "負載設定雜湊": settings_digest(getattr(args, "profiles", None)),
             "測試案例編號": args.case, "開始時間": time.strftime("%Y-%m-%d %H:%M:%S %z"), "作業系統": f"{platform.system()} {platform.release()}（{platform.version()[:60]}）" if os.name == "nt" else f"{platform.system()} {platform.release()}",
             "Python": platform.python_version(), "測試規模": scale, "負載參數": load or {},
         }
@@ -475,6 +523,8 @@ class Report:
         """寫成 JSON 與文字兩份，都不覆寫既有檔案。先檢查內容，不符合時一份都不寫。不上傳到任何地方。"""
         self.header["執行秒數"] = round(time.monotonic() - self._started, 1)
         full = {"標頭": self.header, **content}
+        if not is_case(self.header["測試案例編號"]):
+            raise ReportError("測試案例編號沒有登記，沒有產生報告")
         admit(full, {"標頭": HEADER, **schema})
         head = [f"{name}：{value}" for name, value in self.header.items() if name != "負載參數"]
         text = "\n".join([f"【{self.header['資料來源']}】", *head, "", *lines, "", f"【{self.header['資料來源']}】"]) + "\n"
@@ -493,6 +543,37 @@ class Report:
         return written
 
 
+_ANY_TEXT = Text()
+
+
+def _admit_any(value: Any) -> bool:
+    if isinstance(value, dict):
+        return all(_ANY_TEXT(name) and _admit_any(item) for name, item in value.items())
+    if isinstance(value, list):
+        return all(map(_admit_any, value))
+    return number(value) or _ANY_TEXT(value)
+
+
+def raw_target(path: Path, formal: Iterable[Union[str, Path]] = ()) -> Path:
+    """--json 的檔案：資料夾的限制和報告相同，不覆寫任何既有的檔案或連結。"""
+    if path.suffix.lower() != ".json":
+        raise UnsafePathError("完整結果的檔名必須是 .json")
+    target = report_folder(path.parent, formal) / path.name
+    if os.path.lexists(target):
+        raise AcceptanceError("完整結果的檔案已存在，不覆寫")
+    return target
+
+
+def save_raw(path: Path, content: Dict[str, Any], formal: Iterable[Union[str, Path]] = ()) -> Path:
+    """量測的完整結果：只能是數字與一般文字，內容的檢查和報告相同。"""
+    if not _admit_any(content) or _identity_in(body := json.dumps(content, ensure_ascii=False, indent=2), ()):
+        raise ReportError("完整結果含有不允許的內容，沒有寫入")
+    target = raw_target(path, formal)
+    with open(target, "x", encoding="utf-8") as file:
+        file.write(body)
+    return target
+
+
 def report_folder(folder: Union[str, Path], formal: Iterable[Union[str, Path]] = ()) -> Path:
     """報告放在操作者指定、和服務資料分開的既有資料夾。"""
     target = real_folder(folder, "報告資料夾")
@@ -500,10 +581,10 @@ def report_folder(folder: Union[str, Path], formal: Iterable[Union[str, Path]] =
     return target
 
 
-def add_report_options(parser: argparse.ArgumentParser, case: str, *, required: bool = False) -> None:
-    parser.add_argument("--report", type=Path, required=required, help="報告存放在哪個既有的資料夾（不能在服務的資料夾裡）")
-    parser.add_argument("--case", default=case, help="測試案例編號，見 docs/acceptance.md")
-    parser.add_argument("--origin", choices=list(ORIGINS), default=SIMULATED, help="在哪裡執行；沒有指定時報告標示為模擬")
+def add_report_options(parser: argparse.ArgumentParser, case: str, *, origins: Sequence[str] = (SIMULATED, TEST_MACHINE, FORMAL_HOST)) -> None:
+    parser.add_argument("--report", type=Path, help="報告存放在哪個既有的資料夾（不能在服務的資料夾裡）")
+    parser.add_argument("--case", type=_case, default=case, required=not case, help="測試案例編號，見 docs/acceptance.md")
+    parser.add_argument("--origin", choices=list(origins), default=SIMULATED, help="在哪裡執行；沒有指定時報告標示為模擬")
     parser.add_argument("--commit", type=_sha, help="程式資料夾沒有 Git 紀錄時，由操作者提供完整的 Commit SHA")
 
 
@@ -514,6 +595,12 @@ def add_safety_options(parser: argparse.ArgumentParser) -> None:
 def _sha(text: str) -> str:
     if not re.fullmatch(r"[0-9a-f]{40}", text):
         raise argparse.ArgumentTypeError("必須是 40 位的 Commit SHA")
+    return text
+
+
+def _case(text: str) -> str:
+    if text and not is_case(text):  # 不印出內容：可能是誤貼的檔名或取件碼
+        raise argparse.ArgumentTypeError("沒有這個測試案例編號，見 docs/acceptance.md")
     return text
 
 
@@ -534,7 +621,7 @@ def run(main: Callable[[], int]) -> int:
     sys.dont_write_bytecode = True  # 唯讀檢查不能在程式資料夾留下 __pycache__
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
-            stream.reconfigure(errors="replace")
+            stream.reconfigure(encoding="utf-8", errors="replace")
     drop_credentials()
     try:
         return main()
@@ -549,14 +636,37 @@ def run(main: Callable[[], int]) -> int:
 # ── 測試安裝 ────────────────────────────────────────────────
 
 def mark_test_install(storage: Path, formal: Sequence[Path]) -> Path:
-    """把還沒有照片的 storage 標記為測試安裝。標記之後才能用 make_test_photos.py 放入照片。"""
+    """把還沒有使用過的 storage 標記為測試安裝。標記之後才能用 make_test_photos.py 放入照片。
+
+    只憑指令的參數分不出兩個路徑有沒有寫反，所以另外看內容：要標記的必須完全沒有使用過（沒有任何檔案、使用權紀錄或受保護資料夾），
+    指定的正式 storage 必須真的是服務的資料夾（有服務的檔案，或就是這份程式自己使用的）。任何一項無法確認就停止。
+    """
     target = test_storage(storage, formal, marked=False)
-    incoming = target / "incoming"
-    if incoming.is_dir() and any(os.scandir(incoming)):
-        raise UnsafePathError("這個 storage 已經有照片，不能標記為測試安裝")
-    if read_mark(target, "install") is None:
-        write_mark(target, "install", "acceptance")
+    if read_mark(target, "install") is not None:
+        return target
+    own = product_folders()["storage"]
+    for path in formal:
+        folder = real_folder(path, "指定的正式 storage")
+        if not any((folder / name).is_file() for name in PRODUCT_FILES) and not (own.exists() and _identity(own) == _identity(folder)):
+            raise UnsafePathError("指定的正式 storage 沒有服務的檔案，無法確認它是正式的。請確認路徑有沒有寫反")
+    if _used(target):
+        raise UnsafePathError("這個 storage 已經使用過（有檔案、使用權紀錄或受保護資料夾），不能標記為測試安裝。請在第一次啟動之前標記")
+    write_mark(target, "install", "acceptance")
     return target
+
+
+def _used(storage: Path) -> bool:
+    from app import config, storage_lock
+    if os.path.lexists(storage_lock.lock_file(storage)) or os.path.lexists(storage.parent / config.MFA_SECRETS_DIR.name) \
+            or os.path.lexists(storage.parent / ".photobooth-secrets"):
+        return True
+
+    def failed(error: OSError) -> None:
+        raise UnsafePathError(f"無法確認 storage 有沒有使用過（{type(error).__name__}）") from error
+    for folder, folders, files in os.walk(storage, onerror=failed):
+        if files or any(is_redirect(Path(folder) / name) for name in folders):
+            return True
+    return False
 
 
 def test_storage(storage: Path, formal: Sequence[Path], *, marked: bool = True) -> Path:

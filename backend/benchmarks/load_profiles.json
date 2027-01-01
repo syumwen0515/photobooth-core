@@ -9,6 +9,8 @@
  "timeout_seconds": 30,
  "sample_seconds": 5,
  "scales": [[200, 200], [500, 500], [500, 200], [1000, 200], [5000, 200], [20000, 200], [1000, 1000], [5000, 5000], [20000, 20000]],
+ "start_photos": [200, 500, 1000, 5000, 20000],
+ "photo_mb": 8,
  "load_runs": [
   {"scale": [200, 200], "scenarios": ["daily-A1", "daily-A2", "daily-A3", "peak-A1", "peak-A2", "peak-A3", "stress-B1", "stress-B2"]},
   {"scale": [500, 200], "scenarios": ["daily-A3", "peak-A3", "stress-B2"]},

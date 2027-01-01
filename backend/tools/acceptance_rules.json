@@ -276,224 +276,224 @@
    "class": "optional"
   },
   {
-   "id": "C1",
+   "id": "C1", "snapshot": "narrower",
    "title": "正常拍攝 30 張並傳送",
    "passes": "30 張都有取件碼，場次正確",
    "level": "正、設",
    "class": "required"
   },
   {
-   "id": "C2",
+   "id": "C2", "snapshot": "narrower",
    "title": "連續拍攝 50 張",
    "passes": "沒有漏收、沒有重複；記錄最後一張完成的時間",
    "level": "正、設",
    "class": "required"
   },
   {
-   "id": "C3",
+   "id": "C3", "snapshot": "narrower",
    "title": "傳送途中關閉基地台 1 分鐘",
    "passes": "不完整的檔案不發取件碼，總覽列出它",
    "level": "正、設",
    "class": "required"
   },
   {
-   "id": "C4",
+   "id": "C4", "snapshot": "narrower",
    "title": "接續 C3，由相機重新傳送",
    "passes": "重傳的照片完整、有取件碼；重複的照片有各自的取件碼",
    "level": "正、設",
    "class": "required"
   },
   {
-   "id": "C5",
+   "id": "C5", "snapshot": "narrower",
    "title": "檔名編號重設後再拍相同檔名",
    "passes": "兩張都保留，取件碼不同",
    "level": "正、設",
    "class": "required"
   },
   {
-   "id": "C6",
+   "id": "C6", "snapshot": "narrower",
    "title": "後製軟體覆寫已發碼的照片",
    "passes": "該張暫停，等 `admin` 選「原照片的修正版」或「另一張照片」",
    "level": "正、設",
    "class": "required"
   },
   {
-   "id": "C7",
+   "id": "C7", "snapshot": "narrower",
    "title": "後製軟體改名或另存新檔名",
    "passes": "新檔名是新的照片與取件碼；原檔名不能再取到別的照片",
    "level": "正、設",
    "class": "required"
   },
   {
-   "id": "C8",
+   "id": "C8", "snapshot": "narrower",
    "title": "傳送 20 張期間由 A 場切到 B 場",
    "passes": "已出現在主機的留在 A，之後的歸 B",
    "level": "正、設",
    "class": "required"
   },
   {
-   "id": "C9",
+   "id": "C9", "snapshot": "narrower",
    "title": "照片處理期間重新啟動服務，重複 10 次",
    "passes": "能證明的留在原場次，其他暫停",
    "level": "測、正、設",
    "class": "required"
   },
   {
-   "id": "C10",
+   "id": "C10", "snapshot": "narrower",
    "title": "服務停止期間放入 5 張",
    "passes": "用過期限的主機全部暫停",
    "level": "測、正",
    "class": "required"
   },
   {
-   "id": "C11",
+   "id": "C11", "snapshot": "narrower",
    "title": "場次到期後才送達",
    "passes": "保存但不能取件，卡片標示「期限後才收到」",
    "level": "正、設",
    "class": "required"
   },
   {
-   "id": "C12",
+   "id": "C12", "snapshot": "narrower",
    "title": "無法確認歸屬的照片",
    "passes": "暫停；沒有選擇期限就不能開放",
    "level": "測、人",
    "class": "required"
   },
   {
-   "id": "C13",
+   "id": "C13", "snapshot": "narrower",
    "title": "原始照片不進入收件流程：相機原始檔放在 incoming 以外的資料夾",
    "passes": "後台、取件與公開相簿都看不到原始照片，也沒有為它建立授權",
    "level": "正、設",
    "class": "required"
   },
   {
-   "id": "C14",
+   "id": "C14", "snapshot": "narrower",
    "title": "後製成品以新檔名輸出到 incoming",
    "passes": "只有成品建立一筆授權；原始檔沒有另一筆",
    "level": "正、設",
    "class": "required"
   },
   {
-   "id": "C15",
+   "id": "C15", "snapshot": "narrower",
    "title": "輸出途中的暫存檔與還沒寫完的成品",
    "passes": "寫完之前沒有取件碼；寫到一半停止的不發布，總覽列出它",
    "level": "測、正、設",
    "class": "required"
   },
   {
-   "id": "C16",
+   "id": "C16", "snapshot": "narrower",
    "title": "不同場次出現相同的流水編號",
    "passes": "兩張都保留，各自屬於自己的場次，取件碼不同",
    "level": "測、正、設",
    "class": "required"
   },
   {
-   "id": "C17",
+   "id": "C17", "snapshot": "narrower",
    "title": "後製軟體重新輸出同一張成品（新檔名，或覆寫原檔名）",
    "passes": "新檔名是新的照片；覆寫時先暫停，等 admin 確認",
    "level": "正、設",
    "class": "required"
   },
   {
-   "id": "C18",
+   "id": "C18", "snapshot": "narrower",
    "title": "切換到 InDesign 備援排版流程，再切回主要流程",
    "passes": "兩種流程的成品都只建立一筆授權，場次正確",
    "level": "正、設",
    "class": "required"
   },
   {
-   "id": "C19",
+   "id": "C19", "snapshot": "narrower",
    "title": "場次交界前後才完成的成品",
    "passes": "依成品到達主機的時間歸屬；歸錯的由 admin 改正，記錄張數",
    "level": "正、設、人",
    "class": "required"
   },
   {
-   "id": "T1",
+   "id": "T1", "snapshot": "same",
    "title": "作業系統正常重新啟動，服務也正常重新啟動",
    "passes": "狀態完全相同，服務自己回來",
    "level": "測、正",
    "class": "required"
   },
   {
-   "id": "T2",
+   "id": "T2", "snapshot": "narrower",
    "title": "服務程序被停止：強制結束服務程序，作業系統繼續執行",
    "passes": "沒有授權變寬；安全模式下通道不自動恢復",
    "level": "測",
    "class": "required"
   },
   {
-   "id": "T3",
+   "id": "T3", "snapshot": "narrower",
    "title": "虛擬機中斷：寫入途中強制關閉虛擬機 20 次",
    "passes": "每次都是全部改變或全部沒改變，檔案能讀取",
    "level": "測",
    "class": "required"
   },
   {
-   "id": "T4",
+   "id": "T4", "snapshot": "narrower",
    "title": "把測試用 VHDX 寫滿",
    "passes": "停用與到期立即拒絕並顯示警告；放寬的操作失敗；清出空間後自動保存",
    "level": "測",
    "class": "required"
   },
   {
-   "id": "T5",
+   "id": "T5", "snapshot": "narrower",
    "title": "把測試用 VHDX 設成唯讀",
    "passes": "同 T4；服務不回報完成",
    "level": "測",
    "class": "required"
   },
   {
-   "id": "T6",
+   "id": "T6", "snapshot": "narrower",
    "title": "執行中把時間往前調 2 小時",
    "passes": "只有因此會過期的暫停，不記為過期；總覽提醒",
    "level": "測",
    "class": "required"
   },
   {
-   "id": "T7",
+   "id": "T7", "snapshot": "narrower",
    "title": "執行中把時間往後調 2 小時",
    "passes": "有期限的全部暫停；校正並確認後恢復，已過期的不恢復",
    "level": "測",
    "class": "required"
   },
   {
-   "id": "T8",
+   "id": "T8", "snapshot": "narrower",
    "title": "關機期間把時間調到最後保存時間之前",
    "passes": "有期限的全部暫停",
    "level": "測",
    "class": "required"
   },
   {
-   "id": "T9",
+   "id": "T9", "snapshot": "narrower",
    "title": "Windows 自動校時",
    "passes": "60 秒以內的修正沒有影響，沒有誤報",
    "level": "測、正",
    "class": "required"
   },
   {
-   "id": "T10",
+   "id": "T10", "snapshot": "narrower",
    "title": "切換時區到東京再切回",
    "passes": "期限不變；畫面依裝置時區顯示",
    "level": "測",
    "class": "required"
   },
   {
-   "id": "T11",
+   "id": "T11", "snapshot": "narrower",
    "title": "中斷網路後開機，再連回",
    "passes": "不需要網路就能收件與取件；連回後沒有誤報",
    "level": "測、正",
    "class": "required"
   },
   {
-   "id": "T12",
+   "id": "T12", "snapshot": "narrower",
    "title": "睡眠 10 分鐘、休眠 10 分鐘",
    "passes": "時間正確計入，這段期間到期的立即拒絕",
    "level": "測、正",
    "class": "required"
   },
   {
-   "id": "T13",
+   "id": "T13", "snapshot": "narrower",
    "title": "虛擬機回到停用之前的快照",
    "passes": "預期無法偵測：停用會消失。確認和文件相符，並演練人工重新停用",
    "level": "測、人",
@@ -502,7 +502,7 @@
    "accepted": "專案擁有者於 2027-01-01 接受繼續驗收；不是結案，也不是核准部署"
   },
   {
-   "id": "T14",
+   "id": "T14", "snapshot": "narrower",
    "title": "期限已到但尚未寫入就斷電，開機時間偏早",
    "passes": "記錄實際空檔；磁碟正常時預期不超過約 1 分鐘",
    "level": "測",
@@ -511,7 +511,7 @@
    "accepted": "專案擁有者於 2027-01-01 接受繼續驗收；不是結案，也不是核准部署"
   },
   {
-   "id": "T15",
+   "id": "T15", "snapshot": "narrower",
    "title": "實體主機斷電：備用電腦寫入途中拔電 3 次",
    "passes": "每次都是全部改變或全部沒改變，檔案能讀取",
    "level": "測、人",
@@ -547,7 +547,7 @@
    "class": "required"
   },
   {
-   "id": "L5",
+   "id": "L5", "snapshot": "narrower",
    "title": "補發前後各查詢一次",
    "passes": "舊碼立即拒絕，新碼可以取件",
    "level": "設",
@@ -568,7 +568,7 @@
    "class": "optional"
   },
   {
-   "id": "L8",
+   "id": "L8", "snapshot": "narrower",
    "title": "停止通道，重新啟動服務",
    "passes": "通道不自動恢復，現場網路仍可使用",
    "level": "正、設",
@@ -582,7 +582,7 @@
    "class": "required"
   },
   {
-   "id": "L10",
+   "id": "L10", "snapshot": "narrower",
    "title": "公開相簿隱藏與顯示，取件停用與補發交叉操作",
    "passes": "隱藏不影響取件；補發不會重新公開照片",
    "level": "正、人",
@@ -603,77 +603,77 @@
    "class": "observe"
   },
   {
-   "id": "L13",
+   "id": "L13", "snapshot": "narrower",
    "title": "通道中斷後重新連線",
    "passes": "記錄中斷多久；恢復後原本的取件網址仍可使用，授權沒有改變",
    "level": "正、設",
    "class": "required"
   },
   {
-   "id": "B1",
+   "id": "B1", "snapshot": "narrower",
    "title": "同一主機還原完整系統備份",
    "passes": "仍有效的照常；備份之後停用與過期的不恢復",
    "level": "測、正",
    "class": "required"
   },
   {
-   "id": "B2",
+   "id": "B2", "snapshot": "narrower",
    "title": "還原到另一台主機",
    "passes": "照片全部還原，取件全部暫停；重新設定兩步驟驗證後由 `admin` 開放",
    "level": "測",
    "class": "required"
   },
   {
-   "id": "B3",
+   "id": "B3", "snapshot": "narrower",
    "title": "還原沒有授權紀錄的舊版備份",
    "passes": "照片還原；不能確認的暫停",
    "level": "測",
    "class": "required"
   },
   {
-   "id": "B4",
+   "id": "B4", "snapshot": "narrower",
    "title": "移走整個受保護資料夾再啟動",
    "passes": "既有取件全部暫停，總覽說明原因；放回同一時間點的檔案後恢復",
    "level": "測",
    "class": "required"
   },
   {
-   "id": "B5",
+   "id": "B5", "snapshot": "narrower",
    "title": "期限資訊遺失",
    "passes": "不會變成不限期限；開放要選擇期限",
    "level": "測",
    "class": "required"
   },
   {
-   "id": "B6",
+   "id": "B6", "snapshot": "narrower",
    "title": "待處理照片的紀錄遺失",
    "passes": "那幾張暫停，其他不受影響",
    "level": "測",
    "class": "required"
   },
   {
-   "id": "B7",
+   "id": "B7", "snapshot": "narrower",
    "title": "還原停用之前的備份",
    "passes": "停用的維持停用",
    "level": "測、正",
    "class": "required"
   },
   {
-   "id": "B8",
+   "id": "B8", "snapshot": "narrower",
    "title": "還原過期之前的備份",
    "passes": "過期的維持過期",
    "level": "測、正",
    "class": "required"
   },
   {
-   "id": "B9",
+   "id": "B9", "snapshot": "narrower",
    "title": "還原前隱藏的公開相簿照片",
    "passes": "維持隱藏；無法確認的先隱藏",
    "level": "測、正",
    "class": "required"
   },
   {
-   "id": "B10",
+   "id": "B10", "snapshot": "narrower",
    "title": "Windows 服務退回 PR 2 版，收 3 張後再升級",
    "passes": "舊版全部拒絕且不改寫；升級後恢復，3 張新照片暫停",
    "level": "測",

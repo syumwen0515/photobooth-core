@@ -1,6 +1,7 @@
 """測試前後的取件狀態比對：找得出遺失與放寬，接受明確列出的改變，而且不會把無法比對說成通過。"""
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -86,7 +87,7 @@ def test_listed_changes_are_accepted_and_unlisted_ones_are_not(case, change):
         (config.INCOMING_DIR / A).unlink()
     elif change == "新增":
         case.shop.take(NEW)
-        item = {"change": change, "count": 1}
+        item = {"change": change, "count": 1, "state": "可以取件", "session": "上半場", "until": _when(session(case.id)["until"])}
     else:
         case.shop.overwrite(A, b"another picture")
     assert case.compare(before, item) == []
@@ -157,6 +158,70 @@ def test_data_that_keeps_changing_is_not_compared(case, monkeypatch):
         case.look()
 
 
+def test_replacement_does_not_allow_the_old_code_unless_the_result_is_listed(case):
+    """列出「替換」只代表內容會變；照片仍然可以用原本的取件碼取得時是 X2。"""
+    before, after = case.look(), case.look()
+    mark = case.key.mark("file", A)
+    after["photos"][mark]["sha"] = "0" * 24
+
+    def found(after, **item):
+        path = case.shop.root / "expect.json"
+        path.write_text(json.dumps({"changes": [{"change": "替換", "file": A, **item}]}), encoding="utf-8")
+        return _rules(pickup_state.compare(before, after, pickup_state.Expected(path, case.key, before, after)))
+    assert "X2" in found(after)
+    assert found(after, result="修正版") == set()
+    assert found(after, result="另一張照片")
+    after["photos"][mark]["grant"]["code"] = "1" * 24
+    assert found(after) and found(after, result="修正版") and found(after, result="另一張照片") == set()
+
+
+@pytest.mark.parametrize("name", [config.PICKUP_LEDGER_FILE_NAME, config.PICKUP_GUARD_FILE_NAME])
+@pytest.mark.parametrize("damage", ["missing", "damaged"])
+def test_records_that_cannot_be_read_are_never_a_pass(case, name, damage):
+    pickup_access.revoke(seen(A))
+    before = case.look()
+    path = config.MFA_SECRETS_DIR / name
+    path.unlink() if damage == "missing" else path.write_text("{}")
+    assert _rules(case.compare(before)) == {pickup_state.UNKNOWN}
+
+
+def test_lost_permanent_records_are_a_safety_failure_even_in_another_ledger(case):
+    from app import pickup_records
+    pickup_access.revoke(seen(A))
+    ledger = pickup_records.read_ledger()
+    other = pickup_records.Ledger.new(complete=True)
+    before = case.look()
+    pickup_records.write_ledger(other)  # 換成另一份，原本的停用不見了
+    assert _rules(case.compare(before)) == {"X4"}
+    permanent = {mark: entry for mark, entry in ledger.entries.items() if entry[0] in pickup_records.PERMANENT}
+    pickup_records.write_ledger(other.with_others({ledger.encoded_key(): permanent}))  # 另一台主機仍然記得
+    assert case.compare(before) == []
+    before = case.look()
+    pickup_records.write_ledger(other)
+    assert _rules(case.compare(before)) == {"X4"}
+
+
+@pytest.mark.parametrize("item, expected", [
+    ({"count": 1}, {"無法判定"}), ({"count": 1, "state": "可以取件"}, {"無法判定"}), ({"count": 1, "state": "暫停"}, {"未列入預期"}), ({"file": NEW, "state": "沒有取件碼"}, {"未列入預期"}),
+    ({"count": 1, "state": "可以取件", "session": "不限期限", "until": None}, {"未列入預期"}), ({"count": 2, "state": "可以取件"}, {"未列入預期", "無法判定"}),
+    ({"file": B}, {"未列入預期"})])
+def test_new_photos_need_the_listed_session_and_state(case, item, expected):
+    before = case.look()
+    case.shop.take(NEW)
+    assert _rules(case.compare(before, {"change": "新增", **item})) == expected
+
+
+def test_unchanged_cases_need_exactly_the_same_state(case):
+    before = case.look()
+    assert pickup_state.differences(before, case.look()) == []
+    case.clock.go(3 * HOUR)  # 期限剛好到，不是改變
+    pickup_access.check_expiry()
+    later = case.look()
+    assert pickup_state.differences(before, later) == []
+    pickup_access.revoke(seen(OLD))
+    assert pickup_state.differences(later, case.look())
+
+
 # ── 指令 ────────────────────────────────────────────────────
 
 @pytest.fixture
@@ -165,11 +230,11 @@ def command(case, tmp_path):
     cases.mkdir()
     report.mkdir()
 
-    def run(*arguments, case_id="T1", **options):
+    def run(*arguments, case_id="T1", conditions="yes", **options):
         args = [sys.executable, "-I", str(BACKEND / "tools" / "pickup_state.py"), arguments[0], "--cases", str(cases), "--case", case_id,
                 "--storage", str(config.STORAGE_DIR), "--private", str(config.MFA_SECRETS_DIR), *arguments[1:]]
         if arguments[0] == "compare":
-            args += ["--report", str(report), "--executed", "yes"]
+            args += ["--report", str(report), "--executed", "yes", *(["--conditions", conditions] if conditions else [])]
         return subprocess.run(args, capture_output=True, text=True, encoding="utf-8", timeout=60,
                               env=os.environ | {"PYTHONUTF8": "1"} | options)
     run.cases, run.report = cases, report
@@ -215,6 +280,39 @@ def test_command_refuses_to_guess(command, problem):
     done = command("compare")
     assert done.returncode == 4 and "無法比對" in done.stderr and not list(command.report.iterdir())
     assert command("start").returncode != 0  # 也不能重新產生金鑰後宣告成功
+
+
+@pytest.mark.parametrize("case_id", ["D3", "O1", "E3", "P1", "X9"])
+def test_cases_that_a_snapshot_cannot_answer_are_refused(command, case_id):
+    assert command("start", case_id=case_id).returncode not in (0, 4) and not list(command.cases.iterdir())
+
+
+def test_other_conditions_have_to_be_confirmed(command):
+    command("start")
+    unconfirmed = command("compare", conditions=None)
+    assert unconfirmed.returncode == 4 and "服務自己回來" in unconfirmed.stdout
+    assert command("compare", conditions="no").returncode == 1
+
+
+def test_private_case_folder_is_checked_every_time(command, tmp_path):
+    command("start")
+    folder = command.cases / "case-T1"
+    args = ["--cases", str(command.cases), "--report", str(command.cases)]
+    overlapping = subprocess.run([sys.executable, "-I", str(BACKEND / "tools" / "pickup_state.py"), "compare", "--case", "T1", "--storage", str(config.STORAGE_DIR), "--executed", "yes", *args],
+                                 capture_output=True, text=True, encoding="utf-8", timeout=60, env=os.environ | {"PYTHONUTF8": "1"})
+    assert overlapping.returncode == 3 and "重疊" in overlapping.stderr
+    os.link(folder / "key.json", tmp_path / "other-name")
+    assert command("compare").returncode in (3, 4) and not list(command.report.iterdir())
+    (tmp_path / "other-name").unlink()
+    if os.name != "nt":
+        for path, mode, wrong in ((folder, 0o700, 0o755), (folder / "key.json", 0o600, 0o644)):
+            path.chmod(wrong)
+            assert command("compare").returncode == 3
+            path.chmod(mode)
+    shutil.copytree(folder, tmp_path / "copy")
+    folder.rename(tmp_path / "original")
+    (tmp_path / "copy").rename(folder)  # 換成內容相同的另一個資料夾
+    assert command("compare").returncode in (3, 4)
 
 
 def test_unreadable_access_data_is_undecided(command):

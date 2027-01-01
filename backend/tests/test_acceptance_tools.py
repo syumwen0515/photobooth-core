@@ -14,6 +14,7 @@ import pytest
 BACKEND = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(BACKEND / "tools"), str(BACKEND / "benchmarks")]
 import acceptance  # noqa: E402
+import acceptance_files  # noqa: E402
 import acceptance_host  # noqa: E402
 import acceptance_rules as rules  # noqa: E402
 import bench_pickup  # noqa: E402
@@ -171,14 +172,14 @@ def test_cleanup_that_stopped_halfway_can_continue(host, monkeypatch):
     space = acceptance.Workspace(host.temp, "bench")
     for name in ("a", "b"):
         (space.folder / name).mkdir()
-    rmtree, calls = shutil.rmtree, []
+    remove, calls = acceptance_files.Held._remove_tree, []
 
-    def once(path):
-        calls.append(path)
+    def once(held, name):
+        calls.append(name)
         if len(calls) == 2:
             raise PermissionError
-        rmtree(path)
-    monkeypatch.setattr(acceptance.shutil, "rmtree", once)
+        remove(held, name)
+    monkeypatch.setattr(acceptance_files.Held, "_remove_tree", once)
     assert acceptance.remove_work(space.folder) == ["PermissionError"]
     assert acceptance.read_mark(space.folder, "work")
     assert acceptance.remove_work(space.folder) == [] and not space.folder.exists()
@@ -324,14 +325,23 @@ def test_known_limits_are_never_a_pass(case, executed, controlled, status):
 
 
 def test_simulated_and_wrong_place_reports_do_not_count(host):
-    def report(name, origin, code):
-        (host.report / name).write_text(json.dumps({"標頭": {"資料來源": acceptance.ORIGINS[origin]}, "項目結果": [
+    def report(name, origin, code, **changed):
+        header = {"資料來源": acceptance.ORIGINS[origin], "程式內容雜湊": acceptance.code_digest(), "負載設定雜湊": acceptance.settings_digest(), "負載參數": {"每張新照片 MB": 8}}
+        (host.report / name).write_text(json.dumps({"標頭": header | changed, "項目結果": [
             {"編號": code, "情境": "x", "判定": rules.PASS, "說明": ""}]}), encoding="utf-8")
     report("1.json", acceptance.SIMULATED, "T1")
     report("2.json", acceptance.TEST_MACHINE, "T2")
     report("3.json", acceptance.TEST_MACHINE, "P1")
     report("4.json", acceptance.FORMAL_HOST, "P2")
-    assert set(rules.collect(host.report)) == {"T2", "P2"}
+    # 外部取件在另一台裝置量測；在主機自己上面量的不算
+    report("5.json", acceptance.EXTERNAL, "L11")
+    report("6.json", acceptance.FORMAL_HOST, "L12")
+    report("7.json", acceptance.EXTERNAL, "P3")
+    # 不同的程式、負載設定或照片大小只供參考
+    report("8.json", acceptance.FORMAL_HOST, "T1", 程式內容雜湊="0" * 64)
+    report("9.json", acceptance.FORMAL_HOST, "P4", 負載設定雜湊="0" * 64)
+    report("10.json", acceptance.FORMAL_HOST, "P5", 負載參數={"每張新照片 MB": 0.1})
+    assert set(rules.collect(host.report)) == {"T2", "P2", "L11"}
 
 
 def test_load_settings_come_from_one_file(tmp_path):
@@ -568,3 +578,254 @@ def test_tools_contain_no_destructive_commands():
         code = (BACKEND / name).read_text(encoding="utf-8")
         for word in ("shutdown /", "Set-Date", "SetSystemTime", "clock_settime", "ExitWindowsEx", "diskpart", "fsutil", "w32tm /resync", "requests.post", "urlopen", "\"POST\""):
             assert word not in code, (name, word)
+
+
+# ── 確認之後才被調換 ────────────────────────────────────────
+
+def _swapped(path: Path, victim: Path) -> bool:
+    """把 path 換成 victim 的內容（連結）；Windows 拿住期間不能改名，所以調換會失敗。"""
+    try:
+        path.rename(path.with_name(f"{path.name}-moved"))
+    except OSError:
+        assert os.name == "nt"
+        return False
+    _link(path, victim)
+    return True
+
+
+@pytest.mark.parametrize("moment", ["before-check", "before-delete"])
+@pytest.mark.parametrize("level", ["work", "base", "above"])
+def test_cleanup_never_deletes_what_was_swapped_in(host, monkeypatch, moment, level):
+    _isolated(host, monkeypatch)
+    (base := host.root / "above" / "base").mkdir(parents=True)
+    folder = acceptance.Workspace(base, "bench").folder
+    (folder / "data").write_text("x")
+    # 正式資料剛好有相同的名稱：只看路徑的清理會刪掉它
+    victim = host.root / "victim" / {"work": "", "base": folder.name, "above": f"base/{folder.name}"}[level]
+    victim.mkdir(parents=True)
+    (victim / "data").write_text("formal")
+    target = {"work": folder, "base": base, "above": base.parent}[level]
+    done = []
+
+    def swap_first(real):
+        def call(*args, **options):
+            if not done:
+                done.append(_swapped(target, host.root / "victim"))
+            return real(*args, **options)
+        return call
+    if moment == "before-check":
+        monkeypatch.setattr(acceptance, "require_separate", swap_first(acceptance.require_separate))
+    else:
+        monkeypatch.setattr(acceptance_files.Held, "empty", swap_first(acceptance_files.Held.empty))
+    try:
+        acceptance.remove_work(folder)
+    except acceptance.UnsafePathError:
+        pass
+    else:
+        assert not done[0] or level != "work"
+    assert done and (victim / "data").read_text() == "formal"
+
+
+def _test_photos(host):
+    _run(host, "tools/acceptance.py", "mark-test-install", "--storage", host.install, "--formal-storage", host.formal)
+    _photos(host, "make", "--temp", host.temp, "--count", 1, "--size-mb", 0.05)
+    source, = host.temp.glob("photobooth-photos-*")
+    return source
+
+
+def _send(host, source, *extra):
+    return _photos(host, "send", "--from", source, "--storage", host.install, "--interval", 0, "--seconds", 0, *extra)
+
+
+@pytest.mark.parametrize("names", [["../../service/storage/incoming/guest"], ["A-001", "A-001"], ["/etc/x-001"], ["guest"], ["A-001.jpg"], "A-001", [1], []])
+def test_changed_photo_list_is_refused(host, names):
+    source = _test_photos(host)
+    (source / "manifest.json").write_text(json.dumps({"names": names}))
+    before = _tree(host.formal)
+    assert _send(host, source).returncode == acceptance.UNSAFE
+    assert not list((host.install / "incoming").iterdir()) and _tree(host.formal) == before
+
+
+@pytest.mark.parametrize("problem", ["hard-link", "link", "other-tool"])
+def test_only_photos_made_by_the_tool_are_sent(host, problem):
+    source, guest = _test_photos(host), host.formal / "incoming" / "guest.jpg"
+    if problem == "other-tool":
+        mark = json.loads((source / acceptance.MARK).read_text(encoding="utf-8"))
+        (source / acceptance.MARK).write_text(json.dumps(mark | {"tool": "bench"}), encoding="utf-8")
+    else:
+        (source / "A-001.jpg").unlink()
+        if problem == "link" and os.name == "nt":
+            pytest.skip("建立檔案的符號連結需要特別的權限")
+        os.link(guest, source / "A-001.jpg") if problem == "hard-link" else (source / "A-001.jpg").symlink_to(guest)
+    assert _send(host, source).returncode == acceptance.UNSAFE and not list((host.install / "incoming").iterdir())
+
+
+@pytest.mark.parametrize("kind", ["hard-link", "link", "folder"])
+def test_overwrite_never_reaches_another_file(host, kind):
+    source, guest, target = _test_photos(host), host.formal / "incoming" / "guest.jpg", host.install / "incoming" / "A-001.jpg"
+    if kind == "link" and os.name == "nt":
+        pytest.skip("建立檔案的符號連結需要特別的權限")
+    os.link(guest, target) if kind == "hard-link" else target.symlink_to(guest) if kind == "link" else target.mkdir()
+    done = _send(host, source, "--mode", "overwrite", "--edited-mb", 0.05)
+    assert done.returncode != 0 and guest.read_bytes() == b"guest", done.stdout
+
+
+def test_restart_stops_when_the_file_was_replaced(host, monkeypatch):
+    import make_test_photos
+    guest, incoming = host.formal / "incoming" / "guest.jpg", host.install / "incoming"
+
+    def replace(seconds):
+        if seconds == 5:  # 停止的那 5 秒
+            (incoming / "A-001.jpg").unlink()
+            (incoming / "A-001.jpg").write_bytes(guest.read_bytes())
+    monkeypatch.setattr(make_test_photos.time, "sleep", replace)
+    with acceptance_files.Held(incoming) as held:
+        sender = make_test_photos.Sender(held, acceptance.DiskWatch(incoming, 0))
+        with pytest.raises(acceptance.UnsafePathError):
+            sender.send("A-001.jpg", b"x" * 100, "restart", 0)
+    assert (incoming / "A-001.jpg").read_bytes() == b"guest"
+
+
+def test_low_space_stops_sending_before_the_next_photo(host, monkeypatch):
+    import make_test_photos
+    incoming, free = host.install / "incoming", [1000]
+    monkeypatch.setattr(acceptance.shutil, "disk_usage", lambda _folder: SimpleNamespace(total=10_000, free=free[0]))
+    with acceptance_files.Held(incoming) as held:
+        sender = make_test_photos.Sender(held, acceptance.DiskWatch(incoming, 500))
+        sender.send("A-001.jpg", b"x" * 400, "normal", 0)
+        with pytest.raises(acceptance.LowSpaceError):
+            sender.send("A-001.jpg", b"y" * 600, "overwrite", 0)  # 目前還夠，寫入之後就不夠
+    assert (incoming / "A-001.jpg").read_bytes() == b"x" * 400
+
+
+def test_reversed_arguments_do_not_mark_the_formal_service(host):
+    def mark(storage, formal):
+        return _run(host, "tools/acceptance.py", "mark-test-install", "--storage", storage, "--formal-storage", formal).returncode
+    for path in (host.formal / "incoming").iterdir():
+        path.unlink()  # 正式服務還沒有照片
+    before = _tree(host.formal)
+    assert mark(host.formal, host.install) == acceptance.UNSAFE and _tree(host.formal) == before
+    (empty := host.root / "empty" / "storage").mkdir(parents=True)
+    assert mark(host.install, empty) == acceptance.UNSAFE  # 看不出哪一個才是正式的
+    (trace := host.install.parent / ".photobooth-secrets").mkdir()
+    assert mark(host.install, host.formal) == acceptance.UNSAFE  # 啟動過的安裝
+    trace.rmdir()
+    assert mark(host.install, host.formal) == 0
+
+
+# ── 量測程序自己的檢查 ──────────────────────────────────────
+
+@pytest.mark.parametrize("script, extra", [("bench_pickup.py", []), ("bench_pickup_sessions.py", ["--alone"]), ("bench_pickup_sessions.py", ["--scale=20:10:0", "--profile=daily-A1"])])
+@pytest.mark.parametrize("folders", ["formal", "none", "partly", "unmarked"])
+def test_child_process_checks_its_folders_itself(host, monkeypatch, script, extra, folders):
+    _isolated(host, monkeypatch)
+    work = acceptance.Workspace(host.temp, "bench").folder
+    mine = {name: str(work / part) for name, part in bench_pickup.SETTINGS.items()}
+    if folders == "none":
+        host.environment = {name: value for name, value in host.environment.items() if name not in mine}
+    elif folders == "partly":  # storage 正確，但受保護資料夾是正式的
+        host.environment |= mine | {"MFA_SECRETS_DIR": str(host.formal.parent / ".photobooth-secrets")}
+    elif folders == "unmarked":
+        (work / acceptance.MARK).unlink()
+        host.environment |= mine
+    before = _tree(host.root), _tree(BACKEND / "storage")
+    done = _run(host, f"benchmarks/{script}", "--child", "--photos=10", "--history=0", "--rounds=2", "--lookups=2", "--photo-mb=0.01", *extra)
+    assert done.returncode == acceptance.UNSAFE, done.stdout + done.stderr
+    assert (_tree(host.root), _tree(BACKEND / "storage")) == before
+
+
+def test_baseline_step_alone_does_not_touch_the_service(host):
+    before = _tree(host.formal.parent)
+    done = _run(host, "benchmarks/baseline_start.py", BACKEND)
+    assert done.returncode == acceptance.UNSAFE and _tree(host.formal.parent) == before, done.stderr
+
+
+def test_full_results_cannot_be_written_into_the_service(host):
+    def measure(target):
+        return _run(host, "benchmarks/bench_pickup.py", "--temp", host.temp, "--photos", 10, "--json", target).returncode
+    before = _tree(host.formal)
+    assert measure(host.formal / "result.json") == acceptance.UNSAFE and _tree(host.formal) == before
+    assert measure(host.report / "result.txt") == acceptance.UNSAFE
+    (host.report / "old.json").write_text("keep")
+    assert measure(host.report / "old.json") == 2 and (host.report / "old.json").read_text() == "keep"
+
+
+@pytest.mark.parametrize("text", LEAKS)
+def test_full_results_are_checked_like_reports(host, monkeypatch, text):
+    monkeypatch.setattr(acceptance, "product_folders", lambda: {})
+    for content in ({"結果": [{"錯誤": [text]}]}, {text: 1}):
+        with pytest.raises(acceptance.ReportError):
+            acceptance.save_raw(host.report / "result.json", content)
+    assert not list(host.report.iterdir())
+
+
+@pytest.mark.parametrize("case", ["E0-guest.jpg", "guest", "P1-../x", "T1-", "ABCDEF", "Z9"])
+def test_case_numbers_cannot_carry_other_text(host, case):
+    done = _run(host, "tools/check_host.py", "--time-only", "--report", host.report, "--case", case)
+    assert done.returncode == 2 and not list(host.report.iterdir())
+    assert not acceptance.is_case(case) and acceptance.is_case("T1-2") and acceptance.is_case("P13")
+
+
+def test_output_is_utf8_without_the_environment_setting(host):
+    """嵌入版 Python 不看 PYTHONUTF8；輸出到檔案時 Windows 會改用系統的編碼。"""
+    done = subprocess.run([sys.executable, "-I", "-X", "utf8=0", str(BACKEND / "tools" / "check_host.py"), "--time-only"], cwd=host.root,
+                          env=host.environment | {"LC_ALL": "C", "PYTHONCOERCECLOCALE": "0"}, capture_output=True, timeout=60)
+    assert "時區" in done.stdout.decode("utf-8")
+
+
+# ── 不會錯誤通過 ────────────────────────────────────────────
+
+def test_errors_outside_the_listed_items_fail_the_whole_scenario():
+    good = {"照片發布": [1.0] * 300}
+    bad = {"停用或過期中的取件": {"非預期錯誤": 1, "逾時": 0}}
+    assert {row["判定"] for row in bench_report.judge(_measured("A", good, bad), ["P1", "P3"])} == {rules.FAIL}
+
+
+def test_every_planned_operation_needs_a_result():
+    case = load_plan.scenario(load_plan.read(), "stress-B1")
+    measured = _measured("B", {"照片發布": [1.0] * 300})._replace(required=load_plan.operations_of(case))
+    rows = bench_report.judge(measured, [code for code in rules.PERFORMANCE if code != "P13"])
+    assert {row["編號"] for row in rows if row["判定"] == rules.NOT_RUN} == {"P2", "P3", "P4", "P5", "P6", "P7", "P9", "P10", "P11", "P12"}
+    assert bench_report.exit_code([measured], rows) == acceptance.CANNOT_DECIDE
+    assert any("停用或過期中的取件" in row["說明"] for row in rows)
+
+
+def test_restart_reports_have_the_names_the_matrix_needs():
+    data = load_plan.read()
+    result = {"原始樣本": {"啟動額外耗時": [1.0] * 20}}
+    made = {bench_report.alone(load_plan.start_scale(count, data["history"]), result).name for count in data["start_photos"]}
+    assert made == set(load_plan.required_scenarios()["P13"])
+
+
+def test_low_space_from_the_start_stops_the_preparation(host):
+    """準備資料之前就不足：不建立照片，也不繼續下一種張數。"""
+    code = "\n".join(["import sys", f"sys.path[:0] = [{str(BACKEND / 'benchmarks')!r}]", "import bench_pickup as bench", "bench.check_space = lambda *_: {}",
+                      "calls, real = [], bench.run_isolated", "def once(*args, **options):", "    calls.append(1)", "    return real(*args, **options)", "bench.run_isolated = once",
+                      f"sys.argv = ['x', '--temp', {str(host.temp)!r}, '--photos', '10', '20', '--reserve-gb', '10000000']",
+                      "code = bench.acceptance.run(bench.main)", "print('calls', len(calls))", "sys.exit(code)"])
+    done = _run(host, "", code=code)
+    assert done.returncode == acceptance.NO_SPACE and "calls 1" in done.stdout, done.stdout + done.stderr
+
+
+def test_one_photo_in_a_session_is_refused_before_measuring(host):
+    done = _run(host, "benchmarks/bench_pickup_sessions.py", "--temp", host.temp, "--scale", "200:1")
+    assert done.returncode == 2 and "至少要有 2 張" in done.stderr
+
+
+def test_refused_codes_that_still_download_are_a_safety_failure(host, web):
+    (links := host.root / "links.txt").write_text(web + "GOODAA")
+    for route in ("local", "ngrok"):
+        done = _run(host, "benchmarks/bench_download.py", "--links", links, "--route", route, "--approved-test-tunnel", "--people", 1, "--rounds", 2, "--refused-expected",
+                    "--report", host.report)
+        assert done.returncode == acceptance.FAILED, done.stdout + done.stderr
+    for path in host.report.glob("*.json"):
+        report = json.loads(path.read_text(encoding="utf-8"))
+        assert report["違反的安全性"] == ["X4"] and [row["判定"] for row in report["項目結果"]] == [rules.FAIL]
+
+
+def test_external_downloads_are_not_measured_on_the_host(host, web):
+    (links := host.root / "links.txt").write_text(web + "GOODAA")
+    external = ("benchmarks/bench_download.py", "--links", links, "--route", "ngrok", "--approved-test-tunnel", "--people", 1, "--rounds", 2, "--report", host.report)
+    assert _run(host, *external, "--origin", "formal-host").returncode == 2
+    assert _run(host, *external, "--origin", "external-client").returncode == 0
+    assert set(rules.collect(host.report)) == {"L11", "L12"}

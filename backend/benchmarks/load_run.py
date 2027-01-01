@@ -106,10 +106,7 @@ class Load:
 
     def _prepare(self, args: argparse.Namespace) -> None:
         from app import config
-        root = Path(os.environ["PB_TEST_STORAGE_DIR"]).parent.resolve()
-        for path in (config.STORAGE_DIR, config.INCOMING_DIR, config.PHOTO_CODES_FILE, config.PICKUP_ACCESS_FILE, config.MFA_SECRETS_DIR):
-            if not path.resolve().is_relative_to(root):
-                raise SystemExit("資料夾沒有隔離，停止量測")
+        bench_pickup.isolated_root(args, config)
         config.create_storage_dirs()
         from app import main
         from app import intake_gate, line_bot, master_key, photo_library, pickup_access, pickup_codes, pickup_records, pickup_sessions
@@ -121,6 +118,7 @@ class Load:
         self.content = picture(args.photo_mb)
         mine = names[-self.scale.session:]  # 最後到達的屬於目前場次
         for index, name in enumerate(names):
+            bench_pickup.require_space(len(self.content) if name in mine[:SAME_PHOTOS] else 0)
             (config.INCOMING_DIR / name).write_bytes(self._unique(index) if name in mine[:SAME_PHOTOS] else b"x")
         config.PHOTO_CODES_FILE.write_text(json.dumps({name: code_of(index) for index, name in enumerate(names)}), encoding="utf-8")
         pickup_access.before_private_dir()
@@ -143,6 +141,7 @@ class Load:
         self.pool: Dict[str, int] = {}
         for index in range(GUEST_PHOTOS):
             name = photo_name(1_850_000_000_000, index)
+            bench_pickup.require_space(len(self.content))
             (config.INCOMING_DIR / name).write_bytes(self._unique(1000 + index))
             self.pool[pickup_codes.issue_code(name).code] = self._served(name)
         if len({*self.pool.values(), *self.same.values()}) != len(self.pool) + len(self.same):
@@ -227,6 +226,7 @@ class Load:
         parts = [content[start:start + FTP_CHUNK] for start in range(0, len(content), FTP_CHUNK)]
         with open(self.config.INCOMING_DIR / name, "xb") as file:
             for part in parts:
+                bench_pickup.require_space(len(part))
                 file.write(part)
                 time.sleep(self.load["ftp_seconds"] / len(parts))
 
@@ -388,10 +388,10 @@ class Load:
             self.counter.samples["拿著授權的鎖"] = self.lock.holds
         unsafe = [error for error in finished if isinstance(error, SafetyFailure)]
         for error in unsafe or finished:
-            if isinstance(error, Exception):
+            if isinstance(error, Exception) and not isinstance(error, bench_pickup.Stopped):
                 raise error
         await loop.run_in_executor(None, self._verify)
-        if self.watch and self.watch.low:
+        if (self.watch and self.watch.low) or any(isinstance(error, bench_pickup.Stopped) for error in finished):
             raise bench_pickup.Stopped
 
     def _verify(self) -> None:

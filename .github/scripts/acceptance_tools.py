@@ -4,6 +4,7 @@
 全部使用合成的資料；報告印在紀錄裡，不上傳。
 """
 
+import json
 import os
 import subprocess
 import sys
@@ -76,16 +77,33 @@ def main() -> int:
     for item in ("E1 記憶體", "E2 Python 版本", "E5 檔案鎖", "E5 整份替換", "E8 時區"):
         if item not in shown:
             failures.append(f"check_host did not check: {item}")
+    # 只看結束代碼不夠：有一項不符合就是 1，其他項目判定錯誤也看不出來
+    checked = json.loads(next(report.glob("check_host-*.json")).read_text(encoding="utf-8"))
+    verdicts = {row["編號"]: row["判定"] for row in checked["項目結果"]}
+    states = {(row["編號"], row["項目"]): row["結果"] for row in checked["檢查"]}
+    worst = {"不符合": "未通過", "無法判斷": "無法判定", "需要人工確認": "等待人工決策", "符合": "通過"}
+    for number in range(1, 9):
+        found = {state for (case, _name), state in states.items() if case == f"E{number}"}
+        expected = next((verdict for state, verdict in worst.items() if state in found), None)
+        if verdicts.get(f"E{number}") != expected:
+            failures.append(f"check_host: E{number} is {verdicts.get(f'E{number}')}, its checks say {expected}")
+    for item in (("E5", "檔案鎖"), ("E5", "整份替換")):
+        if states.get(item) != "符合":
+            failures.append(f"check_host: {item[1]} is {states.get(item)}")
     run(UNSAFE, "tools/check_host.py", "--probe", formal)
+    run(USAGE, "tools/check_host.py", "--case", "E0-guest.jpg")
     run(USAGE, "tools/check_host.py", "--unknown")
 
     photos = ("--formal-storage", formal)
+    run(UNSAFE, "tools/acceptance.py", "mark-test-install", "--storage", formal, "--formal-storage", install)
     run(OK, "tools/acceptance.py", "mark-test-install", "--storage", install, *photos)
     run(OK, "tools/make_test_photos.py", "make", "--temp", temp, "--count", 2, "--size-mb", 0.1, *photos)
     source = next(temp.glob("photobooth-photos-*"))
     send = ("send", "--from", source, "--interval", 0, "--seconds", 0.1, *photos)
     run(OK, "tools/make_test_photos.py", *send, "--storage", install, "--report", report)
     run(UNSAFE, "tools/make_test_photos.py", *send, "--storage", formal)
+    run(OK, "tools/make_test_photos.py", *send, "--storage", install, "--mode", "overwrite", "--count", 1, "--edited-mb", 0.1)
+    run(OK, "tools/make_test_photos.py", *send, "--storage", install, "--mode", "restart", "--count", 1, "--rename", "R")
     run(NO_SPACE, "tools/make_test_photos.py", "make", "--temp", temp, "--reserve-gb", 10 ** 7, *photos)
     run(USAGE, "tools/make_test_photos.py", "make", "--temp", temp)
     run(OK, "tools/acceptance.py", "clean", "--temp", temp, "--yes")
@@ -95,8 +113,10 @@ def main() -> int:
     run(OK, "", "-c", INSTALL, BACKEND, PB_TEST_STORAGE_DIR=str(state / "storage"), MFA_SECRETS_DIR=str(state / ".photobooth-secrets"), LOG_DIR=str(state / "logs"),
         BACKUP_WORK_DIR=str(state / "backup_work"))
     case = ("--case", "T1", "--cases", cases, "--storage", state / "storage")
-    compare = ("compare", *case, "--executed", "yes", "--report", report)
+    compare = ("compare", *case, "--executed", "yes", "--conditions", "yes", "--report", report)
+    run(FAILED, "tools/pickup_state.py", "start", "--case", "D3", *case[2:])
     run(OK, "tools/pickup_state.py", "start", *case)
+    run(UNDECIDED, "tools/pickup_state.py", "compare", *case, "--executed", "yes")  # 其他通過條件還沒有人工確認
     run(OK, "tools/pickup_state.py", *compare)
     (state / "storage" / "incoming" / "1767200000000_A.jpg").unlink()
     run(FAILED, "tools/pickup_state.py", *compare)
@@ -108,6 +128,11 @@ def main() -> int:
     run(UNSAFE, "benchmarks/bench_pickup.py", "--temp", formal, "--photos", 30)
     run(NO_SPACE, "benchmarks/bench_pickup.py", "--temp", temp, "--photos", 30, "--reserve-gb", 10 ** 7)
     run(USAGE, "benchmarks/bench_pickup.py", "--temp", temp, "--photos", -1)
+    unsafe = {"PB_TEST_STORAGE_DIR": str(formal), "MFA_SECRETS_DIR": str(WORK / "formal" / "private"), "LOG_DIR": str(WORK / "formal" / "logs"), "BACKUP_WORK_DIR": str(WORK / "formal" / "backup_work")}
+    for script in ("bench_pickup.py", "bench_pickup_sessions.py"):  # 直接執行量測程序，也不能寫進正式資料
+        run(UNSAFE, f"benchmarks/{script}", "--child", "--photos", 10, **unsafe)
+    if sorted(path.name for path in formal.iterdir()) != ["accounts.json"] or len(list(formal.parent.iterdir())) != 1:
+        failures.append("the formal service folder was changed")
     sessions = ("--sessions", 2, "--heavy", 1)
     run(OK, "benchmarks/bench_pickup_sessions.py", *small, *sessions, "--photos", 30, "--seconds", 1)
     run(UNDECIDED, "benchmarks/bench_pickup_sessions.py", *small, *sessions, "--scale", "60:20:50", "--report", report)  # 樣本不足不是通過
@@ -124,6 +149,8 @@ def main() -> int:
         links.write_text(f"http://127.0.0.1:{server.server_address[1]}/download/{code}")
         run(expected, "benchmarks/bench_download.py", "--links", links, "--route", "ngrok", "--approved-test-tunnel", "--people", 1, 5, "--rounds", 5, "--report", report)
     run(USAGE, "benchmarks/bench_download.py", "--links", links, "--route", "ngrok")
+    links.write_text(links.read_text().replace("GONEAA", "GOODAA"))
+    run(FAILED, "benchmarks/bench_download.py", "--links", links, "--route", "local", "--people", 1, "--rounds", 2, "--refused-expected", "--report", report)
     server.shutdown()
 
     run(OK, "tools/acceptance.py", "matrix", "--reports", report)
@@ -131,8 +158,8 @@ def main() -> int:
         print(f"::group::{path.name}\n{path.read_text(encoding='utf-8')}\n::endgroup::")
     if any("ci-fake-token" in path.read_text(encoding="utf-8") for path in report.iterdir()):
         failures.append("a report holds a credential")
-    if len(list(report.glob("*.txt"))) != 9:
-        failures.append(f"expected 9 reports, found {len(list(report.glob('*.txt')))}")
+    if len(list(report.glob("*.txt"))) != 10:
+        failures.append(f"expected 10 reports, found {len(list(report.glob('*.txt')))}")
     print("\n".join(f"::error::{failure}" for failure in failures) or "All acceptance tools work with this Python.")
     return bool(failures)
 

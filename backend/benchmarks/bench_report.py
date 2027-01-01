@@ -19,6 +19,7 @@ class Measured(NamedTuple):
     stopped: bool
     resources: List[Dict[str, Any]]
     failures: int = 0                  # 不屬於任何一種操作的錯誤，例如量測程序自己中斷
+    required: Sequence[str] = ()       # 這種負載一定要有結果的操作
 
 
 def alone(scale: load_plan.Scale, result: Dict[str, Any]) -> Measured:
@@ -29,21 +30,28 @@ def alone(scale: load_plan.Scale, result: Dict[str, Any]) -> Measured:
 
 def loaded(scale: load_plan.Scale, case: load_plan.Scenario, result: Dict[str, Any]) -> Measured:
     return Measured(load_plan.scenario_name(scale, case.name), case.kind, True, result["原始樣本"], result.get("次數", {}), result.get("安全性", []),
-                    "停止" in result, result.get("資源", []), len(result.get("錯誤", [])))
+                    "停止" in result, result.get("資源", []), len(result.get("錯誤", [])), load_plan.operations_of(case))
+
+
+def _wrong(count: Dict[str, int]) -> int:
+    return count.get("非預期錯誤", 0) + count.get("逾時", 0)
 
 
 def judge(measured: Measured, codes: Iterable[str]) -> List[Dict[str, str]]:
+    """先看全部操作的錯誤：沒有對應到任何 P 項目的操作（例如取正在停用的照片）出錯時，整個情境都是未通過。"""
     rows = []
+    mapped = {name for rule in rules.PERFORMANCE.values() for name in rule["load"]}
+    failures = measured.failures + sum(_wrong(count) for name, count in measured.counts.items() if name not in mapped)
     for code in codes:
         rule = rules.PERFORMANCE[code]
-        metrics = [name for name in rule["load" if measured.load else "alone"] if name in measured.samples or name in measured.counts or not measured.load]
+        metrics = [name for name in rule["load" if measured.load else "alone"]
+                   if name in measured.samples or name in measured.counts or name in measured.required or not measured.load]
         if not metrics:
-            if not (measured.safety or measured.failures):
+            if not (measured.safety or failures):
                 continue  # 這種負載沒有這個操作
             metrics = [""]
         for metric in metrics:
-            count = measured.counts.get(metric, {})
-            errors = count.get("非預期錯誤", 0) + count.get("逾時", 0) + measured.failures
+            errors = _wrong(measured.counts.get(metric, {})) + failures
             samples = measured.samples.get(metric, [])
             verdict = rules.judge(rule, samples, safety=measured.safety, errors=errors, stopped=measured.stopped)
             if measured.kind == "B" and not measured.safety and not errors and samples:  # 極端壓力：效能只記錄，安全性與錯誤照樣判定
@@ -52,6 +60,9 @@ def judge(measured: Measured, codes: Iterable[str]) -> List[Dict[str, str]]:
                 if over.status == rules.FAIL:
                     verdict = verdict._replace(reason=f"超過一般營運的門檻，需要分析：{over.reason}")
             rows.append({"編號": code, "情境": measured.name, "判定": verdict.status, "說明": f"{metric}：{verdict.reason}" if metric else verdict.reason})
+    for name in measured.required:
+        if name not in mapped and not measured.counts.get(name):
+            rows += [{"編號": code, "情境": measured.name, "判定": rules.NOT_RUN, "說明": f"{name}：沒有執行"} for code in codes if code == "P10"]
     return rows
 
 

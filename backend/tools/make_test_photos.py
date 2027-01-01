@@ -8,23 +8,28 @@
 """
 
 import argparse
+import contextlib
 import json
-import os
+import re
 import shutil
 import sys
 import time
 from io import BytesIO
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import acceptance  # noqa: E402
+import acceptance_files  # noqa: E402
 import acceptance_rules as rules  # noqa: E402
+from acceptance_files import Held, NotSameError, identity, write_all  # noqa: E402
 
 MAX_COUNT, MAX_MB = 20_000, 50.0
 MANIFEST = "manifest.json"
 CHUNK = 256 * 1024
+_MADE = re.compile(r"[A-Za-z0-9]{1,20}-\d{3,5}")  # make 產生的名稱
+_TARGET = re.compile(r"[^\\/:*?\"<>|\x00-\x1f]{1,200}\.jpe?g", re.I)  # incoming 裡的單一檔名
 MODES = {
     "normal": "整份寫入最後的檔名",
     "chunked": "邊傳邊寫，和相機 FTP 相同",
@@ -66,60 +71,101 @@ def _make(args: argparse.Namespace) -> int:
     if args.dry_run:
         return 0
     space = acceptance.Workspace(base, "photos", args.formal_storage)
-    reserve = acceptance.reserve_bytes(shutil.disk_usage(base).total, args.reserve_gb)
+    watch = _watch(base, args.reserve_gb)
     made: List[str] = []
     try:
-        for number in range(1, args.count + 1):
-            if shutil.disk_usage(base).free < reserve:
-                print(f"⚠ 剩餘空間低於安全保留，建立 {len(made)} 張後停止", file=sys.stderr)
-                break
-            name = f"{args.prefix}-{number:03d}"
-            (space.folder / f"{name}.jpg").write_bytes(draw(number, name, args.size_mb))
-            made.append(name)
+        with Held(space.folder) as folder:
+            for number in range(1, args.count + 1):
+                name = f"{args.prefix}-{number:03d}"
+                try:
+                    content = draw(number, name, args.size_mb)
+                    watch.need(len(content))  # 一開始就不夠時，連第一張都不寫
+                    with folder.create(f"{name}.jpg") as file:
+                        write_all(file, content, CHUNK, watch.need)
+                except acceptance.LowSpaceError:
+                    print(f"⚠ 剩餘空間低於安全保留，建立 {len(made)} 張後停止", file=sys.stderr)
+                    break
+                made.append(name)
+            with folder.create(MANIFEST) as file:
+                file.write(json.dumps({"names": made, "size_mb": args.size_mb}).encode())
     except BaseException:
         space.close(keep=True)
         raise
-    (space.folder / MANIFEST).write_text(json.dumps({"names": made, "size_mb": args.size_mb}), encoding="utf-8")
     print(f"已建立 {len(made)} 張，在：{space.folder}\n用完後執行 tools/acceptance.py clean --temp <測試資料夾> --yes 刪除")
     return 0 if len(made) == args.count else acceptance.NO_SPACE
 
 
-def _write(target: Path, content: bytes, seconds: float, mode: str = "wb") -> None:
-    """分段寫入，總共花大約 seconds 秒。"""
-    parts = [content[start:start + CHUNK] for start in range(0, len(content), CHUNK)]
-    with open(target, mode) as file:
-        for part in parts:
-            file.write(part)
-            file.flush()
-            time.sleep(seconds / len(parts))
+def _watch(folder: Path, reserve_gb: float) -> acceptance.DiskWatch:
+    return acceptance.DiskWatch(folder, acceptance.reserve_bytes(shutil.disk_usage(folder).total, reserve_gb))
 
 
-def send_one(folder: Path, name: str, content: bytes, mode: str, seconds: float) -> Tuple[str, float]:
-    """放一張照片進 folder；回傳實際使用的檔名，以及最後一次寫入的時間。"""
-    target = folder / name
-    if mode == "overwrite":
-        if not target.is_file() or acceptance.is_redirect(target):
-            raise acceptance.AcceptanceError("覆寫模式找不到要覆寫的照片。系統收到照片後會改名，請用 --target 指定現在的檔名")
-        _write(target, content, seconds)
-        return name, time.time()
-    if mode == "same-name":
-        number = 1
-        while target.exists():
-            target, number = folder / f"{Path(name).stem}({number}){Path(name).suffix}", number + 1
-    elif target.exists():
-        raise acceptance.AcceptanceError("incoming 已經有相同的檔名，沒有覆寫。要測試同名請用 same-name 或 overwrite")
-    if mode == "temp-rename":
-        part = target.with_name(f"{target.name}.tmp")
-        _write(part, content, seconds, "xb")
-        os.rename(part, target)
-    elif mode in ("stop", "restart"):
-        _write(target, content[:len(content) // 2], seconds / 2, "xb")
+def manifest(source: Held) -> List[str]:
+    """make 建立的照片名稱。紀錄檔可能被改過，所以只接受 make 會產生的名稱，不接受任何路徑。"""
+    try:
+        with source.open(MANIFEST) as file:
+            names = json.loads(file.read(2_000_000))["names"]
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise acceptance.UnsafePathError("照片的紀錄檔讀不到或格式不正確，沒有傳送") from error
+    if not isinstance(names, list) or not 0 < len(names) <= MAX_COUNT or len(set(map(str, names))) != len(names) \
+            or not all(isinstance(name, str) and _MADE.fullmatch(name) for name in names):
+        raise acceptance.UnsafePathError("照片的紀錄檔含有不是這個工具建立的名稱，沒有傳送")
+    return names
+
+
+class Sender:
+    """把照片放進 folder（已經拿住的 incoming）。覆寫時先確認是同一個一般檔案才改變內容，不跟隨連結。"""
+
+    def __init__(self, folder: Held, watch: acceptance.DiskWatch) -> None:
+        self.folder, self.watch = folder, watch
+
+    def _fill(self, file: Any, content: bytes, seconds: float) -> None:
+        """分段寫入，總共花大約 seconds 秒；每一段之前確認剩餘空間。"""
+        parts = max(1, (len(content) + CHUNK - 1) // CHUNK)
+        write_all(file, content, CHUNK, self.watch.need, lambda _size: time.sleep(seconds / parts))
+
+    def _replace(self, name: str, content: bytes, seconds: float, same: Optional[Tuple[int, int]] = None) -> None:
+        try:
+            with self.folder.open(name, write=True, same=same) as file:
+                self.watch.need(len(content))  # 清空之前就確認放得下
+                file.truncate(0)
+                self._fill(file, content, seconds)
+        except FileNotFoundError as error:
+            raise acceptance.AcceptanceError("找不到要覆寫的照片。系統收到照片後會改名，請用 --target 指定現在的檔名") from error
+        except NotSameError as error:
+            raise acceptance.UnsafePathError(f"{error}，沒有覆寫") from error
+
+    def send(self, name: str, content: bytes, mode: str, seconds: float) -> Tuple[str, float]:
+        """放一張照片；回傳實際使用的檔名，以及最後一次寫入的時間。"""
+        folder = self.folder
+        self.watch.need(len(content))
+        if mode == "overwrite":
+            self._replace(name, content, seconds)
+            return name, time.time()
+        target = name
+        if mode == "same-name":
+            number = 1
+            while folder.exists(target):
+                target, number = f"{Path(name).stem}({number}){Path(name).suffix}", number + 1
+        part = f"{target}.tmp" if mode == "temp-rename" else target
+        try:
+            if folder.exists(target):
+                raise FileExistsError
+            with folder.create(part) as file:
+                mine = identity(folder.info(part))
+                if mode in ("stop", "restart"):
+                    self._fill(file, content[:len(content) // 2], seconds / 2)
+                else:
+                    self._fill(file, content, 0 if mode == "normal" else seconds)
+            if mode == "temp-rename":
+                folder.rename_new(part, target)
+        except FileExistsError as error:
+            raise acceptance.AcceptanceError("incoming 已經有相同的檔名，沒有覆寫。要測試同名請用 same-name 或 overwrite") from error
         if mode == "restart":
-            time.sleep(5)
-            _write(target, content, seconds)
-    else:
-        _write(target, content, seconds if mode == "chunked" else 0, "xb")
-    return target.name, time.time()
+            # POSIX：開著原本的檔案，識別資料才不會在這 5 秒被新的檔案重複使用。Windows 不會重複使用，而且開著會讓系統不能改名
+            with contextlib.nullcontext() if acceptance_files.WINDOWS else folder.open(target, same=mine):
+                time.sleep(5)
+                self._replace(target, content, seconds, mine)
+        return target, time.time()
 
 
 SCHEMA = {
@@ -131,28 +177,56 @@ SCHEMA = {
 
 
 def _send(args: argparse.Namespace) -> int:
-    source = acceptance.real_folder(args.source, "照片資料夾")
-    if acceptance.read_mark(source, "work") is None:
-        raise acceptance.UnsafePathError("只能傳送 make 建立的照片，不能傳送其他資料夾的照片")
+    source_folder = acceptance.real_folder(args.source, "照片資料夾")
     storage = acceptance.test_storage(args.storage, args.formal_storage)
-    incoming = acceptance.real_folder(storage / "incoming", "測試安裝的 incoming")
-    names = [f"{name}.jpg" for name in json.loads((source / MANIFEST).read_text(encoding="utf-8"))["names"]][args.skip:][:args.count]
+    incoming_folder = acceptance.real_folder(storage / "incoming", "測試安裝的 incoming")
+    with Held(source_folder) as source, Held(incoming_folder) as incoming:
+        mark = acceptance.read_mark(source_folder, "work")
+        if mark is None or mark["tool"] != "photos":
+            raise acceptance.UnsafePathError("只能傳送 make 建立的照片，不能傳送其他資料夾的照片")
+        # 拿住之後再確認一次：之後寫入的就是這裡確認過的資料夾
+        if acceptance.test_storage(args.storage, args.formal_storage) != storage or not (source.at_path() and incoming.at_path()):
+            raise acceptance.UnsafePathError("資料夾在檢查途中被調換，沒有傳送")
+        return _deliver(args, source, incoming)
+
+
+def _photo(source: Held, name: str) -> bytes:
+    try:
+        with source.open(name) as file:
+            return file.read()
+    except OSError as error:
+        raise acceptance.UnsafePathError(f"照片不是 make 建立的一般檔案（{type(error).__name__}），已停止傳送") from error
+
+
+def _deliver(args: argparse.Namespace, source: Held, incoming: Held) -> int:
+    names = [f"{name}.jpg" for name in manifest(source)][args.skip:][:args.count]
     if not names:
         raise acceptance.AcceptanceError("沒有可以傳送的照片")
-    needed = sum((source / name).stat().st_size for name in names) * 2
-    usage = shutil.disk_usage(incoming)
-    if usage.free - needed < acceptance.reserve_bytes(usage.total, args.reserve_gb):
+    watch = _watch(incoming.path, args.reserve_gb)
+    try:
+        each = [int(args.edited_mb * 1.3 * 1024 * 1024)] * len(names) if args.mode == "overwrite" else [source.info(name).st_size for name in names]
+    except OSError as error:
+        raise acceptance.UnsafePathError("紀錄檔列出的照片不存在，沒有傳送") from error
+    if not watch.room(sum(each) * 2):  # 系統收到後另外產生縮圖，並可能暫時有兩份
         raise acceptance.LowSpaceError("磁碟空間不足，沒有傳送")
-    report = acceptance.Report("make_test_photos", args, f"{len(names)} 張", {"每張間隔秒": args.interval, "每張傳送秒": args.seconds})
-    began, sent = time.monotonic(), []
+    sender = Sender(incoming, watch)
+    report = acceptance.Report("make_test_photos", args, f"{len(names)} 張", {
+        "每張間隔秒": args.interval, "每張傳送秒": args.seconds, **({"覆寫的新內容 MB": args.edited_mb} if args.mode == "overwrite" else {})})
+    began, stopped = time.monotonic(), False
+    sent: List[str] = []
     times: List[float] = []
     for name in names:
         start = time.monotonic()
-        content = (source / name).read_bytes()
+        content = _photo(source, name)
         as_name = args.target or (f"{args.rename}{name}" if args.rename else name)
         if args.mode == "overwrite":  # 內容和原本不同，和重新輸出的成品一樣
             content = draw(int(Path(name).stem.rsplit("-", 1)[1]) + 1, f"{Path(name).stem} v2", args.edited_mb)
-        used, finished = send_one(incoming, as_name, content, args.mode, args.seconds)
+        try:
+            used, finished = sender.send(as_name, content, args.mode, args.seconds)
+        except acceptance.LowSpaceError as error:
+            print(f"⚠ {error}，傳送 {len(sent)} 張後停止", file=sys.stderr)
+            stopped = True
+            break
         sent.append(used)
         times.append(round((time.monotonic() - start) * 1000, 1))
         print(f"{time.strftime('%H:%M:%S', time.localtime(finished))} {used}")
@@ -166,7 +240,7 @@ def _send(args: argparse.Namespace) -> int:
         lines = [f"傳送方式：{MODES[args.mode]}", f"完成 {len(sent)} 張，共 {len(names)} 張", "只完成傳送，不代表案例通過"]
         for path in report.save(args.report, content_, SCHEMA, lines, formal=args.formal_storage):
             print(f"報告：{path}")
-    return 0
+    return acceptance.NO_SPACE if stopped else 0
 
 
 def main() -> int:
@@ -204,7 +278,7 @@ def main() -> int:
         return _make(args)
     if min(args.skip, args.interval, args.seconds) < 0 or not 0 < args.edited_mb <= MAX_MB:
         parser.error("間隔與秒數不能是負數")
-    if args.target and (args.mode != "overwrite" or args.target != Path(args.target).name or not args.target.lower().endswith((".jpg", ".jpeg"))):
+    if args.target and (args.mode != "overwrite" or not _TARGET.fullmatch(args.target)):
         parser.error("--target 只能和 overwrite 一起使用，而且必須是 incoming 裡的 JPEG 檔名")
     if args.target:
         args.count = 1

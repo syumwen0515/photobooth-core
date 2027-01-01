@@ -218,7 +218,7 @@ def _lock_probe(work: Path) -> Finding:
     path.write_bytes(b"0" * 16)
 
     def other() -> int:
-        return subprocess.run([sys.executable, "-c", _LOCK_CHILD, str(path)], timeout=60).returncode
+        return subprocess.run([sys.executable, "-X", "utf8", "-c", _LOCK_CHILD, str(path)], timeout=60).returncode
     descriptor = os.open(path, os.O_RDWR)
     try:
         if os.name == "nt":

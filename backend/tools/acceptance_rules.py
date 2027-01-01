@@ -10,6 +10,7 @@ RULES: Dict[str, Any] = json.loads(Path(__file__).with_suffix(".json").read_text
 FAIL, NOT_RUN, FEW, PASS, MEASURED, LIMIT, UNDECIDED, WAITING = RULES["statuses"]
 SAFETY: Dict[str, str] = RULES["safety"]
 PERFORMANCE: Dict[str, Dict[str, Any]] = {rule["id"]: rule for rule in RULES["performance"]}
+EXTERNAL_CASES = ("L11", "L12", "L13")
 CASES: Dict[str, Dict[str, Any]] = {case["id"]: case for case in RULES["cases"]}
 
 
@@ -88,23 +89,45 @@ def judge_case(case_id: str, executed: Optional[bool], controlled: Optional[bool
 
 # ── 結果彙整與文件 ──────────────────────────────────────────
 
-def _applies(level: str, origin: str) -> bool:
+def _applies(code: str, level: str, origin: str) -> bool:
     import acceptance
+    if origin == acceptance.ORIGINS[acceptance.EXTERNAL]:  # 量測的裝置不是主機，但受測的是正式主機：只有外部取件的項目可以這樣量
+        return code in EXTERNAL_CASES
     if origin == acceptance.ORIGINS[acceptance.FORMAL_HOST]:
-        return True
+        return code not in EXTERNAL_CASES  # 在主機自己上面量，走的不是客人的網路
     return origin == acceptance.ORIGINS[acceptance.TEST_MACHINE] and "測" in level
 
 
+def _same_batch(header: Dict[str, Any], code: str) -> Optional[str]:
+    """報告和現在的程式不是同一批時，說明哪裡不同；相同時 None。"""
+    import acceptance
+    import load_plan
+    if header["程式內容雜湊"] != acceptance.code_digest():  # 服務、工具、判定規則與預設的負載設定都在裡面
+        return "程式內容或判定規則不同"
+    if code in PERFORMANCE:
+        if header["負載設定雜湊"] != acceptance.settings_digest():
+            return "使用了另一份負載設定"
+        if header["負載參數"]["每張新照片 MB"] != load_plan.read()["photo_mb"]:
+            return "照片大小不同"
+    return None
+
+
 def collect(folder: Optional[Path]) -> Dict[str, List[Dict[str, str]]]:
-    """報告裡的項目結果。模擬資料不列入；只能在正式主機驗收的項目，測試機的結果也不列入。"""
+    """報告裡的項目結果。模擬資料不列入；只能在正式主機驗收的項目，測試機的結果也不列入。
+
+    不同版本、規則或負載參數的結果不能合在一起說通過：和現在的程式不同的只供參考，不列入。
+    """
     found: Dict[str, List[Dict[str, str]]] = {}
     for path in sorted(folder.glob("*.json")) if folder else ():
         try:
             report = json.loads(path.read_text(encoding="utf-8"))
             origin, rows = report["標頭"]["資料來源"], report["項目結果"]
             for row in rows:
+                if different := _same_batch(report["標頭"], row["編號"]):
+                    print(f"⚠ 只供參考，沒有列入：{path.name} 的 {row['編號']}（{different}）", file=sys.stderr)
+                    continue
                 level = CASES[row["編號"]]["level"] if row["編號"] in CASES else "正"
-                if _applies(level, origin):
+                if _applies(row["編號"], level, origin):
                     found.setdefault(row["編號"], []).append(row)
         except (OSError, ValueError, KeyError, TypeError):
             print(f"⚠ 看不懂的報告，沒有列入：{path.name}", file=sys.stderr)
