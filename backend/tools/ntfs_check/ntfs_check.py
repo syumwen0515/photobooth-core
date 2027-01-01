@@ -490,7 +490,7 @@ class Checks:
         try:
             shadow = win.create_shadow(self.target.letter)
         except (OSError, subprocess.TimeoutExpired) as exc:
-            return self._result("N5", "陰影複製", None, f"無法在測試磁碟建立陰影複製：{exc}")
+            return self._result("N5", "陰影複製", None, f"無法在測試磁碟建立陰影複製（{type(exc).__name__}）")
         try:
             with Handle(self.path) as handle:
                 first = rewrite(self.path, self.args.samples, handle=handle)
@@ -769,7 +769,8 @@ def run_items(checks: Checks, items: List[str], report: Report) -> Optional[str]
             return reason
         except (OSError, subprocess.SubprocessError) as exc:
             detail = code_of(exc) if isinstance(exc, OSError) else type(exc).__name__
-            report.add(result(item, ITEMS[item], FAIL, checks.evidence, f"執行途中發生錯誤：{detail}（{exc}）"))
+            report.add(result(item, ITEMS[item], FAIL, checks.evidence, f"執行途中發生錯誤：{detail}"))
+            print(f"{item}：{exc}", file=sys.stderr)  # 可能有路徑，只顯示在畫面上，不寫進報告
     return None
 
 

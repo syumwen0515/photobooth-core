@@ -63,6 +63,11 @@ jobs:
         run: |
           C:\ntfs-python\python.exe %TOOL% cleanup --work %WORK% --disposable-test-machine
           if exist %WORK%\photobooth-ntfs-test.vhdx exit /b 1
+      - name: Show the raw results
+        if: always()
+        run: |
+          chcp 65001 > nul
+          if exist %RESULT%\run\ntfs-check.jsonl type %RESULT%\run\ntfs-check.jsonl
       - uses: actions/upload-artifact@v4
         if: always()
         with:

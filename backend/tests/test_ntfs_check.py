@@ -196,7 +196,7 @@ def test_a_changed_target_stops_every_later_item(tmp_path):
 def test_an_error_is_a_failure_and_later_items_still_run(tmp_path):
     class Broken(Fake):
         def n1(self):
-            raise OSError(5, "input/output error")
+            raise OSError(5, "input/output error", "private-path")
 
         def n2(self):
             return [self._result("N2", "x", True)]
@@ -205,6 +205,7 @@ def test_an_error_is_a_failure_and_later_items_still_run(tmp_path):
     assert tool.run_items(Broken(tmp_path, tool.SIMULATED, None), ["N1", "N2"], report) is None
     assert [row["status"] for row in report.lines] == [tool.FAIL, tool.PASS]
     assert report.finish({"evidence": tool.SIMULATED, "system": "Linux"}, None) == 1
+    assert "private-path" not in (tmp_path / "ntfs-check.jsonl").read_text(encoding="utf-8")
 
 
 def test_wrong_content_after_an_interruption_is_noticed(tmp_path):
