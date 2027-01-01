@@ -237,13 +237,18 @@ def test_acknowledged_writes_survive_killing_the_writer(tmp_path):
     assert last > 2 and newest.seq >= last and tool.expected(newest)
 
 
-def test_kills_before_the_first_write_are_not_samples(tmp_path, monkeypatch):
-    results = iter([0, 3, 0, 0, 4])
-    monkeypatch.setattr(tool, "kill_writer", lambda _path, _delay: next(results))
+def test_every_kill_happens_after_a_completed_write(tmp_path):
+    """和電腦的速度無關：不等待就結束，也已經有一次確認完成的寫入。"""
+    path = tmp_path / "emergency.bin"
+    tool.create(path)
+    assert all(tool.kill_writer(path, 0) > 2 for _ in range(5))
+
+
+def test_a_lost_write_is_a_failure(tmp_path, monkeypatch):
+    monkeypatch.setattr(tool, "kill_writer", lambda _path, _delay: 9)  # 確認過第 9 版，檔案裡卻沒有
     args = tool.build_parser().parse_args(["simulate", "--report", "x", "--kills", "2"])
     row = tool.Checks(tmp_path, tool.SIMULATED, args).n6()[0]
-    assert (row["samples"], row["killed_before_writing"]) == (2, 3)
-    assert row["status"] == tool.FAIL and row["outcomes"]["遺失已經確認的寫入"]  # 檔案裡沒有宣稱已經確認的版本
+    assert row["status"] == tool.FAIL and row["outcomes"] == {"遺失已經確認的寫入": 2}
 
 
 def test_replacing_reports_what_was_written(tmp_path):

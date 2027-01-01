@@ -514,13 +514,11 @@ class Checks:
 
     def n6(self) -> List[Dict[str, Any]]:
         self._fresh()
-        rng, seen, acknowledged, useful, tried = random.Random(6), Counter(), 2, 0, 0
-        while useful < self.args.kills and tried < self.args.kills * 3:  # 還沒寫入就結束的不算樣本
-            if self.target and tried % 100 == 0:
+        rng, seen, acknowledged = random.Random(6), Counter(), 2
+        for number in range(self.args.kills):
+            if self.target and number % 100 == 0:
                 self.target.quick_check()
-            tried += 1
-            last = kill_writer(self.path, rng.uniform(0, 0.03))
-            useful, acknowledged = useful + bool(last), max(acknowledged, last)
+            acknowledged = max(acknowledged, kill_writer(self.path, rng.uniform(0, 0.03)))
             content = self.path.read_bytes()
             found = areas_of(content)
             newest, problems = fmt.latest_area(found, GENERATION)
@@ -535,9 +533,8 @@ class Checks:
             if newest is None:
                 self._fresh()
                 acknowledged = 2
-        bad, enough = seen["遺失已經確認的寫入"] + seen["採用了不正確的內容"], useful == self.args.kills
-        return [self._result("N6", "寫入中結束程序", not bad and enough, "" if enough else "有寫入的樣本不足",
-                             samples=useful, killed_before_writing=tried - useful, outcomes=dict(seen))]
+        bad = seen["遺失已經確認的寫入"] + seen["採用了不正確的內容"]
+        return [self._result("N6", "寫入中結束程序", not bad, samples=self.args.kills, outcomes=dict(seen))]
 
     def n8(self) -> List[Dict[str, Any]]:
         self._fresh()
@@ -610,7 +607,9 @@ def _write(path: str) -> None:
 
 
 def kill_writer(path: Path, delay: float) -> int:
-    """啟動寫入的子程序，等它開始之後在任意時間結束它；回傳它最後確認完成的版本。"""
+    """啟動寫入的子程序，確認第一次寫入完成之後，在任意時間結束它；回傳它最後確認完成的版本。
+
+    先等第一次完成，每一次結束才都落在持續寫入的期間，和電腦的速度無關。"""
     process = child("_write", str(path))
     lines: "queue.Queue[str]" = queue.Queue()
     reader = threading.Thread(target=lambda: [lines.put(line) for line in process.stdout], daemon=True)
@@ -618,6 +617,7 @@ def kill_writer(path: Path, delay: float) -> int:
     try:
         if lines.get(timeout=30).strip() != "ready":
             raise OSError("子程序沒有開始寫入")
+        first = lines.get(timeout=30)
         time.sleep(delay)
     except queue.Empty:
         raise OSError("子程序沒有回應") from None
@@ -627,8 +627,8 @@ def kill_writer(path: Path, delay: float) -> int:
         reader.join()
         process.stdin.close()
         process.stdout.close()
-    done = [int(line) for line in iter_queue(lines) if line.endswith("\n")]
-    return done[-1] if done else 0
+    done = [int(line) for line in (first, *iter_queue(lines)) if line.endswith("\n")]
+    return done[-1]
 
 
 def iter_queue(lines: "queue.Queue[str]"):
