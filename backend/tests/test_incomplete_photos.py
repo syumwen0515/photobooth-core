@@ -1,6 +1,7 @@
 """啟動或還原後，資料夾裡還讀不完整的照片：不發取件碼，和新照片一樣等它傳完；仍不完整就標成無法使用。授權的判斷不會因此放寬。"""
 import asyncio
 import io
+import os
 from types import SimpleNamespace
 
 import pytest
@@ -177,6 +178,151 @@ def test_restore_in_between_leaves_the_photo_to_the_restore(host):
         return await working
 
     assert asyncio.run(scenario()) == [] and not _named(CAMERA)
+
+
+def _before(monkeypatch, owner, name, *changes):
+    """第 N 次呼叫這個函式之前先執行 changes[N]：在固定的時間點改變檔案。"""
+    real, left = getattr(owner, name), list(changes)
+
+    def call(*args, **options):
+        if left:
+            left.pop(0)()
+        return real(*args, **options)
+
+    monkeypatch.setattr(owner, name, call)
+    return left
+
+
+def _quietly(path, content):
+    """換掉內容，但大小與修改時間都和原來相同。"""
+    before = path.stat()
+    assert len(content) == before.st_size
+    path.write_bytes(content)
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+
+@pytest.mark.parametrize("content", [FULL, PART])
+def test_no_code_while_the_file_is_not_stable(host, monkeypatch, content):
+    """穩定檢查失敗或逾時：即使當下讀得完整也不發碼、不標成無法使用，繼續等到寫入完成。"""
+    host.photo(CAMERA, PART)
+    left, checks = _start(host), []
+    host.photo(CAMERA, content)
+
+    async def stable(path):
+        checks.append(path.name)
+        assert _files().count(CAMERA) == 1 and not _named(CAMERA)
+        if len(checks) < 4:
+            return False
+        path.write_bytes(FULL)
+        return True
+
+    monkeypatch.setattr(watcher, "_wait_for_stable_file", stable)
+    (name,) = asyncio.run(photo_library.take_in_unfinished(left))
+    assert checks == [CAMERA] * 4 and host.usable(pickup_codes.code_by_file[name])
+
+
+def test_upload_that_pauses_is_not_marked_unusable_while_it_still_grows(host, monkeypatch):
+    """每次停頓都久到看起來穩定，但兩次讀取之間仍然有新內容：不可標成無法使用。"""
+    host.photo(CAMERA, PART)
+    left, path = _start(host), config.INCOMING_DIR / CAMERA
+    steps = [lambda size=size: path.write_bytes(FULL[:size]) for size in range(len(PART) + 1, len(PART) + 9)]
+    _before(monkeypatch, photo_library, "_verify", *steps, lambda: path.write_bytes(FULL))
+    monkeypatch.setattr(config, "INCOMING_READ_ATTEMPTS", 3)
+    (name,) = asyncio.run(photo_library.take_in_unfinished(left))
+    assert (config.INCOMING_DIR / name).read_bytes() == FULL and not any(file.endswith(".incomplete") for file in _files())
+
+
+@pytest.mark.parametrize("reliable", [True, False])
+def test_photo_changed_after_it_was_checked_is_checked_again(host, monkeypatch, reliable):
+    """等待期間內容變了（大小與修改時間都沒變）：不沿用先前的結果；同一批沒有變的照常發碼。"""
+    monkeypatch.setattr(pickup_access, "_change_time", reliable)
+    host.photo(CAMERA, PART)
+    host.photo(WHOLE, PART)
+    left = _start(host)
+    host.photo(CAMERA, FULL)
+    host.photo(WHOLE, FULL)
+    damaged = PART + bytes(len(FULL) - len(PART))
+    seen = []
+
+    def check():
+        seen.append(len(_named(f"_{WHOLE}")))
+        assert not _named(f"_{CAMERA}")
+        host.photo(CAMERA, FULL)
+
+    _before(monkeypatch, photo_library, "_issue_existing", lambda: _quietly(config.INCOMING_DIR / CAMERA, damaged), check)
+    names = asyncio.run(photo_library.take_in_unfinished(left))
+    assert seen == [1] and len(names) == 1 and "IMG_0001.incomplete" in _files()  # 一直不完整，第二次沒有進入發碼
+
+
+def test_one_changed_photo_keeps_the_whole_held_batch_waiting(host, monkeypatch):
+    """還原後要先暫停的整批：有一張在等待期間變過，就一張都不發，標記也還在；確認新內容之後仍然全部暫停。"""
+    _leave_one_restricted(host)
+    host.photo(CAMERA, PART)
+    left, other = _start(host), _jpeg("blue")
+    host.photo(CAMERA, FULL)
+    rounds = []
+
+    def second():
+        rounds.append(1)
+        assert not _named(B) and not _named(CAMERA) and CAMERA in _files() and pickup_access._data.hold_unrecorded
+
+    _before(monkeypatch, photo_library, "_issue_existing", lambda: host.photo(CAMERA, other), second)
+    names = asyncio.run(photo_library.take_in_unfinished(left))
+    assert rounds == [1] and len(names) == 2 and all(_state(host, name)[0] == "held" for name in names)
+    (camera,) = _named(f"_{CAMERA}")
+    assert (config.INCOMING_DIR / camera).read_bytes() == other
+
+
+def test_photo_that_changes_during_the_start_is_left_for_later(host, monkeypatch):
+    host.photo(CAMERA, FULL)
+    host.photo(WHOLE, FULL)
+    host.forget_memory()
+    pickup_access.before_private_dir()
+    photo_library.pickup_codes.load_photo_codes()
+    _before(monkeypatch, photo_library, "_issue_existing", lambda: host.photo(CAMERA, PART))
+    assert photo_library.take_in_existing() == [CAMERA]
+    assert len(_named(f"_{WHOLE}")) == 1 and not _named(CAMERA)
+
+
+@pytest.mark.parametrize("content, kept", [(PART, False), (_jpeg("blue") + b"longer", True)])
+def test_change_between_the_last_check_and_the_code(host, monkeypatch, content, kept):
+    """最後一次比對之後才被改寫：不完整就收回取件碼並標成無法使用；是完整的另一份內容時，授權記的就是那一份。"""
+    host.photo(CAMERA, PART)
+    left = _start(host)
+    host.photo(CAMERA, FULL)
+
+    def rewrite():
+        (path,) = config.INCOMING_DIR.glob(f"*_{CAMERA}")
+        path.write_bytes(content)
+
+    _before(monkeypatch, pickup_codes, "assign_codes", rewrite)
+    names = asyncio.run(photo_library.take_in_unfinished(left))
+    assert len(names) == kept and set(pickup_codes.code_by_file) == {A, *names}
+    assert all(host.usable(pickup_codes.code_by_file[name]) for name in names)
+    assert any(file.endswith("_IMG_0001.incomplete") for file in _files()) != kept
+
+
+def test_photo_sent_again_after_it_was_checked_is_left_to_the_watcher(host, monkeypatch):
+    """已經確認過、還在等發碼時，同名的新照片到達：舊的結果不可用在新照片上。"""
+    host.photo(CAMERA, PART)
+    left = _start(host)
+    host.photo(CAMERA, FULL)
+
+    async def stable(path):
+        return True
+
+    verify = photo_library._verify
+
+    def check(name):
+        result = verify(name)
+        host.photo(CAMERA, _jpeg("blue"))
+        watcher._receiving[CAMERA] = watcher._Receiving()
+        return result
+
+    monkeypatch.setattr(watcher, "_wait_for_stable_file", stable)
+    monkeypatch.setattr(photo_library, "_verify", check)
+    assert asyncio.run(photo_library.take_in_unfinished(left)) == []
+    assert CAMERA in _files() and not _named(CAMERA)
 
 
 def _run(scenario):
