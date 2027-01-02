@@ -1,6 +1,6 @@
 name: Windows service stop
 
-# RISK-19 方案 C：正式 Windows 服務的正常停止。做法與判斷見 .github/scripts/windows_service_stop.py
+# RISK-19 方案 C、RISK-37：正式服務範本的正常停止（Windows 的 NSSM 與 Linux 的 systemd）。情境與判斷見 .github/scripts/service_stop.py
 on:
   push:
     branches: [main, production-readiness/hardening]
@@ -40,3 +40,17 @@ jobs:
       - name: Start and stop the service
         shell: cmd
         run: python .github\scripts\windows_service_stop.py "%RUNNER_TEMP%\nssm.exe" "%RUNNER_TEMP%\service-stop"
+
+  normal-stop-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install like deploy/README.md
+        run: |
+          sudo useradd --system --create-home --home-dir /var/lib/photobooth --shell /usr/sbin/nologin photobooth
+          sudo cp -r "$GITHUB_WORKSPACE" /opt/photobooth-core
+          sudo /usr/bin/python3 -m venv /opt/photobooth-core/.venv
+          sudo /opt/photobooth-core/.venv/bin/python -m pip install --quiet --require-hashes -r /opt/photobooth-core/backend/requirements.lock.txt
+      - name: Start and stop the service
+        run: sudo /opt/photobooth-core/.venv/bin/python /opt/photobooth-core/.github/scripts/linux_service_stop.py /var/lib/photobooth-stop
