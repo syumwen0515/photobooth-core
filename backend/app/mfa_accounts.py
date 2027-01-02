@@ -217,9 +217,10 @@ def reset(username: str, permit: auth.Permit) -> None:
 def _write_setup_code(account: dict) -> str:
     """必須持有帳號鎖；新的授權碼會取代舊的。"""
     code = mfa_codes.new_code(config.MFA_SETUP_CODE_LENGTH)
+    now = int(time.time())  # 只讀一次：分開讀取而跨過整秒時，期限會多 1 秒，授權碼一產生就無效
     private_dir.replace_file(config.MFA_SETUP_CODE_FILE_NAME, json.dumps({
         "user_id": account["user_id"], "auth_version": account["auth_version"],
-        "created_at": int(time.time()), "expires_at": int(time.time()) + config.MFA_SETUP_SECONDS,
+        "created_at": now, "expires_at": now + config.MFA_SETUP_SECONDS,
         "failures": 0, "code": mfa_codes.hash_code(code),
     }).encode("ascii"), _SETUP_CODE_LABEL)
     return mfa_codes.display_code(code)
