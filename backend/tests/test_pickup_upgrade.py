@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 
 from app import backup, config, file_times, main, pickup_access, pickup_codes, pickup_records
 from mfa_helpers import BACKEND, fresh_totp, post
-from pickup_helpers import Crash, Snapshot, name_of, open_shown, shop, writes  # noqa: F401 — fixture 由 pytest 依名稱取用
+from pickup_helpers import Crash, Snapshot, name_of, open_shown, photo_of, shop, writes  # noqa: F401 — fixture 由 pytest 依名稱取用
 from test_mfa_login import ADMIN, STAFF, accounts, admin, staff  # noqa: F401
 
 ACCESS, GUARD, LEDGER = "pickup_access.json", "pickup-guard.json", "pickup-ledger.json"
@@ -245,7 +245,7 @@ def test_admin_who_is_not_sure_can_open_one_photo_at_a_time(waiting):
 
 def test_photos_received_while_waiting_are_kept_and_open_together(waiting):
     code = waiting.take(name_of(7), b"new photo")
-    waiting.photo(name_of(8), b"dropped while stopped")
+    waiting.photo(name_of(8), photo_of(b"dropped while stopped"))
     waiting.restart()
     assert (config.INCOMING_DIR / name_of(7)).read_bytes() == b"new photo" and not waiting.usable(code)
     late = waiting.record(name_of(8))["code"]

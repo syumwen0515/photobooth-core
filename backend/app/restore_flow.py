@@ -67,13 +67,13 @@ async def _finish_even_if_cancelled(future: "asyncio.Future[Any]") -> Any:
         raise
 
 
-def _reload_photos_after_restore() -> None:
-    """重新載入取件授權，並處理資料夾裡沒有紀錄的照片。照片多時要一段時間，在執行緒裡進行；這時其他工作都已停止。"""
+def _reload_photos_after_restore() -> List[str]:
+    """重新載入取件授權，並處理資料夾裡沒有紀錄的照片；回傳還不能完整讀取的照片。照片多時要一段時間，在執行緒裡進行；這時其他工作都已停止。"""
     _ensure_storage_dirs()
     persistence.clear_damaged()
     photo_stats.clear_cache()
     pickup_codes.load_photo_codes()
-    photo_library.take_in_existing()
+    return photo_library.take_in_existing()
 
 
 def _reload_state_after_restore() -> List[str]:
@@ -171,6 +171,7 @@ async def run_restore(pending, encryption_key: bytes, username: str, request: Op
         "error": None,
     }
     watcher_stopped = storage_uncertain = False
+    unfinished: List[str] = []
     settle = app_state.restore_jobs.finish
     app_state.maintenance_active = True
     logger.warning(f"⚠ {username} 開始還原備份，進入維護模式")
@@ -197,7 +198,7 @@ async def run_restore(pending, encryption_key: bytes, username: str, request: Op
         storage_uncertain = True  # 已經替換，重新載入之前不可恢復服務
         # 補齊舊備份缺少的帳號欄位：會等待帳號鎖，也可能需要計算密碼雜湊
         await _finish_even_if_cancelled(loop.run_in_executor(None, auth.init, config.ACCOUNTS_FILE))
-        await _finish_even_if_cancelled(loop.run_in_executor(None, _reload_photos_after_restore))
+        unfinished = await _finish_even_if_cancelled(loop.run_in_executor(None, _reload_photos_after_restore))
         result["warnings"] = notices + _reload_state_after_restore()
         storage_uncertain = False
         if problem := backup.journal_problem(config.STORAGE_DIR):
@@ -246,4 +247,5 @@ async def run_restore(pending, encryption_key: bytes, username: str, request: Op
         app_state.maintenance_active = storage_uncertain
         if not storage_uncertain:
             intake_gate.reopen()
+            lifecycle.finish_unfinished(unfinished)
         settle(pending, result)

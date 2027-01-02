@@ -51,8 +51,9 @@ def test_missing_codes_are_written_once(storage, monkeypatch):
     saves, stats = [], []
     monkeypatch.setattr(pickup_codes, "atomic_write_json", lambda *args, **kwargs: saves.append(1))
     monkeypatch.setattr(photo_stats, "_save", lambda: stats.append(1))
+    photo = _photo(size=(40, 30))
     for i in range(30):
-        (config.INCOMING_DIR / f"IMG_{i}.jpg").write_bytes(b"x")
+        (config.INCOMING_DIR / f"IMG_{i}.jpg").write_bytes(photo)
     photo_library.take_in_existing()
     assert (len(pickup_codes.code_by_file), len(pickup_codes.code_to_file)) == (30, 30)
     assert (len(saves), len(stats)) == (1, 1)

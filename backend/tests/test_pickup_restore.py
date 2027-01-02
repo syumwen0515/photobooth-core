@@ -15,7 +15,7 @@ from app import (
     restore_flow, thumbnails,
 )
 from app.routes import reset, selfie
-from pickup_helpers import Crash, Snapshot, name_of, open_shown, shop, writes  # noqa: F401 — fixture 由 pytest 依名稱取用
+from pickup_helpers import Crash, Snapshot, name_of, open_shown, photo_of, shop, writes  # noqa: F401 — fixture 由 pytest 依名稱取用
 
 A, B, C, D = (name_of(index) for index in range(4))
 
@@ -402,7 +402,7 @@ def test_nothing_is_written_while_data_is_being_replaced(host, gate, monkeypatch
         publishing = asyncio.create_task(photo_library.publish(D))
         await asyncio.sleep(0.1)
         after = {path: path.read_bytes() for path in config.STORAGE_DIR.rglob("*") if path.is_file()}
-        assert after == before | {config.INCOMING_DIR / D: D.encode()}
+        assert after == before | {config.INCOMING_DIR / D: photo_of(D.encode())}
         intake_gate.reopen()
         await asyncio.wait_for(asyncio.gather(handling, publishing), 10)
 

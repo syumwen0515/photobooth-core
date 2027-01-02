@@ -8,7 +8,7 @@ import threading
 import time
 from collections import deque
 from contextlib import asynccontextmanager
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Set
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI
@@ -246,6 +246,7 @@ def _require_single_worker() -> None:
 incoming_observer: Any = None
 cleanup_task: Optional["asyncio.Task[None]"] = None
 perf_task: Optional["asyncio.Task[None]"] = None
+_unfinished_tasks: Set["asyncio.Task[None]"] = set()  # 保留參照，執行到一半不會被回收
 
 
 async def _handle_watched_photo(original_name: str) -> None:
@@ -261,6 +262,23 @@ async def _handle_watched_photo(original_name: str) -> None:
     if announced:
         # 取件碼等於照片的下載權限，不寫進日誌
         logger.info(f"🎫 取件碼已指派: {filename}")
+
+
+async def _take_in_unfinished(filenames: List[str]) -> None:
+    try:
+        for name in await photo_library.take_in_unfinished(filenames):
+            thumbnails.schedule_prewarm(name)
+            logger.info(f"🎫 取件碼已指派: {name}")
+    except Exception as exc:  # noqa: BLE001 — 照片留在資料夾，下次啟動再處理
+        logger.error("現有照片沒有發出取件碼，重新啟動服務後會再處理: %s", exc)
+
+
+def finish_unfinished(filenames: List[str]) -> None:
+    """處理 photo_library.take_in_existing() 留下的照片；在資料夾監聽啟動、恢復收件之後呼叫。"""
+    if filenames:
+        task = asyncio.get_running_loop().create_task(_take_in_unfinished(filenames))
+        _unfinished_tasks.add(task)
+        task.add_done_callback(_unfinished_tasks.discard)
 
 
 def _note_arrival(filename: str, arrived: pickup_access.Arrival) -> None:
@@ -331,7 +349,7 @@ async def _running():
     photo_stats.init()
     pickup_access.check_change_time()
     pickup_codes.load_photo_codes()
-    photo_library.take_in_existing()
+    unfinished = photo_library.take_in_existing()
     connection_settings.reload_line_bot()
     settings_files.check()
     verify_line_in_background()
@@ -346,9 +364,10 @@ async def _running():
         loop.create_task(_tunnel_watch_task()), loop.create_task(_session_watch_task()),
         loop.create_task(_pickup_check_task()), loop.create_task(_pickup_expiry_task()),
     ]
+    finish_unfinished(unfinished)
     logger.info("✓ 拍貼機服務啟動完成")
     yield
-    for task in tasks:
+    for task in (*tasks, *_unfinished_tasks):
         task.cancel()
     if incoming_observer:
         stop_incoming_watcher()
