@@ -494,18 +494,67 @@ def test_planned_runs_are_long_enough_for_the_samples():
 
 # ── 負載 ────────────────────────────────────────────────────
 
-def test_load_run_counts_every_result_and_checks_safety(host):
-    done = _run(host, "benchmarks/bench_pickup_sessions.py", "--temp", host.temp, "--scale", "60:20:50", "--profile", "stress-B1", "--load-seconds", 4,
-                "--photo-mb", 0.05, "--report", host.report)
+STRESS = ("--scale", "60:20:50", "--profile", "stress-B1", "--photo-mb", 0.05)
+WHOLE = ("場次切換", "整場延長", "整場縮短", "整場停用")
+ONE_ROUND = """
+import asyncio, sys, time
+sys.path[:0] = [{folder!r}]
+import bench_pickup_sessions, load_run
+real, slower, others = load_run.Load._operations, {slower!r}, ("取件縮圖", "取件原圖", "LINE 查詢", "照片發布", "單筆延長")
+
+def slow(call):
+    return lambda *arguments: (time.sleep(slower), call(*arguments))[1]
+
+def finished(counts):
+    done = lambda kind, times=1: counts.get(kind, dict()).get(load_run.OK, 0) >= times
+    return (done("場次切換", 2) and all(map(done, {whole!r} + others))  # 第二輪開始，代表第一輪的每一步都做完
+            and counts.get("停用或過期中的取件", dict()).get(load_run.REFUSED, 0) > 0)
+
+async def one_round(self):
+    turning = asyncio.ensure_future(real(self))
+    try:
+        while not finished(self.counter.counts) and not turning.done():
+            await asyncio.sleep(0.02)
+    finally:
+        turning.cancel()
+        result, = await asyncio.gather(turning, return_exceptions=True)
+        if isinstance(result, Exception):
+            raise result
+
+load_run.Load._operations = one_round
+for name in ("_create", "_change", "_revoke"):
+    setattr(load_run.Load, name, slow(getattr(load_run.Load, name)))
+bench_pickup_sessions.__file__ = __file__
+sys.exit(load_run.acceptance.run(bench_pickup_sessions.main))
+"""
+
+
+@pytest.mark.parametrize("slower", [0, 1.2])
+def test_load_run_counts_every_result_and_checks_safety(host, slower):
+    """每一種操作都完成才結束，不靠固定時間，主機慢也會輪到每一種；最多 120 秒。slower：每次整場操作多花的秒數。"""
+    (script := host.root / "one_round.py").write_text(ONE_ROUND.format(folder=str(BACKEND / "benchmarks"), slower=slower, whole=WHOLE), encoding="utf-8")
+    done = _run(host, script, "--temp", host.temp, *STRESS, "--load-seconds", 120, "--report", host.report)
     assert done.returncode == acceptance.CANNOT_DECIDE, done.stdout + done.stderr  # 樣本不足不是通過
     report, = (json.loads(path.read_text(encoding="utf-8")) for path in host.report.glob("*.json"))
     found, = report["情境"]
     assert found["分類"] == "B" and not found["違反的安全性"]
-    assert {"取件縮圖", "取件原圖", "LINE 查詢", "照片發布", "單筆延長", "場次切換", "整場延長", "整場縮短", "整場停用"} <= found["次數"].keys()
+    assert {"取件縮圖", "取件原圖", "LINE 查詢", "照片發布", "單筆延長", *WHOLE} <= found["次數"].keys()
+    assert all(found["次數"][kind]["成功"] > 0 for kind in WHOLE)
     assert sum(count["非預期錯誤"] + count["逾時"] for count in found["次數"].values()) == 0
     assert found["次數"]["停用或過期中的取件"]["預期的拒絕"] > 0
     assert len(found["資源變化"]) >= 2 and "磁碟寫入毫秒" in found["資源變化"][0]
     assert report["標頭"]["負載參數"]["同時取件人數"] == 30 and report["標頭"]["資料來源"] == acceptance.ORIGINS["simulated"]
+    assert not list(host.temp.iterdir())
+
+
+def test_load_run_ends_after_the_given_time(host):
+    """固定時間的負載：時間到就結束並核對資料。輪到哪些操作要看主機速度，這裡不檢查。"""
+    done = _run(host, "benchmarks/bench_pickup_sessions.py", "--temp", host.temp, *STRESS, "--load-seconds", 2, "--report", host.report)
+    assert done.returncode == acceptance.CANNOT_DECIDE, done.stdout + done.stderr
+    report, = (json.loads(path.read_text(encoding="utf-8")) for path in host.report.glob("*.json"))
+    found, = report["情境"]
+    assert not found["違反的安全性"] and report["標頭"]["負載參數"]["執行秒數"] == 2
+    assert sum(count["非預期錯誤"] + count["逾時"] for count in found["次數"].values()) == 0
     assert not list(host.temp.iterdir())
 
 
