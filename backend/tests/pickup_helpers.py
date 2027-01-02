@@ -1,4 +1,5 @@
 """取件授權測試共用：獨立的 storage 與受保護資料夾、模擬重新啟動，以及在每一個寫入點中斷。"""
+import io
 import json
 import os
 import secrets
@@ -7,12 +8,27 @@ import time
 from pathlib import Path
 
 import pytest
+from PIL import Image
 
 from app import config, master_key, persistence, photo_library, pickup_access, pickup_arrivals, pickup_clock, pickup_codes, pickup_data, pickup_records, pickup_sessions, private_dir
 from app import site_settings
 
 LOCATE = pickup_access.locate  # conftest 會換成替舊測試補授權的版本；這裡要直接測正式的判斷
 T0 = 1_700_000_000_000
+
+
+def _smallest_photo() -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGB", (8, 8)).save(buffer, "JPEG")
+    return buffer.getvalue()
+
+
+_PHOTO = _smallest_photo()
+
+
+def photo_of(content: bytes) -> bytes:
+    """可以完整讀取、內容各不相同的照片：啟動時只有完整的照片會發出取件碼。"""
+    return _PHOTO + content
 
 
 def name_of(index: int, label: str = "p") -> str:
@@ -42,7 +58,7 @@ class Shop:
         return config.MFA_SECRETS_DIR
 
     def photo(self, name: str, content: bytes = b"") -> str:
-        (config.INCOMING_DIR / name).write_bytes(content or name.encode())
+        (config.INCOMING_DIR / name).write_bytes(content or photo_of(name.encode()))
         return name
 
     def upgrade_from(self, codes: dict) -> None:

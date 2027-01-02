@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, Callable, Coroutine, Dict, Iterable, List, Optional, Set, Tuple, TypeVar
 
 from app import (
-    config, errors, intake_gate, photo_metadata, photo_stats, pickup_access, pickup_codes, realtime, site_settings, thumbnails,
+    config, errors, intake_gate, photo_metadata, photo_stats, pickup_access, pickup_codes, realtime, site_settings, thumbnails, watcher,
 )
 
 logger = logging.getLogger(__name__)
@@ -157,37 +157,99 @@ async def wait_until_readable(filename: str) -> bool:
             error = exc
     async with intake_gate.working():
         if generation == intake_gate.generation():
-            logger.warning("照片不完整或無法讀取，不發出取件碼: %s（%s）", filename, error)
-            try:
-                path.replace(path.with_suffix(config.INCOMPLETE_PHOTO_EXTENSION))
-            except OSError as exc:
-                logger.warning("不完整的照片無法改名: %s（%s）", filename, exc)
+            _mark_incomplete(filename, error)
             return False
     return await wait_until_readable(filename)  # 剛還原或重置完，同一個檔名可能已經是另一個檔案
 
 
-def take_in_existing() -> None:
-    """啟動或還原後，處理服務停止期間放入、尚未有取件碼的照片。"""
-    if pickup_access.problem() is not None:
-        return  # 讀不到授權資料，分不出哪些照片已經有紀錄：不改名也不發碼，修好後重新啟動再處理
+def _readable(filename: str) -> bool:
     try:
-        names = []
-        for name in scan_incoming_names():
-            if _has_code(name):
-                continue
-            if not is_system_name(name):
-                try:
-                    name = _rename_to_unique(name)
-                except OSError as exc:
-                    logger.warning("照片無法改名，沿用相機檔名: %s（%s）", name, exc)
-            names.append(name)
-        pickup_codes.assign_codes(names, existing=True)
+        photo_metadata.validate_photo((config.INCOMING_DIR / filename).read_bytes())
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def _mark_incomplete(filename: str, error: Any) -> None:
+    logger.warning("照片不完整或無法讀取，不發出取件碼: %s（%s）", filename, error)
+    path = config.INCOMING_DIR / filename
+    try:
+        path.replace(path.with_suffix(config.INCOMPLETE_PHOTO_EXTENSION))
+    except OSError as exc:
+        logger.warning("不完整的照片無法改名: %s（%s）", filename, exc)
+
+
+def _issue_existing(filenames: Iterable[str]) -> List[str]:
+    """為資料夾裡原有、已經確認完整的照片改名並發出取件碼，回傳改名後的檔名。會寫檔。"""
+    names = []
+    for name in filenames:
+        if not is_system_name(name):
+            try:
+                name = _rename_to_unique(name)
+            except OSError as exc:
+                logger.warning("照片無法改名，沿用相機檔名: %s（%s）", name, exc)
+        names.append(name)
+    pickup_codes.assign_codes(names, existing=True)
+    return names
+
+
+def take_in_existing() -> List[str]:
+    """啟動或還原後，處理服務停止期間放入、尚未有取件碼的照片。
+
+    還不能完整讀取的照片可能還在傳：不改名也不發碼，回傳檔名，恢復收件之後由 take_in_unfinished() 處理。
+    """
+    if pickup_access.problem() is not None:
+        return []  # 讀不到授權資料，分不出哪些照片已經有紀錄：不改名也不發碼，修好後重新啟動再處理
+    try:
+        found = [name for name in scan_incoming_names() if not _has_code(name)]
+        unfinished = {name for name in found if not _readable(name)}
+        if unfinished and pickup_access._data.hold_unrecorded:
+            return found  # 剛重建或還原時，原有的照片要一次發完才會解除「先暫停」；分兩次的話，後一批就不會暫停
+        names = _issue_existing(name for name in found if name not in unfinished)
         if names:
             photo_stats.record_captures(names, "camera")
             logger.info(f"✓ 已為 {len(names)} 張現有照片補發取件碼")
+        return sorted(unfinished)
     except Exception as e:
         logger.error("補發取件碼失敗，停止啟動以避免取件碼遺失: %s", e)
         raise RuntimeError("無法為現有照片安全補發取件碼") from e
+
+
+async def take_in_unfinished(filenames: List[str]) -> List[str]:
+    """take_in_existing() 留下的照片：和新照片一樣等寫入完成並完整讀取，仍不完整就改成 .incomplete。回傳已經發碼的檔名。
+
+    授權仍然照 take_in_existing() 的規則，不會當成服務啟動後才到達的新照片。
+    """
+    generation = intake_gate.generation()
+
+    async def readable(filename: str) -> bool:
+        await watcher._wait_for_stable_file(config.INCOMING_DIR / filename)
+        return await wait_until_readable(filename)
+
+    ready: List[str] = []
+    waiting = list(filenames)
+    while waiting:  # 不完整又改不了名（還被其他程式開著）的檔案要繼續等，否則下次啟動會當成一般照片
+        results = await asyncio.gather(*(readable(name) for name in waiting))
+        ready += [name for name, complete in zip(waiting, results) if complete]
+        waiting = [name for name, complete in zip(waiting, results) if not complete and (config.INCOMING_DIR / name).exists()]
+        if generation != intake_gate.generation():
+            return []  # 還原或重置時已經重新處理過整個資料夾
+
+    async def work() -> List[str]:
+        async with intake_gate.working():
+            if generation != intake_gate.generation():
+                return []
+            # 同名的檔案又送來時由資料夾監聽處理；已經刪除的不發碼
+            left = [name for name in ready if name not in watcher.receiving() and not _has_code(name)
+                    and (config.INCOMING_DIR / name).exists()]
+            names = await asyncio.get_running_loop().run_in_executor(None, _issue_existing, left)
+            if names:
+                photo_stats.record_captures(names, "camera")
+        for name in names:
+            await _announce(name, pickup_codes.code_by_file.get(name))
+        return names
+
+    return await _finish(work())
 
 
 async def announce_unsupported(filename: str) -> None:
