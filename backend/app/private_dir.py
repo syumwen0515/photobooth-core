@@ -11,7 +11,7 @@ import stat
 from pathlib import Path
 from typing import Iterator, Optional
 
-from app import config
+from app import config, persistence
 
 WINDOWS = os.name == "nt"
 if WINDOWS:
@@ -24,8 +24,15 @@ _BINARY = getattr(os, "O_BINARY", 0)
 _DIRECTORY = getattr(os, "O_DIRECTORY", 0)
 
 
+_READ_REOPENS = 3  # 讀取的檔案在開啟後被刪除或取代時，最多重新開啟幾次
+
+
 class PrivateDirError(RuntimeError):
     """資料夾或其中的檔案不安全或無法使用；訊息寫明哪一項不符，不含完整路徑。"""
+
+
+class _GoneError(PrivateDirError):
+    """開啟的檔案已經沒有任何名稱（連結數是 0）：在開啟之後被刪除或取代，其他檢查都通過。"""
 
 
 def path() -> Path:
@@ -52,7 +59,7 @@ def _check_posix(info: os.stat_result, label: str, *, directory: bool) -> None:
     else:
         if not stat.S_ISREG(info.st_mode):
             raise PrivateDirError(f"{label}不是一般檔案")
-        if info.st_nlink != 1:
+        if info.st_nlink > 1:
             raise PrivateDirError(f"{label}有其他硬連結")
     if info.st_uid != os.geteuid():
         raise PrivateDirError(
@@ -62,6 +69,8 @@ def _check_posix(info: os.stat_result, label: str, *, directory: bool) -> None:
     mode = stat.S_IMODE(info.st_mode)
     if mode != expected:
         raise PrivateDirError(f"{label}的權限是 {mode:04o}，必須是 {expected:04o}")
+    if not directory and info.st_nlink == 0:
+        raise _GoneError(f"{label}在開啟後被刪除或取代")
 
 
 def _check_windows(target: Path, label: str, *, directory: bool) -> os.stat_result:
@@ -70,7 +79,7 @@ def _check_windows(target: Path, label: str, *, directory: bool) -> os.stat_resu
         raise PrivateDirError(f"{label}是連結或目錄連接點")
     if directory != stat.S_ISDIR(info.st_mode) or not (directory or stat.S_ISREG(info.st_mode)):
         raise PrivateDirError(f"{label}的類型不正確")
-    if not directory and info.st_nlink != 1:
+    if not directory and info.st_nlink > 1:
         raise PrivateDirError(f"{label}有其他硬連結")
     try:
         problem = windows_acl.problem(target, directory=directory)
@@ -78,6 +87,8 @@ def _check_windows(target: Path, label: str, *, directory: bool) -> os.stat_resu
         raise PrivateDirError(f"無法讀取{label}的權限（{exc.strerror or exc}）") from exc
     if problem:
         raise PrivateDirError(f"{label}{problem}")
+    if not directory and info.st_nlink == 0:
+        raise _GoneError(f"{label}在開啟後被刪除或取代")
     return info
 
 
@@ -169,7 +180,14 @@ def open_lock_file(name: str) -> int:
 
 
 def read_file(name: str, label: str, max_bytes: int = config.MFA_SECRET_FILE_MAX_BYTES) -> Optional[bytes]:
-    """讀取檢查過的檔案；不存在時回傳 None。"""
+    """讀取檢查過的檔案；不存在時回傳 None。開啟後被刪除或取代時重新開啟，資料夾與檔案都重新檢查。"""
+    for _ in range(_READ_REOPENS):
+        with contextlib.suppress(_GoneError):
+            return _read_once(name, label, max_bytes)
+    return _read_once(name, label, max_bytes)
+
+
+def _read_once(name: str, label: str, max_bytes: int) -> Optional[bytes]:
     with _opened_dir() as dir_fd:
         try:
             fd = _open(name, os.O_RDONLY, dir_fd)
@@ -240,9 +258,9 @@ def replace_file(name: str, content: bytes, label: str) -> None:
             temporary = _write_temp(content, dir_fd)
             try:
                 if dir_fd is None:
-                    os.replace(path() / temporary, path() / name)
+                    persistence.replace(path() / temporary, path() / name)
                 else:
-                    os.replace(temporary, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+                    persistence.replace(temporary, name, dir_fd)
                     os.fsync(dir_fd)
             finally:
                 _unlink(temporary, dir_fd)
