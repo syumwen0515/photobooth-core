@@ -33,7 +33,7 @@ from app.config import (
     SESSION_MAX_TTL_HOURS,
     SUPER_ADMIN_USERNAME,
 )
-from app.persistence import atomic_write_json
+from app.persistence import atomic_write_json, caller_retries
 
 logger = logging.getLogger(__name__)
 
@@ -231,7 +231,8 @@ def _save_accounts(accounts: list) -> None:
         account.setdefault("auth_version", 1)
     for attempt in range(ACCOUNT_FILE_RETRIES):
         try:
-            atomic_write_json(_ACCOUNTS_FILE, accounts)
+            with caller_retries():
+                atomic_write_json(_ACCOUNTS_FILE, accounts)
             break
         except PermissionError:
             if attempt == ACCOUNT_FILE_RETRIES - 1:
