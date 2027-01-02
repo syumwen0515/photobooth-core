@@ -1,5 +1,6 @@
 """啟動或還原後，資料夾裡還讀不完整的照片：不發取件碼，和新照片一樣等它傳完；仍不完整就標成無法使用。授權的判斷不會因此放寬。"""
 import asyncio
+import hashlib
 import io
 import os
 from types import SimpleNamespace
@@ -241,7 +242,6 @@ def test_photo_changed_after_it_was_checked_is_checked_again(host, monkeypatch, 
     left = _start(host)
     host.photo(CAMERA, FULL)
     host.photo(WHOLE, FULL)
-    damaged = PART + bytes(len(FULL) - len(PART))
     seen = []
 
     def check():
@@ -249,7 +249,7 @@ def test_photo_changed_after_it_was_checked_is_checked_again(host, monkeypatch, 
         assert not _named(f"_{CAMERA}")
         host.photo(CAMERA, FULL)
 
-    _before(monkeypatch, photo_library, "_issue_existing", lambda: _quietly(config.INCOMING_DIR / CAMERA, damaged), check)
+    _before(monkeypatch, photo_library, "_issue_existing", lambda: _quietly(config.INCOMING_DIR / CAMERA, DAMAGED), check)
     names = asyncio.run(photo_library.take_in_unfinished(left))
     assert seen == [1] and len(names) == 1 and "IMG_0001.incomplete" in _files()  # 一直不完整，第二次沒有進入發碼
 
@@ -284,22 +284,107 @@ def test_photo_that_changes_during_the_start_is_left_for_later(host, monkeypatch
     assert len(_named(f"_{WHOLE}")) == 1 and not _named(CAMERA)
 
 
-@pytest.mark.parametrize("content, kept", [(PART, False), (_jpeg("blue") + b"longer", True)])
-def test_change_between_the_last_check_and_the_code(host, monkeypatch, content, kept):
-    """最後一次比對之後才被改寫：不完整就收回取件碼並標成無法使用；是完整的另一份內容時，授權記的就是那一份。"""
+DAMAGED = PART + bytes(len(FULL) - len(PART))  # 大小和完整的照片相同
+
+
+def _renamed(name=CAMERA):
+    (path,) = config.INCOMING_DIR.glob(f"*_{name}")
+    return path
+
+
+def _sha256(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+@pytest.mark.parametrize("content, kept", [(DAMAGED, False), (_jpeg("blue") + b"longer", True)])
+def test_change_after_the_rename_is_seen_before_the_code(host, monkeypatch, content, kept):
+    """改名之後、發碼之前被改寫（大小與修改時間可能都沒變）：不完整就沒有取件碼；是完整的另一份時，授權記的就是那一份。"""
     host.photo(CAMERA, PART)
     left = _start(host)
     host.photo(CAMERA, FULL)
-
-    def rewrite():
-        (path,) = config.INCOMING_DIR.glob(f"*_{CAMERA}")
-        path.write_bytes(content)
-
-    _before(monkeypatch, pickup_codes, "assign_codes", rewrite)
+    _before(monkeypatch, photo_library, "_proof", lambda: _quietly(_renamed(), content) if not kept else _renamed().write_bytes(content))
     names = asyncio.run(photo_library.take_in_unfinished(left))
     assert len(names) == kept and set(pickup_codes.code_by_file) == {A, *names}
-    assert all(host.usable(pickup_codes.code_by_file[name]) for name in names)
+    for name in names:
+        assert host.usable(pickup_codes.code_by_file[name]) and host.record(name)["photo"]["sha256"] == _sha256(_renamed())
     assert any(file.endswith("_IMG_0001.incomplete") for file in _files()) != kept
+
+
+def test_code_is_never_usable_before_the_content_is_proven(host, monkeypatch):
+    """服務中發碼：授權一建立就已經記著確認過的雜湊；這時檔案又變了（大小與修改時間相同），取件碼一次都不能用，換回來才恢復。"""
+    host.photo(CAMERA, PART)
+    left, proven = _start(host), hashlib.sha256(FULL).hexdigest()
+    host.photo(CAMERA, FULL)
+    project, usable = pickup_access._project, []
+
+    def projected(removed, added):  # 取件碼對外可以查到之前的最後一步
+        usable.extend(pickup_access.locate(code) for code in added.values())
+        assert all(host.record(name)["photo"]["sha256"] == proven for name in added)
+        project(removed, added)
+
+    monkeypatch.setattr(pickup_access, "_project", projected)
+    _before(monkeypatch, pickup_access, "issue", lambda: _quietly(_renamed(), DAMAGED))
+    (name,) = asyncio.run(photo_library.take_in_unfinished(left))
+    code = pickup_codes.code_by_file[name]
+    assert usable == [None] and not host.usable(code)
+    _quietly(_renamed(), FULL)
+    assert not host.usable(code)
+    pickup_access.check_now(code)
+    assert host.usable(code)
+
+
+def test_damaged_photo_that_cannot_be_renamed_never_becomes_usable(host, monkeypatch):
+    host.photo(CAMERA, PART)
+    left = _start(host)
+    host.photo(CAMERA, FULL)
+    _before(monkeypatch, photo_library, "_proof", lambda: _quietly(_renamed(), DAMAGED))
+    monkeypatch.setattr(photo_library, "_mark_incomplete", lambda name, error: None)
+    (name,) = asyncio.run(photo_library.take_in_unfinished(left))
+    code = pickup_codes.code_by_file[name]
+    assert not host.usable(code)
+    pickup_access.check_now(code)
+    assert not host.usable(code) and _state(host, name)[0] == "active" and pickup_access.photo_state(name)["pickup"] == "changed"
+
+
+def _load(host):
+    """重新啟動到補發取件碼之前。"""
+    host.forget_memory()
+    pickup_access.before_private_dir()
+    pickup_codes.load_photo_codes()
+
+
+@pytest.mark.parametrize("held", [False, True])
+def test_batch_is_checked_by_content_not_by_size_and_time(host, monkeypatch, held):
+    """啟動時與要先暫停的整批只寫入一次：發碼的同時被改寫成大小與修改時間相同的損壞檔，也要看得出來。"""
+    if held:
+        _leave_one_restricted(host)
+    host.photo(CAMERA, FULL)
+    _load(host)
+    _before(monkeypatch, pickup_access, "issue", lambda: _quietly(_renamed(), DAMAGED))
+    assert photo_library.take_in_existing() == []
+    assert not _named(f"_{CAMERA}") and any(file.endswith("_IMG_0001.incomplete") for file in _files())
+    assert not held or _state(host, B)[0] == "held"
+
+
+@pytest.mark.parametrize("damaged", [False, True])
+def test_start_goes_on_when_a_photo_cannot_be_read_for_a_moment(host, monkeypatch, damaged):
+    """發碼時讀不到照片不可擋住啟動；之後補核對，內容相同才保留取件碼。"""
+    host.photo(CAMERA, FULL)
+    _load(host)
+    real, failed = pickup_access._hash_file, []
+
+    def once(path):
+        if not failed:
+            failed.append(path)
+            if damaged:
+                _quietly(path, DAMAGED)
+            raise PermissionError(13, "in use")
+        return real(path)
+
+    monkeypatch.setattr(pickup_access, "_hash_file", once)
+    assert photo_library.take_in_existing() == [] and failed
+    assert len(_named(f"_{CAMERA}")) == (not damaged)
+    assert all(host.usable(pickup_codes.code_by_file[name]) for name in _named(f"_{CAMERA}"))
 
 
 def test_photo_sent_again_after_it_was_checked_is_left_to_the_watcher(host, monkeypatch):
