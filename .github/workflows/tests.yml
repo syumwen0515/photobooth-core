@@ -29,6 +29,10 @@ jobs:
         run: python -m pip install --require-hashes -r backend/requirements-dev.lock.txt
       - name: Run backend tests
         working-directory: backend
+        env:
+          # RISK-19：Windows 的測試程序偶爾在測試全部通過之後異常結束。pytest 結束時會關閉自己的崩潰輸出，
+          # 這個設定讓 Python 繼續印出呼叫位置（沒有記憶體內容）。空字串等於沒有設定，所以 Linux 不變
+          PYTHONFAULTHANDLER: ${{ runner.os == 'Windows' && '1' || '' }}
         run: python ../.github/scripts/run_backend_tests.py
 
   upgrade:
