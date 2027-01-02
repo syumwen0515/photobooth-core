@@ -34,7 +34,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'NSSM was not installed' }
           $nssm = Get-ChildItem "$env:ChocolateyInstall\lib\nssm" -Recurse -Filter nssm.exe
           $nssm | Get-FileHash | Format-List Path, Hash
-          Copy-Item ($nssm | Where-Object FullName -match 'win64|tools\\nssm.exe' | Select-Object -First 1).FullName "$env:RUNNER_TEMP\nssm.exe"
+          $known = $nssm | Where-Object { (Get-FileHash $_.FullName).Hash -eq 'EEE9C44C29C2BE011F1F1E43BB8C3FCA888CB81053022EC5A0060035DE16D848' }
+          if (-not $known) { throw 'NSSM is not the file that was checked before' }
+          Copy-Item @($known)[0].FullName "$env:RUNNER_TEMP\nssm.exe"
       - name: Start and stop the service
         shell: cmd
         run: python .github\scripts\windows_service_stop.py "%RUNNER_TEMP%\nssm.exe" "%RUNNER_TEMP%\service-stop"

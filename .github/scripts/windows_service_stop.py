@@ -33,6 +33,8 @@ PORT = 8781
 STOP_LIMIT = 90.0       # 這麼久還沒有停止就算逾時
 READY_LIMIT = 120.0
 IDLE_CYCLES = 5
+BUSY_PHOTOS = 8
+KNOWN_LIMIT = "慢速下載中"  # 啟動指令沒有設定等待連線結束的上限：只記錄現況，不算通過，也不讓檢查失敗
 
 NORMAL, TIMED_OUT, FORCED, CRASHED = "正常停止", "逾時", "強制結束", "異常結束"
 FINISHED = ("Application shutdown complete.", "Finished server process")  # uvicorn 走完停止流程才會寫
@@ -170,7 +172,7 @@ class Host:
         }
         self.password = secrets.token_urlsafe(18)  # 每次不同，不寫進程式、紀錄或報告
         self.rows: list = []
-        self.client = Client(PORT)
+        self.port, self.client = PORT, Client(PORT)
         self.profile = ""
 
     def install(self) -> None:
@@ -220,9 +222,10 @@ class Host:
                               env={**os.environ, **{k: str(v) for k, v in self.environment.items()}})
         return {0: "已釋放", 3: "仍被占用"}.get(done.returncode, f"無法確認（{done.returncode}）")
 
-    def stop(self, scenario: str, started: float, during=lambda: "", request=None) -> dict:
-        chain = self.tree()
+    def stop(self, scenario: str, started: float, during=lambda: "", request=None, chain=None) -> dict:
+        chain = chain or self.tree()
         python, shell, nssm = chain[0], chain[1], chain[-1]
+        pending = self.pending_thumbs()
         before, app_before, wall, began = len(self.log()), len(self.app_log()), time.time(), time.monotonic()
         (request or (lambda: run("sc.exe", "stop", SERVICE)))()
         while time.monotonic() - began < STOP_LIMIT and not (python.exited() and nssm.exited()):
@@ -236,9 +239,10 @@ class Host:
         events = powershell(
             f"Get-WinEvent -ErrorAction SilentlyContinue -FilterHashtable @{{LogName='Application'; ProviderName='nssm'; "
             f"StartTime=[DateTimeOffset]::FromUnixTimeMilliseconds({int(wall * 1000)}).LocalDateTime}} | "
-            "Sort-Object TimeCreated | ForEach-Object { ($_.Message -replace '\\s+', ' ') }") if os.name == "nt" else ""
+            "Sort-Object TimeCreated | ForEach-Object { ($_.Message -replace '\\s+', ' ') }; exit 0")  # 沒有事件時也是正常
         row = {
             "profile": self.profile, "scenario": scenario, "result": classify(in_time, python.code(), log), "start_seconds": round(started, 1),
+            "pending_thumbs": pending,
             "python_seconds": after(python), "python_code": _hex(python.code()), "powershell_seconds": after(shell),
             "powershell_code": _hex(shell.code()), "service_seconds": after(nssm), "service_code": _hex(nssm.code()), "service_state": service_state(),
             "lifespan_finished": FINISHED[0] in log, "server_finished": FINISHED[1] in log, "watcher_closed": "資料夾監聽服務已安全關閉" in self.app_log()[app_before:],
@@ -314,6 +318,23 @@ class Host:
         return {"photos": len(list(incoming.glob("*.jpg"))), "thumbs": len(list((self.storage / "thumbs").glob("*.webp"))),
                 "grants": json.loads(done.stdout) if done.returncode == 0 else f"讀不到（{done.returncode}）"}
 
+    def pending_thumbs(self) -> int:
+        """已經收到、還沒有產生縮圖的照片。"""
+        return len(list((self.storage / "incoming").glob("*.jpg"))) - len(list((self.storage / "thumbs").glob("*.webp")))
+
+    def slow_download(self) -> socket.socket:
+        """開始下載一張原圖，收到開頭之後就不再讀取，像網路很慢的手機。"""
+        name = next((self.storage / "incoming").glob("*.jpg")).name
+        connection = socket.socket()
+        connection.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+        connection.connect(("127.0.0.1", self.port))
+        cookie = "; ".join(f"{k}={v}" for k, v in self.client.cookies.items())
+        connection.sendall(f"GET /static/incoming/{name} HTTP/1.1\r\nHost: 127.0.0.1:{self.port}\r\nCookie: {cookie}\r\n\r\n".encode())
+        answer = connection.recv(64)
+        if b" 200 " not in answer:
+            raise RuntimeError(f"下載沒有開始：{answer[:20]!r}")
+        return connection
+
     def scenarios(self, profile: str, photo: Path) -> None:
         self.profile = profile
         for number in range(IDLE_CYCLES):
@@ -328,15 +349,20 @@ class Host:
         time.sleep(8)  # 縮圖也完成
         self.stop("收件完成後", started, lambda: json.dumps(self.photos(), ensure_ascii=False))
 
-        started, since = self.start(), len(self.app_log())
-        self.camera(photo, 4, f"busy{tag}")
+        started, since, chain = self.start(), len(self.app_log()), self.tree()  # 先找好程序，照片進來後才能馬上停止
+        self.camera(photo, BUSY_PHOTOS, f"busy{tag}")
         self.wait_for("取件碼已指派", 1, since)
-        self.stop("照片與縮圖處理中", started, lambda: json.dumps(self.photos(), ensure_ascii=False))
+        row = self.stop("照片與縮圖處理中", started, lambda: json.dumps(self.photos(), ensure_ascii=False), chain=chain)
+        if row["pending_thumbs"] < 1:
+            raise RuntimeError("要求停止時縮圖已經全部完成，沒有測到處理中的情境")
 
         started = self.start()
         self.sign_in()
         time.sleep(8)  # 上一個情境沒有處理完的照片
-        again = json.dumps(self.photos(), ensure_ascii=False)
+        found = self.photos()
+        if found["grants"] != {"active": found["photos"]}:
+            raise RuntimeError(f"處理中停止再啟動之後，照片與取件授權的數量不同：{found}")
+        again = json.dumps(found, ensure_ascii=False)
         connection = self.client.websocket()
         time.sleep(1)
         self.stop("WebSocket 連線中", started, lambda: f"重新啟動後 {again}；WebSocket 關閉代碼 {close_code(connection)}")
@@ -344,6 +370,11 @@ class Host:
         started = self.start()
         self.sign_in()  # 重新啟動後能登入，代表資料沒有損壞
         self.stop("停止後重新啟動", started, lambda: json.dumps(self.photos(), ensure_ascii=False))
+
+        started = self.start()
+        self.sign_in()
+        with self.slow_download():
+            self.stop(KNOWN_LIMIT, started)
 
     def control(self) -> None:
         """對照組：真的強制結束，證明上面的判斷分得出來。"""
@@ -389,9 +420,14 @@ def main() -> int:
     if host.rows[-1]["result"] != FORCED:
         print("對照組沒有被認出是強制結束，這次的判斷不可信")
         return 2
-    wrong = [row for row in host.rows[:-1] if row["result"] != NORMAL or row["left_processes"] or row["storage_lock"] != "已釋放" or row["locked_files"]]
+    for row in host.rows[:-1]:
+        if row["scenario"] == KNOWN_LIMIT:
+            print(f"::warning::已知限制 [{row['profile']}] {KNOWN_LIMIT}：{row['result']}，{row['python_seconds']} 秒")
+    counted = [row for row in host.rows[:-1] if row["scenario"] != KNOWN_LIMIT]
+    wrong = [row for row in counted if row["result"] != NORMAL or row["left_processes"] or row["storage_lock"] != "已釋放" or row["locked_files"]]
     for row in wrong:
         print(f"::error::[{row['profile']}] {row['scenario']}：{row['result']}")
+    print(f"正常停止 {len(counted) - len(wrong)}/{len(counted)}（不含對照組與已知限制）")
     return 1 if wrong else 0
 
 
