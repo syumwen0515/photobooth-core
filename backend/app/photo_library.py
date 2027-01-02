@@ -5,6 +5,7 @@
 """
 
 import asyncio
+import functools
 import hashlib
 import logging
 import re
@@ -202,14 +203,19 @@ def _mark_incomplete(filename: str, error: Any) -> None:
         logger.warning("不完整的照片無法改名: %s（%s）", filename, exc)
 
 
-def _issue_existing(verified: Dict[str, _Verified]) -> Tuple[List[str], List[str]]:
-    """為資料夾裡原有、已經確認完整的照片改名並發出取件碼。會寫檔。
+def _issue_existing(verified: Dict[str, _Verified], *, serving: bool) -> Tuple[List[str], List[str]]:
+    """為資料夾裡原有、已經確認完整的照片改名並發出取件碼。會寫檔。serving：客人現在可以取件（不是啟動途中或還原的維護模式）。
 
     回傳 (改名後的檔名, 確認之後又變過、要重新確認的檔名)。沒有紀錄的照片要先暫停時（剛重建或還原），
     有一張變過就整批都不發：這個標記在發碼後就清除，分兩次發的話，後一批就不會暫停。
+
+    取件碼可以使用之前，授權記下的內容雜湊一定等於確認完整時的雜湊：
+    - 客人可以取件時逐張發碼，直接記下確認過的雜湊與檔案資訊；之後再變過就不能取件，由取件授權既有的核對處理。
+    - 其他情況（還沒開始服務，或整批都先暫停）只寫入一次，發碼後再核對，這段期間沒有人能取件。
     """
+    hold = pickup_access._data.hold_unrecorded
     changed = [name for name, seen in verified.items() if not _still_verified(name, seen)]
-    if changed and pickup_access._data.hold_unrecorded:
+    if changed and hold:
         return [], list(verified)
     names = {}
     for original, seen in verified.items():
@@ -221,21 +227,46 @@ def _issue_existing(verified: Dict[str, _Verified]) -> Tuple[List[str], List[str
                 name = _rename_to_unique(name)
             except OSError as exc:
                 logger.warning("照片無法改名，沿用相機檔名: %s（%s）", name, exc)
+        if serving and not hold:
+            if (proof := _proof(name, seen) or _verify(name)[0]) is None:
+                _mark_incomplete(name, "發出取件碼之前檔案又改變了")
+                if not (config.INCOMING_DIR / name).exists():
+                    continue
+                proof = _Verified(seen.sha256, (0, 0, 0))  # 改不了名：不符合任何檔案，核對內容相同之前不能取件
+            pickup_access.issue([name], pickup_codes._unused_code, existing=True, confirmed=proof)
         names[name] = seen
-    pickup_codes.assign_codes(names, existing=True)
+    if serving and not hold:
+        return list(names), changed
+    try:
+        pickup_access.issue(names, pickup_codes._unused_code, existing=True, with_hash=True)
+    except OSError:  # 照片暫時讀不到時不擋住啟動，由 _issued_for() 核對；寫不進授權檔時會再次失敗
+        pickup_codes.assign_codes(names, existing=True)
     return [name for name, seen in names.items() if _issued_for(name, seen)], changed
 
 
+def _proof(filename: str, seen: _Verified) -> Optional[_Verified]:
+    """改名之後的檔案仍然是確認過的那一份時，回傳授權要記下的雜湊與現在的檔案資訊。"""
+    try:
+        hashed = pickup_access._hash_file(config.INCOMING_DIR / filename)
+    except OSError:
+        return None
+    return _Verified(*hashed) if hashed and hashed[0] == seen.sha256 else None
+
+
 def _issued_for(filename: str, seen: _Verified) -> bool:
-    """授權記下的就是確認過的那一份；改名到發碼之間被改寫而且不完整時，收回取件碼並標成無法使用。"""
+    """授權對應的內容就是確認完整的那一份。不是的話重新確認一次，仍然不能證明就收回取件碼並標成無法使用。"""
     known = pickup_access._data.current(filename)
     if known is None:
         return False
     photo = pickup_access._data.photos[known[0]]
-    if (photo["size"], photo["mtime_ns"]) == seen.info[:2]:
+    sha256 = photo["sha256"]
+    if sha256 is None:  # 發碼時讀不到內容：現在補核對，而且檔案要和授權記下的是同一個
+        proof = _proof(filename, seen)
+        sha256 = proof.sha256 if proof and pickup_access._unchanged(photo, proof.info) else None
+    if sha256 == seen.sha256:
         return True
     again, _ = _verify(filename)
-    if again and pickup_access._unchanged(photo, again.info):
+    if again and again.sha256 == photo["sha256"]:
         return True
     pickup_codes.forget_codes([filename], pickup_access.REPLACED)
     _mark_incomplete(filename, "發出取件碼時檔案又改變了")
@@ -254,7 +285,7 @@ def take_in_existing() -> List[str]:
         verified = {name: seen for name in found if (seen := _verify(name)[0])}
         if len(verified) < len(found) and pickup_access._data.hold_unrecorded:
             return found  # 整批一起等，原因見 _issue_existing()
-        names, changed = _issue_existing(verified)
+        names, changed = _issue_existing(verified, serving=False)
         if names:
             photo_stats.record_captures(names, "camera")
             logger.info(f"✓ 已為 {len(names)} 張現有照片補發取件碼")
@@ -301,7 +332,7 @@ async def take_in_unfinished(filenames: List[str]) -> List[str]:
             if generation != intake_gate.generation():
                 return [], []
             left = {name: verified[name] for name in pending(verified)}
-            names, changed = await asyncio.get_running_loop().run_in_executor(None, _issue_existing, left)
+            names, changed = await asyncio.get_running_loop().run_in_executor(None, functools.partial(_issue_existing, left, serving=True))
             if names:
                 photo_stats.record_captures(names, "camera")
         for name in names:
