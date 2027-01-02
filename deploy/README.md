@@ -517,7 +517,7 @@ sudo -u photobooth ../.venv/bin/python -m app.settings_cli mfa-check
 
    `pip install` 不會移除新版已經不用的套件，所以最後一行不可省略；看到 `Done: bleach is not installed.` 才算完成（自行安裝的套件還需要 `webencodings` 時會留著它，不影響結果）。Windows 服務主機改用一個指令完成，見 [Windows 服務的升級](#windows-服務的升級)；`start.bat` 啟動的主機會自動處理。
 
-3. 看一下新版 `deploy/photobooth.service` 與本文件是否有變動；有的話同步到 `/etc/systemd/system/` 並 `sudo systemctl daemon-reload`。
+3. 看一下新版 `deploy/photobooth.service` 與本文件是否有變動（包含 Windows 監督器的停止等待時間）；有的話同步到 `/etc/systemd/system/` 並 `sudo systemctl daemon-reload`。
 4. `sudo systemctl restart photobooth`，執行 `mfa-check`（見[第 2.7 節](#27-admin-首次設定兩步驟驗證)），並確認 `curl -s http://127.0.0.1:8000/health/ready` 回 200，並看 `sudo journalctl -u photobooth -n 50` 沒有錯誤；出現「無法壓縮混淆」代表步驟 2 的套件沒有更新。由後台啟動的通道（B1、C1）會自動恢復；從 2026-12-28 以前的版本更新時，第一次要由 `admin` 重新按啟動，之後才會自動恢復。更新後預設是安全模式，總覽會說明，請由 `admin` 按「知道了」。
 5. 重啟後所有 Session 失效，大家需重新登入（這是正常的）。
 
@@ -629,7 +629,15 @@ Windows 範本尚未在實際的 Windows 服務環境驗證過，正式使用前
    2026-12-27 以前安裝的主機請再執行一次並選 N：嵌入版 Python 需要這次加入的路徑設定，才能執行 `python.exe -m app.…` 的指令。
 2. 為服務帳號設定[第 2.4 節](#24-環境變數檔)的環境變數（系統內容 → 環境變數，或服務監督器的設定），不要寫進指令碼。
 3. [`start-service.ps1`](start-service.ps1) 是非互動式啟動範本（單一 worker、只聽 `127.0.0.1`、埠讀 `PORT`），交給 Windows 服務監督器（例如 NSSM 或工作排程器）執行，並設定自動重啟、受限帳號與 stdout/stderr 輪替。依系統政策設定 PowerShell 執行原則。
-   停止服務時要讓監督器先送 Ctrl+C 並等它結束（NSSM 預設如此）。直接結束程序會被當成異常結束，安全模式下通道不會自動恢復；請在目標機器確認停止與重新開機的實際行為。
+   停止服務時要讓監督器先送 Ctrl+C，**並至少等 30 秒**。服務最多等進行中的下載 10 秒，逾時的下載會中斷，之後才保存與關閉。NSSM 預設只等 1.5 秒，必須另外設定：
+
+   ```powershell
+   nssm set 服務名稱 AppStopMethodConsole 30000
+   nssm get 服務名稱 AppStopMethodConsole   # 應顯示 30000
+   ```
+
+   直接結束程序會被當成異常結束，安全模式下通道不會自動恢復；請在目標機器確認停止與重新開機的實際行為。監督器顯示「已停止」不代表正常停止：服務紀錄最後要有 `Application shutdown complete.` 與 `Finished server process`。工作排程器的「結束」會直接結束程序。
+   GitHub 的 Windows service stop 檢查會在一次性主機上，用這些設定實際啟動與停止 Windows 與 systemd 的範本。這項檢查不能代替目標機器的確認。
 4. 不要用互動式的 `start.bat` 當正式服務（它聽 `0.0.0.0`）。正式服務執行中再開 `start.bat` 會被拒絕。監督器請設定重試間隔與上限，例如 NSSM 的 `AppRestartDelay`。
 5. `mfa-setup-code`、`reset-mfa` 與 `mfa-check` 要以**執行服務的同一個 Windows 帳號**執行（例如 `runas /user:服務帳號 powershell`），否則指令會拒絕執行。主金鑰資料夾只允許該帳號、SYSTEM 與 Administrators；服務改用別的帳號後，`mfa-check` 會指出權限不符。
 6. 對外連線、`TRUSTED_PROXY_IPS` 實測、備份與救援流程與 Linux 相同，升級見下一節；指令裡的 `../.venv/bin/python` 換成 `..\python\python.exe`。

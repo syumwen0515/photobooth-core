@@ -11,5 +11,6 @@ if ($LASTEXITCODE -ne 0) {
 }
 $port = if ($env:PORT) { $env:PORT } else { '8000' }
 Set-Location -LiteralPath (Join-Path $root 'backend')
-& $python -m uvicorn app.main:app --no-proxy-headers --workers 1 --host 127.0.0.1 --port $port
+# A stop waits at most 10 seconds for open downloads, then shuts down normally. The supervisor must wait longer: see deploy\README.md.
+& $python -m uvicorn app.main:app --no-proxy-headers --workers 1 --host 127.0.0.1 --port $port --timeout-graceful-shutdown 10
 exit $LASTEXITCODE
