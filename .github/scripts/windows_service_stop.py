@@ -39,7 +39,7 @@ KNOWN_LIMIT = "慢速下載中"  # 啟動指令沒有設定等待連線結束的
 NORMAL, TIMED_OUT, FORCED, CRASHED = "正常停止", "逾時", "強制結束", "異常結束"
 FINISHED = ("Application shutdown complete.", "Finished server process")  # uvicorn 走完停止流程才會寫
 CRASH_CODES = range(0xC0000000, 0xD0000000)
-CTRL_C_EXIT = 0xC000013A  # 收到 Ctrl+C 而結束，不是崩潰
+CTRL_C_EXIT = 0xC000013A  # 主控台被關閉或 Ctrl+C 沒有處理：被外面結束，不是崩潰
 
 
 def classify(exited: bool, code: "int | None", log: str) -> str:
@@ -48,7 +48,7 @@ def classify(exited: bool, code: "int | None", log: str) -> str:
         return TIMED_OUT
     if code in CRASH_CODES and code != CTRL_C_EXIT:
         return CRASHED
-    if not all(text in log for text in FINISHED):
+    if code == CTRL_C_EXIT or not all(text in log for text in FINISHED):
         return FORCED  # 代碼是 0 也一樣：被強制結束的程序，代碼由結束它的程式決定
     return NORMAL if code == 0 else CRASHED
 

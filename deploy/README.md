@@ -630,6 +630,7 @@ Windows 範本尚未在實際的 Windows 服務環境驗證過，正式使用前
 2. 為服務帳號設定[第 2.4 節](#24-環境變數檔)的環境變數（系統內容 → 環境變數，或服務監督器的設定），不要寫進指令碼。
 3. [`start-service.ps1`](start-service.ps1) 是非互動式啟動範本（單一 worker、只聽 `127.0.0.1`、埠讀 `PORT`），交給 Windows 服務監督器（例如 NSSM 或工作排程器）執行，並設定自動重啟、受限帳號與 stdout/stderr 輪替。依系統政策設定 PowerShell 執行原則。
    停止服務時要讓監督器先送 Ctrl+C 並等它結束（NSSM 預設如此）。直接結束程序會被當成異常結束，安全模式下通道不會自動恢復；請在目標機器確認停止與重新開機的實際行為。
+   GitHub 的 Windows service stop 檢查會在一次性主機上用 NSSM 啟動與停止這個範本，記錄每次停止的時間與 Python 的結束代碼。NSSM 預設只等 1.5 秒，2027-01-02 的測試中，處理照片時與有慢速下載時都等不及而被強制結束（RISK-37）。這項檢查不能代替目標機器的確認。
 4. 不要用互動式的 `start.bat` 當正式服務（它聽 `0.0.0.0`）。正式服務執行中再開 `start.bat` 會被拒絕。監督器請設定重試間隔與上限，例如 NSSM 的 `AppRestartDelay`。
 5. `mfa-setup-code`、`reset-mfa` 與 `mfa-check` 要以**執行服務的同一個 Windows 帳號**執行（例如 `runas /user:服務帳號 powershell`），否則指令會拒絕執行。主金鑰資料夾只允許該帳號、SYSTEM 與 Administrators；服務改用別的帳號後，`mfa-check` 會指出權限不符。
 6. 對外連線、`TRUSTED_PROXY_IPS` 實測、備份與救援流程與 Linux 相同，升級見下一節；指令裡的 `../.venv/bin/python` 換成 `..\python\python.exe`。

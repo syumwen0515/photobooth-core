@@ -20,6 +20,7 @@ DONE = "INFO:     Application shutdown complete.\nINFO:     Finished server proc
     (True, 0, "INFO:     Application shutdown complete.\n", check.FORCED),
     (True, 1, "", check.FORCED),
     (True, 0xC000013A, "", check.FORCED),
+    (True, 0xC000013A, DONE, check.FORCED),  # 停止流程走完，但程序結束之前就等不及了
     (True, 0xC0000005, DONE, check.CRASHED),  # 紀錄完整也不能忽略非零代碼
     (True, 1, DONE, check.CRASHED),
 ])

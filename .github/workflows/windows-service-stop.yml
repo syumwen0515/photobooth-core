@@ -3,7 +3,7 @@ name: Windows service stop
 # RISK-19 方案 C：正式 Windows 服務的正常停止。做法與判斷見 .github/scripts/windows_service_stop.py
 on:
   push:
-    branches: [main, production-readiness/hardening, claude/windows-service-stop-check]
+    branches: [main, production-readiness/hardening]
   pull_request:
   workflow_dispatch:
 
