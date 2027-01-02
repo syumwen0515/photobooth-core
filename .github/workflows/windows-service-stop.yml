@@ -1,0 +1,40 @@
+name: Windows service stop
+
+# RISK-19 方案 C：正式 Windows 服務的正常停止。做法與判斷見 .github/scripts/windows_service_stop.py
+on:
+  push:
+    branches: [main, production-readiness/hardening, claude/windows-service-stop-check]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  normal-stop:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download Windows embeddable Python
+        shell: powershell
+        run: |
+          Invoke-WebRequest -UseBasicParsing https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip -OutFile py.zip
+          Expand-Archive py.zip -DestinationPath python
+      - name: Install the locked dependencies like a server does
+        shell: cmd
+        timeout-minutes: 10
+        env:
+          PB_SETUP_CLEAR_DATA: N
+        run: first_run_setup.bat < nul
+      - name: Get NSSM (test tool only, not part of the product)
+        shell: powershell
+        run: |
+          choco install nssm --version 2.24.101.20180116 --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { throw 'NSSM was not installed' }
+          $nssm = Get-ChildItem "$env:ChocolateyInstall\lib\nssm" -Recurse -Filter nssm.exe
+          $nssm | Get-FileHash | Format-List Path, Hash
+          Copy-Item ($nssm | Where-Object FullName -match 'win64|tools\\nssm.exe' | Select-Object -First 1).FullName "$env:RUNNER_TEMP\nssm.exe"
+      - name: Start and stop the service
+        shell: cmd
+        run: python .github\scripts\windows_service_stop.py "%RUNNER_TEMP%\nssm.exe" "%RUNNER_TEMP%\service-stop"
