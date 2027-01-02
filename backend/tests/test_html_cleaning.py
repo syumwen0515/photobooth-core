@@ -107,6 +107,14 @@ def test_cleaning_rules_are_the_reviewed_ones(monkeypatch):
     assert calls == ["<p>公告<b>x</b></p>\n"]
 
 
+@pytest.mark.parametrize("tag", ["p", "div", "svg", "span"])
+@pytest.mark.parametrize("value", ["color:red", "color:" + ":is(" * 200 + ")" * 200, "--x:" + "{" * 200 + "}" * 200, "width:" + "[" * 200])
+def test_styles_are_dropped_without_stopping_the_cleaner(tag, value):
+    """RUSTSEC-2026-0756：不允許的標籤也會先清理 style，巢狀很深時仍要正常完成，而且不留下 style。"""
+    cleaned = site_settings._announcement_cleaner.clean(f'前<{tag} style="{value}">內容</{tag}>後')
+    assert "style" not in cleaned and "內容" in cleaned and cleaned.startswith("前") and cleaned.endswith("後")
+
+
 ATTRIBUTES = (
     "href", "src", "title", "alt", "lang", "dir", "style", "class", "id", "name", "rel", "target", "onclick", "onerror", "srcset", "formaction",
     "action", "background", "xlink:href", "attributeName", "to", "values", "data-x", "width",
