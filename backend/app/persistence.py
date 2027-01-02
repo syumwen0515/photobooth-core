@@ -1,15 +1,23 @@
 """設定檔的讀寫：寫入時整份替換，內容損壞的檔案不會被預設值蓋掉。"""
 
+import contextlib
 import json
 import logging
 import os
 import tempfile
 import threading
+import time
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, Iterator, List, Optional
 
 logger = logging.getLogger(__name__)
+
+WINDOWS = os.name == "nt"
+_BUSY_ERRORS = (5, 32)  # ERROR_ACCESS_DENIED、ERROR_SHARING_VIOLATION
+_RETRY_DELAYS = (0.02, 0.05, 0.1, 0.2)  # 替換失敗後，每次重試之前等待的秒數
+_RETRY_LIMIT_SECONDS = 0.5
+_caller = threading.local()
 
 DAMAGED_DIR_NAME = "damaged"  # 損壞的原檔保留在設定檔旁邊的這個資料夾；不進備份（可能含憑證片段）
 _damaged: Dict[Path, bool] = {}  # 內容損壞的設定檔 → 原檔是否已經移到 DAMAGED_DIR_NAME
@@ -88,6 +96,44 @@ def sync_dir(directory: Path) -> None:
             os.close(fd)
 
 
+@contextlib.contextmanager
+def caller_retries() -> Iterator[None]:
+    """在這裡面寫入時 replace() 不重試：呼叫端自己會重試，兩層的次數與等待才不會相乘。只影響目前的執行緒。"""
+    _caller.retries = True
+    try:
+        yield
+    finally:
+        _caller.retries = False
+
+
+def replace(source: Path | str, target: Path | str, dir_fd: Optional[int] = None) -> None:
+    """os.replace。Windows 拒絕存取或檔案使用中時再試幾次，仍然失敗就拋出最後一次的錯誤。
+
+    只重試替換這一步，內容已經寫好，不會重新執行呼叫端的判斷。呼叫端可能拿著鎖，所以等待的總時間有上限。
+    權限真的不對時也是同樣的錯誤代碼，無法分辨，只會晚一點失敗。
+    """
+    started = time.monotonic()
+    for attempt in range(len(_RETRY_DELAYS) + 1):
+        try:
+            if dir_fd is None:
+                os.replace(source, target)
+            else:
+                os.replace(source, target, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+        except OSError as exc:
+            code = getattr(exc, "winerror", None) if WINDOWS else None
+            if code not in _BUSY_ERRORS or getattr(_caller, "retries", False):
+                raise
+            delay = _RETRY_DELAYS[attempt] if attempt < len(_RETRY_DELAYS) else None
+            if delay is None or time.monotonic() - started + delay > _RETRY_LIMIT_SECONDS:
+                logger.warning("替換檔案失敗，已重試 %d 次（Windows 錯誤 %d）", attempt, code)
+                raise
+            time.sleep(delay)
+        else:
+            if attempt:
+                logger.warning("替換檔案在第 %d 次重試後成功", attempt)
+            return
+
+
 def atomic_write_text(path: Path, content: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary_path = None
@@ -105,7 +151,7 @@ def atomic_write_text(path: Path, content: str) -> None:
             temporary_file.flush()
             os.fsync(temporary_file.fileno())
         set_damaged_aside(path)
-        os.replace(temporary_path, path)
+        replace(temporary_path, path)
     finally:
         if temporary_path is not None:
             temporary_path.unlink(missing_ok=True)
@@ -127,7 +173,7 @@ def atomic_write_bytes(path: Path, content: bytes) -> None:
             temporary_file.flush()
             os.fsync(temporary_file.fileno())
         set_damaged_aside(path)
-        os.replace(temporary_path, path)
+        replace(temporary_path, path)
     finally:
         if temporary_path is not None:
             temporary_path.unlink(missing_ok=True)
