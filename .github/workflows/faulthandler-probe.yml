@@ -1,0 +1,21 @@
+name: Faulthandler probe (not to be merged)
+on:
+  push:
+    branches: [claude/risk-19-faulthandler-probe]
+permissions:
+  contents: read
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.12', '3.14']
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install --require-hashes -r backend/requirements-dev.lock.txt --quiet
+      - run: python .github/scripts/faulthandler_probe.py
