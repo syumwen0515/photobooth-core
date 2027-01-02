@@ -1,0 +1,95 @@
+name: NTFS check
+
+# 在 GitHub 提供的一次性 Windows 虛擬機上執行 NTFS 驗證工具。只寫入工具自己建立的虛擬磁碟；結果不代表實體 SSD 或正式主機
+on:
+  pull_request:
+    paths:
+      - .github/workflows/ntfs-check.yml
+      - backend/tools/ntfs_check/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  hosted-vm:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: cmd
+        working-directory: backend
+    env:
+      TOOL: tools\ntfs_check\ntfs_check.py
+      WORK: C:\ntfs-work
+      RESULT: C:\ntfs-result
+      OTHER: C:\ntfs-other
+      HOST_KIND: GitHub 一次性虛擬機
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download Windows embeddable Python
+        shell: powershell
+        working-directory: .
+        run: |
+          Invoke-WebRequest -UseBasicParsing https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip -OutFile py.zip
+          Expand-Archive py.zip -DestinationPath C:\ntfs-python
+      - name: Format prototype
+        run: |
+          mkdir %RESULT%
+          C:\ntfs-python\python.exe tools\ntfs_check\format_checks.py --json %RESULT%\format-checks.json
+      - name: Create the test disk
+        run: C:\ntfs-python\python.exe %TOOL% prepare --work %WORK% --disposable-test-machine
+      - name: Prepare the protected folder
+        run: C:\ntfs-python\python.exe %TOOL% run --work %WORK% --report %RESULT%\protected-folder --only N4 --host-kind "%HOST_KIND%" --disposable-test-machine
+      - name: Read the protected file as LOCAL SERVICE
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory $env:OTHER | Out-Null
+          icacls $env:OTHER /grant '*S-1-5-19:(OI)(CI)M' | Out-Null
+          $letter = (Get-Content "$env:WORK\ntfs-check-state.json" | ConvertFrom-Json).letter
+          Copy-Item tools\ntfs_check C:\ntfs-python\tool -Recurse
+          $action = New-ScheduledTaskAction -Execute C:\ntfs-python\python.exe -Argument "C:\ntfs-python\tool\ntfs_check.py denied --path ${letter}:\private\emergency.bin --json $env:OTHER\local-service.json"
+          $principal = New-ScheduledTaskPrincipal -UserId 'S-1-5-19' -LogonType ServiceAccount
+          Register-ScheduledTask -TaskName ntfs-check-denied -Action $action -Principal $principal | Out-Null
+          Start-ScheduledTask -TaskName ntfs-check-denied
+          for ($i = 0; $i -lt 30 -and -not (Test-Path "$env:OTHER\local-service.json"); $i++) { Start-Sleep 1 }
+          Start-Sleep 1
+          Unregister-ScheduledTask -TaskName ntfs-check-denied -Confirm:$false
+          Get-Content "$env:OTHER\local-service.json"
+      - name: Read the protected file as an ordinary user
+        shell: powershell
+        run: |
+          # 暫時的本機帳號，只在這台一次性虛擬機；隨機密碼不顯示也不保存，用完就刪除帳號
+          $letter = (Get-Content "$env:WORK\ntfs-check-state.json" | ConvertFrom-Json).letter
+          $bytes = New-Object byte[] 24
+          [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+          $password = ConvertTo-SecureString ('aA1!' + [Convert]::ToBase64String($bytes)) -AsPlainText -Force
+          New-LocalUser -Name ntfs-check-user -Password $password | Out-Null
+          try {
+            Add-LocalGroupMember -SID 'S-1-5-32-545' -Member ntfs-check-user
+            icacls $env:OTHER /grant '*S-1-5-32-545:(OI)(CI)M' | Out-Null
+            $who = New-Object Management.Automation.PSCredential("$env:COMPUTERNAME\ntfs-check-user", $password)
+            $run = Start-Process C:\ntfs-python\python.exe -Credential $who -WorkingDirectory C:\ntfs-python -PassThru -ArgumentList "C:\ntfs-python\tool\ntfs_check.py denied --path ${letter}:\private\emergency.bin --json $env:OTHER\user.json"
+            if (-not $run.WaitForExit(60000)) { $run.Kill(); throw 'timeout' }
+          } finally {
+            Remove-LocalUser -Name ntfs-check-user
+          }
+          Get-Content "$env:OTHER\user.json"
+      - name: Run every item on the test disk
+        run: C:\ntfs-python\python.exe %TOOL% run --work %WORK% --report %RESULT%\run --denied-report %OTHER%\local-service.json --denied-report %OTHER%\user.json --host-kind "%HOST_KIND%" --disposable-test-machine
+      - name: Remove the test disk
+        if: always()
+        run: |
+          C:\ntfs-python\python.exe %TOOL% cleanup --work %WORK% --disposable-test-machine
+          if exist %WORK%\photobooth-ntfs-test.vhdx exit /b 1
+      - name: Show the raw results
+        if: always()
+        run: |
+          chcp 65001 > nul
+          if exist %RESULT%\run\ntfs-check.jsonl type %RESULT%\run\ntfs-check.jsonl
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ntfs-check
+          path: C:\ntfs-result
+          retention-days: 30

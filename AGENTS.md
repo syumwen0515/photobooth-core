@@ -73,7 +73,7 @@ $env:LINE_CHANNEL_ACCESS_TOKEN="your_line_token"
 ..\python\python.exe -m uvicorn app.main:app --no-proxy-headers --host 0.0.0.0 --port 8000
 ```
 
-`start.sh` / `start.bat` 以 `PORT` 環境變數指定監聽埠（預設 8000）。回歸測試位於 `backend/tests/`，於 `backend/` 下執行 `python -m pytest -q tests`。效能量測在 `backend/benchmarks/`，用法見該資料夾的 README；正式主機的驗收工具見 [`docs/acceptance.md`](docs/acceptance.md)，門檻、最少樣本與案例只寫在 `backend/tools/acceptance_rules.json`，改了之後用 `tools/acceptance.py matrix` 更新手冊裡的表格。
+`start.sh` / `start.bat` 以 `PORT` 環境變數指定監聽埠（預設 8000）。回歸測試位於 `backend/tests/`，於 `backend/` 下執行 `python -m pytest -q tests`。效能量測在 `backend/benchmarks/`，用法見該資料夾的 README；正式主機的驗收工具見 [`docs/acceptance.md`](docs/acceptance.md)，門檻、最少樣本與案例只寫在 `backend/tools/acceptance_rules.json`，改了之後用 `tools/acceptance.py matrix` 更新手冊裡的表格。`backend/tools/ntfs_check/` 是應急紀錄的格式原型與 NTFS 驗證工具，產品不可以匯入，見 [`docs/ntfs-check.md`](docs/ntfs-check.md)。
 
 `PRODUCTION_MODE=true` 時啟動必須設定 `SECURE_COOKIES=true`、HTTPS `PUBLIC_BASE_URL` 和單一 worker；此檢查不驗證代理 TLS 或公開網路。多個 worker 與重複啟動在任何模式都會被拒絕（`storage_lock.py`、`lifecycle._require_single_worker()`）。`deploy/` 是 Linux／Windows 服務與營運範本，實際監控、告警、加密備份及定期還原演練須由營運方設定。以 CLI 備份與還原前須停止服務與照片寫入（服務執行中 CLI 還原會被拒絕；後台備份／還原會自行處理）；不自動刪照。
 
