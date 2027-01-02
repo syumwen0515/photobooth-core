@@ -67,6 +67,7 @@ class LinuxHost(Host):
         file.write_text("".join(f"{key}={value}\n" for key, value in self.environment.items()), encoding="utf-8")
         shutil.copy(ROOT / "deploy" / UNIT, "/etc/systemd/system")
         run("systemctl", "daemon-reload")
+        run("systemctl", "enable", UNIT)  # 文件的安裝步驟；沒有啟用的服務停止後，systemd 會丟掉它的結束代碼與時間
         print("systemd", show("TimeoutStopUSec", "KillMode", "KillSignal"), flush=True)
 
     def start_service(self) -> None:
