@@ -99,6 +99,13 @@ RUST_EXCEPTIONS: Tuple[RustException, ...] = (
         advisory_sha256="4a0c241ab8d2cf1125d7666a241d26191381e21ba20e4903cbf01520e762a393",
         forbidden_tags=(), reason="公告清理的執行路徑（nh3 0.3.8 與 ammonia 4.2.5 的原始碼）沒有呼叫 Url::origin()", **_RUST_APPROVAL,
     ),
+    # 專案擁有者 2027-01-01 17:21:50 UTC 另外核准；到期時間和上面兩項相同，適用範圍也相同
+    RustException(
+        advisory="RUSTSEC-2026-0756", crate="ammonia", crate_version="4.2.5",
+        advisory_sha256="21fc311f949d4ec5b4e663f8c11029ed2955053e395e84ec76c6742aaad013a6",
+        forbidden_tags=(), reason="公告清理允許的 CSS 屬性是空的，不會解析屬性值；ammonia 4.2.5 也沒有遞迴解析巢狀內容",
+        **{**_RUST_APPROVAL, "created": datetime(2027, 1, 1, 17, 21, 50, tzinfo=timezone.utc)},
+    ),
 )
 POLICY_FILE = BACKEND / "app" / "site_settings.py"
 POLICY_NAMES = (
